@@ -261,10 +261,14 @@ apiClient.interceptors.response.use(
       return apiClient(originalRequest);
     }
 
-    const renewal = await renewForAppSession(error);
+    // Only a renewal is waited for: an ordinary failure goes on in the same step as the check above.
+    const renewing = renewForAppSession(error);
+    const renewal = renewing && (await renewing);
+    if (renewal?.step === 'drop') return dropped();
+    if (renewal?.step === 'cancel') return cancelledForAccount();
+    // The session can have ended while that was waited for.
+    if (sessionEnded(error.config)) return dropped();
     if (renewal) {
-      if (renewal.step === 'drop') return dropped();
-      if (renewal.step === 'cancel') return cancelledForAccount();
       if (renewal.step === 'unavailable') return Promise.reject(sessionUnavailable(error));
       if (renewal.step === 'repeat') return apiClient(renewal.request);
       return rejectShown({ ...processError(error), ...renewal.shown }, originalRequest);

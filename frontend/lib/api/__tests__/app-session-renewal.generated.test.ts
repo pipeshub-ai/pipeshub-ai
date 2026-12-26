@@ -21,7 +21,7 @@ const { play, tokenFor } = await import('./renewal-sequences');
 import type { Account, Totals } from './renewal-sequences';
 
 const ACCOUNTS: Account[] = [{ userId: 'u1', orgId: 'o1' }, { userId: 'u2', orgId: 'o1' }, { userId: 'u1', orgId: 'o2' }];
-const totals: Totals = { sent: 0, repeats: 0, dropped: 0, cancelled: 0, signInAgain: 0, refreshes: 0 };
+const totals: Totals = { sent: 0, repeats: 0, dropped: 0, cancelled: 0, signInAgain: 0, refreshes: 0, streams: 0, streamsRenewed: 0, rightAfter: 0 };
 const base = Number(process.env.RENEWAL_SEED ?? Date.now() % 1_000_000_007);
 const rounds = process.env.RENEWAL_SEED ? 1 : Number(process.env.RENEWAL_ROUNDS ?? 100);
 

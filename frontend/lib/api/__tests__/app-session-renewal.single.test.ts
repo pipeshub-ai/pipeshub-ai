@@ -1,6 +1,6 @@
 /**
- * A request refused for the app's own session is renewed and repeated by the API client, and nowhere
- * else: a caller that does it too multiplies the sends and the refreshes. A second renewer can hide the
+ * A request refused for the app's own session is renewed and repeated by the API client (a stream is
+ * renewed for, never repeated, by `streaming.ts`), and nowhere else: a caller that does it too multiplies the sends and the refreshes. A second renewer can hide the
  * refusal code and the helper's name, but not that it asks for a new token, so that is scanned as well.
  *
  * Not caught, because a rule for them would mostly raise false alarms: a helper in a folder named
@@ -24,8 +24,11 @@ describe('one place renews a refused session', () => {
     expect(sourcesMatching(DIRS, /APP_SESSION_REQUIRED/)).toEqual(['lib/api/app-session-renewal.ts']);
   });
 
-  it('only the API client asks for the renewal', () => {
-    expect(sourcesMatching(DIRS, /from '[^']*app-session-renewal'/)).toEqual(['lib/api/axios-instance.ts']);
+  it('only the two ways of sending ask for the renewal: the API client and the streams', () => {
+    expect(sourcesMatching(DIRS, /from '[^']*app-session-renewal'/)).toEqual([
+      'lib/api/axios-instance.ts',
+      'lib/api/streaming.ts',
+    ]);
   });
 
   it('only the session code asks for a refresh or for the renewal', () => {

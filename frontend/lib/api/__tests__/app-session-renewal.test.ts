@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import deDE from '@/lib/i18n/locales/de-DE.json';
-import { installMemoryStorage, jsonResponse, jwtExpiringIn } from './sse-response';
+import { installMemoryStorage, jsonResponse, jwtExpiringIn, sseResponse } from './sse-response';
 import type { FakeReply } from './fake-api';
 
 installMemoryStorage();
@@ -38,7 +38,8 @@ const { fakeApi } = await import('./fake-api');
 const { apiClient } = await import('../axios-instance');
 const { ErrorType } = await import('../api-error');
 const { REFRESH_TOKEN_ENDPOINT } = await import('../token-refresh');
-const { streamSSERequest, streamSSEUpload } = await import('../streaming');
+const { streamRequest, streamSSERequest, streamSSEGet, streamSSEUpload } = await import('../streaming');
+const { sessionUnavailableMessage } = await import('../session-notice');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
 
@@ -282,25 +283,124 @@ describe('bodies that are not repeated', () => {
     await apiClient.post(UPLOAD, body(), { headers: { 'Content-Type': 'multipart/form-data' } });
     expect(route.ran).toBe(1);
   });
+});
 
-  it('a refused stream is not repeated', async () => {
-    fetchMock.mockResolvedValue(jsonResponse(403, refusal.data));
+type Streamed = (onError: (error: Error) => void, signal?: AbortSignal) => Promise<void>;
+const CHAT = '/api/v1/conversations/stream';
+const STREAMS: [string, Streamed][] = [
+  ['a chat stream', (onError, signal) => streamSSERequest(CHAT, {}, { onEvent: vi.fn(), onError, signal })],
+  ['a text stream', (onError, signal) => streamRequest(CHAT, {}, { onChunk: vi.fn(), onComplete: vi.fn(), onError, signal })],
+  ['a resumed stream', (onError, signal) => streamSSEGet(CHAT, { onEvent: vi.fn(), onError, signal })],
+  ['a streamed upload', (onError, signal) => streamSSEUpload(CHAT, new FormData(), { onEvent: vi.fn(), onError, signal })],
+];
+
+/** The token each stream was sent with, the refresh answered by `refresh`. */
+function streamServer(refresh: () => Response | Promise<Response>, reply: (header: string) => Response) {
+  const sent: string[] = [];
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith(REFRESH_TOKEN_ENDPOINT)) return refresh();
+    const header = (init?.headers as Record<string, string>).Authorization;
+    sent.push(header);
+    return reply(header);
+  });
+  return sent;
+}
+const guardedStream = (header: string) =>
+  claimsOf(header).tokenClass === 'session' ? sseResponse([]) : jsonResponse(403, refusal.data);
+const issue = (token: string) => () => jsonResponse(200, { accessToken: token });
+const messageOf = (onError: ReturnType<typeof vi.fn>) => (onError.mock.calls[0]?.[0] as Error | undefined)?.message;
+
+describe.each(STREAMS)('%s refused like that', (_name, stream) => {
+  it('is not sent again; the session is renewed once and the next one carries the new token', async () => {
+    const fresh = sessionToken();
+    const sent = streamServer(issue(fresh), guardedStream);
     const onError = vi.fn();
 
-    await streamSSERequest('/api/v1/conversations/stream', {}, { onEvent: vi.fn(), onError });
+    await stream(onError);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
+    expect(refreshCalls()).toHaveLength(1);
     expect(onError).toHaveBeenCalledTimes(1);
+    expect(messageOf(onError)).toBe(i18n.t('apiError.appSessionRenewed'));
+
+    const next = vi.fn();
+    await stream(next);
+    expect(sent[1]).toBe(`Bearer ${fresh}`);
+    expect(next).not.toHaveBeenCalled();
+    expect(refreshCalls()).toHaveLength(1);
   });
 
-  it('a refused streamed upload is not repeated', async () => {
-    fetchMock.mockResolvedValue(jsonResponse(403, refusal.data));
+  it('says to sign in again when the renewed session is refused too, with no further refresh', async () => {
+    streamServer(issue(sessionToken()), () => jsonResponse(403, refusal.data));
+    const first = vi.fn();
+    const second = vi.fn();
+
+    await stream(first);
+    await stream(second);
+
+    expect(messageOf(first)).toBe(i18n.t('apiError.appSessionRenewed'));
+    expect(messageOf(second)).toBe(i18n.t('apiError.appSessionSignInAgain'));
+    expect(refreshCalls()).toHaveLength(1);
+  });
+
+  it.each([
+    ['the person signs out', () => useAuthStore.getState().logout()],
+    ['another account takes over the page', () => useAuthStore.getState().setAccessToken(jwtExpiringIn(3600, { userId: 'u2', orgId: 'o1' }))],
+  ])('stops quietly when %s while the session is renewed', async (_n, change) => {
+    streamServer(() => {
+      change();
+      return jsonResponse(200, { accessToken: sessionToken() });
+    }, guardedStream);
     const onError = vi.fn();
 
-    await streamSSEUpload('/api/v1/knowledgeBase/kb1/upload', new FormData(), { onEvent: vi.fn(), onError });
+    await stream(onError);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('stops quietly when it was stopped while the session is renewed', async () => {
+    const stop = new AbortController();
+    streamServer(() => {
+      stop.abort();
+      return jsonResponse(200, { accessToken: sessionToken() });
+    }, guardedStream);
+    const onError = vi.fn();
+
+    await stream(onError, stop.signal);
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('asks for no refresh when the person signed out before the refusal arrived', async () => {
+    streamServer(issue(sessionToken()), () => {
+      useAuthStore.getState().logout();
+      return jsonResponse(403, refusal.data);
+    });
+    const onError = vi.fn();
+
+    await stream(onError);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(refreshCalls()).toHaveLength(0);
+  });
+
+  it('says the session cannot be checked when the refresh gets no answer', async () => {
+    streamServer(() => jsonResponse(503, {}), guardedStream);
+    const onError = vi.fn();
+
+    await stream(onError);
+
+    expect(messageOf(onError)).toBe(sessionUnavailableMessage());
+  });
+
+  it('leaves any other 403 as it is', async () => {
+    streamServer(issue(sessionToken()), () => jsonResponse(403, { error: { code: 'HTTP_FORBIDDEN', message: 'Not yours to open.' } }));
+    const onError = vi.fn();
+
+    await stream(onError);
+
+    expect(messageOf(onError)).toBe('Not yours to open.');
+    expect(refreshCalls()).toHaveLength(0);
   });
 });
 

@@ -1,5 +1,5 @@
 /** Edges of the one-time renewal through the shared client: what follows a renewal, and what a repeat carries. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import { installMemoryStorage, jsonResponse, jwtExpiringIn } from './sse-response';
 
@@ -187,5 +187,66 @@ describe('a renewal that does not help', () => {
     await expect(apiClient.post(PATH, {})).rejects.toMatchObject({ statusCode: 403 });
     stop();
     expect(api.sent).toHaveLength(1);
+  });
+});
+
+/** Signs out in the step after `at` is first reached: where an `await` would let it in. */
+const signOutNext = () => queueMicrotask(() => useAuthStore.getState().logout());
+const toastsAfterSignOut = () => {
+  const late: string[] = [];
+  const stop = useToastStore.subscribe((state, before) => {
+    if (state.toasts.length > before.toasts.length && !useAuthStore.getState().accessToken) late.push(state.toasts.at(-1)!.title);
+  });
+  return { late, stop };
+};
+
+describe('a sign-out right after a failure arrived', () => {
+  // A spy on a spy would call itself.
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([400, 403, 500])('a %s with nothing to renew is delivered before the sign-out can happen', async (status) => {
+    apiClient.defaults.adapter = async (config) => {
+      let data: unknown = { error: { code: 'HTTP_ERROR', message: 'Name is taken' } };
+      // Armed once the client has decoded the body: the reads of `status` after that are its own.
+      let armed = false;
+      const response = {
+        get status() {
+          if (armed) { armed = false; signOutNext(); }
+          return status;
+        },
+        get data() { return data; },
+        set data(value) { data = value; armed = true; },
+        statusText: '',
+        headers: new AxiosHeaders(),
+        config,
+      };
+      throw new AxiosError('refused', 'ERR_BAD_REQUEST', config, null, response);
+    };
+    const toasts = toastsAfterSignOut();
+    apiClient.post(PATH, {}).catch(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+    toasts.stop();
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(toasts.late).toEqual([]);
+  });
+
+  it.each([
+    ['an upload, renewed and to be tried again', 'apiError.appSessionRenewed', () => new FormData()],
+    ['a request refused twice', 'apiError.appSessionSignInAgain', () => ({})],
+  ])('%s: nothing is shown and the caller hears nothing', async (_n, key, body) => {
+    fakeApi({ [`POST ${PATH}`]: refusal });
+    const t = i18n.t.bind(i18n);
+    vi.spyOn(i18n, 't').mockImplementation(((k: string, o?: never) => {
+      if (k === key) signOutNext();
+      return t(k, o);
+    }) as typeof i18n.t);
+    const toasts = toastsAfterSignOut();
+    const settled = vi.fn();
+    apiClient.post(PATH, body(), body() instanceof FormData ? { headers: { 'Content-Type': 'multipart/form-data' } } : {}).then(settled, settled);
+    await new Promise((r) => setTimeout(r, 30));
+    toasts.stop();
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(settled).not.toHaveBeenCalled();
+    expect(toasts.late).toEqual([]);
   });
 });

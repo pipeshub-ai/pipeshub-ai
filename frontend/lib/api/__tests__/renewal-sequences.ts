@@ -1,10 +1,12 @@
 /**
  * Random sequences against an API client that renews a session refused with `APP_SESSION_REQUIRED`: requests, guarded
- * and other refusals, timer refreshes, sign-outs and account changes, in any order and with any answer late.
+ * and other refusals, streams, timer refreshes, sign-outs and account changes, in any order and with any answer late;
+ * a sign-out can also follow an answer at once, before the client has finished with it.
  */
 import { AxiosError, AxiosHeaders, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import { captureSession } from '@/lib/api/session-cache';
-import { jsonResponse, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
+import { streamSSERequest, streamSSEUpload } from '@/lib/api/streaming';
+import { jsonResponse, jwtExpiringIn, sseResponse } from '@/lib/api/__tests__/sse-response';
 
 export interface Account { userId: string; orgId: string }
 export const nameOf = (a: Account) => `${a.userId}:${a.orgId}`;
@@ -39,7 +41,7 @@ export interface World {
   token: () => string | null;
 }
 
-export interface Totals { sent: number; repeats: number; dropped: number; cancelled: number; signInAgain: number; refreshes: number }
+export interface Totals { sent: number; repeats: number; dropped: number; cancelled: number; signInAgain: number; refreshes: number; streams: number; streamsRenewed: number; rightAfter: number }
 
 export async function play(seed: number, world: World, setFetch: (f: typeof fetch) => void, totals: Totals): Promise<string[]> {
   const rnd = random(seed);
@@ -50,9 +52,8 @@ export async function play(seed: number, world: World, setFetch: (f: typeof fetc
   const ran = new Map<number, number>();
   let refreshes = 0;
 
-  const adapter = async (config: InternalAxiosRequestConfig) => {
-    const id = Number(new URL(config.url ?? '', 'http://x').searchParams.get('id'));
-    const token = String(AxiosHeaders.from(config.headers).get('Authorization') ?? '').replace('Bearer ', '');
+  /** What the server answers one send of request `id` made with `token`. */
+  const serve = async (id: number, token: string) => {
     const who = token ? claims(token) : null;
     const record = { account: who ? nameOf(who) : 'nobody', status: 0 } as { account: string; status: number; code?: string };
     sends.set(id, [...(sends.get(id) ?? []), record]);
@@ -66,12 +67,35 @@ export async function play(seed: number, world: World, setFetch: (f: typeof fetc
     record.status = reply.status;
     record.code = (reply.data as { error?: { code?: string } }).error?.code;
     await late();
+    return reply;
+  };
+  const idOf = (url: string) => Number(new URL(url, 'http://x').searchParams.get('id'));
+  const bearerOf = (header: unknown) => String(header ?? '').replace('Bearer ', '');
+  const adapter = async (config: InternalAxiosRequestConfig) => {
+    const reply = await serve(idOf(config.url ?? ''), bearerOf(AxiosHeaders.from(config.headers).get('Authorization')));
+    // A sign-out a few steps after the client first reads this refusal: between its check and what it shows.
+    if (reply.status === 403 && rnd() < 0.3) {
+      const { error } = reply.data as { error: unknown };
+      let steps = Math.floor(rnd() * 3);
+      let armed = true;
+      const signOut = () => (steps-- > 0 ? queueMicrotask(signOut) : void world.actions['sign out']());
+      reply.data = {
+        get error() {
+          if (armed) { armed = false; totals.rightAfter += 1; queueMicrotask(signOut); }
+          return error;
+        },
+      };
+    }
     const response = { ...reply, statusText: '', headers: new AxiosHeaders(), config };
     if (reply.status === 200) return response;
     throw new AxiosError(`Request failed with status code ${reply.status}`, 'ERR_BAD_REQUEST', config, null, response);
   };
   for (const c of world.clients) c.defaults.adapter = adapter;
-  setFetch((async (_url: unknown, init?: RequestInit) => {
+  setFetch((async (url: unknown, init?: RequestInit) => {
+    if (String(url).includes('/api/guarded')) {
+      const reply = await serve(idOf(String(url)), bearerOf((init?.headers as Record<string, string>).Authorization));
+      return reply.status === 200 ? sseResponse([]) : jsonResponse(reply.status, reply.data);
+    }
     refreshes += 1;
     const as = world.refreshedAs(init);
     await late();
@@ -81,7 +105,7 @@ export async function play(seed: number, world: World, setFetch: (f: typeof fetc
     return jsonResponse(200, { accessToken: tokenFor(as, roll > 0.25) });
   }) as typeof fetch);
 
-  interface Asked { id: number; kind: string; as: string; alive: () => boolean; settled?: string }
+  interface Asked { id: number; kind: string; as: string; alive: () => boolean; settled?: string; shownLate?: boolean }
   const asked: Asked[] = [];
   const steps = 4 + Math.floor(rnd() * 14);
   const trail: string[] = [];
@@ -89,20 +113,40 @@ export async function play(seed: number, world: World, setFetch: (f: typeof fetc
     const held = world.token();
     const as = held ? claims(held) : null;
     if (as && rnd() < 0.72) {
-      const kind = pick(['get', 'post', 'post', 'upload'] as const);
+      const kind = pick(['get', 'post', 'post', 'upload', 'stream', 'stream upload'] as const);
       const id = asked.length;
       const entry: Asked = { id, kind, as: nameOf(as), alive: captureSession() };
       asked.push(entry);
       trail.push(`${kind}#${id} as ${entry.as}`);
-      const c = pick(world.clients);
       const url = `/api/guarded?id=${id}`;
-      const call = kind === 'get' ? c.get(url) : kind === 'post' ? c.post(url, { id })
-        // Without the header axios turns a form into JSON, which is no upload any more.
-        : c.post(url, new FormData(), { headers: { 'Content-Type': 'multipart/form-data' } });
-      call.then(
-        () => (entry.settled = 'ok'),
-        (e: { type?: string; message?: string }) => (entry.settled = e.type === 'REQUEST_CANCELLED' ? 'cancelled' : `failed ${e.message}`),
-      );
+      // Called where the client shows a failure: after the session ended that is the last person's error.
+      const shown = () => {
+        if (!entry.alive()) entry.shownLate = true;
+        return false;
+      };
+      if (kind === 'stream' || kind === 'stream upload') {
+        totals.streams += 1;
+        const onError = (e: Error) => {
+          shown();
+          entry.settled = `failed ${e.message}`;
+          if (e.message.includes('renewed')) totals.streamsRenewed += 1;
+        };
+        const call = kind === 'stream'
+          ? streamSSERequest(url, {}, { onEvent: () => {}, onError })
+          : streamSSEUpload(url, new FormData(), { onEvent: () => {}, onError });
+        // Settled with no error: answered, or stopped quietly.
+        void call.then(() => (entry.settled ??= 'ok'));
+      } else {
+        const c = pick(world.clients);
+        const options = { suppressErrorToast: shown };
+        const call = kind === 'get' ? c.get(url, options) : kind === 'post' ? c.post(url, { id }, options)
+          // Without the header axios turns a form into JSON, which is no upload any more.
+          : c.post(url, new FormData(), { ...options, headers: { 'Content-Type': 'multipart/form-data' } });
+        call.then(
+          () => (entry.settled = 'ok'),
+          (e: { type?: string; message?: string }) => (entry.settled = e.type === 'REQUEST_CANCELLED' ? 'cancelled' : `failed ${e.message}`),
+        );
+      }
       // The client reads whose session it is a few microtasks after the call; a sign-in in the same tick is no person.
       for (let k = 0; k < 10; k += 1) await Promise.resolve();
     } else {
@@ -132,7 +176,13 @@ export async function play(seed: number, world: World, setFetch: (f: typeof fetc
     totals.repeats += repeats;
     if (repeats > 1) say('repeated more than once after the app-session refusal');
     if (log.length > 1 + repeats + (a.kind === 'get' ? Math.min(1, unauthorized) : 0)) say('sent more often than its refusals allow');
-    if (a.kind === 'upload' && log.length > 1) say('an upload was sent twice');
+    if (a.kind.includes('upload') && log.length > 1) say('an upload was sent twice');
+    if (a.kind.startsWith('stream') && log.length > 1) say('a stream was sent twice');
+    // A 401 replay has its own path, and a stream's other failures are shown as they were.
+    const last = log.at(-1);
+    if (a.shownLate && (a.kind.startsWith('stream') ? last?.code === 'APP_SESSION_REQUIRED' : last?.status === 403)) {
+      say('an error was shown after its session ended');
+    }
     if (refusedByApp > 2) say('refused more than twice');
   }
   totals.refreshes += refreshes;
