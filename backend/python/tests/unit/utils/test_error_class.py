@@ -859,3 +859,40 @@ class TestAttemptEach:
             with pytest.raises(ValueError) as caught:
                 await EC.attempt_each(["a", "b"], self._failing(errors, []), "keys")
             assert caught.value is bug
+
+
+
+class TestGrpcStatus:
+    """Qdrant's default transport is gRPC: a status is classed as the HTTP status it stands for, so one store's outage
+    is the same class whichever wire it came over."""
+
+    @pytest.mark.parametrize(
+        ("code", "cls"),
+        [
+            ("UNAVAILABLE", "unavailable"),
+            ("DEADLINE_EXCEEDED", "timeout"),
+            ("RESOURCE_EXHAUSTED", "rate_limited"),
+            ("NOT_FOUND", "not_found"),
+            ("PERMISSION_DENIED", "forbidden"),
+            ("UNAUTHENTICATED", "auth_expired"),
+            ("INVALID_ARGUMENT", "bad_request"),
+            ("INTERNAL", "upstream_5xx"),
+            ("CANCELLED", "cancelled"),
+        ],
+    )
+    def test_a_status_is_classed_as_its_http_status(self, code: str, cls: str) -> None:
+        grpc = pytest.importorskip("grpc")
+        assert EC.classify_error(grpc.aio.AioRpcError(getattr(grpc.StatusCode, code), details="10.0.0.9")) == cls
+
+    def test_a_status_with_no_http_meaning_is_left_to_the_chain(self) -> None:
+        grpc = pytest.importorskip("grpc")
+        unknown = grpc.aio.AioRpcError(grpc.StatusCode.UNKNOWN, details="?")
+        assert EC.classify_error(unknown) == EC.classify_error(RuntimeError("?"))
+        try:
+            raise RuntimeError("wrapped") from grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="down")
+        except RuntimeError as e:
+            assert EC.classify_error(e) == "unavailable"
+
+    def test_an_outage_over_grpc_is_one_to_retry_later(self) -> None:
+        grpc = pytest.importorskip("grpc")
+        assert EC.retry_later(grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="down")) is True

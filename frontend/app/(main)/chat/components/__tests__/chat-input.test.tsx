@@ -1912,6 +1912,33 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       },
     );
 
+    it('a question refused after another chat was opened waits in its own chat with its files', async () => {
+      const slotId = openActiveConversation();
+      const refusal = deferred<boolean>();
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile: vi.fn() });
+      onSend.mockReturnValue(refusal.promise);
+      await act(async () => pick(pdf()));
+      type('With a file');
+      act(() => useRunGatesStore.getState().set('dryRun', true));
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      act(() => useRunGatesStore.getState().clear());
+      const other = useChatStore.getState().createSlot('conv-other');
+      act(() => useChatStore.setState({ activeSlotId: other }));
+      type('For the other chat');
+      await act(async () => refusal.resolve(false));
+
+      const { slots } = useChatStore.getState();
+      expect(slots[slotId].queue).toMatchObject([
+        { query: 'With a file', attachments: [ref('rec-new')], requestExtras: {}, turn: { gates: { dryRun: true } }, failed: expect.any(String) },
+      ]);
+      expect(slots[other].queue ?? []).toEqual([]);
+      // Nothing of it stays in the other chat's box.
+      expect(composer().value).toBe('For the other chat');
+      onSend.mockClear();
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('For the other chat', undefined, undefined);
+    });
+
     it('is not kept when the person closes it during that check', async () => {
       const slotId = openActiveConversation();
       const check = deferred<unknown>();
@@ -2406,33 +2433,6 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(screen.queryByTestId('nothing-open')).toBeNull();
     act(() => sayNothingOpen('picked'));
     expect(toasts()).toBe(before + 1);
-  });
-
-  it('leaves the reason to the toast while a panel covers the line under the box', () => {
-    useChatStore.setState({
-      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
-      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
-    });
-    renderInput();
-    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
-    expect(screen.queryByTestId('nothing-open')).toBeNull();
-    act(() => sayNothingOpen('picked'));
-    expect(useToastStore.getState().toasts).toHaveLength(1);
-  });
-
-  it('puts two refused questions back in the order they were asked', async () => {
-    const refusals: Array<(ok: boolean) => void> = [];
-    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
-    renderInput({ onSend });
-    for (const question of ['first', 'second']) {
-      type(question);
-      fireEvent.click(sendButton());
-    }
-    type('typed since');
-    expect(refusals).toHaveLength(2);
-    await act(async () => refusals[0](false));
-    await act(async () => refusals[1](false));
-    expect(composer().value).toBe('first\nsecond\ntyped since');
   });
 
   it('says it in a toast while a panel stands where the line would be', () => {
