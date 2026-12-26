@@ -1185,6 +1185,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         drive_id: str | None,
         *,
         own_feed: bool = False,
+        ask_place: bool = True,
     ) -> None:
         """The user who reported a file removed can no longer open it, whatever the others can: their own grant goes
         now. A failure raises, so the change is held and the grant is removed when it is read again, also when the
@@ -1197,7 +1198,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         So for a My Drive item, and each stored item below a My Drive folder, this user is asked whether they can still
         open it (`_drop_grants_of_people_who_cannot_open`). An item whose check fails is listed with the other parked
         items and asked about again on later runs, for all its holders and groups (`_recheck_parked_holders`), so the
-        retry needs neither this user still synced nor still in the groups; the others, and the change, go on."""
+        retry needs neither this user still synced nor still in the groups; the others, and the change, go on.
+
+        Without ``ask_place`` only the grant goes: the caller checks a shared drive item's place without this user
+        (`_place_is_settled_without_the_reporter`)."""
         if await self._copies_no_source_access():
             return
         if user is None:
@@ -1205,6 +1209,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         await self.data_entities_processor.delete_permission_from_record(
             record_id=record.id, user_email=user.email, connector_id=record.connector_id
         )
+        if not ask_place:
+            return
         try:
             await self._forget_place_the_reporter_contradicts(record, user, sources, drive_id)
         except _RemovalUndecided as e:
@@ -1291,8 +1297,8 @@ class GoogleDriveWorkspacePermissionsMixin:
     async def _place_is_settled_without_the_reporter(
         self, record: Record, source: GoogleDriveDataSource | None, drive_id: str
     ) -> bool:
-        """For a removal on the undecided list whose reporter is no longer synced, so cannot be asked about the place
-        any more: the item's folder as the member who opens it is shown it (``source``), or as a synced Manager is.
+        """For a removal on the undecided list whose reporter is no longer synced, or suspended, so cannot be asked about
+        the place any more: the item's folder as the member who opens it is shown it (``source``), or as a synced Manager is.
         Where that is not the stored one, the item leaves its place. False when neither is shown a folder: the item
         stays listed. A failed read raises."""
         if await self._copies_no_source_access():

@@ -2622,8 +2622,9 @@ class TestForeignSharedDrive:
         (NO_PLACE, NO_PLACE, False, False),
         (NO_PLACE, None, False, False),
     ], ids=["same-folder", "other-folder", "other-drive", "manager-same", "manager-other", "manager-not-shown", "no-manager"])
-    async def test_a_listed_item_whose_reporter_is_no_longer_synced_is_checked_as_another_member(
-        self, connector, opener, manager, settled, leaves
+    @pytest.mark.parametrize("reporter", ["not-synced", "suspended"])
+    async def test_a_listed_item_whose_reporter_cannot_be_asked_is_checked_as_another_member(
+        self, connector, opener, manager, settled, leaves, reporter
     ) -> None:
         from app.connectors.sources.google.drive.team.connector import _Settled
 
@@ -2631,14 +2632,21 @@ class TestForeignSharedDrive:
         opens = MagicMock(files_get=AsyncMock(return_value=dict(opener, id="file-1")))
         manages = MagicMock(files_get=AsyncMock(return_value=manager))
         amy, max_ = self._user("Amy@example.com"), self._user("max@example.com")
-        connector.synced_users = [amy, max_]
+        bob = self._user("Bob@example.com")
+        bob.is_active = False  # still among the listed users, but Google refuses to answer for them
+        connector.synced_users = [amy, max_, bob]
+        user = bob if reporter == "suspended" else None
+        connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=connector.synced_users)
         connector._removal_candidates = AsyncMock(return_value=[amy])
         connector._drive_sharing_readers = AsyncMock(return_value=["max@example.com"] if manager else [])
-        connector._build_user_drive_data_source = AsyncMock(side_effect=lambda u: opens if u is amy else manages)
+        connector._build_user_drive_data_source = AsyncMock(side_effect=lambda u: {amy.email: opens, max_.email: manages}[u.email])
 
-        got = await connector._apply_shared_drive_removal("file-1", None, "own-drive", None, ask_audience=True)
+        got = await connector._apply_shared_drive_removal("file-1", user, "own-drive", None, ask_audience=True)
 
-        assert got is (_Settled.KEPT if settled else _Settled.UNDECIDED)  # an undecided one stays on the list
+        # An undecided one stays on the list.
+        assert got is ((_Settled.LOST if user else _Settled.KEPT) if settled else _Settled.UNDECIDED)
+        dropped = connector.data_entities_processor.delete_permission_from_record.await_args_list
+        assert [c.kwargs["user_email"] for c in dropped] == (["Bob@example.com"] if user else [])
         assert connector.data_entities_processor.forget_record_place.await_args_list == ([call(stored)] if leaves else [])
 
     @pytest.mark.parametrize("parent", ["folder-F", None], ids=["lost-the-folder", "left-the-drive"])

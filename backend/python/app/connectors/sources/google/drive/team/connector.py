@@ -3538,16 +3538,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if await still_open(record):
                 if unknown:
                     return _Settled.UNDECIDED
-                if user is not None and opened_by.get(record.external_record_id) != user.email.lower():
+                opener = opened_by.get(record.external_record_id)
+                # On the undecided list, a reporter no longer synced, or suspended, cannot be asked about the place.
+                unasked = ask_audience and (user is None or user.email.lower() not in await self._synced_user_emails())
+                lost = user is not None and opener != user.email.lower()
+                if lost:
                     # The drive's feed reported it removed for this user, and their own check did not open it.
-                    await self._drop_reporters_grant(record, user, sources, drive_id)
-                    return _Settled.LOST
-                if user is None and ask_audience:
-                    opener = opened_by.get(record.external_record_id)
+                    await self._drop_reporters_grant(record, user, sources, drive_id, ask_place=not unasked)
+                if unasked:
                     source = next((s for email, s in sources.items() if email.lower() == opener), None)
                     if not await self._place_is_settled_without_the_reporter(record, source, drive_id):
                         return _Settled.UNDECIDED
-                return _Settled.KEPT
+                return _Settled.LOST if lost else _Settled.KEPT
             if record.mime_type in FOLDER_MIME_TYPES:
                 kept = await remove_folder_confirming_contents(
                     self.data_entities_processor, self.connector_id, record, still_open, self.logger
