@@ -171,8 +171,9 @@ class TestRunIndexPatternMatch:
         def _check(stage, text: str) -> bool | None:
             return None if "slow" in text else real(stage, text)
 
+        # A pattern the regex engine decides: a plain text is found without it and cannot be slow.
         with patch.object(exact_text_index, "_stage_matches", _check):
-            outcome = await _match(searcher, 'grep -rci "p99 latency" .')
+            outcome = await _match(searcher, 'grep -rciE "p99 latenc(y|ies)" .')
 
         assert [h["virtual_record_id"] for h in outcome.hits[0]] == ["vr-fast"]
         assert outcome.unverified == [True]

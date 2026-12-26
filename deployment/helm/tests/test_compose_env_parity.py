@@ -20,7 +20,7 @@ from test_qdrant_vector_storage import COMPOSE, container, helm, workload
 from test_node_logging import CHART
 
 CONFIG_ENV = (
-    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
+    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "NODEJS_WORKERS", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
 )
 PDF_TABLES = {
@@ -153,12 +153,12 @@ class ConfigEnvTest(unittest.TestCase):
             "--set", "config.hideEmail=true", "--set", "config.janitorOrgPurgeDryRun=false",
             "--set", "config.queryMaxTurnsPerWorker=0", "--set-string", "config.searchContainerFilter=on",
             "--set-string", "config.reranker.url=http://tei:8080/rerank", "--set-string", "config.reranker.model=m",
-            "--set-string", "config.reranker.wireFormat=voyage", *KEY_SECRET,
+            "--set-string", "config.reranker.wireFormat=voyage", "--set", "config.nodejsWorkers=4", *KEY_SECRET,
         )
         expected = {
             "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
             "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "http://tei:8080/rerank", "RERANKER_MODEL": "m",
-            "RERANKER_WIRE_FORMAT": "voyage",
+            "RERANKER_WIRE_FORMAT": "voyage", "NODEJS_WORKERS": "4",
         }
         self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in expected},
                          {n: [v] for n, v in expected.items()})
@@ -195,7 +195,7 @@ class ConfigEnvTest(unittest.TestCase):
 
     def test_values_of_an_older_release_still_render(self) -> None:
         # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
-        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker",
+        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker", "nodejsWorkers",
                               "searchContainerFilter", "reranker")
                 for a in ("--set", f"config.{key}=null")]
         self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))

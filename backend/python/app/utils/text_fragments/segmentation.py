@@ -33,6 +33,8 @@ _UNSPACED_RANGES: tuple[tuple[int, int], ...] = (
 _ALNUM = re.compile(r"[^\W_]")
 _UNSPACED_CHAR = re.compile("[" + "".join(f"{chr(low)}-{chr(high)}" for low, high in _UNSPACED_RANGES) + "]")
 _ASCII_NON_WORD = "".join(chr(code) for code in range(128) if not (chr(code).isalnum() or chr(code) == "_"))
+# Characters at each end of a long block in which a term's few words are looked for first.
+_END_CHARS = 80
 
 
 def is_unspaced_script(char: str) -> bool:
@@ -70,7 +72,10 @@ class Unit:
 class SegmentedBlock:
     text: str
     units: tuple[Unit, ...]
-    alnum_count: int
+
+    @property
+    def alnum_count(self) -> int:
+        return sum(map(str.isalnum, self.text))
 
     def slice(self, first: int, last: int) -> str:
         """Text from unit `first` through unit `last` (inclusive), punctuation between kept."""
@@ -86,17 +91,31 @@ class WordSegmenter:
         self._config = config
 
     def segment(self, block: str) -> SegmentedBlock | None:
+        units = self._units(block, 0)
+        return SegmentedBlock(text=block, units=tuple(units)) if units else None
+
+    def segment_ends(self, block: str) -> SegmentedBlock | None:
+        """`segment(block)`, without the middle units of a block too long to be quoted whole: a term
+        is taken from one of its ends."""
+        words = self._config.range_term_words
+        if len(block) > max(self._config.exact_max_chars, 2 * _END_CHARS):
+            head_end = block.rfind(" ", 0, _END_CHARS)
+            tail_start = block.find(" ", len(block) - _END_CHARS) + 1
+            if head_end > 0 and tail_start > 0:
+                head, tail = self._units(block[:head_end], 0), self._units(block[tail_start:], tail_start)
+                if len(head) >= words and len(tail) >= words:
+                    return SegmentedBlock(text=block, units=(*head, *tail))
+        return self.segment(block)
+
+    def _units(self, text: str, offset: int) -> list[Unit]:
         units: list[Unit] = []
-        position = 0
-        for token in block.split(" "):
+        position = offset
+        for token in text.split(" "):
             token_start = position
             position += len(token) + 1
             if token:
                 units.extend(self._units_of_token(token, token_start))
-        if not units:
-            return None
-        alnum = sum(map(str.isalnum, block))
-        return SegmentedBlock(text=block, units=tuple(units), alnum_count=alnum)
+        return units
 
     def is_eligible(self, block: SegmentedBlock) -> bool:
         return block.alnum_count >= self._config.min_term_alnum_chars

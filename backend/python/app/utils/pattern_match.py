@@ -2662,16 +2662,18 @@ def grep_hits_on_loaded_records(
 
 def grep_hits_within(
     entries: list[dict], virtual_record_id_to_result: Mapping[str, Any], max_chars: int,
+    rendered: dict[str, str] | None = None,
 ) -> list[dict]:
     """The leading ``entries`` whose hint sections fit in ``max_chars``.
 
     Bounds what naming records adds to a result, so leaving more records out
-    can never grow the hint past the room it frees.
+    can never grow the hint past the room it frees. ``rendered``: see
+    ``_hint_section``.
     """
     kept: list[dict] = []
     used = 0
     for entry in entries:
-        section = _hint_section(entry, virtual_record_id_to_result)
+        section = _hint_section(entry, virtual_record_id_to_result, rendered)
         if section is None:
             continue
         used += len(section) + 1
@@ -2689,6 +2691,7 @@ def split_hint_entries(
     max_full: int,
     has_semantic_blocks: bool = True,
     fetch_tool_ref: str = _DEFAULT_FETCH_TOOL_REF,
+    rendered: dict[str, str] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
     """``entries``, in order, split into those the hint shows with full
     metadata, those it names on one line, and how many it leaves out.
@@ -2697,7 +2700,8 @@ def split_hint_entries(
     named while the room lasts, so a long list of keyword matches takes a
     bounded share of the result instead of its passages. The hint that
     ``render_pattern_match_hint`` makes of the split, header, footer and
-    count of the rest included, is at most ``max_chars`` long.
+    count of the rest included, is at most ``max_chars`` long. ``rendered``:
+    see ``_hint_section``.
     """
     named = [entry for entry in entries if virtual_record_id_to_result.get(entry.get("virtual_record_id", ""))]
     header, footer = _hint_frame(has_semantic_blocks=has_semantic_blocks, fetch_tool_ref=fetch_tool_ref)
@@ -2708,7 +2712,7 @@ def split_hint_entries(
     for index, entry in enumerate(named):
         reserve = count_room if index < len(named) - 1 else 0
         if not brief and len(full) < max_full:
-            cost = len(_hint_section(entry, virtual_record_id_to_result) or "") + 1
+            cost = len(_hint_section(entry, virtual_record_id_to_result, rendered) or "") + 1
             if used + cost + reserve <= max_chars:
                 used += cost
                 full.append(entry)
@@ -2775,10 +2779,16 @@ def _render_graph_record_metadata(graph_rec: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _hint_section(entry: dict, virtual_record_id_to_result: Mapping[str, Any]) -> str | None:
+def _hint_section(
+    entry: dict, virtual_record_id_to_result: Mapping[str, Any], rendered: dict[str, str] | None = None,
+) -> str | None:
     """One record's ``<record>`` block in the keyword hint, or None when the
-    record is not in the map."""
-    graph_rec = virtual_record_id_to_result.get(entry.get("virtual_record_id", ""))
+    record is not in the map.
+
+    ``rendered`` keeps the metadata of graph documents, by virtual record id,
+    for a search that sizes its hint more than once from the same map."""
+    vrid = entry.get("virtual_record_id", "")
+    graph_rec = virtual_record_id_to_result.get(vrid)
     if not graph_rec:
         return None
     # A record semantic search loaded holds its blocks; a grep-only one holds
@@ -2786,7 +2796,10 @@ def _hint_section(entry: dict, virtual_record_id_to_result: Mapping[str, Any]) -
     if "block_containers" in graph_rec:
         metadata_block = _render_loaded_record_metadata(graph_rec)
     else:
-        metadata_block = _render_graph_record_metadata(graph_rec)
+        rendered = {} if rendered is None else rendered
+        if vrid not in rendered:
+            rendered[vrid] = _render_graph_record_metadata(graph_rec)
+        metadata_block = rendered[vrid]
     mc = graph_rec.get("_match_count") or entry.get("_match_count") or 0
     mc_line = f"\nKeyword Matches: {mc}" if mc > 1 else ""
     snippet = graph_rec.get("_match_snippet") or entry.get("_match_snippet")
@@ -2812,6 +2825,7 @@ def render_pattern_match_hint(
     has_semantic_blocks: bool = True,
     brief_records: list[dict] | None = None,
     unlisted: int = 0,
+    rendered: dict[str, str] | None = None,
 ) -> str:
     """Render pattern-matched records with full metadata and a fetch hint.
 
@@ -2828,10 +2842,11 @@ def render_pattern_match_hint(
     *max_records* caps how many records are rendered (default
     ``_MAX_PATTERN_MATCH_RECORDS``). *brief_records* follow them named on
     one line each, and *unlisted* counts the matches left out of both.
+    *rendered*: see ``_hint_section``.
     """
     sections = [
         section for entry in pm_records[:max_records]
-        if (section := _hint_section(entry, virtual_record_id_to_result)) is not None
+        if (section := _hint_section(entry, virtual_record_id_to_result, rendered)) is not None
     ]
     lines = [
         line for entry in brief_records or ()

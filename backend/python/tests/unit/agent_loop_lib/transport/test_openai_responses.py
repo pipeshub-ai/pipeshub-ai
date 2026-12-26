@@ -218,7 +218,7 @@ class TestSDKDrift:
 
 
 class TestSSEData:
-    """`_sse_data` must read every stream as the SDK's `SSEDecoder` does."""
+    """`_sse_events` must read every stream as the SDK's `SSEDecoder` does."""
 
     @staticmethod
     async def _chunks(parts: list[bytes]) -> AsyncIterator[bytes]:
@@ -233,10 +233,10 @@ class TestSSEData:
     async def _both(self, parts: list[bytes]) -> tuple[list[bytes], list[bytes]]:
         from openai._streaming import SSEDecoder
 
-        from harness_core.models.transports.openai import _sse_data
+        from harness_core.models.transports.openai import _sse_events
 
         sdk = [sse.data.encode() async for sse in SSEDecoder().aiter_bytes(self._chunks(parts))]
-        ours = [data async for data in _sse_data(self._chunks(parts))]
+        ours = [data async for events in _sse_events(self._chunks(parts)) for data in events]
         return sdk, ours
 
     @pytest.mark.asyncio
@@ -262,13 +262,13 @@ class TestSSEData:
 
     @pytest.mark.asyncio
     async def test_an_event_ended_by_two_crs_is_read_without_waiting_for_more(self) -> None:
-        from harness_core.models.transports.openai import _sse_data
+        from harness_core.models.transports.openai import _sse_events
 
         async def held_open() -> AsyncIterator[bytes]:
             yield b"data: [DONE]\r\r"
             pytest.fail("the next chunk was read before the finished event was given")
 
-        assert await anext(_sse_data(held_open())) == b"[DONE]"
+        assert await anext(_sse_events(held_open())) == [b"[DONE]"]
 
     def test_streaming_response_helper_is_public_api(self) -> None:
         from openai.resources.responses import AsyncResponses

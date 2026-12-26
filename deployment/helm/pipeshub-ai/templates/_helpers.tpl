@@ -3433,6 +3433,7 @@ An extraEnv entry of the same name wins. */}}
                   "HIDE_EMAIL" .Values.config.hideEmail
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
+                  "NODEJS_WORKERS" .Values.config.nodejsWorkers
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url
                   "RERANKER_MODEL" $reranker.model

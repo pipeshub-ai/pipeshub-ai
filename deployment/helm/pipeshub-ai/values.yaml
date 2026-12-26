@@ -645,6 +645,9 @@ config:
   janitorOrgPurgeDryRun: ""
   # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
   queryMaxTurnsPerWorker: ""
+  # Node API processes in each app pod, 1 to 8 (NODEJS_WORKERS; app default 1). Each can use one CPU and takes a few
+  # hundred MB, so raise the pod's limits with it.
+  nodejsWorkers: ""
   # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
   # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
   searchContainerFilter: ""

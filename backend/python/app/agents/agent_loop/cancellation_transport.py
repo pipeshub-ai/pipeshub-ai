@@ -18,7 +18,6 @@ delegated unchanged here too.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
@@ -26,8 +25,8 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.core.messages import AssistantMessage, TextPart
 from app.agent_loop_lib.core.responses import ModelResponse, StopReason, TokenUsage
 from app.agent_loop_lib.core.streaming import StreamCompleteEvent, TextDeltaEvent
-from app.agent_loop_lib.core.tasks import wait_owned
 from app.agent_loop_lib.transport.base import LLMTransport
+from harness_core.kernel.core.streaming import batches
 from harness_core.models.output_bound import output_limit
 
 if TYPE_CHECKING:
@@ -111,84 +110,51 @@ class CancellationAwareTransport(LLMTransport):
         *,
         tool_choice: "ToolChoice | None" = None,
     ) -> "AsyncIterator[StreamEvent]":
-        stream_iter = self._inner.stream(
+        if self._token.is_cancelled:
+            yield self._cancelled("")
+            return
+        events = self._inner.stream(
             messages, tools, system, model, thinking_budget, effort, system_blocks,
             **output_limit(max_output_tokens),
             **({"tool_choice": tool_choice} if tool_choice else {}),
-        ).__aiter__()
-        # One task for the run of this call: `CancellationToken.wait()`
-        # wraps an `asyncio.Event` that, once set, stays set -- reusing the
-        # same task across iterations (rather than recreating it) is both
-        # cheaper and correct, since a not-yet-done task is safe to pass to
-        # `wait_owned()` again next iteration.
-        cancel_task = asyncio.ensure_future(self._token.wait())
+        )
         text_parts: list[str] = []
+        finished = False
         try:
-            while True:
-                # Fast exit before starting the next provider read: if
-                # cancel() was called after the last yield, skip straight
-                # to the post-loop cancelled-completion path without
-                # issuing another __anext__().
-                if self._token.is_cancelled:
-                    break
-                next_chunk_task = asyncio.ensure_future(stream_iter.__anext__())
-                await wait_owned(
-                    {next_chunk_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED,
-                )
-                if self._token.is_cancelled:
-                    # `cancel_task` (racing `token.wait()` against the next
-                    # chunk) is what makes this fire even when the provider
-                    # stalls between chunks -- see `LangChainTransport.
-                    # stream()` for the same rationale.
-                    if not next_chunk_task.done():
-                        next_chunk_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await next_chunk_task
-                    break
-                try:
-                    event = next_chunk_task.result()
-                except StopAsyncIteration:
-                    return
-                if isinstance(event, TextDeltaEvent):
-                    text_parts.append(event.delta)
-                yield event
-                # `StreamCompleteEvent` is terminal — exactly one per
-                # `stream()` call. Without this early return, a `cancel()`
-                # racing the next iteration would enter the cancellation
-                # branch and emit a second one.
-                if isinstance(event, StreamCompleteEvent):
-                    return
+            # One task reads the whole reply and the token cancels it once: that is what ends a stream
+            # whose provider stalls between chunks, and what actually stops the provider from
+            # generating tokens nobody will read.
+            async with contextlib.aclosing(batches(events, stop=self._token.wait)) as arrived:
+                async for some in arrived:
+                    for event in some:
+                        if finished or self._token.is_cancelled:
+                            break
+                        finished = isinstance(event, StreamCompleteEvent)
+                        if isinstance(event, TextDeltaEvent):
+                            text_parts.append(event.delta)
+                        yield event
+                    # No return after `StreamCompleteEvent`: it would cancel the reader while it hands
+                    # the connection back for the next call.
+        except Exception:
+            # The reply is whole, or nobody waits for it any more.
+            if not finished and not self._token.is_cancelled:
+                raise
+        # `StreamCompleteEvent` is terminal -- exactly one per `stream()` call, also when `cancel()`
+        # comes right after it.
+        if self._token.is_cancelled and not finished:
+            yield self._cancelled("".join(text_parts))
 
-            # Reached only by `break` from the two cancellation paths
-            # above. One `StreamCompleteEvent` with whatever text we
-            # accumulated, `stop_reason=CANCELLED`, no tool calls (any
-            # in-progress call's arguments are truncated mid-JSON and
-            # would corrupt `Agent.step()`'s tool-dispatch loop).
-            yield StreamCompleteEvent(
-                response=ModelResponse(
-                    message=AssistantMessage(
-                        content=(
-                            [TextPart(text="".join(text_parts))]
-                            if text_parts else []
-                        ),
-                    ),
-                    usage=TokenUsage(),
-                    stop_reason=StopReason.CANCELLED,
-                    model=self._inner.model_name,
-                ),
-            )
-        finally:
-            if not cancel_task.done():
-                cancel_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await cancel_task
-            # Explicit close, not left to GC: this is what actually stops
-            # the provider from continuing to generate/bill for tokens
-            # nobody will read once cancellation wins the race above. A
-            # no-op on the natural-completion path (the generator is
-            # already exhausted).
-            with contextlib.suppress(BaseException):
-                await stream_iter.aclose()
+    def _cancelled(self, text: str) -> StreamCompleteEvent:
+        """The end of a stopped reply: the text so far and no tool calls (any in-progress call's
+        arguments are truncated mid-JSON and would corrupt `Agent.step()`'s tool-dispatch loop)."""
+        return StreamCompleteEvent(
+            response=ModelResponse(
+                message=AssistantMessage(content=[TextPart(text=text)] if text else []),
+                usage=TokenUsage(),
+                stop_reason=StopReason.CANCELLED,
+                model=self._inner.model_name,
+            ),
+        )
 
 
 def with_cancellation(

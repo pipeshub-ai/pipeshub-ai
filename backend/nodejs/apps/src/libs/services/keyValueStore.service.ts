@@ -1,3 +1,4 @@
+import { inEveryProcess } from './api-processes';
 import { Logger } from './logger.service';
 import { IKVStoreConnection } from '../types/keyValueStore.types';
 import {
@@ -374,8 +375,13 @@ export class KeyValueStoreService implements IKVStoreConnection {
     callback: (value: T | null) => void,
   ): Promise<void> {
     await this.ensureConnection();
-    await this.store.watchKey(key, (value: T | null) =>
-      callback(this.decode<T>(key, readable(value))),
+    // Redis and PostgreSQL run a watch only in the process that wrote. With etcd each process hears of a change itself, so
+    // a callback may run twice there: it drops what it kept or reads again.
+    await this.store.watchKey(
+      key,
+      inEveryProcess(key, (value: T | null) => {
+        callback(this.decode<T>(key, readable(value)));
+      }),
     );
   }
 

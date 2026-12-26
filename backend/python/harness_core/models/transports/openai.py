@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -12,6 +13,8 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, override
+
+import anyio
 
 from harness_core import bindings
 from harness_core.kernel.core.exceptions import TransportError
@@ -46,6 +49,7 @@ from harness_core.models.call_options import (
 from harness_core.models.open_models import REASONING_FIELDS
 from harness_core.models.output_bound import within
 from harness_core.models.provider_state import OPENAI_RESPONSES
+from harness_core.models.transports import connections
 from harness_core.models.transports.base import LLMTransport
 from harness_core.models.transports.content_filter import (
     CONTENT_FILTER_STOP_REASONS,
@@ -153,10 +157,10 @@ class _SSEFields:
         return out
 
 
-async def _sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
-    """The data of each server-sent event in *chunks*, as the SDK's ``SSEDecoder.aiter_bytes`` reads it, but split
-    in bytes and never decoded line by line (that decoder was about 2% of a busy query process's CPU). The
-    equivalence is tested against the SDK decoder over random chunk splits."""
+async def _sse_events(chunks: AsyncIterator[bytes]) -> AsyncIterator[list[bytes]]:
+    """The data of the server-sent events in *chunks*, a list for those that arrive together, as the SDK's
+    ``SSEDecoder.aiter_bytes`` reads them, but split in bytes and never decoded line by line (that decoder was about 2%
+    of a busy query process's CPU). The equivalence is tested against the SDK decoder over random chunk splits."""
     fields = _SSEFields()
     buf = b""
     after_cr = False
@@ -170,11 +174,74 @@ async def _sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
         buf += chunk
         cut = max(buf.rfind(b"\n"), buf.rfind(b"\r")) + 1
         if cut:
-            for data in fields.lines(buf[:cut]):
-                yield data
+            if events := fields.lines(buf[:cut]):
+                yield events
             buf = buf[cut:]
-    for data in fields.lines(buf):
-        yield data
+    if events := fields.lines(buf):
+        yield events
+
+
+#: What a text belongs to, and the dict and key that hold it.
+_Text = tuple[Any, dict[str, Any], str]
+
+
+async def _sse_payloads(chunks: AsyncIterator[bytes], text_of: Callable[[dict[str, Any]], _Text | None]) -> AsyncIterator[Any]:
+    """The decoded data of the events in *chunks*, up to ``[DONE]``. Of the events that arrive together, neighbours that
+    only add to the same text (*text_of*) come as one: each costs every layer above the same, however short it is."""
+    async with contextlib.aclosing(_sse_events(chunks)) as events_at_once:
+        async for events in events_at_once:
+            out: list[Any] = []
+            last: _Text | None = None
+            done = False
+            malformed: Exception | None = None
+            for raw in events:
+                if done := raw.startswith(b"[DONE]"):
+                    break
+                try:
+                    data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
+                except (ValueError, RecursionError) as exc:
+                    malformed = exc  # raised once what came before it is passed on
+                    break
+                text = None
+                with contextlib.suppress(AttributeError, IndexError, KeyError, TypeError):  # an odd shape is the reader's to judge, in its turn
+                    text = text_of(data)
+                if text and last and text[0] == last[0]:
+                    last[1][last[2]] += text[1][text[2]]
+                    continue
+                last = text
+                out.append(data)
+            for data in out:
+                yield data
+            if malformed:
+                raise malformed
+            if done:
+                # To the end of the body, or the connection cannot carry the next call and each one pays for a new TLS
+                # handshake. A provider that leaves the body open is not waited for, and the reply is whole already.
+                # anyio's limit, not asyncio's: httpcore protects its closing from the first only, and a connection whose
+                # closing is cut short stays in the pool for good.
+                with contextlib.suppress(Exception), anyio.move_on_after(0.05):
+                    async for _ in events_at_once:
+                        pass
+                return
+
+
+def _chat_text(chunk: dict[str, Any]) -> _Text | None:
+    """The text of a Chat Completions chunk that holds nothing else `_stream_once` reads."""
+    choices = chunk.get("choices")
+    if not choices or chunk.get("usage") is not None or chunk.get("error") or choices[0].get("finish_reason"):
+        return None
+    delta = choices[0].get("delta") or {}
+    if not isinstance(delta.get("content"), str) or delta.get("tool_calls") or any(delta.get(f) for f in REASONING_FIELDS):
+        return None
+    return None, delta, "content"
+
+
+def _response_text(event: dict[str, Any]) -> _Text | None:
+    """The text of a Responses event that only adds some: of the answer, the reasoning, or one call's arguments."""
+    kind = event.get("type")
+    if not isinstance(kind, str) or not kind.endswith(".delta") or not isinstance(event.get("delta"), str) or event.get("error"):
+        return None
+    return (kind, event.get("output_index")), event, "delta"
 
 
 def _is_transient_stream_error(error: Any) -> bool:
@@ -454,6 +521,7 @@ class OpenAITransport(LLMTransport):
         if http_client is not None:
             client_kwargs["http_client"] = http_client
         self._client = shared_client(_openai.AsyncOpenAI, **client_kwargs)
+        connections.install(getattr(self._client, "_client", None))
         self._init_prompt_cache(cache_plan, on_cache_rejected)
         # Cumulative usage across all calls on this transport instance —
         # diagnostic only; see AnthropicTransport's equivalent fields.
@@ -870,7 +938,7 @@ class OpenAITransport(LLMTransport):
 
         `with_streaming_response` and `iter_bytes` are public SDK API; only the
         cast to `ResponseStreamEvent` is bypassed. HTTP, auth and retries still
-        come from the SDK; SSE framing is `_sse_data`, which reads events as the
+        come from the SDK; SSE framing is `_sse_events`, which reads events as the
         SDK's `SSEDecoder` does.
 
         Two behaviours of `AsyncStream.__stream__` are reproduced deliberately:
@@ -883,11 +951,11 @@ class OpenAITransport(LLMTransport):
         * An event carrying `error` raises rather than ending the stream, or a
           mid-stream failure would look like a short answer.
         """
-        async with self._open_responses_stream(kwargs) as response:
-            async for raw in _sse_data(response.iter_bytes()):
-                if raw.startswith(b"[DONE]"):
-                    break
-                data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
+        async with (
+            self._open_responses_stream(kwargs) as response,
+            contextlib.aclosing(_sse_payloads(response.iter_bytes(), _response_text)) as payloads,
+        ):
+            async for data in payloads:
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None
@@ -932,11 +1000,11 @@ class OpenAITransport(LLMTransport):
         construction (`AsyncStream` builds a `ChatCompletionChunk` for every token, ~30 ms of CPU per answer on a
         long agent turn). As `AsyncStream.__stream__`: a non-2xx raises on entering, before any chunk, and a chunk
         carrying `error` raises the SDK's `APIError`, so `_wrap_error` sees what it sees from the SDK's stream."""
-        async with opened as response:
-            async for raw in _sse_data(response.iter_bytes()):
-                if raw.startswith(b"[DONE]"):
-                    break
-                data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
+        async with (
+            opened as response,
+            contextlib.aclosing(_sse_payloads(response.iter_bytes(), _chat_text)) as payloads,
+        ):
+            async for data in payloads:
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None

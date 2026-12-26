@@ -36,7 +36,14 @@ CASES = [
     ("/* pipeshub:p.d */ DEALLOCATE ALL", PREPARE, False, False, None, "p.d"),
     ("PREPARE TRANSACTION 'x'", TXN, False, False, None, "untagged"),
     ("SELECT 'prepare' AS s", None, False, False, None, "untagged"),
+    ("/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", None, False, False, None, "kg.seek_on"),
+    ("SET LOCAL enable_sort TO DEFAULT", None, False, False, None, "untagged"),
+    ("SELECT pg_advisory_xact_lock($1)", None, False, False, None, "untagged"),
+    ("SELECT 'savepoint', offset_ FROM graph.nodes /* set_config */ WHERE setting = $1", None, False, True, None, "untagged"),
 ]
+# what may leave something in the transaction, so no other unit goes on in it (app.core.db.lane)
+LEAVES = {"SELECT set_config('app.org_id', $1, true)", "SELECT set_config('role', 'x', true)", "SAVEPOINT s", "SET LOCAL enable_sort TO DEFAULT",
+          "/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", "SELECT pg_advisory_xact_lock($1)"}
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +56,7 @@ def _empty_text_memo() -> Iterator[None]:
 
 @pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site"), CASES)
 def test_the_kept_answer_is_the_judged_one(sql: str, refusal: str | None, graph_dml: bool, on_graph: bool, writes: bool | None, site: str) -> None:
-    want = uow._Text(refusal, graph_dml, on_graph, writes, site)
+    want = uow._Text(refusal, graph_dml, on_graph, writes, site, sql in LEAVES)
     assert uow._judge(sql) == want
     assert uow._text(sql) == want
     assert uow._text(sql) == want      # from the memo

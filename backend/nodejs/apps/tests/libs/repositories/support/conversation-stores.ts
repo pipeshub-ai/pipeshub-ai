@@ -310,7 +310,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${SHARES_MONGO}::clearArchivedConsents`]: SHARE_ASK,
   // PostgreSQL
   [`${R}answer-shares/pg.ts::writeAnswer`]: SHARE_ASK,
-  [`${PG}::insertCitation`]: CITATIONS,
+  [`${PG}::insertCitations`]: CITATIONS,
   [`${PG}::fillCitationBlocks`]: CITATIONS,
   [`${PG}::takeChangeRevs`]: COUNTERS,
   [`${PG}::insertSession`]: { none: "a new session holds no row yet; the appends of its rows write their change rows" },

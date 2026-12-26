@@ -45,6 +45,7 @@ from harness_core.kernel.core.streaming import (
     TextDeltaEvent,
     ThinkingDeltaEvent,
     ToolCallDeltaEvent,
+    in_pieces,
 )
 from harness_core.kernel.core.tokens import count_schema_tokens, count_text_tokens
 from harness_core.kernel.core.tool_content import content_to_json, tool_message_content
@@ -827,12 +828,12 @@ class Agent:
             # status line, so re-assert "still working" once, on the first delta.
             tool_args_state_sent = False
             try:
-                async for event in self._model.stream(  # pyright: ignore[reportOptionalMemberAccess]
+                async for event in in_pieces(self._model.stream(  # pyright: ignore[reportOptionalMemberAccess]
                     messages=messages, tools=tool_schemas or None, system=system_prompt,
                     model=spec.model.model,
                     **({"system_blocks": system_blocks} if system_blocks else {}),
                     **llm_kwargs,
-                ):
+                ), runtime.piece_interval_s):
                     if isinstance(event, ThinkingDeltaEvent):
                         if not reasoning_open:
                             await self.emit(EventType.REASONING_MESSAGE_START, {"turn_index": turn_index})

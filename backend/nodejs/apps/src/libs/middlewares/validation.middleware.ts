@@ -94,6 +94,8 @@ async function parseRequest(
 export class ValidationMiddleware {
   // First modify the validation method to include headers
   static validate(schema: z.ZodObject, options: ValidatorOptions = {}) {
+    // Made with the first request and kept: zod builds a whole new schema each time.
+    let finalSchema: z.ZodObject | undefined;
     // Named so the route inventory lists it as `validateRequest`.
     return async function validateRequest(
       req: Request,
@@ -129,9 +131,7 @@ export class ValidationMiddleware {
         }
 
         // If stripUnknown is true, we modify the schema to strip unknown fields
-        const finalSchema = options.stripUnknown
-          ? schema.strip()
-          : schema.loose();
+        finalSchema ??= options.stripUnknown ? schema.strip() : schema.loose();
 
         const validatedData = await parseRequest(finalSchema, req);
 

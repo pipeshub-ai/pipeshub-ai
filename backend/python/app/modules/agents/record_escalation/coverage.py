@@ -24,12 +24,15 @@ This module has no I/O, no LLM calls, no thresholds.
 
 from __future__ import annotations
 
+from itertools import repeat
+from operator import countOf
 from typing import Any
 
 
 def analyze_coverage(
     flattened_results: list[dict[str, Any]],
     virtual_record_id_to_result: dict[str, Any],
+    totals: dict[int, int] | None = None,
 ) -> dict[str, tuple[int, int]]:
     """
     Return record_id -> (blocks_held, blocks_total).
@@ -44,7 +47,11 @@ def analyze_coverage(
 
     Entries without a matching record in `virtual_record_id_to_result`
     are silently skipped (record was not loaded from storage).
+
+    `totals` keeps each record's total, by `id()` of the record, for further
+    calls on the same records while they are alive and unchanged.
     """
+    totals = {} if totals is None else totals
     held: dict[str, set[int]] = {}
 
     for entry in flattened_results:
@@ -75,8 +82,9 @@ def analyze_coverage(
         record = _find_record(record_id, virtual_record_id_to_result)
         if record is None:
             continue
-        total = _count_blocks(record)
-        coverage[record_id] = (len(held_set), total)
+        if id(record) not in totals:
+            totals[id(record)] = _count_blocks(record)
+        coverage[record_id] = (len(held_set), totals[id(record)])
 
     return coverage
 
@@ -140,7 +148,11 @@ def _count_blocks(record: dict[str, Any]) -> int:
     block_containers = record.get("block_containers") or {}
     blocks = block_containers.get("blocks") or []
 
-    return sum(
-        1 for block in blocks
-        if isinstance(block, dict) and not _is_fragment(block)
-    )
+    try:
+        # Counted in C: a search's records can hold tens of thousands of blocks.
+        return countOf(map(dict.get, blocks, repeat("parent_block_index")), None)
+    except TypeError:  # an entry that is not a dict
+        return sum(
+            1 for block in blocks
+            if isinstance(block, dict) and not _is_fragment(block)
+        )

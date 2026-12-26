@@ -129,6 +129,13 @@ class TestAGUIFormatter:
         assert ops["/normalizedAnswer"] == "Hello"
         assert "/discarded" not in ops
 
+    def test_answer_delta_leaves_out_citations_the_client_already_has(self) -> None:
+        frames = self.formatter.answer_delta(
+            self.context, chunk="lo", accumulated="Hello", citations=[{"id": 1}], same_citations=True,
+        )
+
+        assert {op["path"] for op in frames[0]["data"]["delta"]} == {"/normalizedAnswer", "/rawLength"}
+
     def test_answer_delta_after_a_discard_is_marked(self) -> None:
         frames = self.formatter.answer_delta(
             self.context, chunk="", accumulated="", citations=[], discarded=True,

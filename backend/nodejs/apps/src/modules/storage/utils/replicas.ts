@@ -35,7 +35,7 @@ export function localStorageIsShared(
 /**
  * The problem with local storage on several app replicas (null for one). On a volume every replica shares the files
  * are the same everywhere, but the lock that keeps a folder move or a purge from interleaving with another is held in
- * one process, so the text says that: it stays a warning, and `localStorageSaveRefusal` is what refuses.
+ * one container, so the text says that: it stays a warning, and `localStorageSaveRefusal` is what refuses.
  */
 export function localStorageReplicaProblem(
   env: NodeJS.ProcessEnv = process.env,
