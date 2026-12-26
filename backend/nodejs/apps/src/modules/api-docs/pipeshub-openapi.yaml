@@ -36278,6 +36278,7 @@ paths:
         Marks every unread notification assigned to the authenticated user within the
         30-day retention window as read. The query string and the request body are not read,
         so the update cannot be narrowed to some notifications.
+        For a token with a knowledge limit, notifications about a source outside it are left unread.
       operationId: markAllInAppNotificationsRead
       security:
         - bearerAuth: []
@@ -36380,7 +36381,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36451,7 +36452,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36524,7 +36525,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36597,7 +36598,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived
+          description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36670,7 +36671,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days
+          description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -71190,6 +71191,8 @@ paths:
             Connector type not found in the registry, or `connectorId` matches no
             instance the caller can see (another user's personal connector, or
             another user's team connector for a member).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector of `connectorId` whole.
           content:
             application/json:
               schema:
@@ -72147,6 +72150,8 @@ paths:
             The connector doesn't exist (or was already deleted), or the caller is
             neither its creator nor an admin. The two answers are the same, so the
             route doesn't reveal connectors the caller can't delete.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72232,6 +72237,8 @@ paths:
           description: |
             The connector is gone (its removal finished), or the caller is neither its
             creator nor an admin. The two answers are the same.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72520,6 +72527,8 @@ paths:
           description: |
             The caller is not an org admin, or the person or the record is unknown or
             not of this connector.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72802,6 +72811,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72853,6 +72864,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72897,6 +72910,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72949,6 +72964,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72986,7 +73003,7 @@ paths:
                     items:
                       $ref: '#/components/schemas/ConnectorUserConnection'
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -73027,7 +73044,7 @@ paths:
                   removed:
                     type: boolean
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -73106,7 +73123,7 @@ paths:
                     type: integer
                     description: How many people match `q` (everyone without it)
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -73201,6 +73218,8 @@ paths:
         '404':
           description: |-
             Not an admin, or no per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -73250,6 +73269,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74657,6 +74678,8 @@ paths:
           description: |
             Connector instance not found or not accessible. A team connector of
             another user is answered `404` to a member, as if it did not exist.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74767,6 +74790,8 @@ paths:
           description: |
             Connector not found, or not visible to the caller (another user's
             personal connector, or another user's team connector for a member)
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74958,7 +74983,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75094,6 +75119,8 @@ paths:
             For the connector: also when it is not visible to the caller (another user's
             personal connector, or another user's team connector for a member).
             Also the answer for an ID of the wrong shape: this route does not check it.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -75220,7 +75247,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75327,7 +75354,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75576,7 +75603,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75796,7 +75823,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75898,7 +75925,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -76124,7 +76151,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Unknown connector or filter
+          description: Unknown connector or filter, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
