@@ -23,6 +23,14 @@ CONFIG_ENV = (
     "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
 )
+PDF_TABLES = {
+    "PDF_TABLE_EXTRACTION": "config.pdfTables.extraction",
+    "PDF_TABLE_HYBRID_SHADOW": "config.pdfTables.hybridShadow",
+    "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC": "config.pdfTables.maxTablesPerDoc",
+    "PDF_TABLE_MODEL_TIMEOUT_S": "config.pdfTables.timeoutS",
+    "PDF_TABLE_MODEL_DOC_SECONDS": "config.pdfTables.docSeconds",
+    "PIPESHUB_TABLE_SPOOL_DIR": "config.pdfTables.spoolDir",
+}
 KNOWN_GAPS = Path(__file__).with_name("compose-env-not-in-chart.txt")
 OWNED_ELSEWHERE = ("VECTOR_", "QDRANT_")
 SLOW_QUERY = {
@@ -105,6 +113,33 @@ def entries(env: list[dict], name: str) -> list[dict]:
 
 
 KEY_SECRET = ("--set", "config.reranker.apiKeySecret.name=reranker", "--set", "config.reranker.apiKeySecret.key=api-key")
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
+class PdfTablesEnvTest(unittest.TestCase):
+    def test_empty_or_absent_values_leave_the_variables_unset(self) -> None:
+        # `--reuse-values` renders with the values an older chart stored: the whole block is absent.
+        for args in ((), ("--set", "config.pdfTables=null")):
+            with self.subTest(args=args):
+                self.assertFalse({e["name"] for e in app_env(*args)} & set(PDF_TABLES))
+
+    def test_each_value_reaches_the_app_and_the_parsing_pods(self) -> None:
+        # false is a setting, not an empty value.
+        given = {"PDF_TABLE_HYBRID_SHADOW": "false"}
+        expected = {name: given.get(name, f"v{i}") for i, name in enumerate(PDF_TABLES)}
+        args = [a for name, value in expected.items()
+                for a in ("--set" if name in given else "--set-string", f"{PDF_TABLES[name]}={value}")]
+        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args)
+        for owner, name in (("ci-pipeshub-ai", "pipeshub-ai"), ("ci-pipeshub-ai-parsing", "parsing")):
+            with self.subTest(owner):
+                env = container(workload(rendered, owner), name)["env"]
+                self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in PDF_TABLES},
+                                 {n: [v] for n, v in expected.items()})
+
+    def test_an_extraenv_entry_wins_and_is_not_repeated(self) -> None:
+        env = app_env("--set", "config.pdfTables.extraction=shadow",
+                      "--set", "extraEnv[0].name=PDF_TABLE_EXTRACTION", "--set", "extraEnv[0].value=evidence")
+        self.assertEqual(entries(env, "PDF_TABLE_EXTRACTION"), [{"name": "PDF_TABLE_EXTRACTION", "value": "evidence"}])
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
