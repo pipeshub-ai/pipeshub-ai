@@ -745,6 +745,42 @@
         "invalid": "請輸入有效的 URL（例如 http://localhost:3000）。",
         "protocol": "伺服器 URL 必須使用 http:// 或 https://。"
       }
+    },
+    "desktopMode": {
+      "useLocalInstead": "改為在此電腦上執行 PipesHub",
+      "choice": {
+        "title": "歡迎使用 PipesHub",
+        "subtitle": "選擇您要在此裝置上使用 PipesHub 的方式。",
+        "local": {
+          "title": "在此電腦上執行 PipesHub",
+          "description": "PipesHub 在此裝置上執行，資料也儲存在這裡。您連接的 AI 模型和資料來源仍可能是線上服務。"
+        },
+        "remote": {
+          "title": "連線到 PipesHub 伺服器",
+          "description": "登入您的團隊或公司已在執行的 PipesHub 伺服器。"
+        }
+      },
+      "local": {
+        "startingTitle": "正在啟動 PipesHub",
+        "startingSubtitle": "首次啟動會設定您的資料，可能需要幾分鐘。",
+        "dataFolder": "資料夾位置：{{path}}",
+        "failedTitle": "PipesHub 無法啟動",
+        "retry": "再試一次",
+        "openLogs": "開啟記錄",
+        "useServer": "改為連線到伺服器",
+        "phases": {
+          "starting": "正在啟動…",
+          "checking": "正在檢查是否已有執行中的 PipesHub…"
+        },
+        "errors": {
+          "launcher_missing": "此版本不包含本機 PipesHub 伺服器。",
+          "spawn_failed": "無法啟動本機 PipesHub 伺服器。",
+          "port_in_use": "PipesHub 需要的網路連接埠已被其他程式使用。請關閉該程式後再試一次。",
+          "crashed": "PipesHub 意外停止。下方的記錄可能會說明原因。",
+          "timeout": "PipesHub 準備就緒的時間過長。請再試一次，或開啟記錄。",
+          "bad_url": "本機 PipesHub 伺服器回報了非預期的位址，因此未使用。"
+        }
+      }
     }
   },
   "common": {
@@ -3826,6 +3862,7 @@
         "superOrgs": "組織",
         "oauthApps": "連接器 OAuth 應用程式",
         "serviceAccounts": "服務帳戶",
+        "desktop": "此電腦",
         "enterprise": "方案",
         "aiAccounts": "AI 帳戶",
         "schedules": "排程",
@@ -7218,6 +7255,51 @@
         "read": "立即執行",
         "write": "先詢問使用者",
         "destructive": "除非代理程式的動作規則允許，否則會被封鎖"
+      }
+    },
+    "desktop": {
+      "title": "此電腦上的 PipesHub",
+      "subtitle": "管理在此應用程式內執行的 PipesHub 伺服器。",
+      "notLocal": "此應用程式已連線到伺服器。本機模式未啟用。",
+      "server": {
+        "title": "本機伺服器",
+        "status": "狀態",
+        "states": {
+          "idle": "已停止",
+          "starting": "正在啟動",
+          "running": "執行中",
+          "stopping": "正在停止",
+          "failed": "失敗"
+        },
+        "keepRunning": "在系統匣中保持執行",
+        "keepRunningDescription": "關閉視窗時，PipesHub 會隱藏到系統匣而不會停止。請從系統匣選單結束。",
+        "dataFolder": "資料夾位置",
+        "openLogs": "開啟記錄",
+        "useServer": "連線到伺服器",
+        "useServerDescription": "停止本機伺服器並返回伺服器登入頁面。您的本機資料會保留。",
+        "useServerAction": "切換"
+      },
+      "repos": {
+        "title": "程式碼儲存庫",
+        "description": "為此電腦上的資料夾建立索引，讓 PipesHub 能回答有關您程式碼的問題。",
+        "add": "新增儲存庫",
+        "adding": "正在新增…",
+        "empty": "尚無儲存庫。",
+        "files": "檔案：{{count}}",
+        "remove": "移除",
+        "addError": "無法新增儲存庫",
+        "removeError": "無法移除儲存庫",
+        "states": {
+          "empty": "空白",
+          "syncing": "正在同步",
+          "indexing": "正在建立索引",
+          "ready": "就緒",
+          "failed": "失敗",
+          "deleting": "正在移除",
+          "unreadable": "無法讀取",
+          "unavailable": "無法使用",
+          "unknown": "未知"
+        }
       }
     },
     "license": {

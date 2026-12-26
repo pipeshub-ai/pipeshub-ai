@@ -772,6 +772,42 @@
         "invalid": "Zadejte prosím platnou URL (např. http://localhost:3000).",
         "protocol": "URL serveru musí používat http:// nebo https://."
       }
+    },
+    "desktopMode": {
+      "useLocalInstead": "Spustit PipesHub raději na tomto počítači",
+      "choice": {
+        "title": "Vítejte v PipesHub",
+        "subtitle": "Vyberte, jak chcete PipesHub na tomto zařízení používat.",
+        "local": {
+          "title": "Spustit PipesHub na tomto počítači",
+          "description": "PipesHub běží na tomto zařízení a ukládá zde svá data. Modely AI a zdroje, které připojíte, mohou být nadále online služby."
+        },
+        "remote": {
+          "title": "Připojit se k serveru PipesHub",
+          "description": "Přihlaste se k serveru PipesHub, který už váš tým nebo firma provozuje."
+        }
+      },
+      "local": {
+        "startingTitle": "Spouštění PipesHub",
+        "startingSubtitle": "Při prvním spuštění se připraví vaše data, což může trvat několik minut.",
+        "dataFolder": "Složka s daty: {{path}}",
+        "failedTitle": "PipesHub se nepodařilo spustit",
+        "retry": "Zkusit znovu",
+        "openLogs": "Otevřít protokoly",
+        "useServer": "Připojit se raději k serveru",
+        "phases": {
+          "starting": "Spouštění…",
+          "checking": "Hledá se spuštěná instance…"
+        },
+        "errors": {
+          "launcher_missing": "Toto sestavení neobsahuje místní server PipesHub.",
+          "spawn_failed": "Místní server PipesHub se nepodařilo spustit.",
+          "port_in_use": "Síťový port, který PipesHub potřebuje, už používá jiný program. Zavřete ho a zkuste to znovu.",
+          "crashed": "PipesHub se neočekávaně zastavil. Důvod může být uveden v protokolu níže.",
+          "timeout": "Příprava PipesHub trvala příliš dlouho. Zkuste to znovu nebo otevřete protokoly.",
+          "bad_url": "Místní server PipesHub ohlásil neočekávanou adresu, proto nebyl použit."
+        }
+      }
     }
   },
   "common": {
@@ -3996,6 +4032,7 @@
         "superOrgs": "Organizace",
         "oauthApps": "OAuth aplikace konektorů",
         "serviceAccounts": "Servisní účty",
+        "desktop": "Tento počítač",
         "enterprise": "Plány",
         "aiAccounts": "Účty AI",
         "schedules": "Plány",
@@ -7450,6 +7487,51 @@
         "read": "spustí se hned",
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
+      }
+    },
+    "desktop": {
+      "title": "PipesHub na tomto počítači",
+      "subtitle": "Spravujte server PipesHub, který běží v této aplikaci.",
+      "notLocal": "Tato aplikace je připojena k serveru. Místní režim není aktivní.",
+      "server": {
+        "title": "Místní server",
+        "status": "Stav",
+        "states": {
+          "idle": "Zastaveno",
+          "starting": "Spouští se",
+          "running": "Běží",
+          "stopping": "Zastavuje se",
+          "failed": "Selhalo"
+        },
+        "keepRunning": "Ponechat spuštěné v oznamovací oblasti",
+        "keepRunningDescription": "Zavřením okna se PipesHub skryje do oznamovací oblasti a nezastaví se. Ukončíte ho z nabídky v oznamovací oblasti.",
+        "dataFolder": "Složka s daty",
+        "openLogs": "Otevřít protokoly",
+        "useServer": "Připojit se k serveru",
+        "useServerDescription": "Zastaví místní server a vrátí se k přihlášení k serveru. Vaše místní data zůstanou zachována.",
+        "useServerAction": "Přepnout"
+      },
+      "repos": {
+        "title": "Repozitáře kódu",
+        "description": "Indexujte složky v tomto počítači, aby PipesHub mohl odpovídat na otázky o vašem kódu.",
+        "add": "Přidat repozitář",
+        "adding": "Přidávání…",
+        "empty": "Zatím žádné repozitáře.",
+        "files": "Soubory: {{count}}",
+        "remove": "Odebrat",
+        "addError": "Repozitář se nepodařilo přidat",
+        "removeError": "Repozitář se nepodařilo odebrat",
+        "states": {
+          "empty": "Prázdný",
+          "syncing": "Synchronizuje se",
+          "indexing": "Indexuje se",
+          "ready": "Připraveno",
+          "failed": "Selhalo",
+          "deleting": "Odebírá se",
+          "unreadable": "Nečitelný",
+          "unavailable": "Nedostupný",
+          "unknown": "Neznámý"
+        }
       }
     },
     "license": {

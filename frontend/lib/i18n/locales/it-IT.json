@@ -760,6 +760,42 @@
         "invalid": "Inserisci un URL valido (es. http://localhost:3000).",
         "protocol": "L'URL del server deve usare http:// o https://."
       }
+    },
+    "desktopMode": {
+      "useLocalInstead": "Esegui invece PipesHub su questo computer",
+      "choice": {
+        "title": "Benvenuto in PipesHub",
+        "subtitle": "Scegli come vuoi usare PipesHub su questo dispositivo.",
+        "local": {
+          "title": "Esegui PipesHub su questo computer",
+          "description": "PipesHub viene eseguito su questo dispositivo e conserva qui i suoi dati. I modelli di IA e le fonti che colleghi possono comunque essere servizi online."
+        },
+        "remote": {
+          "title": "Connettiti a un server PipesHub",
+          "description": "Accedi a un server PipesHub già gestito dal tuo team o dalla tua azienda."
+        }
+      },
+      "local": {
+        "startingTitle": "Avvio di PipesHub",
+        "startingSubtitle": "Il primo avvio prepara i tuoi dati e può richiedere alcuni minuti.",
+        "dataFolder": "Cartella dati: {{path}}",
+        "failedTitle": "Impossibile avviare PipesHub",
+        "retry": "Riprova",
+        "openLogs": "Apri i log",
+        "useServer": "Connettiti invece a un server",
+        "phases": {
+          "starting": "Avvio in corso…",
+          "checking": "Ricerca di una copia in esecuzione…"
+        },
+        "errors": {
+          "launcher_missing": "Questa build non include il server PipesHub locale.",
+          "spawn_failed": "Impossibile avviare il server PipesHub locale.",
+          "port_in_use": "Una porta di rete necessaria a PipesHub è già usata da un altro programma. Chiudilo e riprova.",
+          "crashed": "PipesHub si è arrestato in modo imprevisto. Il log qui sotto potrebbe indicarne il motivo.",
+          "timeout": "PipesHub ha impiegato troppo tempo per essere pronto. Riprova o apri i log.",
+          "bad_url": "Il server PipesHub locale ha indicato un indirizzo imprevisto, quindi non è stato usato."
+        }
+      }
     }
   },
   "common": {
@@ -3930,6 +3966,7 @@
         "superOrgs": "Organizzazioni",
         "oauthApps": "App OAuth dei connettori",
         "serviceAccounts": "Account di servizio",
+        "desktop": "Questo computer",
         "enterprise": "Piani",
         "aiAccounts": "Account AI",
         "schedules": "Pianificazioni",
@@ -7363,6 +7400,51 @@
         "read": "eseguite subito",
         "write": "chiedono prima all'utente",
         "destructive": "bloccate a meno che le regole delle azioni dell'agente non le consentano"
+      }
+    },
+    "desktop": {
+      "title": "PipesHub su questo computer",
+      "subtitle": "Gestisci il server PipesHub eseguito all'interno di questa app.",
+      "notLocal": "Questa app è connessa a un server. La modalità locale non è attiva.",
+      "server": {
+        "title": "Server locale",
+        "status": "Stato",
+        "states": {
+          "idle": "Arrestato",
+          "starting": "Avvio in corso",
+          "running": "In esecuzione",
+          "stopping": "Arresto in corso",
+          "failed": "Non riuscito"
+        },
+        "keepRunning": "Mantieni in esecuzione nell'area di notifica",
+        "keepRunningDescription": "Chiudendo la finestra, PipesHub viene nascosto nell'area di notifica invece di essere arrestato. Per uscire usa il menu dell'area di notifica.",
+        "dataFolder": "Cartella dati",
+        "openLogs": "Apri i log",
+        "useServer": "Connettiti a un server",
+        "useServerDescription": "Arresta il server locale e torna all'accesso al server. I tuoi dati locali vengono conservati.",
+        "useServerAction": "Cambia"
+      },
+      "repos": {
+        "title": "Repository di codice",
+        "description": "Indicizza le cartelle di questo computer per consentire a PipesHub di rispondere a domande sul tuo codice.",
+        "add": "Aggiungi repository",
+        "adding": "Aggiunta in corso…",
+        "empty": "Nessun repository.",
+        "files": "File: {{count}}",
+        "remove": "Rimuovi",
+        "addError": "Impossibile aggiungere il repository",
+        "removeError": "Impossibile rimuovere il repository",
+        "states": {
+          "empty": "Vuoto",
+          "syncing": "Sincronizzazione in corso",
+          "indexing": "Indicizzazione in corso",
+          "ready": "Pronto",
+          "failed": "Non riuscito",
+          "deleting": "Rimozione in corso",
+          "unreadable": "Illeggibile",
+          "unavailable": "Non disponibile",
+          "unknown": "Sconosciuto"
+        }
       }
     },
     "license": {

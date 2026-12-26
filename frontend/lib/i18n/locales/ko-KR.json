@@ -745,6 +745,42 @@
         "invalid": "유효한 URL을 입력해 주세요 (예: http://localhost:3000).",
         "protocol": "서버 URL은 http:// 또는 https://를 사용해야 합니다."
       }
+    },
+    "desktopMode": {
+      "useLocalInstead": "대신 이 컴퓨터에서 PipesHub 실행",
+      "choice": {
+        "title": "PipesHub에 오신 것을 환영합니다",
+        "subtitle": "이 기기에서 PipesHub를 사용할 방법을 선택하세요.",
+        "local": {
+          "title": "이 컴퓨터에서 PipesHub 실행",
+          "description": "PipesHub가 이 기기에서 실행되고 데이터도 여기에 보관됩니다. 연결하는 AI 모델과 소스는 온라인 서비스일 수 있습니다."
+        },
+        "remote": {
+          "title": "PipesHub 서버에 연결",
+          "description": "팀이나 회사에서 이미 운영 중인 PipesHub 서버에 로그인하세요."
+        }
+      },
+      "local": {
+        "startingTitle": "PipesHub 시작 중",
+        "startingSubtitle": "처음 시작할 때 데이터를 설정하며 몇 분 정도 걸릴 수 있습니다.",
+        "dataFolder": "데이터 폴더: {{path}}",
+        "failedTitle": "PipesHub를 시작할 수 없습니다",
+        "retry": "다시 시도",
+        "openLogs": "로그 열기",
+        "useServer": "대신 서버에 연결",
+        "phases": {
+          "starting": "시작 중…",
+          "checking": "실행 중인 PipesHub가 있는지 확인 중…"
+        },
+        "errors": {
+          "launcher_missing": "이 빌드에는 로컬 PipesHub 서버가 포함되어 있지 않습니다.",
+          "spawn_failed": "로컬 PipesHub 서버를 시작할 수 없습니다.",
+          "port_in_use": "PipesHub에 필요한 네트워크 포트를 다른 프로그램이 이미 사용하고 있습니다. 해당 프로그램을 닫고 다시 시도하세요.",
+          "crashed": "PipesHub가 예기치 않게 중지되었습니다. 아래 로그에서 이유를 확인할 수 있습니다.",
+          "timeout": "PipesHub가 준비되는 데 시간이 너무 오래 걸렸습니다. 다시 시도하거나 로그를 여세요.",
+          "bad_url": "로컬 PipesHub 서버가 예상하지 못한 주소를 보고하여 사용하지 않았습니다."
+        }
+      }
     }
   },
   "common": {
@@ -3826,6 +3862,7 @@
         "superOrgs": "조직",
         "oauthApps": "커넥터 OAuth 앱",
         "serviceAccounts": "서비스 계정",
+        "desktop": "이 컴퓨터",
         "enterprise": "플랜",
         "aiAccounts": "AI 계정",
         "schedules": "스케줄",
@@ -7218,6 +7255,51 @@
         "read": "즉시 실행",
         "write": "먼저 사용자에게 확인",
         "destructive": "에이전트의 액션 규칙에서 허용하지 않으면 차단"
+      }
+    },
+    "desktop": {
+      "title": "이 컴퓨터의 PipesHub",
+      "subtitle": "이 앱 안에서 실행되는 PipesHub 서버를 관리합니다.",
+      "notLocal": "이 앱은 서버에 연결되어 있습니다. 로컬 모드가 활성화되어 있지 않습니다.",
+      "server": {
+        "title": "로컬 서버",
+        "status": "상태",
+        "states": {
+          "idle": "중지됨",
+          "starting": "시작 중",
+          "running": "실행 중",
+          "stopping": "중지 중",
+          "failed": "실패"
+        },
+        "keepRunning": "트레이에서 계속 실행",
+        "keepRunningDescription": "창을 닫으면 PipesHub가 중지되지 않고 트레이로 숨겨집니다. 종료하려면 트레이 메뉴를 사용하세요.",
+        "dataFolder": "데이터 폴더",
+        "openLogs": "로그 열기",
+        "useServer": "서버에 연결",
+        "useServerDescription": "로컬 서버를 중지하고 서버 로그인으로 돌아갑니다. 로컬 데이터는 유지됩니다.",
+        "useServerAction": "전환"
+      },
+      "repos": {
+        "title": "코드 저장소",
+        "description": "PipesHub가 코드에 관한 질문에 답할 수 있도록 이 컴퓨터의 폴더를 색인합니다.",
+        "add": "저장소 추가",
+        "adding": "추가 중…",
+        "empty": "아직 저장소가 없습니다.",
+        "files": "파일: {{count}}",
+        "remove": "제거",
+        "addError": "저장소를 추가할 수 없습니다",
+        "removeError": "저장소를 제거할 수 없습니다",
+        "states": {
+          "empty": "비어 있음",
+          "syncing": "동기화 중",
+          "indexing": "색인 중",
+          "ready": "준비됨",
+          "failed": "실패",
+          "deleting": "제거 중",
+          "unreadable": "읽을 수 없음",
+          "unavailable": "사용할 수 없음",
+          "unknown": "알 수 없음"
+        }
       }
     },
     "license": {

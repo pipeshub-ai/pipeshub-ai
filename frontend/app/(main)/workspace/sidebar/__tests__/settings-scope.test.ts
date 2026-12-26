@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { settingsScopeFor } from '../settings-scope';
 
 describe('settingsScopeFor', () => {
-  it.each(['/workspace/profile', '/workspace/connectors/personal', '/workspace/archived-chats', '/workspace/developer-settings/personal-access-tokens', '/workspace/actions/personal/x', '/workspace/ai-accounts', '/workspace/schedules', '/workspace/memories'])(
+  it.each(['/workspace/profile', '/workspace/connectors/personal', '/workspace/archived-chats', '/workspace/developer-settings/personal-access-tokens', '/workspace/actions/personal/x', '/workspace/ai-accounts', '/workspace/schedules', '/workspace/memories', '/workspace/desktop'])(
     'puts an admin on %s in personal settings',
     (path) => expect(settingsScopeFor(path, true)).toBe('personal'),
   );

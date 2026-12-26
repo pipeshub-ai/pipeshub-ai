@@ -8,6 +8,8 @@ import {
   ipcMain,
   dialog,
   shell,
+  Tray,
+  Menu,
   systemPreferences,
   safeStorage,
   type IpcMainInvokeEvent,
@@ -37,7 +39,9 @@ import {
 } from './deep-link';
 import { classifyWindowOpen, isAppUrl, isExternalWebUrl } from './navigation';
 import { resolveStaticExportPath } from './static-export';
+import { LocalMode } from './local-mode';
 import { SessionVault } from './session-vault';
+import { revealWindow } from './window';
 
 // Directory where `next build` (static export) output lands after electron:copy
 // Static export lives at electron/out/ (see electron-prepare); main runs from electron/compile/
@@ -54,7 +58,10 @@ let desktopCredentials: DesktopCredentialsStore | null = null;
 let desktopSocket: DesktopSocketClient | null = null;
 let deviceIdentityReady: Promise<void> = Promise.resolve();
 let deviceIdentityError: string | null = null;
+let localMode: LocalMode | null = null;
 let isQuitting = false;
+/** Folders the person chose in the system dialog this run: the only ones a page may add as repositories. */
+const pickedFolders = new Set<string>();
 /** Last OAuth deep link, held until a renderer subscriber takes it (see handleDeepLinkUrl). */
 let pendingDeepLink: (OAuthDeepLink & { receivedAt: number }) | null = null;
 
@@ -77,9 +84,12 @@ const DEEP_LINK_TTL_MS = 5 * 60 * 1000;
 const TOKEN_EXCHANGE_MAX_TIMEOUT_MS = 30 * 1000;
 
 function focusMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  revealWindow(mainWindow);
+}
+
+/** Dock icon, tray and a second launch: the window as it was, or a new one if it was closed. */
+function showOrCreateWindow(): void {
+  if (!revealWindow(mainWindow)) createWindow();
 }
 
 function deliverDeepLink(link: OAuthDeepLink & { receivedAt: number }): void {
@@ -118,7 +128,8 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    focusMainWindow();
+    // Before ready no window can be made yet; start-up opens it.
+    if (app.isReady()) showOrCreateWindow();
     // Windows and Linux hand the link to the second instance as an argument.
     handleDeepLinkUrl(findDeepLinkInArgv(argv));
   });
@@ -196,6 +207,15 @@ function createWindow(): void {
 
   mainWindow.loadURL(`${SCHEME}://./chat/`);
 
+  // Local mode with "keep running in the tray": the close button hides the
+  // window; PipesHub stays up until Quit (tray menu, Cmd+Q, ...).
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && localMode?.hideInsteadOfClose()) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -271,6 +291,26 @@ app.whenReady().then(() => {
     },
   });
 
+  localMode = new LocalMode({
+    app,
+    ipcMain,
+    shell,
+    Tray,
+    Menu,
+    getWindow: () => mainWindow,
+    getIcon: getAppIcon,
+    getCredentials: () => desktopCredentials,
+    forgetCredentials: () => {
+      desktopSocket?.disconnect();
+      desktopCredentials?.clear();
+    },
+    showWindow: showOrCreateWindow,
+    wasPicked: (folder) => pickedFolders.has(folder),
+  });
+  localMode.register();
+  // Second instances exit right away and must not start (or later stop) a server.
+  if (gotLock) localMode.autoStart();
+
   const contentStreamer = new ContentStreamer({
     getRootPath: (connectorId: string) => localSyncManager?.getRootPath(connectorId) ?? null,
   });
@@ -331,6 +371,7 @@ app.whenReady().then(() => {
       properties: ['openDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
+    pickedFolders.add(result.filePaths[0]);
     return result.filePaths[0];
   });
 
@@ -638,9 +679,7 @@ app.whenReady().then(() => {
       console.warn('[local-sync] initialization failed:', error);
     });
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  app.on('activate', showOrCreateWindow);
 });
 
 app.on('window-all-closed', () => {
@@ -649,14 +688,23 @@ app.on('window-all-closed', () => {
 
 // Drain local-sync watchers (flush pending dispatches, persist state) before exit.
 app.on('before-quit', async (event) => {
-  if (isQuitting || !localSyncManager) return;
+  if (isQuitting || (!localSyncManager && !localMode)) return;
   event.preventDefault();
   isQuitting = true;
   try {
     desktopSocket?.disconnect();
-    await localSyncManager.shutdown();
+    await localSyncManager?.shutdown();
   } catch (error) {
     console.warn('[local-sync] shutdown error:', error);
   }
+  // After local-sync is drained: sync talks to the server that is stopped here.
+  try {
+    await localMode?.shutdown();
+  } catch (error) {
+    console.warn('[local-mode] shutdown error:', error);
+  }
   app.exit(0);
 });
+
+// A terminal Ctrl+C or a service manager's TERM must still stop PipesHub.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => app.quit());

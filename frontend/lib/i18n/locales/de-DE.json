@@ -731,6 +731,42 @@
         "invalid": "Bitte geben Sie eine gültige URL ein (z. B. http://localhost:3000).",
         "protocol": "Die Server-URL muss http:// oder https:// verwenden."
       }
+    },
+    "desktopMode": {
+      "useLocalInstead": "PipesHub stattdessen auf diesem Computer ausführen",
+      "choice": {
+        "title": "Willkommen bei PipesHub",
+        "subtitle": "Wählen Sie, wie Sie PipesHub auf diesem Gerät verwenden möchten.",
+        "local": {
+          "title": "PipesHub auf diesem Computer ausführen",
+          "description": "PipesHub läuft auf diesem Gerät und speichert seine Daten hier. Die KI-Modelle und Quellen, die Sie verbinden, können weiterhin Onlinedienste sein."
+        },
+        "remote": {
+          "title": "Mit einem PipesHub-Server verbinden",
+          "description": "Melden Sie sich bei einem PipesHub-Server an, den Ihr Team oder Unternehmen bereits betreibt."
+        }
+      },
+      "local": {
+        "startingTitle": "PipesHub wird gestartet",
+        "startingSubtitle": "Beim ersten Start werden Ihre Daten eingerichtet. Das kann einige Minuten dauern.",
+        "dataFolder": "Datenordner: {{path}}",
+        "failedTitle": "PipesHub konnte nicht gestartet werden",
+        "retry": "Erneut versuchen",
+        "openLogs": "Protokolle öffnen",
+        "useServer": "Stattdessen mit einem Server verbinden",
+        "phases": {
+          "starting": "Wird gestartet…",
+          "checking": "Es wird nach einer laufenden Instanz gesucht…"
+        },
+        "errors": {
+          "launcher_missing": "Dieser Build enthält den lokalen PipesHub-Server nicht.",
+          "spawn_failed": "Der lokale PipesHub-Server konnte nicht gestartet werden.",
+          "port_in_use": "Ein von PipesHub benötigter Netzwerkport wird bereits von einem anderen Programm verwendet. Schließen Sie es und versuchen Sie es erneut.",
+          "crashed": "PipesHub wurde unerwartet beendet. Das Protokoll unten nennt möglicherweise den Grund.",
+          "timeout": "PipesHub hat zu lange gebraucht, um bereit zu sein. Versuchen Sie es erneut oder öffnen Sie die Protokolle.",
+          "bad_url": "Der lokale PipesHub-Server hat eine unerwartete Adresse gemeldet und wurde daher nicht verwendet."
+        }
+      }
     }
   },
   "common": {
@@ -3750,6 +3786,7 @@
         "personalAccessTokens": "Persönliche Zugriffstoken",
         "apiDocumentation": "API-Dokumentation",
         "serviceAccounts": "Dienstkonten",
+        "desktop": "Dieser Computer",
         "enterprise": "Pläne",
         "aiAccounts": "KI-Konten",
         "schedules": "Zeitpläne",
@@ -7248,6 +7285,51 @@
         "read": "wird sofort ausgeführt",
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
+      }
+    },
+    "desktop": {
+      "title": "PipesHub auf diesem Computer",
+      "subtitle": "Verwalten Sie den PipesHub-Server, der in dieser App läuft.",
+      "notLocal": "Diese App ist mit einem Server verbunden. Der lokale Modus ist nicht aktiv.",
+      "server": {
+        "title": "Lokaler Server",
+        "status": "Status",
+        "states": {
+          "idle": "Gestoppt",
+          "starting": "Wird gestartet",
+          "running": "Läuft",
+          "stopping": "Wird gestoppt",
+          "failed": "Fehlgeschlagen"
+        },
+        "keepRunning": "Im Infobereich weiter ausführen",
+        "keepRunningDescription": "Beim Schließen des Fensters wird PipesHub in den Infobereich ausgeblendet, statt beendet zu werden. Beenden Sie es über das Menü im Infobereich.",
+        "dataFolder": "Datenordner",
+        "openLogs": "Protokolle öffnen",
+        "useServer": "Mit einem Server verbinden",
+        "useServerDescription": "Stoppt den lokalen Server und kehrt zur Serveranmeldung zurück. Ihre lokalen Daten bleiben erhalten.",
+        "useServerAction": "Wechseln"
+      },
+      "repos": {
+        "title": "Code-Repositorys",
+        "description": "Indexieren Sie Ordner auf diesem Computer, damit PipesHub Fragen zu Ihrem Code beantworten kann.",
+        "add": "Repository hinzufügen",
+        "adding": "Wird hinzugefügt…",
+        "empty": "Noch keine Repositorys.",
+        "files": "Dateien: {{count}}",
+        "remove": "Entfernen",
+        "addError": "Das Repository konnte nicht hinzugefügt werden",
+        "removeError": "Das Repository konnte nicht entfernt werden",
+        "states": {
+          "empty": "Leer",
+          "syncing": "Wird synchronisiert",
+          "indexing": "Wird indexiert",
+          "ready": "Bereit",
+          "failed": "Fehlgeschlagen",
+          "deleting": "Wird entfernt",
+          "unreadable": "Nicht lesbar",
+          "unavailable": "Nicht verfügbar",
+          "unknown": "Unbekannt"
+        }
       }
     },
     "license": {

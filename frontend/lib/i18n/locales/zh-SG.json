@@ -745,6 +745,42 @@
         "invalid": "请输入有效的 URL（例如 http://localhost:3000）。",
         "protocol": "服务器 URL 必须使用 http:// 或 https://。"
       }
+    },
+    "desktopMode": {
+      "useLocalInstead": "改为在此计算机上运行 PipesHub",
+      "choice": {
+        "title": "欢迎使用 PipesHub",
+        "subtitle": "选择您希望在此设备上使用 PipesHub 的方式。",
+        "local": {
+          "title": "在此计算机上运行 PipesHub",
+          "description": "PipesHub 在此设备上运行，数据也保存在这里。您连接的 AI 模型和数据源仍可能是在线服务。"
+        },
+        "remote": {
+          "title": "连接到 PipesHub 服务器",
+          "description": "登录您的团队或公司已在运行的 PipesHub 服务器。"
+        }
+      },
+      "local": {
+        "startingTitle": "正在启动 PipesHub",
+        "startingSubtitle": "首次启动会设置您的数据，可能需要几分钟。",
+        "dataFolder": "数据文件夹：{{path}}",
+        "failedTitle": "PipesHub 无法启动",
+        "retry": "重试",
+        "openLogs": "打开日志",
+        "useServer": "改为连接到服务器",
+        "phases": {
+          "starting": "正在启动…",
+          "checking": "正在检查是否已有实例在运行…"
+        },
+        "errors": {
+          "launcher_missing": "此版本不包含本地 PipesHub 服务器。",
+          "spawn_failed": "无法启动本地 PipesHub 服务器。",
+          "port_in_use": "PipesHub 需要的网络端口已被其他程序占用。请关闭该程序后重试。",
+          "crashed": "PipesHub 意外停止。下面的日志可能会说明原因。",
+          "timeout": "PipesHub 准备就绪的时间过长。请重试，或打开日志。",
+          "bad_url": "本地 PipesHub 服务器报告了意外的地址，因此未使用。"
+        }
+      }
     }
   },
   "common": {
@@ -3826,6 +3862,7 @@
         "superOrgs": "组织",
         "oauthApps": "连接器 OAuth 应用",
         "serviceAccounts": "服务账号",
+        "desktop": "此计算机",
         "enterprise": "方案",
         "aiAccounts": "AI 账户",
         "schedules": "计划任务",
@@ -7218,6 +7255,51 @@
         "read": "立即运行",
         "write": "先询问用户",
         "destructive": "除非智能体的操作规则允许，否则会被阻止"
+      }
+    },
+    "desktop": {
+      "title": "此计算机上的 PipesHub",
+      "subtitle": "管理在此应用内运行的 PipesHub 服务器。",
+      "notLocal": "此应用已连接到服务器。本地模式未启用。",
+      "server": {
+        "title": "本地服务器",
+        "status": "状态",
+        "states": {
+          "idle": "已停止",
+          "starting": "正在启动",
+          "running": "正在运行",
+          "stopping": "正在停止",
+          "failed": "失败"
+        },
+        "keepRunning": "在托盘中保持运行",
+        "keepRunningDescription": "关闭窗口时，PipesHub 会隐藏到托盘而不会停止。请从托盘菜单退出。",
+        "dataFolder": "数据文件夹",
+        "openLogs": "打开日志",
+        "useServer": "连接到服务器",
+        "useServerDescription": "停止本地服务器并返回服务器登录页面。您的本地数据会保留。",
+        "useServerAction": "切换"
+      },
+      "repos": {
+        "title": "代码仓库",
+        "description": "为此计算机上的文件夹建立索引，让 PipesHub 能够回答有关您代码的问题。",
+        "add": "添加仓库",
+        "adding": "正在添加…",
+        "empty": "暂无仓库。",
+        "files": "文件：{{count}}",
+        "remove": "移除",
+        "addError": "无法添加仓库",
+        "removeError": "无法移除仓库",
+        "states": {
+          "empty": "空",
+          "syncing": "正在同步",
+          "indexing": "正在索引",
+          "ready": "就绪",
+          "failed": "失败",
+          "deleting": "正在移除",
+          "unreadable": "无法读取",
+          "unavailable": "不可用",
+          "unknown": "未知"
+        }
       }
     },
     "license": {
