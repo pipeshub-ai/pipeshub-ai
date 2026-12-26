@@ -157,12 +157,12 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   };
 
   /** What the AI service is told came before the question `user` asks. */
-  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: { chatId: string; lastAnswer: string }): Promise<Array<{ role: string; content: string }>> => {
+  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: { chatId: string; lastAnswer: string }, open: string[] = []): Promise<Array<{ role: string; content: string }>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
-    // Nobody can open any of the records.
-    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] } }));
+    // Of the records, only the `open` ones can be opened, by anybody.
+    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
     ai.refuseStream(503, {});
     const deps = turnDeps({ appConfig });
     const handler = how === 'follow-up' ? addMessageStream(appConfig, deps) : regenerateAnswers(appConfig, deps);
@@ -194,12 +194,12 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   const answersOf = (all: Array<{ content: string }>, turnName: string): string[] =>
     all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
-  /** The answers `user` reads on the chat's page, none of whose records they can open. */
-  const shownTo = async (org: string, user: string, chatId: string): Promise<Array<{ content: string }>> => {
+  /** The answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
+  const shownTo = async (org: string, user: string, chatId: string, open: string[] = []): Promise<Array<{ content: string }>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
-    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] } }));
+    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
     const out: { body?: { conversation?: { messages?: Array<{ messageType: string; content: string }> } }; error?: unknown } = {};
     const res = { status: () => res, json: (body: object) => ((out.body = body), res), end: () => res, setHeader: () => res };
     await inOrg(
@@ -247,6 +247,39 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const all = await told('follow-up', org, ann, second);
     expect(['smew', 'swift', 'dunlin'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
     expect(answersOf(all, 'plover')).to.have.length(1);
+  });
+
+  it("another person's copied answer whose every record can be opened goes as its text, as the page shows it: without what its tools returned", async () => {
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const used = {
+      sourcesRead: { recordIds: [READ], complete: true },
+      parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }],
+      referenceData: [{ name: 'the reference', id: READ, type: 'record' }],
+    };
+    const chat = await inOrg(
+      org,
+      async () => {
+        const opened = await repo.openSession(
+          { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+          question('start'),
+        );
+        const bobs = plainTurn('avocet', used).map((row) => ({ ...row, copied: true, ...(row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob }) }) as NewMessage);
+        const rows = await repo.appendMessages(opened._id, org, [...bobs, ...plainTurn('plover', used), ...plainTurn('the last')]);
+        return { chatId: opened._id, lastAnswer: rows.at(-1)!._id };
+      },
+      ann,
+    );
+    const page = await shownTo(org, ann, chat.chatId, [READ]);
+    expect(answersOf(page, 'avocet')).to.have.length(1);
+    for (const how of ASKS) {
+      const all = await told(how, org, ann, chat, [READ]);
+      sinon.restore();
+      const [theirs, own] = ['avocet', 'plover'].map((name) => all.find((t) => t.content === `${name} answered`));
+      expect(theirs, how).to.not.equal(undefined);
+      expect(theirs, how).to.not.have.any.keys('tool_results', 'referenceData');
+      // Her own answer beside it goes with all of it.
+      expect(own, how).to.include.keys('tool_results', 'referenceData');
+    }
   });
 
   it('an answer someone was given while the chat was another person’s stays out of what a model is given once the chat is theirs', async () => {
