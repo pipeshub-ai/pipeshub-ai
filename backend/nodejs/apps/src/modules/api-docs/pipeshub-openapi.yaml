@@ -52766,6 +52766,7 @@ paths:
             Forbidden. Possible reasons:
 
             - OAuth token lacks the `kb:write` scope
+            - The caller is a connected app with a knowledge limit: such an app cannot add a source
             - Connector service denied the request
           content:
             application/json:
@@ -64279,6 +64280,7 @@ paths:
             Caller can see the project but has only viewer access; this action needs editor
             (`HTTP_FORBIDDEN`). Nothing is created. Also returned when the token is an OAuth
             access token without the `project:write` scope. Also when the OAuth token lacks `kb:write`, needed to create the knowledge base and grant the members on it.
+            Also when the project has no knowledge base yet and the caller is a connected app with a knowledge limit: such an app cannot add one.
           content:
             application/json:
               schema:
@@ -72388,7 +72390,8 @@ paths:
         '404':
           description: |
             Connector not found, or one the caller cannot open (another user's
-            personal connector, admins included)
+            personal connector, admins included), or the caller is a connected app
+            whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -95418,7 +95421,7 @@ paths:
         including org-wide connectors and other members' personal connectors.
         Only an organization admin may call this; a member is refused with 403.
         A connected app with a knowledge limit gets only the jobs of the connectors its limit names.
-        The listing takes no parameters: query parameters are ignored, and nothing filters or pages it.
+        The listing takes no parameters: query parameters are ignored, and it is not paged.
       operationId: getAllCrawlingJobStatus
       security:
         - bearerAuth: []
@@ -100386,7 +100389,9 @@ paths:
       operationId: getInboxCount
       description: |
         G2: unread notices, asks waiting on the caller, and the badge (asks always; notices unless the caller paused
-        them). The same body is pushed as the `inboxCount` event on the notification socket whenever it changes.
+        them). The person's counts are pushed as the `inboxCount` event on the notification socket whenever they change.
+        For a token with a knowledge limit this answer counts only the notices its Inbox shows, while the event always
+        carries the whole counts of the person: such a client reads its counts here, not from the event.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -100410,7 +100415,9 @@ paths:
         `ids` (item ids `n:...`, at most 100), `all` (read: every unread; archive: every read; unarchive and restore:
         every archived) or `conversationId` (read only: that conversation's finished-run notices, when the caller
         opens it). Asks are not notices: they leave the Inbox when decided. An id of anyone else's matches nothing.
-        Answers the item ids changed (for an Undo) and the counts after.
+        Answers the item ids changed (for an Undo) and the counts after, as `GET /agent-harness/inbox/count` gives them
+        to this token. When anything changed, the person's open sessions are sent the `inboxCount` event with the whole
+        counts.
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
@@ -100457,7 +100464,8 @@ paths:
       description: |
         UIP3-FU-2: deletes archived notices only, named by `ids` (item ids `n:...`, at most 100) or `all` (every
         archived notice, up to 500 a call). A notice that is not archived, or not the caller's, is left alone. Answers
-        the item ids deleted and the counts after (pushed to the caller's open sessions when anything went).
+        the item ids deleted and the counts after, as `GET /agent-harness/inbox/count` gives them to this token. When
+        anything went, the person's open sessions are sent the `inboxCount` event with the whole counts.
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
