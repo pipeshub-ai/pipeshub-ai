@@ -30,6 +30,7 @@ import { labelContentHash } from '../../../../../../src/modules/enterprise_searc
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
 import type { EpochSource } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/epochs'
 import { newReadable, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import { settlesAt } from '../../../../../helpers/settles-at'
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
@@ -501,11 +502,18 @@ describe('the reader check: who may see an answer', () => {
   })
 
   describe('a deleted source', () => {
-    it("the asker keeps an answer whose only missing source was deleted; nobody else does", async () => {
+    it('its asker is not let past it by the label: their per-record view decides, as for a source they lost; nobody else reads it', async () => {
       const a = answer('R says.', {}, { direct: { records: [R] } })
       const w = world([a], { deleted: [R] })
-      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
+      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))).to.include({ verdict: 'visible', basis: 'asker' })
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
+    })
+
+    it('counts the same behind a follow-up of the asker', async () => {
+      const a = answer('R says.', {}, { direct: { records: [R] } })
+      const t = answer('As I said.', {}, { parents: [{ id: a._id, ver: a.labelVer, mode: 'text' }] })
+      const w = world([a, t], { deleted: [R] })
+      expect((await verdictsFor(DANA, [t], w)).get(String(t._id))).to.include({ verdict: 'visible', basis: 'asker' })
     })
 
     it("in a chat handed over, an answer that names no one is its earlier owner's: the owner is nobody else's asker", async () => {
@@ -785,7 +793,7 @@ describe('the reader check: who may see an answer', () => {
     })
   })
 
-  describe("an answer given its project's instructions, once the project is deleted: its asker keeps it, as one whose source was deleted", () => {
+  describe("an answer given its project's instructions, once the project is deleted: its asker keeps it", () => {
     const PROJECT = 'a0000000000000000000000a'
     // Dana, Carol and Ivy could open the project; Bob is in the chat by name alone.
     const opensProject = new Set([DANA, CAROL, IVY])
@@ -3548,8 +3556,8 @@ describe("the asker's own answer once she can no longer read what it was built o
 
   // Each way of losing a source reaches the check as one of these: the access service no longer opens a record or a
   // collection for her (access revoked, a team or group left, the collection unshared, the connector disconnected), or
-  // an agent it ran is no longer hers to use. (A record deleted since is still shown to her by its label, and goes to no
-  // model as one she lost: see the describe after this one.)
+  // an agent it ran is no longer hers to use. (A record deleted since counts as one she lost: see the describe
+  // after this one.)
   const losses: Array<[string, () => { row: ReaderRow & Row; w: World }]> = [
     ['her access to the record revoked (or its team or group left)', () => {
       const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
@@ -3728,7 +3736,7 @@ describe("the asker's own answer once she can no longer read what it was built o
   })
 })
 
-describe('the asker\'s own answer once a source it used is deleted: shown to her, given to no model, as a lost one', () => {
+describe('the asker\'s own answer once a source it used is deleted: given to no model, as a lost one', () => {
   afterEach(() => {
     resetVisibility()
   })
@@ -3778,27 +3786,27 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
   const heldOn = (labelOver: Record<string, unknown>) =>
     answer('I will open the ticket.\n\nWaiting for your approval to run create_ticket on Tickets.', { parts: [waitingCall, { type: 'text', content: 'I will open the ticket.' }] }, labelOver)
 
-  const deletions: Array<[string, () => { row: ReaderRow & Row; w: World }]> = [
+  const deletions: Array<[string, () => { row: ReaderRow & Row; w: World }, 'asker' | 'label']> = [
     ['a record it read, deleted since', () => {
       const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
       return { row, w: world([row], { deleted: [R] }) }
-    }],
+    }, 'asker'],
     ['one of the records it read deleted since, the other still hers', () => {
       const row = answer('R and R2 say revenue grew.', {}, { direct: { records: [R, R2] } })
       return { row, w: world([row], { deleted: [R] }) }
-    }],
+    }, 'asker'],
     ["its project's instructions, the project deleted since", () => {
       const row = answer('Three short bullets, as the project asks.', {}, { direct: { projects: [PROJECT] } })
       return { row, w: projectGone([row]) }
-    }],
+    }, 'label'],
   ]
 
-  for (const [how, make] of deletions) {
-    it(`${how}: still shown to her by its label, and her model is given none of it, not even when she replies to it`, async () => {
+  for (const [how, make, basis] of deletions) {
+    it(`${how}: her model is given none of it, not even when she replies to it`, async () => {
       const { row, w } = make()
       const q = question('What did it say?')
-      // Display is unchanged: she keeps her own answer, judged by its label.
-      expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis: 'label' })
+      // For display, a deleted record leaves it to the per-record view (here one that lets everything through).
+      expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis })
       expect(await shownTo(DANA, row, w)).to.equal(row.content)
       for (const extra of [{}, { replyTargetId: String(row._id) }]) {
         const [, given] = await modelOf([q, row], w, extra)
@@ -4053,5 +4061,136 @@ describe("the asker's own model where what her earlier answer read cannot be tol
       expect(of(given, held), `answer at ${String(now)}`).to.include(goes ? { content: held.content, _ref: String(held._id) } : { content: '' })
       expect(of(given, card)?.content, `card at ${String(now)}`).to.equal(goes ? card.content : '')
     }
+  })
+})
+
+describe("a service agent's answer its label decides, read by another member: what its asker brought", () => {
+  const D = 'rec-D'
+  const agentChat: ReaderSession = { ...session, agentKey: 'svc' }
+  const plain = { ...question('What does it say?'), seq: 1 }
+  const named = { ...plain, appliedFilters: { records: [{ id: D, name: 'D', nodeType: 'record', mentioned: true }] } }
+  const steered = { type: 'user_input', content: 'Use this too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: D, recordName: 'd.pdf' }] }
+  const read = { recordIds: [D], complete: true, asAgent: true }
+  const given = { recordIds: [], complete: true }
+  /** Dana's answer, read as the agent: its label names the agent and what it read as itself, which no reader is asked about. */
+  const sa = (over: Record<string, unknown> = {}, direct: Record<string, unknown> = {}) =>
+    answer('D says so.', { seq: 2, sourcesRead: read, sourcesGiven: given, ...over }, { direct: { agents: [{ key: 'svc', kind: 'service' }], saVrids: [D], ...direct }, tagset: 2 })
+
+  afterEach(() => {
+    setConversationRepository()
+    resetVisibility()
+  })
+
+  /** How the last of `rows` stands for Bob: `visible`, `hidden`, or `unchecked` while it can't be told. */
+  const seen = async (rows: Array<ReaderRow & Record<string, unknown>>, agent: 'open' | 'closed' | 'down', opens = false) => {
+    const w = world(rows, { agents: { svc: [DANA, BOB] }, service: ['svc'] })
+    const known = newReadable()
+    known.asked.add(`i:${D}`)
+    if (opens) known.ids.add(D)
+    const asAgent = newReadable()
+    if (agent === 'down') asAgent.unsettled = new Set([`i:${D}`])
+    else asAgent.asked.add(`i:${D}`)
+    if (agent === 'open') asAgent.ids.add(D)
+    known.asAgents = new Map([['svc', asAgent]])
+    const view = await readerView(reader(BOB), agentChat, rows, { deps: w.deps, member: true, known, perRecordFor: unlabelledAnswers })
+    const verdict = view.verdicts.get(String(rows.at(-1)?._id))?.verdict
+    expect((view.rows.at(-1) as { content?: string }).content === 'D says so.').to.equal(verdict === 'visible')
+    return verdict
+  }
+
+  const cases: Array<[string, () => Array<ReaderRow & Record<string, unknown>>]> = [
+    ['a source named with @', () => [named, sa()]],
+    ['a file sent while the agent answered', () => [plain, sa({ parts: [steered, { type: 'text', content: 'D says so.' }] })]],
+    ['a file of a question, for an answer made from the one that read it', () => {
+      const filed = { ...plain, attachments: [{ recordId: D, recordName: 'd.pdf' }] }
+      const first = sa()
+      const kept = { ...given, recordIds: [D], asAgents: [{ agentKey: 'svc', recordIds: [D] }] }
+      return [filed, first, { ...question('Again?'), seq: 3 }, answer('D says so.', { seq: 4, sourcesRead: given, sourcesGiven: kept }, { direct: { agents: [{ key: 'svc', kind: 'service' }] }, parents: [{ id: first._id, ver: first.labelVer, mode: 'text' }], tagset: 2 })]
+    }],
+  ]
+  for (const [what, rows] of cases) {
+    it(`${what}: shown while the agent or the reader can open it, closed once neither can`, async () => {
+      expect(await seen(rows(), 'closed')).to.equal('hidden')
+      expect(await seen(rows(), 'open')).to.equal('visible')
+      expect(await seen(rows(), 'closed', true)).to.equal('visible')
+      expect(await seen(rows(), 'down')).to.equal('unchecked')
+    })
+  }
+
+  it('the same where the question is on an earlier page', async () => {
+    const listMessages = async () => [{ dto: named }]
+    setConversationRepository({ listMessages, listRedactedRecordIds: async () => [] } as never)
+    expect(await seen([sa()], 'closed')).to.equal('hidden')
+    expect(await seen([sa()], 'open')).to.equal('visible')
+    expect(await seen([sa()], 'closed', true)).to.equal('visible')
+    setConversationRepository({ listMessages: async () => Promise.reject(new Error('down')), listRedactedRecordIds: async () => [] } as never)
+    expect(await seen([sa()], 'closed')).to.equal('unchecked')
+  })
+
+  it('a file uploaded to the chat, or a record the label names, is left to the label', async () => {
+    const filed = { ...plain, attachments: [{ recordId: D, recordName: 'd.pdf' }] }
+    const upload = { chat: [{ conversationId: ROOM, recordId: D }], saVrids: [] }
+    expect(await seen([filed, sa({}, upload)], 'closed')).to.equal('visible')
+    // The label asks this reader about a record it names.
+    OPENS[BOB] = [D]
+    try {
+      expect(await seen([named, sa({}, { records: [D] })], 'closed')).to.equal('visible')
+    } finally {
+      OPENS[BOB] = []
+    }
+    // One its asker did not bring is the agent's alone.
+    setConversationRepository({ listMessages: async () => [], listRedactedRecordIds: async () => [] } as never)
+    expect(await seen([plain, sa({}, upload)], 'closed')).to.equal('hidden')
+  })
+
+  describe('a record its run read beside the one it cites', () => {
+    const CITED = 'rec-cited'
+    const both = { ...read, recordIds: [CITED, D] }
+    const citing = (over: Record<string, unknown> = {}) =>
+      sa({ sourcesRead: both, citations: [{ citationData: { metadata: { recordId: CITED } } }], ...over }, { saVrids: [CITED, D] })
+    /** How the last of `rows` stands for a reader who opens nothing; the agent opens what it cites, and D as said. */
+    const standing = async (who: string, rows: Array<ReaderRow & Record<string, unknown>>, d: 'open' | 'closed' | 'deleted') => {
+      setConversationRepository({ listMessages: async () => [], listRedactedRecordIds: async () => [] } as never)
+      const w = world(rows, { agents: { svc: [DANA, BOB] }, service: ['svc'] })
+      const [known, asAgent] = [newReadable(), newReadable()]
+      for (const one of [known, asAgent]) {
+        for (const id of [CITED, D]) one.asked.add(`i:${id}`)
+        if (d === 'deleted') one.deleted = new Set([D])
+      }
+      asAgent.ids.add(CITED)
+      if (d === 'open') asAgent.ids.add(D)
+      known.asAgents = new Map([['svc', asAgent]])
+      const view = await readerView(reader(who), agentChat, rows, { deps: w.deps, member: true, known, perRecordFor: unlabelledAnswers })
+      const last = view.rows.at(-1) as { answerHidden?: unknown }
+      const verdict = view.verdicts.get(String(rows.at(-1)?._id))?.verdict
+      return verdict === 'visible' && last.answerHidden === undefined ? 'shown' : 'hidden'
+    }
+
+    for (const [what, over] of [['names its asker', {}], ['names nobody', { requestedBy: undefined }]] as const) {
+      it(`counts for another reader also when it is deleted, and for its asker only while it is there (an answer that ${what})`, async () => {
+        const states = async (who: string) => [
+          await standing(who, [plain, citing(over)], 'open'),
+          await standing(who, [plain, citing(over)], 'closed'),
+          await standing(who, [plain, citing(over)], 'deleted'),
+        ]
+        expect(await states(BOB)).to.deep.equal(['shown', 'hidden', 'hidden'])
+        expect(await states(DANA)).to.deep.equal(['shown', 'hidden', 'shown'])
+      })
+    }
+
+    it('counts for another reader of what its asker brought, and of an answer built on it, also when it is deleted', async () => {
+      const first = citing()
+      const kept = { ...given, asAgents: [{ agentKey: 'svc', recordIds: [CITED], read: [D] }] }
+      const next = answer('D says so.', { seq: 4, sourcesRead: given, sourcesGiven: kept }, { direct: { agents: [{ key: 'svc', kind: 'service' }] }, parents: [{ id: first._id, ver: first.labelVer, mode: 'text' }], tagset: 2 })
+      for (const rows of [[named, citing()], [plain, first, { ...question('Again?'), seq: 3 }, next]]) {
+        expect(await standing(BOB, rows, 'open')).to.equal('shown')
+        expect(await standing(BOB, rows, 'deleted')).to.equal('hidden')
+      }
+    })
+
+    it('leaves an answer its removal cleared whole as it was, for every reader', async () => {
+      const cleared = answer('', { seq: 2, sourcesRead: both, sourcesGiven: given, parts: [], citations: [], sourceRemoved: true }, { direct: { agents: [{ key: 'svc', kind: 'service' }], saVrids: [CITED, D] }, tagset: 2 })
+      for (const who of [BOB, DANA]) expect(await standing(who, [plain, cleared], 'deleted'), who).to.equal('shown')
+    })
   })
 })

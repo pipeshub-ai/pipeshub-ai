@@ -36,6 +36,7 @@ describeCollaboratorTurnsContract('in-memory', (clock) => {
     },
     admissionStore: store,
     roles: store,
+    chats: store,
     share: async (orgId, sessionId, userId, accessLevel) => {
       store.shareSession(orgId, sessionId, userId, accessLevel);
     },

@@ -673,17 +673,25 @@ describe("a project with a source the person can't open", () => {
         expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
       });
 
-      it('an old chat asked of the whole project stays on the whole project', () => {
-        open(hidden);
-        // As a question stored without word of whether it was narrowed.
-        const { apps, kb } = ask().appliedFilters!;
-        useChatStore.getState().setProjectScope(null);
-        restoreAppliedFilters({ apps, kb }, false, 'p1');
-        open(hidden);
-        expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
-      });
     });
   }
+
+  it('an old chat asked of the whole project stays on the whole project', () => {
+    open([]);
+    const asked = ask().appliedFilters;
+    useChatStore.getState().setProjectScope(null);
+    restoreAppliedFilters(asked, false, 'p1');
+    open([]);
+    expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
+  });
+
+  it('an old chat asked of the sources that can be opened stays on them, also once the other one opens', () => {
+    useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] });
+    open([HIDDEN], { apps: ['app-1'], kb: [] });
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+    open([]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
 
   it('taking off only the one that cannot be opened asks the others', () => {
     open([HIDDEN]);
@@ -716,6 +724,21 @@ describe("a project with a source the person can't open", () => {
     open([HIDDEN]);
     expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
     expect(useChatStore.getState().projectKnowledgeScope?.records).toEqual([HIDDEN]);
+  });
+
+  it('what was left on stays on when the project is read again while its access cannot be checked', () => {
+    open([]);
+    takeOff('kb-1');
+    for (let read = 0; read < 3; read += 1) open(['hidden-aaaa', 'hidden-bbbb'], { apps: [], kb: [] });
+    open([]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
+
+  it('a source the project dropped leaves the selection, also beside one that cannot be opened', () => {
+    open([HIDDEN], { apps: ['app-1', 'app-2'], kb: ['kb-1'] });
+    takeOff('kb-1');
+    open([HIDDEN]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
   });
 
   it('a folder taken off stays off when a source opens, instead of the whole project coming back', () => {

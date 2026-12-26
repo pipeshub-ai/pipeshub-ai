@@ -176,7 +176,7 @@ class _BlobRegistry:
         self.blobs[artifact_id] = content
         return SimpleNamespace(artifact_id=artifact_id, version=1)
 
-    async def resolve(self, *, actor: Actor, ref: str) -> SimpleNamespace:
+    async def resolve(self, *, actor: Actor, ref: str, told: object = None) -> SimpleNamespace:
         return SimpleNamespace(artifact_id=ref, version=1)
 
     async def get_content(self, *, actor: Actor, artifact_id: str, version: int | None = None) -> bytes | None:

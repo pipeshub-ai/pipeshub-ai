@@ -405,6 +405,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.untrusted_content import untrusted_content_headers
 from app.utils.user_lookup import (
     await_or_503,
+    check_agent_permission_or_503,
     check_record_access_or_503,
     get_document_or_503,
     get_org_or_503,
@@ -4666,21 +4667,47 @@ async def reindex_connector(
 
 
 _MAX_AGENT_NAMES_DISPLAY = 3
+# Agents looked at to find those names; one read each.
+_MAX_AGENTS_LOOKED_AT = 50
 
 
-def _format_connector_in_use_detail(connector_name: str, agent_names: list[str]) -> str:
-    """Build the 409 detail message for a connector that is in use by agents."""
-    if len(agent_names) == 1:
+async def _agent_names_open_to(
+    graph_provider: IGraphDBProvider, agents: list[dict[str, Any]], user_id: str, org_id: str,
+) -> list[str]:
+    """The names of the first few of ``agents`` the person can open."""
+    user = await graph_provider.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+    user_key = str((user or {}).get("_key") or (user or {}).get("id") or "")
+    names: list[str] = []
+    for agent in agents[:_MAX_AGENTS_LOOKED_AT] if user_key else []:
+        if await check_agent_permission_or_503(graph_provider, agent["id"], user_key, org_id):
+            names.append(agent["name"])
+            if len(names) == _MAX_AGENT_NAMES_DISPLAY:
+                break
+    return names
+
+
+def _format_connector_in_use_detail(connector_name: str, agent_names: list[str], unnamed: int = 0) -> str:
+    """Build the 409 detail message for a connector that is in use by agents, ``unnamed`` of them only counted."""
+    total = len(agent_names) + unnamed
+    if not agent_names:
+        if total == 1:
+            who = "an agent you can't open. Its owner has to remove it from the agent first."
+        elif total <= _MAX_AGENTS_LOOKED_AT:
+            who = f"{total} agents you can't open. Their owners have to remove it from the agents first."
+        else:  # not all of them were looked at
+            who = f"{total} agents. It has to be removed from all of them first."
+        return f"Cannot delete connector '{connector_name}': currently in use by {who}"
+    if total == 1:
         return (
             f"Cannot delete connector '{connector_name}': currently in use by "
             f"agent '{agent_names[0]}'. Remove it from the agent first."
         )
     names_display = ", ".join(f"'{n}'" for n in agent_names[:_MAX_AGENT_NAMES_DISPLAY])
-    if len(agent_names) > _MAX_AGENT_NAMES_DISPLAY:
-        names_display += f" and {len(agent_names) - _MAX_AGENT_NAMES_DISPLAY} more"
+    if total > (named := min(len(agent_names), _MAX_AGENT_NAMES_DISPLAY)):
+        names_display += f" and {total - named} more"
     return (
         f"Cannot delete connector '{connector_name}': currently in use by "
-        f"{len(agent_names)} agents ({names_display}). Remove it from all agents first."
+        f"{total} agents ({names_display}). Remove it from all agents first."
     )
 
 
@@ -10981,29 +11008,53 @@ async def delete_connector_instance(
                 detail="Connector deletion is already in progress"
             )
 
-        # 4a. Block deletion if any active agent has this connector as a knowledge source.
+        # 4a. Block deletion if any active agent has this connector as a knowledge source and its keeper can use it.
         # Must run BEFORE the Kafka events below — once those publish, the deletion is
         # effectively committed. Fail-closed: if the check itself errors, block deletion.
+        changed_just_now = "Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again."
+        uses: object = None
         try:
-            agent_names = await graph_provider.check_connector_in_use(connector_id)
-            if not isinstance(agent_names, list):
+            agents = await graph_provider.check_connector_in_use(connector_id)
+            if not isinstance(agents, list):
                 logger.error(
-                    f"check_connector_in_use returned unexpected type: {type(agent_names)} "
+                    f"check_connector_in_use returned unexpected type: {type(agents)} "
                     f"for connector {connector_id}"
                 )
                 raise HTTPException(
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                     detail="Cannot delete connector: Invalid response from agent usage check. Please try again or contact support."
                 )
-            if agent_names:
+            if agents:
+                # Here, not at the top: it loads the agent stack, which only this case needs.
+                from app.modules.agents.knowledge_scope import (
+                    ConnectorChangedError,
+                    agents_that_can_use,
+                    connector_uses,
+                    hides_who_can_use,
+                )
+
+                uses = await connector_uses(graph_provider, connector_id, agents)
+                try:
+                    agents = await agents_that_can_use(graph_provider, connector_id, agents, org_id)
+                except ConnectorChangedError:
+                    raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail=changed_just_now) from None
+            if agents:
+                agent_names = await _agent_names_open_to(graph_provider, agents, user_id, org_id)
                 connector_name = instance.get("name") or instance.get("type") or connector_id
+                detail = _format_connector_in_use_detail(connector_name, agent_names, len(agents) - len(agent_names))
+                app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                if app and hides_who_can_use(app):
+                    detail += (
+                        " The connector is turned off or signed out, so agents that can't use it count too. "
+                        "To leave those out, turn it on or sign in again, then try again."
+                    )
                 logger.warning(
                     f"⚠️ Blocking deletion of connector {connector_id}: "
-                    f"found {len(agent_names)} agent(s) using it"
+                    f"found {len(agents)} agent(s) using it"
                 )
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
-                    detail=_format_connector_in_use_detail(connector_name, agent_names)
+                    detail=detail,
                 )
         except HTTPException:
             raise
@@ -11017,6 +11068,20 @@ async def delete_connector_instance(
                 detail="Cannot delete connector: Unable to verify if it's in use by agents. Please try again or contact support."
             ) from e
 
+        async def refuse_if_uses_changed() -> None:
+            """An agent was given the connector, or a person access to it, since the check in 4a."""
+            naming = await graph_provider.check_connector_in_use(connector_id)
+            uses_now: object = None
+            if naming:
+                from app.modules.agents.knowledge_scope import connector_uses
+
+                uses_now = await connector_uses(graph_provider, connector_id, naming)
+            if uses_now != uses:
+                raise HTTPException(
+                    status_code=HttpStatusCode.CONFLICT.value,
+                    detail=changed_just_now,
+                )
+
         logger.info(f"🗑️ Initiating async deletion of connector {connector_id} by user {user_id}")
 
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
@@ -11024,6 +11089,7 @@ async def delete_connector_instance(
         audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
         if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
+            recheck=refuse_if_uses_changed,
         ):
             raise HTTPException(
                 status_code=HttpStatusCode.CONFLICT.value,

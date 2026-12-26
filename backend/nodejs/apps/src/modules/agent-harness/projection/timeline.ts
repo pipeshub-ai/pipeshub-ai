@@ -2080,8 +2080,10 @@ function answerRecord(data: Record<string, unknown>): AnswerRecord {
       : {}),
     ...cutShort(data),
     ...budgetScopeField(data),
-    ...notFoundOf(data),
-    ...couldNotDoOf(data),
+    ...(data['sourceRemoved'] !== true && {
+      ...notFoundOf(data),
+      ...couldNotDoOf(data),
+    }),
     ...sourceRemovedOf(data),
   };
 }

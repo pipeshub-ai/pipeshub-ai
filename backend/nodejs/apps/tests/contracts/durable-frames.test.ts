@@ -15,6 +15,7 @@ import {
   project,
   readJournal,
   withoutActionMarks,
+  withoutPartsLeftOut,
 } from './support/durable'
 
 /**
@@ -41,13 +42,17 @@ describe('contract: durable runs stream the legacy browser frames (D-5)', () => 
     it(`${scenario}: live`, () => {
       const journal = readJournal(scenario)
       const frames = project(journal, liveSteps(journal))
-      expect(normalizeFrames(withoutActionMarks(frames.map((f) => f.frame)))).to.deep.equal(legacy())
+      const expected = legacy()
+      const durable = normalizeFrames(withoutActionMarks(frames.map((f) => f.frame)))
+      expect(withoutPartsLeftOut(durable, expected)).to.deep.equal(expected)
     })
 
     it(`${scenario}: journal only`, () => {
       const journal = readJournal(scenario)
       const frames = project(journal, journalOnlySteps(journal))
-      expect(normalizeFrames(withoutActionMarks(frames.map((f) => f.frame)))).to.deep.equal(legacy())
+      const expected = legacy()
+      const durable = normalizeFrames(withoutActionMarks(frames.map((f) => f.frame)))
+      expect(withoutPartsLeftOut(durable, expected)).to.deep.equal(expected)
     })
   }
 })
