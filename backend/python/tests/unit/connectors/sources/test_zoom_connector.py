@@ -485,7 +485,7 @@ class TestZoomConnectorSyncFlow:
 
         connector._list_report_meetings.assert_not_awaited()
         connector._update_user_meeting_sync_point.assert_awaited_once_with(
-            "u1", today - timedelta(days=1)
+            "u1", today - timedelta(days=1), held=False
         )
 
     @pytest.mark.asyncio

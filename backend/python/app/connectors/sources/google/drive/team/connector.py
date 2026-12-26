@@ -608,6 +608,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
+        # Files whose sharing list someone read this run: their stored grants are that list, not to be settled by asking.
+        self._sharing_read: set[str] = set()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         # Shared drives whose unseen items were checked this run after a relist (`_check_unseen_after_relist`).
         self._relist_checked: set[str] = set()
@@ -930,6 +932,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
         self._holders_checked = set()
+        self._sharing_read = set()
         self._holder_sources = {}
         self._relist_checked = set()
         self._group_members_cache = {}

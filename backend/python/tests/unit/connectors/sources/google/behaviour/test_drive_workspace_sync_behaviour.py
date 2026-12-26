@@ -7027,13 +7027,14 @@ async def test_a_runner_full_sync_keeps_an_audience_file_no_listing_shows_linked
 async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_shows(ws: Workspace, case: str) -> None:
     """Nothing will read its sharing again, so without this the access limit could never lift."""
     _audience_file_bob_loses(ws)
+    # Everyone the audience holds is synced, so everyone can be asked.
+    ws.records.active_users = [*ws.records.active_users, User(id="u-admin", email=ADMIN, is_active=True)]
     await ws.sync()
     ws.world.unshare("g1", BOB)
     await ws.sync()
     ws.records.access_limit = None if case == "no_limit" else "CREATOR"
     if case == "unlicensed":
         ws.records.skips_permission_writes = AsyncMock(return_value=True)
-    ws.records.active_users = [*ws.records.active_users, User(id="u-admin", email=ADMIN, is_active=True)]
     if case == "nobody_answers":
         ws.http.fail("GET", "/drive/v3/files/g1", 500, "backendError")
     connector = await ws.connector_()
@@ -7212,24 +7213,50 @@ async def test_an_audience_keeps_its_grant_only_when_all_it_reaches_open_the_ite
 
     audience = {g for g in ws.grants("g1") if g[1] == "GROUP"}
     assert audience == ({("domain-members:labs.example.org", "GROUP", "READ")} if own == "opens" else set())
-    assert (LABS in ws.records.perm_emails("g1")) is (own in ("opens", "others_unasked"))
+    # With the audience's grant kept she needs none of her own.
+    assert (LABS in ws.records.perm_emails("g1")) is (own == "others_unasked")
 
 
 @pytest.mark.parametrize("limited", [True, False])
 async def test_a_limited_full_sync_settles_an_item_nobody_can_reread(ws: Workspace, limited: bool) -> None:
-    """Carol holds the group's grant with Dana, the others are asked only while the connector is limited."""
+    """Carol, who could read the sharing, lost the folder. While the connector is limited everyone is asked."""
     _folder_of_a_suspended_owner_shared_with_a_group(ws)
     ws.world.groups[ENG]["members"].append("contractor@partner.org")
     ws.records.active_users.append(User(id="u-contractor", email="contractor@partner.org", is_active=True))
     await ws.sync()
+    ws.world.unshare("dir", CAROL)
     ws.records.access_limit = "CREATOR" if limited else None
     ws.sync_points.sync_points.clear()
     ws.records.begin_full_sync_run(CONNECTOR_ID)
     await ws.sync()
 
     assert ((ENG, "GROUP", "READ") in ws.grants("doc")) is not limited, "the contractor could not be asked"
-    assert {CAROL, BOB, DANA} <= ws.records.perm_emails("doc"), "each opens it"
+    assert {BOB, DANA} <= ws.records.perm_emails("doc"), "each opens it"
+    assert CAROL not in ws.records.perm_emails("doc")
     assert (ws.records.records["doc"].id in ws.records.settled_records) is limited
+
+
+async def test_a_sharing_list_read_this_run_is_not_replaced_by_asking(ws: Workspace) -> None:
+    """Carol reads the doc's sharing first, then Bob lists the doc without being able to: the group Drive just named keeps
+    its grant though the contractor in it cannot be asked."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append("contractor@partner.org")
+    ws.records.active_users.append(User(id="u-contractor", email="contractor@partner.org", is_active=True))
+    await ws.sync()
+    ws.records.access_limit = "CREATOR"
+    ws.sync_points.sync_points.clear()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    users_to_sync = ws.connector._get_users_to_sync
+
+    async def carol_first(users: list[Any]) -> list[Any]:
+        return sorted(await users_to_sync(users), key=lambda u: u.email != CAROL)
+
+    ws.connector._get_users_to_sync = carol_first
+    ws.connector.max_concurrent_batches = 1
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") in ws.grants("doc")
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc")
 
 
 async def _runner_full_sync_with_failures(ws: Workspace) -> set[str]:
