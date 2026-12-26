@@ -1291,7 +1291,8 @@ services:
       nofile:
         soft: 4096
         hard: 4096
-    pull_policy: build
+    # Built only when this tag is missing: a change to ./postgres moves PG_IMAGE_REV (postgres/image-rev.txt), and an
+    # image loaded on an offline host is used as it is.
     build:
       context: ./postgres
       args:
@@ -2074,7 +2075,7 @@ services:
     # The key is required: without it any container on the network could call the server around the app's checks.
     # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
     # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
-    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; ( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again (runc 1.6.0 and later keep it); if this repeats after a restart, the service runs with no memory limit, so it has no swap limit either" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; ( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again (runc 1.6.0 and later keep it); if it appears right after a restart, the service runs with no memory limit, so it has no swap limit either" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
     command:
       - "-m"
       - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
