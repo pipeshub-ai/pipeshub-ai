@@ -319,7 +319,7 @@ def test_a_trimmed_delta_with_text_utf_8_cannot_hold_names_every_source_or_says_
     from app.harness.citations import _FIELD_MAX_ITEMS, bound_delta
     from app.harness.labels import citation_sources
 
-    live = [_live(i, 10) for i in range(_FIELD_MAX_ITEMS + 5)]
+    live = [*(_live(i % 10, 10) for i in range(_FIELD_MAX_ITEMS + 5)), _live(10, 10)]  # the last is the only one of its item
     live[0]["metadata"]["note"] = "half \ud800 pair"
     data: dict[str, Any] = {"finalResults": live}
     before = citation_sources(data)
