@@ -2,6 +2,7 @@ import { RedisConfig } from '../../../libs/types/redis.types';
 import { redisConnectionConfigFromHostPort } from '../../../libs/services/redis/connectionConfig';
 import { getRedisProvider } from '../../../libs/services/redis/connectionProviderFactory';
 import { IRedisConnectionProvider } from '../../../libs/services/redis/connectionProvider.interface';
+import { ConnectionLost, PoolTimeout } from '../../../libs/db/errors';
 import { isStoreUnreachable } from '../../../libs/keyValueStore/outageGuard';
 import { oncePerOutage } from '../../../libs/utils/outage-level';
 
@@ -42,8 +43,13 @@ export function crawlingRedisProvider(
   );
 }
 
-/** A lost connection to the job store. Redis Cluster's own error says why only in `lastNodeError`. */
+/**
+ * A lost connection to the job store. Redis Cluster's own error says why only in `lastNodeError`; the PostgreSQL queue
+ * emits our own classes, whose cause can be a query that got no reply in time.
+ */
 const isConnectionError = (error: unknown): boolean =>
+  error instanceof ConnectionLost ||
+  error instanceof PoolTimeout ||
   isStoreUnreachable(error) ||
   isStoreUnreachable(
     (error as { lastNodeError?: unknown } | null | undefined)?.lastNodeError,
