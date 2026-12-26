@@ -333,7 +333,7 @@ async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_
 ) -> None:
     """The next run knows Alice's permission id, from Drive or, when Drive fails again, from the run that noted it."""
     asked = _asked_for_a_full_sync(ws)
-    asked.side_effect = [False, True]
+    asked.side_effect = [RuntimeError("the full sync could not be written"), None]
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
     _drive_does_not_say_who_alice_is(ws)
     await ws.sync()
