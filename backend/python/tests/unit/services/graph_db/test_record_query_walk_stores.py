@@ -14,7 +14,10 @@ import pytest
 from app.modules.retrieval.record_query.engine import prune_walk
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.common.record_query_rows import WALK_EDGES_PER_NODE
+from app.services.graph_db.common.record_query_rows import (
+    WALK_EDGES_PER_NODE,
+    WALK_PARENTS_PER_RECORD,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.unit.modules.retrieval.test_record_query_walk import World, alone, generated
 
@@ -76,6 +79,15 @@ async def test_arangodb_says_a_walk_was_cut_when_repeats_filled_its_bound(cut: b
     assert "LET cut = LENGTH(walked) >= @visits OR LENGTH(linked) >= @visits" in query
 
 
+@pytest.mark.parametrize(("others", "whole"), [(WALK_PARENTS_PER_RECORD - 1, True), (WALK_PARENTS_PER_RECORD, False)])
+async def test_arangodb_says_a_walk_was_cut_when_a_record_has_more_parents_than_it_reads(others: int, *, whole: bool) -> None:
+    """The parents of a record come in no fixed order. Here the only one in the walk, its root, comes last."""
+    below: dict[str, list[str]] = {**{f"outside{i}": ["X"] for i in range(others)}, "A": ["X"], "X": []}
+    walk = {"ids": ["A"], "link_relations": [], "depth": 1, "record_types": ["TICKET"], "root_children": True}
+    found = await _found("arangodb", Held(below, dict.fromkeys(below, [])), walk, 100, random.Random(0))
+    assert (_edges(found), found.walk_capped) == ({("X", "A")} if whole else set(), not whole)
+
+
 async def test_a_cut_walk_from_nested_roots_says_so_on_neo4j() -> None:
     assert (await _neo4j(_pushed("A", "B"), scan_cap=1)).walk_capped
 
@@ -122,7 +134,7 @@ def _arango_rows(held: Held, query: str, params: dict[str, Any], rng: random.Ran
     for step in re.findall(r"^ {12}(SORT depth, key|LIMIT @limit)$", query, re.MULTILINE):
         kept = kept[:params["limit"]] if step.startswith("LIMIT") else sorted(kept, key=lambda r: (depth[r], r))
     return [{"id": r, "connectorId": "app", "cut": cut, "linkedFrom": [s for s, v in linked if v == r],
-             "parents": [p for p in held.below if r in held.below[p]][:params["parents_per_node"]]} for r in kept]
+             "parents": [p for p in held.below if r in held.below[p]][:params["parents_read"]]} for r in kept]
 
 
 async def _found(store: str, held: Held, walk: dict[str, Any], cap: int, rng: random.Random) -> Any:  # noqa: ANN401

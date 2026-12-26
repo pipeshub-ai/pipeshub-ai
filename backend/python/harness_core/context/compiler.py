@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from harness_core.context.artifacts import artifact_index, artifact_reference
 from harness_core.context.quoting import CLOSE, escape, header, quote
-from harness_core.context.results import batch_result_cap, cap_result
+from harness_core.context.results import batch_result_cap, called_tools, cap_result
 from harness_core.context.tools import tool_band_order
 from harness_core.context.types import Attribution, CompiledContext, HistoryItem
 from harness_core.kernel.core.messages import (
@@ -132,6 +132,7 @@ def _render(item: HistoryItem, cleared: Sequence[SeqSpan], host: HostBands) -> H
     if item.provenance is not None:
         return _replace(item, (UserMessage(content=quote(_transcript(item.messages), item.provenance)),))
     names = {c.id: c.name for m in item.messages if isinstance(m, AssistantMessage) for c in m.tool_calls or ()}
+    ran = called_tools(item.messages)
     cap = host.max_result_chars
     if cap is not None and host.window_tokens:
         cap = batch_result_cap(len(names), host.window_tokens, cap)
@@ -141,6 +142,7 @@ def _render(item: HistoryItem, cleared: Sequence[SeqSpan], host: HostBands) -> H
             m,
             cleared=is_cleared and names.get(m.tool_call_id or "") not in host.keep_results,
             cap=cap,
+            tool=ran.get(m.tool_call_id or "", ""),
         )
         if isinstance(m, ToolMessage)
         else m
@@ -178,7 +180,7 @@ def _parts(message: Message) -> list[Part]:
     return message.content if isinstance(message.content, list) else []
 
 
-def _result(item: HistoryItem, message: ToolMessage, *, cleared: bool, cap: int | None) -> ToolMessage:
+def _result(item: HistoryItem, message: ToolMessage, *, cleared: bool, cap: int | None, tool: str) -> ToolMessage:
     call_id = message.tool_call_id or ""
     if cleared:
         return ToolMessage(
@@ -191,7 +193,7 @@ def _result(item: HistoryItem, message: ToolMessage, *, cleared: bool, cap: int 
             artifact_meta=message.artifact_meta,
         )
     if cap is not None:
-        message = cap_result(message, cap)
+        message = cap_result(message, cap, tool)
     labels = item.result_labels.get(call_id)
     if labels is None or labels.integrity != EXTERNAL:
         return message

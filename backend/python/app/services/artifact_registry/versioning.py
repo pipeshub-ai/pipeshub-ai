@@ -328,7 +328,7 @@ async def complete_pending_version(
         return False
     if not await graph_provider.update_node_fields_if_match(
         artifact_id, CollectionNames.RECORDS.value,
-        {"version": new_version, "sizeInBytes": len(content), "isLatestVersion": True, **cleared},
+        {"version": new_version, "sizeInBytes": len(content), "md5Checksum": None, "isLatestVersion": True, **cleared},
         {"version": record.get("version"), "reason": PENDING_RECONCILE_REASON},
     ):
         logger.warning("complete_pending_version: record %s changed while it was repaired, left for a later pass", artifact_id)
@@ -579,7 +579,9 @@ class VersionManager:
             now=now,
         )
         record_update = {"version": new_version, "sizeInBytes": len(content), "updatedAtTimestamp": now,
-                         "isLatestVersion": True, "mimeType": effective_mime}
+                         "isLatestVersion": True, "mimeType": effective_mime,
+                         # The old bytes' checksum; indexing sets the new one.
+                         "md5Checksum": None}
         records_written = False
         try:
             await self._graph_provider.update_node(
