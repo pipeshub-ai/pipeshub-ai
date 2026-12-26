@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { InMemoryChatStore, oid, settle, streamCalled } from './chat-test-harness'
+import { logged, startChatTurnHarness } from '../../agent-harness/support/chat-turn-harness'
 import { recordCitation } from '../../agent-harness/support/citations'
 import { AGENT_KEY, appConfig, finalAnswer, Flow, flows, ORG, OWNER, Prepared, Run, sendAgain, startStream } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -316,9 +317,49 @@ describe('the history a turn sends the AI service follows what its asker can ope
     expect(JSON.stringify(sent)).to.not.include(FACT)
   })
 
-  it('a check that gives no answer leaves them out as well', async () => {
-    const { sent } = await send(ROUTES['a follow-up'] as Flow, [], 500)
-    expect(JSON.stringify(sent)).to.not.include(FACT)
-    expect(answers(sent)[1]?.content).to.equal(OTHER)
-  })
+  for (const [route, flow] of Object.entries(ROUTES)) {
+    it(`${route}: a check that gives no answer leaves them out as well`, async () => {
+      const { sent } = await send(flow, [], 500)
+      expect(JSON.stringify(sent)).to.not.include(FACT)
+      expect(answers(sent)[1]?.content).to.equal(OTHER)
+    })
+  }
+
+  // A turn whose earlier answers could not be checked is admitted nowhere: it goes on to these routes, which make
+  // their own check of the same history before anything is sent.
+  for (const [route, path] of [
+    ['a follow-up', (p: Prepared) => `/conversations/${p.params['conversationId']}/messages/stream`],
+    ['a regenerated answer', (p: Prepared) => `/conversations/${p.params['conversationId']}/message/${p.params['messageId']}/regenerate`],
+  ] as Array<[string, (p: Prepared) => string]>) {
+    for (const [check, status] of [
+      ['answers', 200],
+      ['fails too', 500],
+    ] as const) {
+      it(`${route} whose admission could not check the history: the second check ${check}, and the closed record's answers go with nothing`, async () => {
+        const flow = ROUTES[route] as Flow
+        const prepared = flow.prepare(new InMemoryChatStore())
+        const http = await startChatTurnHarness({
+          publicSurface: 'web',
+          senderHistory: async () => {
+            throw new Error('the access service did not answer')
+          },
+        })
+        try {
+          const reply = await http.post(path(prepared), 'session', {
+            ...(prepared.replacedMessageId === undefined && { query: 'say it once more' }),
+            chatMode: 'internal_search',
+          })
+          expect(await reply.text()).to.equal('legacy')
+          expect(logged(http.lines, 'run.history_check_failed'), 'the first check failed').to.have.length(1)
+          expect(logged(http.lines, 'admission.legacy').map((line) => line['reason'])).to.deep.equal(['admission_unavailable'])
+        } finally {
+          await http.close()
+        }
+
+        const { sent } = await send(flow, [], status)
+        expect(JSON.stringify(sent)).to.not.include(FACT)
+        expect(answers(sent).map((t) => t.content)).to.deep.equal(['', OTHER, ''])
+      })
+    }
+  }
 })
