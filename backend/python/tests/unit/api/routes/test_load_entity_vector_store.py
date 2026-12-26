@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.api.routes.chatbot import load_entity_vector_store, warm_up_entity_vector_store
+from app.services.model_identity.call_context import ModelCallContext, peek_call_context
+from app.services.model_identity.principal import PrincipalKind
+from app.services.model_identity.workload import Workload
 
 
 def _store(*, collection: bool = True) -> MagicMock:
@@ -83,6 +86,20 @@ class TestWarmUpEntityVectorStore:
         store = _store()
         await warm_up_entity_vector_store(MagicMock(entity_vector_store=AsyncMock(return_value=store)), MagicMock())
         store.embedding_fingerprint.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_models_load_as_the_services_own_work(self) -> None:
+        """The load has no org; unbound, it would read as a request that lost its org."""
+        seen: list[ModelCallContext | None] = []
+        store = _store()
+        store.embedding_fingerprint.side_effect = lambda: seen.append(peek_call_context())
+
+        await warm_up_entity_vector_store(MagicMock(entity_vector_store=AsyncMock(return_value=store)), MagicMock())
+
+        assert [(c.workload, c.principal.kind, c.principal.org_id) for c in seen if c] == [
+            (Workload.SYSTEM, PrincipalKind.SERVICE, ""),
+        ]
+        assert peek_call_context() is None
 
     @pytest.mark.asyncio
     async def test_no_entities_collection_is_not_initialised(self) -> None:

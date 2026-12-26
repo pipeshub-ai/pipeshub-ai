@@ -75,6 +75,9 @@ from app.services.graph_db.entity_index_queries import (
 )
 from app.services.messaging.record_titles import clean_record_title
 from app.services.messaging.utils import MessagingUtils
+from app.services.model_identity.call_context import ModelCallContext, bind_call_context
+from app.services.model_identity.principal import service_principal
+from app.services.model_identity.workload import Workload
 from app.utils.error_class import log_failure
 from app.utils.loop_share import LoopShare
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -387,13 +390,18 @@ class EntityIndexRebuilder:
             return "not_leader"
         if await self._reconcile_entity_cleanup():
             return "entity_cleanup"
-        # Holding the leader lock, this is the one place a collection another
-        # model wrote is dropped (see EntityVectorStore._ensure_initialized).
-        fingerprint = await self.store.embedding_fingerprint(recreate=True)
-        # Read every tick, after the line above may have recreated the
-        # collection: a collection without its stamp gets a new one, which no
-        # document has reached, so every pass runs again.
-        stamp = await self.store.collection_stamp()
+        # Both calls may load or check the shared embedding model with no org. Bound as the service's own work:
+        # unbound, that reads as a request that lost its org.
+        with bind_call_context(
+            ModelCallContext(principal=service_principal("entity-index-rebuild"), workload=Workload.SYSTEM)
+        ):
+            # Holding the leader lock, this is the one place a collection another
+            # model wrote is dropped (see EntityVectorStore._ensure_initialized).
+            fingerprint = await self.store.embedding_fingerprint(recreate=True)
+            # Read every tick, after the line above may have recreated the
+            # collection: a collection without its stamp gets a new one, which no
+            # document has reached, so every pass runs again.
+            stamp = await self.store.collection_stamp()
         marker = entity_index_marker(fingerprint, stamp, order=getattr(self.graph, "ENTITY_INDEX_PAGE_ORDER", ""))
 
         # The candidate is read across orgs; the rest of its work runs in the org that owns it.
