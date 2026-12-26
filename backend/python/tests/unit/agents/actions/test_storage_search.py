@@ -224,6 +224,24 @@ class TestCommandAllowlist:
         assert not valid, f"Expected bypass command to be rejected, got: {err}"
         assert "is not allowed with 'find'" in err
 
+    @pytest.mark.parametrize("command", [
+        "xargs -0 --process-slot-var grep sh x",
+        "xargs -0 --process-slot grep sh x",
+        "xargs -0 --max-args grep sh x",
+        "xargs -0I cat sh x",
+        "xargs -0n cat sh x",
+        "xargs -0 xargs --process-slot-var grep sh x",
+        "xargs -0 --show-limits grep x",
+    ])
+    def test_an_xargs_option_that_could_hide_the_program_is_refused(self, command: str) -> None:
+        # GNU xargs takes the next token as the value of each; `sh` would run unchecked.
+        valid, err = _validate_command(f'grep -rlZ "x" . | {command}')
+        assert not valid and "the xargs option" in err, err
+
+    @pytest.mark.parametrize("options", ["-0", "-0r", "--null --no-run-if-empty", "-0 -n 5", "-0 -n5", "-0 -P 4 -I {}", "-0 --max-args=5", "-i{} -0"])
+    def test_the_xargs_options_the_tool_documents_pass(self, options: str) -> None:
+        assert _validate_command(f'grep -rlZ "x" . | xargs {options} grep -il "y"') == (True, "")
+
     @pytest.mark.parametrize("flag", ["-L", "-n", "-P", "-s"])
     def test_blocked_xargs_other_value_flags_smuggle_variants(self, flag: str):
         # Same bypass shape with -L/-n/-P/-s standing in for -I: the flag's

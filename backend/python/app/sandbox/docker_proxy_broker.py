@@ -43,27 +43,33 @@ from app.harness.sandbox.docker_policy import (
     HardeningPolicy,
     owns_volume,
 )
-from app.harness.sandbox.images import DEFAULT_SANDBOX_IMAGE, SANDBOX_IMAGE_ENV
+from app.harness.sandbox.images import (
+    DEFAULT_SANDBOX_IMAGE,
+    MCP_RUNNER_IMAGE_ENV,
+    SANDBOX_IMAGE_ENV,
+)
 from app.sandbox.docker_proxy import (
     _CREATE_FIELDS,
     _DEFAULT_OPEN_EGRESS_POOL,
     _ENV_OPEN_EGRESS_SUBNETS,
     _HOST_CONFIG_FIELDS,
     _MOUNT_FIELDS,
-    _VERSION_PREFIX,
     BROKER_STAMP_LABEL,
     Absent,
     DockerApiPolicy,
     PolicyDenied,
     Route,
     _struct_object,
+    api_path,
     check_ipam,
     labelled,
+    pulled_image,
     refuse_host_reach,
     removing_volumes,
     with_container_id,
 )
 from app.sandbox.sandbox_floor import root_user
+from app.utils.security_profile import warn_once
 from harness_core.sandbox.egress.addresses import DEFAULT_SUBNET_POOL
 from harness_core.sandbox.errors import SandboxPolicyViolation
 
@@ -105,6 +111,7 @@ _DISCONNECT_FIELDS = frozenset({"Container", "Force"})
 _TMPFS_VOLUME_OPTIONS = frozenset({"size", "nr_inodes", "uid", "gid", "mode"})
 _OPTION_VALUE = re.compile(r"[0-9A-Za-z]+")
 _CREATE_QUERY = frozenset({"name", "platform"})
+_ENV_ENGINE_REGISTRY = "HARNESS_ENGINE_IMAGE_REGISTRY"
 _OWNED_ACTIONS = frozenset({("GET", "/json"), ("POST", "/kill"), ("POST", "/wait"), ("DELETE", ""), ("GET", "/logs")})
 _TRUSTED_ACTIONS = frozenset({
     ("POST", "/start"), ("POST", "/rename"), ("GET", "/archive"), ("HEAD", "/archive"), ("PUT", "/archive"),
@@ -113,6 +120,22 @@ _TRUSTED_ACTIONS = frozenset({
 
 class InstallIdUnset(RuntimeError):
     reason_code = "install_id_unset"
+
+
+def _broker_images(env: Mapping[str, str]) -> frozenset[str] | None:
+    """``app.sandbox_broker_main.allowed_images``: the sandbox and MCP runner images and the release's engine images.
+    A Compose file from before this check does not pass the engines' registry, so their names cannot be told here: any
+    image then, as before."""
+    if _ENV_ENGINE_REGISTRY not in env:
+        warn_once(
+            f"The Docker API proxy is not told {_ENV_ENGINE_REGISTRY}, so the sandbox broker may pull and start any "
+            "image. Use this release's docker-compose.yml (install.sh does)."
+        )
+        return None
+    from harness_engines.release import release_images
+
+    sandbox = (env.get(SANDBOX_IMAGE_ENV) or "").strip() or DEFAULT_SANDBOX_IMAGE
+    return frozenset({sandbox, (env.get(MCP_RUNNER_IMAGE_ENV) or "").strip() or sandbox}) | release_images()
 
 
 @dataclass(frozen=True)
@@ -130,6 +153,8 @@ class BrokerScope:
     open_egress_pool: ipaddress.IPv4Network = ipaddress.IPv4Network(_DEFAULT_OPEN_EGRESS_POOL)
     # The only image the egress firewall's root helper may run: the broker's own sandbox image (R44STOP-FU-3).
     firewall_image: str = DEFAULT_SANDBOX_IMAGE
+    # The images the broker may pull, inspect and start: its own allowlist. None: any.
+    images: frozenset[str] | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> BrokerScope:
@@ -146,6 +171,7 @@ class BrokerScope:
                 env.get(_ENV_OPEN_EGRESS_SUBNETS), _DEFAULT_OPEN_EGRESS_POOL, _ENV_OPEN_EGRESS_SUBNETS
             ),
             firewall_image=(env.get(SANDBOX_IMAGE_ENV) or "").strip() or DEFAULT_SANDBOX_IMAGE,
+            images=_broker_images(env),
         )
 
     @property
@@ -175,6 +201,7 @@ class BrokerApiPolicy:
         self.hardening = HardeningPolicy(
             user=SANDBOX_USER,
             allowed_networks=frozenset({self.scope.egress_network}),
+            allowed_images=self.scope.images,
             volume_allowed=self.scope.owns_volume,
             network_allowed=lambda name: name.startswith(self.scope.network_prefix),
             firewall_image=self.scope.firewall_image,
@@ -196,7 +223,7 @@ class BrokerApiPolicy:
 
     def route(self, method: str, target: str) -> Route:
         """Classify a request. Raises ``PolicyDenied`` for anything unlisted."""
-        path = _VERSION_PREFIX.sub("", urlsplit(target).path)
+        path = api_path(target)
         if (method, path) in {("GET", "/_ping"), ("HEAD", "/_ping"), ("GET", "/version"), ("GET", "/info")}:
             return Route("allow")
         if path == "/containers/json" and method == "GET":
@@ -217,13 +244,11 @@ class BrokerApiPolicy:
         if m and (method, m.group(2)) in {("POST", "start"), ("GET", "json")}:
             start = m.group(2) == "start"
             return Route("exec_start" if start else "exec_inspect", ident=unquote(m.group(1)), hijack=start)
-        if re.fullmatch(r"/(?:images|distribution)/.+/json", path) and method == "GET":
-            return Route("allow")
+        m = re.fullmatch(r"/(?:images|distribution)/(.+)/json", path)
+        if m and method == "GET":
+            return self._image_route(unquote(m.group(1)))
         if path == "/images/create" and method == "POST":
-            query = parse_qs(urlsplit(target).query)
-            if "fromSrc" in query or "repo" in query or not query.get("fromImage"):
-                raise PolicyDenied("only image pulls are permitted")
-            return Route("allow")
+            return self._image_route(pulled_image(parse_qs(urlsplit(target).query, keep_blank_values=True)))
         if path == "/volumes" and method == "GET":
             return Route("volume_list")
         if path == "/volumes/create" and method == "POST":
@@ -242,6 +267,11 @@ class BrokerApiPolicy:
             kind = {None: "network_owned", "/connect": "network_connect", "/disconnect": "network_disconnect"}
             return Route(kind[m.group(2)], network=unquote(m.group(1)), reads_body=m.group(2) is not None)
         raise PolicyDenied(f"{method} {path} is not permitted")
+
+    def _image_route(self, image: str) -> Route:
+        if not self.hardening.image_allowed(image):
+            raise PolicyDenied(f"image {image!r} is not one the sandbox broker runs")
+        return Route("allow")
 
     async def admit(
         self, route: Route, method: str, target: str, payload: object, daemon: Daemon,

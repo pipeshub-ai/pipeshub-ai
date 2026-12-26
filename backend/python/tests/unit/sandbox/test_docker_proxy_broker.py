@@ -308,6 +308,47 @@ def test_calls_the_broker_never_makes_are_refused(method: str, target: str) -> N
         _policy().route(method, "/v1.43" + target)
 
 
+# -- images ---------------------------------------------------------------------------------------------------------
+
+ENGINE = "registry.corp.example/pxh/pxh-claude-code-tools:1"
+
+
+def _held(monkeypatch: pytest.MonkeyPatch, **env: str) -> BrokerApiPolicy:
+    monkeypatch.setattr("harness_engines.release.release_images", lambda: frozenset({ENGINE}))
+    return BrokerApiPolicy.from_env({"SANDBOX_INSTALL_ID": INSTALL, "SANDBOX_DOCKER_IMAGE": IMAGE, **env})
+
+
+@pytest.mark.parametrize("image", [IMAGE, f"docker.io/{IMAGE}", ENGINE, "corp/mcp-runner:2"])
+def test_the_brokers_own_images_are_pulled_and_inspected(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    policy = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY="registry.corp.example/pxh", MCP_RUNNER_IMAGE="corp/mcp-runner:2")
+    name, _, tag = image.rpartition(":")
+    for method, target in (("POST", f"/images/create?fromImage={name}&tag={tag}"), ("GET", f"/images/{image}/json"),
+                           ("GET", f"/distribution/{image}/json")):
+        assert policy.route(method, "/v1.43" + target).kind == "allow", target
+
+
+@pytest.mark.parametrize(("method", "target"), [
+    ("POST", "/images/create?fromImage=registry.example/other&tag=x"),
+    ("POST", f"/images/create?fromImage={IMAGE.rpartition(':')[0]}"),
+    ("GET", "/images/registry.example/other:x/json"), ("GET", "/distribution/registry.example/other:x/json"),
+    ("GET", f"/images/{IMAGE}/../../info/json"), ("GET", f"/images/{IMAGE}%23/json"), ("GET", f"/images/{IMAGE}#/json"),
+])
+def test_no_other_image_is_pulled_or_inspected(monkeypatch: pytest.MonkeyPatch, method: str, target: str) -> None:
+    with pytest.raises(PolicyDenied):
+        _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY="").route(method, "/v1.43" + target)
+
+
+async def test_no_other_image_is_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    policy, daemon = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY=""), FakeDaemon()
+    with pytest.raises(PolicyDenied, match="is not allowed"):
+        await policy._check_create({}, _create(Image="registry.example/other:x"), daemon)  # type: ignore[arg-type]
+
+
+def test_a_compose_file_that_does_not_name_the_engines_registry_keeps_working(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The engines of a mirrored registry would be refused: their names cannot be told.
+    assert _held(monkeypatch).route("POST", "/images/create?fromImage=mirror.example/pxh-tools&tag=1").kind == "allow"
+
+
 # -- creates --------------------------------------------------------------------------------------------------------
 
 async def test_the_brokers_sandbox_create_is_admitted_and_stamped(proxied) -> None:
