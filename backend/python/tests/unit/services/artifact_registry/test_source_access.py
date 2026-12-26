@@ -1550,22 +1550,17 @@ async def test_a_later_version_written_after_the_check_is_not_what_the_read_give
     assert await authorizer.authorize(MAKER, record) == 2
 
 
-async def test_no_link_is_signed_once_a_version_was_written_after_the_check(world: World) -> None:
+async def test_a_link_to_a_chat_file_is_never_a_signed_storage_link(world: World) -> None:
+    """That one serves its object as it is when opened. The signed-in link checks its reader and the bytes then."""
     report = await world.make(["other"])
-    _ = await world.make(["other"], content=b"v2")
-    link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
-    assert link.endswith("/download/doc-1?version=1")
-    with _written_after_the_check(world, ["other"]):
-        later = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
-    # Another version was written since: the signed-in link, which checks its reader when it is opened.
-    assert "/stream/record/" in later
-
-
-async def test_a_link_to_a_file_s_only_version_is_never_signed(world: World) -> None:
-    """Storage has no index for it, so a signed link would serve what is written there next."""
-    report = await world.make(["other"])
-    link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
-    assert "/stream/record/" in link
+    for version in (1, 2, 3):
+        link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
+        assert link.endswith(f"/stream/record/{report}"), version
+        page = await world.registry.get_download_url(actor=MAKER, artifact_id=report, page=True)
+        assert page == f"https://app.example/record/{report}"
+        _ = await world.make(["other"], content=f"v{version + 1}".encode())
+    older = await world.registry.get_download_url(actor=MAKER, artifact_id=report, version=1)
+    assert older.endswith(f"/stream/record/{report}?version=1")
 
 
 async def _overwritten(world: World, report: str, content: bytes) -> str:

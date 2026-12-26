@@ -806,27 +806,17 @@ class ArtifactRegistryService:
         return await self._content_at(actor, artifact_id, record, served)
 
     async def get_download_url(
-        self, *, actor: Actor, artifact_id: str, version: int | None = None, ttl_s: int = 600,
+        self, *, actor: Actor, artifact_id: str, version: int | None = None, page: bool = False,
     ) -> str:
-        """A link to `version`, or with none asked to the newest version `actor` may open.
+        """The signed-in link to `version`, or with none asked to the newest version `actor` may open; with `page`, to
+        the file's page in the app, which a person can click: the link itself needs the bearer header.
 
-        A signed link serves its storage object as it is when the link is opened,
-        for the link's whole life, and the current version's object takes every
-        later version. So only a reader who opens every version gets one, and only
-        to a version storage has an index for; anyone else, and a file's only
-        version, gets the signed-in link, which is checked for each viewer when opened."""
+        Never a signed storage link: that serves its object as it is when opened, unchecked, for whoever holds it.
+        This one checks each viewer, and compares the bytes with the version, when it is opened."""
         record, served = await self._access.authorize_version(actor, artifact_id, version)
         await _note_read_by_id(self._graph_provider, artifact_id, served, record)
-        newest = int(record.get("version") or 1)
-        # A file's only version has no index where storage can sign.
-        if newest > 1 and await self._access.opens_every_version(actor, artifact_id, newest=newest):
-            doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
-            storage_version = await self._resolve_storage_version(artifact_id, record, served, doc or {})
-            signed = None if storage_version is None else await self._urls.get_download_url(
-                org_id=actor.org_id, document_id=record["externalRecordId"], version=storage_version, ttl_s=ttl_s,
-            )
-            if signed:
-                return signed
+        if page:
+            return await self._blob_store.get_record_page_url(artifact_id)
         # Pinned unless it is the current version, which is what an unpinned link serves.
         pinned = None if served == record.get("version", 1) else served
         return await self._blob_store.get_record_stream_url(artifact_id, version=pinned)
