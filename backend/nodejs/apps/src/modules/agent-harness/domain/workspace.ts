@@ -579,8 +579,8 @@ export function workspaceWritableBy(
   // Its controller stores the skills it runs with before its engine starts; a bundle is write-once at its digest.
   if (
     seed &&
-    [sessionWorkspaceId(run.sessionId), ownWorkspaceId(run)].some(
-      (root) => isSkillBundle(root, workspaceId),
+    [sessionWorkspaceId(run.sessionId), ownWorkspaceId(run)].some((root) =>
+      isSkillBundle(root, workspaceId),
     )
   )
     return true;
