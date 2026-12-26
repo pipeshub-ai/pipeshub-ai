@@ -204,7 +204,7 @@ class AttributeKit:
         and a key this pass did not read is ``building`` (or ``not_fetched`` past the last chunk). Places are by
         position, so a field added ahead of others pushes the last one out of the fetched window; records read while it
         is out hold no value for it, so it must neither stay ``indexed`` nor bring ``indexed`` back when it returns. A
-        write that fails is logged and answers False: only another complete pass can write ``indexed`` again."""
+        write that fails is logged and answers False: ``indexed`` then waits for the next call that says ``complete``."""
         ordered = list(definitions)
         read = {d.key for d in fetched}
         done = {FIRST_CHUNK} if complete else set()

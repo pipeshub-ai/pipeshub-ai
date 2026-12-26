@@ -9,6 +9,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.linear.api_gateway import (
+    LinearAuthError,
+    LinearRateLimited,
+)
 from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_VERSION, VALUES_AS_OF
@@ -39,6 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 UPDATED = 1_717_236_000_000  # _issue's updatedAt
+LATER = UPDATED + 86_400_000
 OLD = "2023-01-01T00:00:00.000Z"
 SEVERITY, AREA = f"{CONNECTOR_ID}/labelgroup:g-sev", f"{CONNECTOR_ID}/labelgroup:g-area"
 
@@ -64,6 +69,7 @@ class _Linear:
         self.labels, self.held = labels, issues
         self.label_reads = 0
         self.failing = False
+        self.label_error: Exception | None = None
         self.changed_at: dict[str, int] = {}
         self.since: list[int | None] = []
 
@@ -89,6 +95,8 @@ class _Linear:
             return _ok({"issues": _page([])})
         assert name == "issueLabels", name
         self.label_reads += 1
+        if self.label_error is not None:
+            raise self.label_error
         if self.failing:
             return GraphQLResponse(success=False, message="Forbidden", status_code=403)
         return _ok({"issueLabels": _page(self.labels)})
@@ -147,7 +155,7 @@ def _world(linear: _Linear) -> tuple[Any, _Store]:
 async def _sync(connector: Any, *, teams: tuple[str, ...] = ("team-1",)) -> list[str]:  # noqa: ANN401
     """The label and issue steps of a run."""
     connector._label_groups_reread, connector._label_values_missing = False, False
-    connector._teams_read_whole, connector._read_everything = set(), True
+    connector._teams_listed_whole, connector._listing_run, connector._read_everything = set(), None, True
     await connector._load_label_groups(sorted(teams))
     _, failed = await connector._sync_issues_for_teams([(_team_rg(t), []) for t in teams])
     await connector._record_label_group_coverage(set(teams))
@@ -317,12 +325,13 @@ async def test_a_label_that_moved_during_an_outage_closes_its_groups_when_the_la
     await _sync(connector)
     linear.labels = [_label("s1", "S1", parent="g-area") if x["id"] == "s1" else x for x in _workspace()]
     linear.failing = True
-    await connector._team_issue_checkpoint("team-1").reset()
     await _sync(connector)
     assert store.values("a") == {SEVERITY: ["s1"]}
     assert "s1" in dict((await _definitions(connector))[SEVERITY].enum_values)
     linear.failing, linear.held = False, {}
     await _sync(connector)
+    states = await _coverage(connector)
+    assert states[SEVERITY] == states[AREA] == BUILDING
     linear.held = {"a": ["s1"]}
     await connector._team_issue_checkpoint("team-1").reset()
     await _sync(connector)
@@ -388,7 +397,7 @@ async def test_a_refresh_after_a_comment_stores_the_values() -> None:
 
 @pytest.mark.usefixtures("claims_on")
 @pytest.mark.parametrize("stopped", ["resumed", "incremental", "one_team"])
-async def test_a_group_answers_only_after_one_run_read_every_team_whole(stopped: str) -> None:
+async def test_a_group_does_not_answer_before_every_team_was_read_whole(stopped: str) -> None:
     connector, _ = _world(_Linear(_workspace(), a=["s1"]))
     key = connector._team_issue_checkpoint("team-1")._key
     if stopped == "resumed":
@@ -460,8 +469,6 @@ async def test_a_change_whose_coverage_could_not_be_saved_is_found_again() -> No
     assert (await _coverage(connector))[SEVERITY] == BUILDING
 
 
-
-
 @pytest.mark.usefixtures("claims_on")
 async def test_a_group_made_restricted_is_closed_though_the_coverage_cannot_be_saved() -> None:
     linear = _Linear(_workspace(), a=["s1"])
@@ -476,7 +483,7 @@ async def test_a_group_made_restricted_is_closed_though_the_coverage_cannot_be_s
 
 
 @pytest.mark.usefixtures("claims_on")
-async def test_a_complete_read_whose_coverage_could_not_be_saved_is_done_again() -> None:
+async def test_a_coverage_that_could_not_be_saved_is_saved_by_the_next_run() -> None:
     linear = _Linear(_workspace(), a=["s1"])
     connector, _ = _world(linear)
     restore = _coverage_down(connector)
@@ -484,7 +491,8 @@ async def test_a_complete_read_whose_coverage_could_not_be_saved_is_done_again()
     assert await _coverage(connector) == {} and await _checkpoint(connector) == NOW
     restore()
     await _sync(connector)
-    assert linear.since[-1] is None and (await _coverage(connector))[SEVERITY] == INDEXED
+    assert linear.since[-1] is not None, "only the coverage was missing, not the read"
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
 
 
 @pytest.mark.usefixtures("claims_on")
@@ -500,3 +508,202 @@ async def test_groups_stop_answering_while_values_are_not_written(monkeypatch: p
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+# ---------------------------------------------------------------- a read spread over several runs
+
+async def _interrupted(connector: Any) -> None:  # noqa: ANN401
+    """A first listing that stored its first page and stopped."""
+    await connector._load_label_groups(["team-1"])
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    run = await checkpoint.begin(reads=connector._label_groups_read_as())
+    await checkpoint.advance(run, "page-2")
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_first_listing_that_was_interrupted_and_resumed_makes_its_groups_answer() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _interrupted(connector)
+    await _sync(connector)
+    assert len(linear.since) == 1 and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("between", ["label_moved", "group_made", "older_version"])
+async def test_a_resumed_listing_whose_first_part_was_read_otherwise_is_read_again(between: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _interrupted(connector)
+    if between == "label_moved":
+        linear.labels = [_label("s1", "S1", parent="g-area") if x["id"] == "s1" else x for x in _workspace()]
+    elif between == "group_made":
+        linear.labels = [*_workspace(), _label("g-new", "New", group=True), _label("n1", "N1", parent="g-new")]
+    else:
+        checkpoint = connector._team_issue_checkpoint("team-1")
+        await checkpoint._write({k: v for k, v in (await checkpoint._read()).items() if k != "resume_whole"})
+    await _sync(connector)
+    assert set((await _coverage(connector)).values()) == {BUILDING}
+    await _sync(connector)
+    assert linear.since[-1] is None and (await _coverage(connector))[SEVERITY] == INDEXED
+    await _sync(connector)
+    assert linear.since[-1] is not None
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_teams_read_whole_by_different_runs_make_the_groups_answer() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    connector.config_service = InMemoryConfigService()  # no coverage yet, as when the run stopped in the second team
+    connector._label_groups_reread = connector._label_values_missing = False
+    await _sync(connector, teams=("team-1", "team-2"))
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_group_made_after_every_issue_was_read_does_not_answer() -> None:
+    linear = _Linear(_workspace(), a=["plain"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    linear.labels = [*[_label("plain", "Plain", parent="g-new") if x["id"] == "plain" else x for x in _workspace()],
+                     _label("g-new", "New", group=True)]
+    linear.held = {}
+    for _ in range(2):
+        await _sync(connector)
+    states = await _coverage(connector)
+    assert states[f"{CONNECTOR_ID}/labelgroup:g-new"] == BUILDING and states[SEVERITY] == INDEXED
+
+
+# ---------------------------------------------------------------- what is owed
+
+@pytest.mark.usefixtures("claims_on")
+async def test_an_issue_waiting_for_a_label_is_read_again_once_linear_lists_it_and_not_before() -> None:
+    linear = _Linear(_workspace(), a=["late"])
+    connector, store = _world(linear)
+    for _ in range(4):
+        await _sync(connector)
+    assert await _checkpoint(connector) == NOW and store.values("a") is None
+    await _sync(connector)
+    assert linear.since[-1] is not None, "a label Linear may never list must not have the team read for ever"
+    linear.labels = [*_workspace(), _label("late", "Late", parent="g-sev")]
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["late"]}
+    await _sync(connector)
+    assert linear.since[-1] is not None, "it is read again once"
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("labels", ["read", "unread"])
+async def test_a_reindexed_issue_the_listing_has_passed_is_listed_again_once(labels: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    connector._now.return_value = LATER
+    await _sync(connector)
+    store.age("a")
+    read = connector._read_labels_or_keep_stored
+    if labels == "unread":
+        connector._read_labels_or_keep_stored = AsyncMock(return_value=False)
+    record, permissions = await connector._check_and_fetch_updated_issue(_ticket("a", source_updated_at=1))
+    connector._read_labels_or_keep_stored = read
+    await store.on_new_records([(record, permissions)])
+    assert store.values("a") is None and await _checkpoint(connector) == LATER
+    await _sync(connector)
+    assert linear.since[-1] == UPDATED - 1 and store.values("a") == {SEVERITY: ["s1"]}
+    await _sync(connector)
+    assert linear.since[-1] > UPDATED
+
+
+async def test_a_reindex_during_a_sync_is_not_lost_when_the_sync_finishes() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    await _sync(connector)
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    await checkpoint.ask_reread(UPDATED)
+    run = await checkpoint.begin()
+    await checkpoint.ask_reread(UPDATED)
+    await checkpoint.finish(run)
+    assert (await checkpoint.begin()).since == UPDATED - 1
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_resumed_run_does_not_pay_what_was_owed_after_it_started() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _interrupted(connector)
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    await checkpoint.owe_everything()
+    reads = connector._label_groups_read_as()
+    await checkpoint.finish(await checkpoint.begin(reads=reads), clean=False)
+    assert (await checkpoint.begin(reads=reads)).is_full
+
+
+# ---------------------------------------------------------------- the switch, and an unreachable Linear
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("was", ["answering", "still_being_read"])
+async def test_the_switch_turned_off_is_noticed_though_the_labels_cannot_be_read(
+        was: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    if was == "answering":
+        await _sync(connector)
+    else:
+        await _interrupted(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    linear.failing, linear.held = True, {"a": ["s2"]}
+    await _sync(connector)
+    assert INDEXED not in (await _coverage(connector)).values()
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    linear.failing = False
+    await _sync(connector)
+    assert linear.since[-1] is None
+    assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+async def test_a_restricted_group_is_closed_though_the_coverage_cannot_be_read_and_values_are_not_written() -> None:
+    linear = _Linear(_workspace())
+    connector, _ = _world(linear)
+    await _sync(connector)
+    linear.labels = [*_workspace(), _label("s9", "Secret", parent="g-sev", team="team-1")]
+    config, read = connector.config_service, connector.config_service.get_config
+
+    async def refuse(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if "attributeCoverage" in key:
+            raise ConnectionError("down")
+        return await read(key, *args, **kwargs)
+
+    config.get_config = refuse
+    await _sync(connector)
+    config.get_config = read
+    severity = (await _definitions(connector))[SEVERITY]
+    assert severity.visibility is Visibility.RESTRICTED and "s9" not in dict(severity.enum_values)
+
+
+@pytest.mark.parametrize("error", [LinearRateLimited("slow down", 429), LinearAuthError("no")])
+async def test_a_label_list_linear_refuses_does_not_keep_the_issues_from_their_teams(error: Exception) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    linear.label_error = error
+    connector, store = _world(linear)
+    await _sync(connector)
+    assert "a" in store.nodes
+
+
+@pytest.mark.parametrize("error", [LinearRateLimited("slow down", 429), LinearAuthError("no")])
+async def test_a_reindex_linear_refuses_stores_what_it_has_and_reports_the_refusal(error: Exception) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"], b=["s1"], c=["s1"]))
+    read = connector._read_labels_or_keep_stored
+
+    async def labels(issue: dict[str, Any], *, stored: bool) -> bool:
+        if issue["id"] == "b":
+            raise error
+        return await read(issue, stored=stored)
+
+    connector._read_labels_or_keep_stored = labels
+    processor = connector.data_entities_processor
+    processor.on_new_records.reset_mock()
+    processor.reindex_existing_records = AsyncMock()
+    with pytest.raises(type(error)):
+        await connector.reindex_records([_ticket(i, source_updated_at=1) for i in "abc"])
+    assert [r.external_record_id for r, _ in processor.on_new_records.await_args.args[0]] == ["a"]
+    processor.reindex_existing_records.assert_not_awaited()

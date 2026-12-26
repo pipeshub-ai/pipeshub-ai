@@ -606,7 +606,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._label_values_missing = False
         # The team being listed has values that an outage kept from being read or stored
         self._label_values_owed = False
-        self._teams_read_whole: set[str] = set()
+        self._label_groups_read_as_at_start = ""
+        # Labels the issues of the team being listed hold and Linear did not list
+        self._labels_awaited: set[str] = set()
+        self._listing_run: ListingRun | None = None
+        self._teams_listed_whole: set[str] = set()
 
     @staticmethod
     def _now() -> int:
@@ -943,7 +947,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             self._issue_parent_ids = set()
             self._label_groups_reread = False
             self._label_values_missing = False
-            self._teams_read_whole = set()
+            self._teams_listed_whole, self._listing_run = set(), None
 
             # Step 1: Get active users from system
             users = await self.data_entities_processor.get_all_active_users()
@@ -1451,8 +1455,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
                 checkpoint = self._team_issue_checkpoint(team_id)
                 self._label_values_owed = False
-                run = await checkpoint.begin(
-                    repay=entities.writes_claims(self.connector_name) and self._group_of_label is not None)
+                self._labels_awaited = set()
+                run = self._listing_run = await checkpoint.begin(
+                    reads=self._label_groups_read_as() if entities.writes_claims(self.connector_name) else None,
+                    listed=self._group_of_label or ())
 
                 if run.is_full:
                     full_sync_team_ids.add(team_id)
@@ -1498,14 +1504,15 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
                 if failures:
                     self._read_everything = False
-                elif not without_values and run.is_full and not run.resumed:
-                    self._teams_read_whole.add(team_id)
                 if (failures or without_values) and await self._hold_checkpoint(
                         checkpoint, team_key, [*failures, *without_values]):
                     if failures:
                         failed_team_keys.append(team_record_group.name or team_key)
                 else:
-                    await checkpoint.finish(run, owes=self._label_values_owed)
+                    await checkpoint.finish(run, owes=self._label_values_owed, awaits=self._labels_awaited,
+                                            clean=not failures and not without_values)
+                    if run.is_full:
+                        self._teams_listed_whole.add(team_id)
 
                 # Log final status
                 if total_records_processed > 0:
@@ -2004,22 +2011,25 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._group_of_label = None
         self._label_group_team_ids = tuple(team_ids)
         config, org_id = self.config_service, self.data_entities_processor.org_id
+        writes = entities.writes_claims(self.connector_name)
+        # Before Linear is asked: the groups must stop answering whether or not it does.
+        retired = writes or await self._retire_label_group_coverage()
         try:
             labels = await self._api.all_nodes(
                 "issueLabels", ["issueLabels"], {"includeArchived": True}, page_size=LABEL_PAGE_SIZE, explicit_end=True)
             kit = self._label_group_kit()
             groups = read_definitions([label_groups.group_definitions(labels)])
+            definitions = kit.definitions(groups).definitions
+            await self._narrow_restricted_groups(definitions)
             # Before the new definitions are saved: a run that stops in between finds the change again.
-            if entities.writes_claims(self.connector_name):
-                definitions = kit.definitions(groups).definitions
-                await self._narrow_restricted_groups(definitions)
+            if writes:
                 await self._reopen_changed_groups(definitions, labels)
-            else:
-                await self._retire_label_group_coverage()
+            elif not retired:
+                return  # groups that may still answer keep the definitions their values are of
             found = await kit.register(config, org_id, groups)
         except Exception as e:
-            if self._stops_the_sync(e):
-                raise
+            # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
+            # tell whether Linear still answers.
             self.logger.warning("Linear label groups not read (%s): issues sync without them", type(e).__name__)
             return
         if found.left_out:
@@ -2040,16 +2050,28 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if narrowed != list(stored):
             await catalog.save_scope(org_id, self.connector_id, narrowed)
 
-    async def _retire_label_group_coverage(self) -> None:
+    async def _retire_label_group_coverage(self) -> bool:
         """While values are not written, issues and groups change without the stored values following. The groups stop
-        answering, and the first sync that writes values again reads every issue."""
+        answering, and the first sync that writes values again reads every issue. False when that could not be stored."""
         coverage = CoverageStore(self.config_service)
         org_id = self.data_entities_processor.org_id
-        if INDEXED not in (await coverage.load(org_id, self.connector_id)).values():
-            return
-        await self._owe_every_value(self._label_group_team_ids)
-        await coverage.update(org_id, self.connector_id, lambda states: {
-            k: BUILDING if state == INDEXED else state for k, state in states.items()})
+        try:
+            if INDEXED not in (await coverage.load(org_id, self.connector_id)).values():
+                return True
+            await self._owe_every_value(self._label_group_team_ids)
+            await coverage.update(org_id, self.connector_id, lambda states: {
+                k: BUILDING if state == INDEXED else state for k, state in states.items()})
+        except Exception as e:
+            self.logger.warning("Linear label groups may still answer (%s): tried again at the next sync", type(e).__name__)
+            return False
+        return True
+
+    def _label_groups_read_as(self) -> str:
+        """Names the groups whose values this run stores, for a listing to remember what its issues were read as. Empty
+        while the labels are not known. A group's options are not part of it: see ``_reopen_changed_groups``."""
+        if self._group_of_label is None:
+            return ""
+        return hashlib.sha256("\n".join(sorted(d.key for d in self._label_groups.fetched.values())).encode()).hexdigest()[:16]
 
     async def _owe_every_value(self, team_ids: Iterable[str]) -> None:
         for team_id in team_ids:
@@ -2071,7 +2093,15 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         now = {d.key: {o for o, _ in d.enum_values} for d in definitions}
         changed = {key for key, options in stored.items() if key in now and (now[key] ^ options) - (fresh - options)}
         if changed:
-            await CoverageStore(config).update(org_id, self.connector_id, lambda states: {
+            if self._listing_run is not None:
+                self._listing_run.whole = ""
+            coverage = CoverageStore(config)
+            # Before the groups ever answered, nobody knows to ask for a full sync: the next one reads every issue.
+            building = INDEXED not in (await coverage.load(org_id, self.connector_id)).values()
+            for team_id in self._label_group_team_ids:
+                checkpoint = self._team_issue_checkpoint(team_id)
+                await (checkpoint.owe_everything() if building else checkpoint.forget_whole())
+            await coverage.update(org_id, self.connector_id, lambda states: {
                 k: BUILDING if k in changed and state == INDEXED else state for k, state in states.items()})
 
     async def _put_label_groups(self, ticket: TicketRecord, issue_data: dict[str, Any]) -> None:
@@ -2087,6 +2117,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if groups is None and not self._label_groups_reread:
                 # A label made after this run read the list
                 self._label_groups_reread = True
+                self._label_groups_read_as_at_start = self._label_groups_read_as()
                 await self._load_label_groups(self._label_group_team_ids)
                 if self._group_of_label is not None:
                     groups = label_groups.issue_groups(label_ids, self._group_of_label)
@@ -2096,6 +2127,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return
         self._label_values_missing = True
         self._issues_without_values.add(ticket.external_record_id)
+        if self._group_of_label is not None and isinstance(label_ids, list):
+            self._labels_awaited.update(x for x in label_ids if x not in self._group_of_label)
         if entities.writes_claims(self.connector_name):
             ticket.source_attributes = {}
 
@@ -2123,16 +2156,20 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         return missing
 
     async def _record_label_group_coverage(self, team_ids: set[str]) -> None:
-        """A group answers once one run read every issue of every team with the same definitions and stored its values."""
+        """A group answers once every issue of every team was read as the same groups and its values stored. The teams
+        may have been read by different runs. A coverage that cannot be saved is saved by the next run."""
         if not entities.writes_claims(self.connector_name) or self._group_of_label is None:
             return
-        complete = bool(team_ids) and team_ids <= self._teams_read_whole \
-            and not self._label_values_missing and not self._label_groups_reread
-        recorded = await self._label_group_kit().record_coverage(
+        read_as = self._label_groups_read_as()
+        if self._label_groups_reread and read_as != self._label_groups_read_as_at_start:
+            # A group made while its issues were being read
+            await self._owe_every_value(self._teams_listed_whole)
+        complete = bool(team_ids) and not self._label_values_missing and not self._label_groups_reread
+        for team_id in sorted(team_ids) if complete else ():
+            complete = complete and await self._team_issue_checkpoint(team_id).has_read_whole(read_as)
+        await self._label_group_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._label_groups.definitions,
             self._label_groups.fetched.values(), complete=complete, log=self.logger)
-        if complete and not recorded:
-            await self._owe_every_value(team_ids)
 
     async def _read_all_labels(self, issue_data: dict[str, Any]) -> None:
         """Give *issue_data* every label of its issue: the issue queries carry only the first ones.
@@ -5983,6 +6020,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             updated_records = []
             non_updated_records = []
 
+            stopped: Exception | None = None
             for record in record_results:
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(record)
@@ -5992,6 +6030,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
+                    if self._stops_the_sync(e):
+                        stopped = e  # the records checked so far are still stored
+                        break
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
@@ -6028,6 +6069,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
                 if skipped_count > 0:
                     self.logger.warning(f"Skipped reindex for {skipped_count} records that are not properly typed")
+
+            if stopped is not None:
+                raise stopped
 
         except Exception as e:
             self.logger.error(f"❌ Failed to reindex Linear records: {e}")
@@ -6101,6 +6145,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 return None
 
         except Exception as e:
+            if self._stops_the_sync(e):
+                raise
             log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
@@ -6155,7 +6201,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             elif not self._team_in_filter(team_id):
                 return None  # its team is left out by the filter; the record stays unlinked
 
-            await self._read_labels_or_keep_stored(issue_data, stored=True)
+            labels_read = await self._read_labels_or_keep_stored(issue_data, stored=True)
 
             # Transform issue to ticket record
             ticket_record = self._transform_issue_to_ticket_record(issue_data, team_id, record)
@@ -6163,8 +6209,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 return None  # left out by the date filters; the record stays unlinked
             if entities.writes_claims(self.connector_name):
                 # A reindex reads no label groups. An empty map stores only the version it read, so the values of the
-                # older one read as unknown until the next sync, which lists the changed issue, writes them.
+                # older one read as unknown until the next sync writes them.
                 ticket_record.source_attributes = {}
+            if current_updated_at and (not labels_read or ticket_record.source_attributes is not None):
+                await self._team_issue_checkpoint(team_id).ask_reread(current_updated_at)
 
             # Extract permissions (empty list for now, Linear doesn't have explicit permissions)
             permissions = []
@@ -6172,6 +6220,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return (ticket_record, permissions)
 
         except Exception as e:
+            if self._stops_the_sync(e):
+                raise
             log_skipped_part(self.logger, e, f"Error checking issue {record.id} at source: {e}")
             return None
 
