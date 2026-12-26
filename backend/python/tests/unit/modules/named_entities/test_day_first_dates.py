@@ -38,6 +38,13 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     ([" " * 3000 + ITALIAN], True),
     (["Due date: 07/03/2026"], False),  # too short for its language to be told
     (["Expires 07/03/2026"], False),
+    (["Maria Rossi, start date 07/03/2026"], False),  # an English line with foreign names in it
+    (["Notes from 07/03/2026 call with Giulia Bianchi"], False),
+    (["Il contratto decorre dal 07/03/2026."], True),  # one short sentence is enough
+    (["Le contrat commence le 07/03/2026."], True),
+    (["Der Vertrag beginnt am 07/03/2026."], True),
+    (["El contrato empieza el 07/03/2026."], True),
+    (["The contract starts on 07/03/2026."], False),
     ([], False),
 ])
 def test_the_order_a_document_writes_its_dates_in(texts: list[str], expected: bool) -> None:
@@ -68,7 +75,11 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     assert value is not None and value.timex[:10] == day
 
 
-@pytest.mark.parametrize(("text", "day"), [(ITALIAN, "2026-03-07"), (ENGLISH, "2026-07-03")])
+@pytest.mark.parametrize(("text", "day"), [
+    (ITALIAN, "2026-03-07"),
+    (ENGLISH, "2026-07-03"),
+    ("La riunione è fissata per il 07/03/2026.", "2026-03-07"),
+])
 async def test_extraction_reads_the_documents_order(text: str, day: str) -> None:
     block = Block(id="b0", index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=text)
     extraction = await NamedEntityExtractor().extract(NamedEntityRequest(blocks=[block]))
