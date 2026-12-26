@@ -483,6 +483,133 @@ def test_what_changed_since_a_spelled_quarter_is_a_time() -> None:
     assert _identifiers("Summarize what changed since third-quarter 2023") == {}
 
 
+# What a name or a period can stand in without changing what it is.
+_MARKS = [
+    "{}", '"{}"', "'{}'", "\u201c{}\u201d", "\u2018{}\u2019", "\u00ab{}\u00bb", "\u201e{}\u201c", "({})", "[{}]", '("{}")',
+    "**{}**", "`{}`", "_{}_",
+]
+_TIME_LEADS = ["since", "before", "after", "until", "till", "as of", "prior to"]
+# One word in several scripts, with combining marks, composed and decomposed.
+_SCRIPTS = ["Board Pack", "बोर्ड पैक", "नीति", "理事会資料", "تقرير المجلس", "R\u00e9sum\u00e9", "Re\u0301sume\u0301"]
+_JOINS = ["{} and {}", "{}, then {}", "{} & {}", "{}; {}", "{} plus {}", "{} as well as {}", "{} और {}"]
+
+
+def _spelled(quarter: int, year: int) -> list[str]:
+    ordinal = ["first", "second", "third", "fourth"][quarter - 1]
+    return [
+        f"Q{quarter} {year}", f"q{quarter}-{year}", f"{year} Q{quarter}", f"{year}-Q{quarter}", f"Q{quarter} of {year}",
+        f"{ordinal} quarter {year}", f"{ordinal}-quarter of {year}",
+    ]
+
+
+@pytest.mark.parametrize("mark", _MARKS)
+@pytest.mark.parametrize("lead", _TIME_LEADS)
+def test_a_period_after_a_time_word_is_a_time_in_any_marks_and_spelling(lead: str, mark: str) -> None:
+    for name, period in itertools.product(_SCRIPTS, ["2023", *_spelled(3, 2023), "2023-03-01"]):
+        time = f"{lead} {mark.format(period)}"
+        absent = {"a": f"{name} 2023", "b": "HR Policy"}
+        both = {"a": f"{name} 2023", "b": f"{name} 2024", "c": "HR Policy"}
+        for order in ("6A2B", "3A3B"):
+            assert _whole_read_target(f"Summarize the 2024 {name} {time}", _order(order), absent) != "a", (name, time)
+        for order in ("6A1B1C", "3A3B2C"):
+            assert _whole_read_target(f"Summarize the 2024 {name} {time}", _order(order), both) != "a", (name, time)
+        # The time vetoes nothing either: a document of another year is still the one the request names.
+        reason = _whole_read_decision(f"Summarize the {name} {time}", _order("6A2B"), {"a": f"{name} 2024", "b": "HR Policy"})[1]
+        assert reason != "named_absent", (name, time)
+
+
+@pytest.mark.parametrize("mark", _MARKS)
+@pytest.mark.parametrize("lead", _TIME_LEADS)
+def test_a_file_a_time_word_introduces_is_never_the_document_asked_for(lead: str, mark: str) -> None:
+    for the, name in itertools.product(["", "the "], ["2023 Summary.pdf", "2023-Summary.pdf", "Board Pack 2023.pdf", "2023_नीति.pdf"]):
+        request_text = f"Summarize the 2024 findings {lead} {the}{mark.format(name)} was published"
+        titles = {"a": name, "b": "Travel Policy", "c": "Unrelated Notes"}
+        for order in ("6C1A1B", "6A1B1C"):
+            assert _whole_read_target(request_text, _order(order), titles) != "a", request_text
+
+
+_PERIODS = [(1, 2024, 3, 2024), (4, 2023, 1, 2024), (2, 2023, 1, 2025), (1, 2023, 3, 2024)]
+
+
+@pytest.mark.parametrize("form", ["from {} to {}", "{} - {}", "{} \u2013 {}", "between {} and {}", "({} until {})", '"{}" through "{}"'])
+@pytest.mark.parametrize("ends", _PERIODS)
+def test_a_range_of_quarters_with_years_holds_exactly_what_lies_within_it(ends: tuple[int, int, int, int], form: str) -> None:
+    from app.agents.chat_modes.setup import _contradicted
+
+    first, last = ends[1] * 4 + ends[0] - 1, ends[3] * 4 + ends[2] - 1
+    quarters, years = {n % 4 + 1 for n in range(first, last + 1)}, {n // 4 for n in range(first, last + 1)}
+    for start, end in itertools.product(_spelled(*ends[:2]), _spelled(*ends[2:])):
+        titles = {"a": "Board Pack " + form.format(start, end)}
+        for quarter in range(1, 5):
+            vetoed = bool(_contradicted(f"Summarize the Q{quarter} board pack", titles))
+            assert vetoed == (quarter not in quarters), (titles, quarter)
+        for year in range(2022, 2027):
+            assert bool(_contradicted(f"Summarize the {year} board pack", titles)) == (year not in years), (titles, year)
+
+
+_JOINED_PAIRS = [
+    # (the exact title, the other title, the other as the request names it)
+    ("Board Pack", "Board Pack 2023", "2023 board pack"), ("Board Pack Notes", "Board Pack", "board pack"),
+    ("HR Policy", "Travel Policy", "travel policy"), ("नीति", "नीति 2023", "2023 नीति"),
+    ("Budget 2024", "Budget 2023", "2023 budget"), ("Terms and Fees", "Fees", "fees"),
+]
+
+
+@pytest.mark.parametrize("join", _JOINS)
+@pytest.mark.parametrize(("exact", "title", "asked"), _JOINED_PAIRS)
+def test_an_exact_name_joined_to_any_other_title_reads_neither(exact: str, title: str, asked: str, join: str) -> None:
+    # The third title shares a word with the second, so no word of its own names that one.
+    titles = {"a": exact, "b": title, "c": f"Unrelated {title.split()[-1]}"}
+    for quotes, turned in itertools.product(_MARKS[1:7], [False, True]):
+        pair = (f"the {asked}", quotes.format(exact)) if turned else (quotes.format(exact), f"the {asked}")
+        for order in ("6A1B1C", "1C5A2B", "3A3B2C", "3A3B1C", "1B6A1C"):
+            decision = _whole_read_decision(f"Summarize {join.format(*pair)}", _order(order), titles)
+            assert decision[0] is None, (pair, order, decision)
+
+
+@pytest.mark.parametrize("join", _JOINS)
+@pytest.mark.parametrize(("exact", "asked", "retrieved"), [
+    ('"Board Pack"', "the Board Pack 2024", {"a": "Board Pack", "b": "Board Pack 2023"}),
+    ('"Board Pack"', "the 2024 board pack", {"a": "Board Pack", "b": "Board Pack 2023"}),
+    ("Board-Pack.pdf", "the Board Pack 2024", {"a": "Board-Pack.pdf", "b": "Board Pack 2023"}),
+    ('"नीति"', "the नीति 2024", {"a": "नीति", "b": "नीति 2023"}),
+    # The absent sibling is seen from the exact title alone.
+    ('"Board Pack 2023"', "the Board Pack 2024", {"a": "Board Pack 2023", "b": "Travel Policy"}),
+])
+def test_an_exact_name_reads_nothing_beside_a_sibling_that_was_not_retrieved(
+    exact: str, asked: str, retrieved: dict[str, str], join: str,
+) -> None:
+    for order in ("6A2B", "2A6B", "3A3B", "1B9A"):
+        assert _whole_read_target(f"Summarize {join.format(exact, asked)}", _order(order), retrieved) is None
+
+
+@pytest.mark.parametrize(("asked", "other"), [("4.2", "4.1"), ("v2.1", "v2.2"), ("v3", "v2"), ("2024", "2023"), ("Q3", "Q4")])
+@pytest.mark.parametrize("name", _SCRIPTS)
+def test_an_identifier_vetoes_beside_a_name_in_any_script(name: str, asked: str, other: str) -> None:
+    for mark, request_text in itertools.product(_MARKS, ["Summarize the {n} {i}", "Summarize the {i} {n}"]):
+        text = request_text.format(n=name, i=mark.format(asked))
+        assert _whole_read_target(text, _order("6A2B"), {"a": f"{name} {other}", "b": "HR Policy"}) is None, text
+        assert _whole_read_target(text, _order("6A2B"), {"a": f"{name} {asked}", "b": "HR Policy"}) == "a", text
+
+
+@pytest.mark.parametrize("name", [*_SCRIPTS, "Board Pack and Notes", "Changes since 2023", "Compared Risks"])
+def test_an_exact_name_alone_is_read_in_any_quotes(name: str) -> None:
+    # What the rules above must not cost: nothing else is asked for, or only a year that names no title.
+    for quotes, rest, order in itertools.product(_MARKS[1:7], ["", " for the 2024 audit"], ["6A2B", "2B6A", "6B2A"]):
+        request_text = f"Summarize {quotes.format(name)}{rest}"
+        assert _whole_read_target(request_text, _order(order), {"a": name, "b": "HR Policy"}) == "a", (request_text, order)
+
+
+def test_a_title_the_rest_of_the_request_gives_in_full_is_another_document() -> None:
+    titles = {"a": "Leave", "b": "Leave Policy"}
+    assert _whole_read_target('Summarize the "Leave" section of the Leave Policy', _order("6A2B"), titles) != "a"
+
+
+def test_the_longest_typed_name_is_the_one_given() -> None:
+    titles = {"a": "Notes.pdf", "b": "Board Pack Notes.pdf"}
+    assert _whole_read_decision("Summarize Board Pack Notes.pdf", _order("6A2B"), titles) == ("b", "exact_name")
+
+
 @pytest.mark.parametrize("typed", ["Summarize the board pack", None])
 def test_an_attachment_names_no_document(typed: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     # The factory adds the attachment to the description too, which is the request when no person typed one.
@@ -539,9 +666,10 @@ _TITLES_100 = {f"r{i}": f"Board Pack Q{1 + i % 4} {2015 + i % 10} part {i}.pdf" 
 # Marks that open a quote and never close it, and time and range words with no end.
 _OPENINGS = "Summarize " + "\u201cthe board pack \u2018notes 'and \"figures " * 2000
 _RANGES = "Summarize " + "from 2022 between q1 since 2023 2024 to 4.2 board pack " * 1500
+_EXACT = {"exact": (f'{_LONG} Then "Board Pack Q1 2015 part 0.pdf"', _TITLES_100)}
 LONG_CASES = {"openings": (_OPENINGS, _TITLES_100), "ranges": (_RANGES, _TITLES_100),
               "stack": (_STACK, _TITLES_30), "files": (_FILES, _TITLES_100), "quote": (_UNTERMINATED, _TITLES_100),
-              "long": (_LONG, _TITLES_100)}
+              "long": (_LONG, _TITLES_100), **_EXACT}
 
 
 @pytest.mark.parametrize("case", list(LONG_CASES))
@@ -646,6 +774,10 @@ GRID_TITLES: list[dict[str, str]] = [
     *(titles for _, titles in _NOT_CONTRADICTIONS), {"a": "Onboarding Doc B1", "b": "Travel Policy"},
     # Two dropped siblings, a time in a title, a dotted version with no version word, a joiner inside a title.
     _ANNUAL, _ROADMAPS, _API_SPEC, _JOINED_TITLE,
+    # A name in quotes after a time word, a range of quarters with years, an exact name beside its own siblings.
+    {"a": "2023 Summary.pdf", "b": "Travel Policy", "c": "Unrelated Notes"},
+    {"a": "Board Pack from Q1 2024 to Q3 2024", "b": "Travel Policy"}, {"a": "नीति 4.1", "b": "Travel Policy"},
+    {"a": "Board Pack", "b": "Board Pack 2023"}, {"a": "Board Pack", "b": "Board Pack 2023", "c": "HR Policy 2023"},
 ]
 GRID_REQUESTS = [
     FILE, *SPOKEN, "Summarize the board pack", "List every item in the 2023 board pack", "Summarize the v3 API spec",
@@ -663,6 +795,9 @@ GRID_REQUESTS = [
     *dict.fromkeys(request for request, _, _ in _READS_NOTHING), *(request for request, _ in _WITHIN_A_TITLES_RANGE[::4]),
     *dict.fromkeys(request for request, *_ in _READ_BY_EXACT_NAME[1:]),
     'Summarize "Board Pack and Notes" and the board pack', "Summarize the API spec rated 4.5 stars",
+    'Summarize the 2024 board pack after "2023"', 'Summarize the 2024 findings after "2023 Summary.pdf" was published',
+    "Summarize the Q2 2024 board pack", 'Summarize "Board Pack" and the 2023 board pack', "Summarize the नीति 4.2",
+    'Summarize "Board Pack" and the Board Pack 2024', 'Summarize the "Leave" section of the Leave Policy',
 ]
 GRID_ORDERS = {
     2: ["6A2B", "2A6B", "3A3B", "1B9A", "6B2A"], 3: ["5A2B1C", "1C5A2B", "3A3B2C", "2C6A1B", "6C1A1B"],
@@ -692,14 +827,17 @@ def changed_decisions() -> list[tuple[str, dict[str, str], str, tuple[str | None
 
 
 def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_request_states() -> None:
-    from app.agents.chat_modes.setup import _contradicted, _exact_records, _identifiers
+    from app.agents.chat_modes.setup import _contradicted, _exact_names, _identifiers
 
     changes = changed_decisions()
     assert changes, "the grid exercises the veto"
     for request, titles, _, before, after in changes:
+        names = _exact_names(request, titles, {})
         if after[1] == "exact_name":
-            assert after[0] in set().union(*_exact_records(request, titles, {}))
+            assert after[0] in names.quoted | names.typed
             continue
+        if after[0] is None and names.quoted | names.typed:
+            continue  # an exact name joined to another document reads neither
         dropped = _contradicted(request, titles)
         assert dropped, f"a decision changed with no title contradicting the request: {request!r} {titles}"
         assert after[0] not in dropped, "a contradicting title is never read"
@@ -713,12 +851,12 @@ def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_req
 def test_nothing_changes_where_no_title_contradicts_the_request_or_is_given_exactly() -> None:
     from app.agents.chat_modes.setup import (
         _contradicted,
-        _exact_records,
+        _exact_names,
         _ranked_decision,
     )
 
     for request, records, titles in _grid():
-        if not _contradicted(request, titles) and not any(_exact_records(request, titles, {})):
+        if not _contradicted(request, titles) and not (_exact_names(request, titles, {}).quoted | _exact_names(request, titles, {}).typed):
             assert _whole_read_decision(request, records, titles) == _ranked_decision(request, records, titles)
 
 
