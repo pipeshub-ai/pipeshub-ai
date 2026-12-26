@@ -1346,7 +1346,8 @@ case "$*" in
 esac
 exit 0
 STUB
-    chmod +x "$work/bin/docker"; : >"$work/Dockerfile"  # what --build looks for
+    printf '#!/bin/sh\n' >"$work/bin/ss"  # no port of this host is taken: a CI runner may hold 443 itself
+    chmod +x "$work/bin/docker" "$work/bin/ss"; : >"$work/Dockerfile"  # what --build looks for
     printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=%s\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' "$port" >"$dir/.env"
     flags=(--upgrade --yes); [[ "$mode" != build ]] || flags+=(--build)
     launch() { (cd "$dir" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" STATE="$work" PUBLISHED="$port" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "$@" bash ./install.sh "${flags[@]}" 2>&1 </dev/null); }
