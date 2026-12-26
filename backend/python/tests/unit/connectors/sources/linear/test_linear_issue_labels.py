@@ -75,6 +75,8 @@ class _Linear:
         assert name in LinearGraphQLOperations.QUERIES, f"{name} is not registered"
         if name == "issueChildren":  # attachments and documents of an issue new to the store
             return _ok({"issues": _page([])})
+        if name in ("issueAttachments", "issueDocuments"):  # of an issue that changed team
+            return _ok({"issue": {"id": variables["id"], "attachments": _page([]), "documents": _page([])}})
         assert name == "labelsOfIssue"
         self.label_requests.append(variables)
         if self.label_answer is not None:
@@ -251,8 +253,14 @@ async def test_an_issue_that_cannot_be_refreshed_holds_up_no_other_issue_or_proj
         connector._api.complete = refused
     activity = {"commentActivity": [{"issue": {"id": "first"}}, {"issue": {"id": "second"}}], "projectUpdateActivity": [{"project": {"id": "p"}}]}
 
-    async def pages(operation: str, *_a: object, **_k: object) -> AsyncIterator[tuple[list, None, None]]:
-        yield activity[operation], None, None
+    listed = connector._api.pages
+
+    async def pages(operation: str, *args: object, **kwargs: object) -> AsyncIterator[tuple[list, Any, Any]]:
+        if operation in activity:
+            yield activity[operation], None, None
+            return
+        async for page in listed(operation, *args, **kwargs):
+            yield page
 
     connector._api.pages = pages
     connector._refresh_projects = AsyncMock()
@@ -271,13 +279,17 @@ async def test_an_issue_that_cannot_be_refreshed_holds_up_no_other_issue_or_proj
 
 
 @pytest.mark.parametrize("answer", UNREADABLE)
-async def test_a_reindex_whose_labels_cannot_be_read_writes_nothing(answer: GraphQLResponse) -> None:
+async def test_a_reindex_whose_labels_cannot_be_read_still_updates_the_issue_and_keeps_its_labels(answer: GraphQLResponse) -> None:
     linear = _Linear(many=_labels(120))
     linear.label_answer = answer
     connector = _connected(linear)
     connector._team_in_filter = MagicMock(return_value=True)
+    stored = _ticket("many", labels=_names(120), source_updated_at=1)
+    connector.data_entities_processor.get_typed_record_by_external_id = AsyncMock(return_value=stored)
 
-    assert await connector._check_and_fetch_updated_issue(_ticket("many", source_updated_at=1)) is None
+    record, _ = await connector._check_and_fetch_updated_issue(stored)
+
+    assert record.source_updated_at == _UPDATED_MS and record.labels == _names(120)
 
 
 async def test_a_full_sync_restores_cut_labels_of_an_unchanged_issue() -> None:

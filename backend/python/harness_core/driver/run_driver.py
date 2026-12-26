@@ -188,6 +188,8 @@ class AssembledRuntime:
     child_result: ChildResultShaper | None = None
     # The context compiler (P4.1/P4.2); unset, requests are assembled by ``shaper`` as before.
     context: ContextCompiler | None = None
+    # With ``context`` unset, the model's window ``shaper`` cuts by.
+    window_tokens: int | None = None
     # What summarises for the person's ``/compact`` when ``context`` is unset (SLASH2 C2).
     compactor: ContextCompiler | None = None
     auto_compact: bool = False
@@ -367,6 +369,7 @@ class RunDriver:
                 child_result=runtime.child_result,
                 child_workspaces=self.child_workspaces,
                 context=runtime.context,
+                window_tokens=runtime.window_tokens,
                 compactor=runtime.compactor,
                 auto_compact=runtime.auto_compact,
                 model_policy=runtime.model_policy,
