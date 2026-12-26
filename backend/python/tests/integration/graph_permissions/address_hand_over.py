@@ -287,6 +287,31 @@ async def an_account_that_moves_while_its_address_passes_on_keeps_its_own(space:
         assert await space.reads("holder") == set()
 
 
+async def a_state_is_written_only_while_the_account_has_the_address(space: Space) -> None:
+    processor = space.data_entities_processor
+    account = account_node_id(processor.org_id, space.connector_id, LEFT)
+
+    async def write(state: str, expected: dict[str, str]) -> bool:
+        async with processor.data_store_provider.transaction() as store:
+            return await store.set_source_account_state_if(account, state, expected)
+
+    async def stored() -> tuple[str, str]:
+        doc = await processor.data_store_provider.graph_provider.get_document(account, CollectionNames.SOURCE_ACCOUNTS.value, raise_on_error=True)
+        return doc["email"], doc["state"]
+
+    with space.bind():
+        await space.setting(on=True)
+        await space.write()
+        await space.list_users((OWNER, "owner"), (LEFT, "moved"))
+        assert await stored() == (space.emails["moved"], "listed")
+        assert not await write("withdrawn", {"email": space.emails["holder"]})
+        assert await stored() == (space.emails["moved"], "listed")
+        assert await space.linked_accounts("moved") == {LEFT}
+        assert not await write("unlisted", {"email": space.emails["moved"], "state": "withdrawn"}), "it was never withdrawn"
+        assert await write("withdrawn", {"email": space.emails["moved"]})
+        assert await stored() == (space.emails["moved"], "withdrawn")
+
+
 async def the_signer_of_an_account_reads_it_under_its_new_address(space: Space) -> None:
     """``owner`` signed the connector in as LEFT, whose address passed on. LEFT is in no list again; it signs in under its new
     address, which says that it is still there. Under the address it lost, nothing says so."""

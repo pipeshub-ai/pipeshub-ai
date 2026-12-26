@@ -81,6 +81,10 @@ async def test_an_account_that_moves_while_its_address_passes_on_keeps_its_own(s
     await scenario.an_account_that_moves_while_its_address_passes_on_keeps_its_own(spaces[0])
 
 
+async def test_a_state_is_written_only_while_the_account_has_the_address(spaces: list[scenario.Space]) -> None:
+    await scenario.a_state_is_written_only_while_the_account_has_the_address(spaces[0])
+
+
 async def test_the_signer_of_an_account_reads_it_under_its_new_address(spaces: list[scenario.Space]) -> None:
     await scenario.the_signer_of_an_account_reads_it_under_its_new_address(spaces[0])
 

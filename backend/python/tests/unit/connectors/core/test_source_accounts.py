@@ -2125,6 +2125,56 @@ async def test_a_request_that_fails_after_the_save_is_made_by_the_next_listing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["after_the_other_asked", "before_the_save", "across_the_save"])
+async def test_a_request_another_run_made_does_not_answer_a_change_saved_after_it(
+    world: tuple[_Directory, SourceAccounts, _Config], when: str,
+) -> None:
+    """Two processes. One saves a change whose second request fails; the other, a listing that owes one too, asks, a full
+    sync serves that before the change is saved, and the listing settles its own."""
+    directory, accounts, config = world
+    other, marker = _Directory(), source_accounts_key(CONNECTOR)
+    listing = SourceAccounts(other.processor, CONNECTOR, config, logging.getLogger("t"))
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    save, reached, saved, tasks = config.compare_and_set_config, asyncio.Event(), asyncio.Event(), []
+
+    async def change() -> None:
+        directory.processor.owe_full_sync.side_effect = [None, RuntimeError("store down")]
+        with pytest.raises(RuntimeError, match="store down"):
+            await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+
+    async def the_listing_asks(_connector_id: str) -> None:
+        if other.processor.owe_full_sync.await_count == 2:
+            if when == "after_the_other_asked":
+                await change()
+            elif when == "across_the_save":
+                reached.set()
+                await saved.wait()
+
+    async def saving(key: str, expected: object, new: object) -> bool:
+        if key != marker and "ext-old" in str(new) and not tasks:
+            tasks.append(asyncio.create_task(_admit(other, listing, [_user("ana@x.com", "listed")])))
+            await (tasks[0] if when == "before_the_save" else reached.wait())
+        return await save(key, expected, new)
+
+    other.processor.owe_full_sync.side_effect = the_listing_asks
+    if when == "after_the_other_asked":
+        config.saved[marker] = {**config.saved[marker], "owesFullSync": ["earlier"]}
+        await _admit(other, listing, [_user("ana@x.com", "listed")])
+    else:
+        config.compare_and_set_config = saving
+        await change()
+        saved.set()
+        await tasks[0]
+    assert other.processor.owe_full_sync.await_count == 2
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+
+    for asks in (True, False):
+        later = _Directory()
+        await _admit(later, SourceAccounts(later.processor, CONNECTOR, config, logging.getLogger("t")), [_user("ben@x.com", "too")])
+        assert later.processor.owe_full_sync.await_count == (2 if asks else 0)
+
+
+@pytest.mark.asyncio
 async def test_nothing_is_saved_when_the_full_sync_could_not_be_asked_for(world) -> None:
     directory, accounts, config = world
     assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])

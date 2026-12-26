@@ -648,6 +648,20 @@ class TestCacheInvalidation:
         assert tx.batch_upsert_nodes.await_count == drops
         assert notify.await_args_list == [call(CONNECTOR, "org-1")] * drops
 
+    @pytest.mark.parametrize("links", [[], [{"connectorId": CONNECTOR, "_to": "users/src-key"}]], ids=["new", "kept"])
+    async def test_a_removal_that_fails_drops_them_too(self, monkeypatch: pytest.MonkeyPatch, links: list[dict]) -> None:
+        """What was written before it has committed."""
+        notify = self._patch_notify(monkeypatch)
+        tx = _tx_store(source_user=SOURCE, links=links)
+        tx.remove_authenticated_as = AsyncMock(side_effect=RuntimeError("graph down"))
+        proc = _processor(tx)
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=[[], [CREATOR_MARK]])
+
+        with pytest.raises(RuntimeError, match="graph down"):
+            await _link(proc)
+
+        notify.assert_awaited_once_with(CONNECTOR, "org-1")
+
     async def test_no_link_to_remove_leaves_the_cache_alone(self, monkeypatch) -> None:
         """The common case: emails match and there was never a link, on every sync."""
         notify = self._patch_notify(monkeypatch)

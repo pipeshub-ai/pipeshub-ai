@@ -7143,20 +7143,22 @@ class DataSourceEntitiesProcessor:
                 record_listed=record_listed, graph=graph,
             )
 
-        account_written = result.account_written
-        if result.linked_key and await self._listed_since(connector_id, result.linked_key):
-            async with self.data_store_provider.transaction() as tx_store:
-                removed = await tx_store.remove_authenticated_as(connector_id)
-            result = AuthenticatorLinkResult(
-                AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
-                else AuthenticatorLink.UNCHANGED
-            )
-
-        if account_written or result.outcome is not AuthenticatorLink.UNCHANGED:
-            # Same drop a finished sync does, for the same reason: this connector's cached
-            # per-user record maps were built under the old link, so until they go a search
-            # misses the source account's records — or keeps serving them once it is gone.
-            await notify_connector_sync_completed(connector_id, self.org_id)
+        changed = result.account_written or result.outcome is not AuthenticatorLink.UNCHANGED
+        try:
+            if result.linked_key and await self._listed_since(connector_id, result.linked_key):
+                changed = True      # also when the removal fails: what is above has committed, and the link may be gone
+                async with self.data_store_provider.transaction() as tx_store:
+                    removed = await tx_store.remove_authenticated_as(connector_id)
+                result = AuthenticatorLinkResult(
+                    AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
+                    else AuthenticatorLink.UNCHANGED
+                )
+        finally:
+            if changed:
+                # Same drop a finished sync does, for the same reason: this connector's cached
+                # per-user record maps were built under the old link, so until they go a search
+                # misses the source account's records — or keeps serving them once it is gone.
+                await notify_connector_sync_completed(connector_id, self.org_id)
         return result
 
     async def _listed_since(self, connector_id: str, authenticator_key: str) -> bool:

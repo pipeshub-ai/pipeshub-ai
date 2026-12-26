@@ -271,9 +271,9 @@ class SourceAccounts:
     it lists.
 
     The value at the base key (the marker) says whether the stored links were noted once (``seeded``), whether the
-    source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none), whether a saved
-    change still has to ask for its full sync (``owesFullSync``) and a ``version`` that every change replaces, so a loaded
-    copy older than STATE_MAX_AGE_SECONDS is read again only when something changed."""
+    source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none), which changes
+    still have to ask for their full sync (``owesFullSync``, a token each) and a ``version`` that every change replaces, so
+    a loaded copy older than STATE_MAX_AGE_SECONDS is read again only when something changed."""
 
     def __init__(
         self, processor: "DataSourceEntitiesProcessor", connector_id: str, config_service: "ConfigurationService",
@@ -454,21 +454,22 @@ class SourceAccounts:
 
     async def _update_marker(
         self, *, changed: bool, deleted_checked: bool | None, fresh: Iterable[int], saving: bool = False,
-        seeded: bool = True, open_touched: Iterable[int] = (), owed: bool = False,
+        seeded: bool = True, open_touched: Iterable[int] = (), owes: str | None = None, asked: Iterable[str] = (),
     ) -> None:
         """Merge this run into the marker by compare-and-set against what is stored now, not what the run read at its
         start: another replica may have written a newer version meanwhile, and writing an older one back would stop
         other processes from reloading. A change writes a new version; otherwise the stored one stands. The flags
         only ever turn on. ``saving`` flags the marker before a run saves its buckets: if the save after them fails,
-        the next run still writes a new version, though the buckets then already hold what it would save. ``owed``: with
-        ``saving``, the change needs a full sync; without it, that one was asked for. Until then the next listing asks."""
+        the next run still writes a new version, though the buckets then already hold what it would save. ``owes``: the token of
+        a change that needs a full sync, kept until a run that asked for it names it in ``asked``; the next listing asks. Only
+        tokens the run read or wrote itself: a change noted meanwhile may be saved after the full sync this run asked for."""
         key = source_accounts_key(self.connector_id)
         for _ in range(_SAVE_ATTEMPTS):
             raw = await self.config_service.get_config(key, use_cache=False, raise_on_error=True)
             stored = _mapping(raw or {}, self.connector_id)
             # A token, not a counter: two processes bumping one counter would write one number for different changes.
             if saving:
-                noted = {**stored, "version": uuid.uuid4().hex, "saving": True, **({"owesFullSync": True} if owed else {})}
+                noted = {**stored, "version": uuid.uuid4().hex, "saving": True}
             else:
                 # shortcut: another run's final save clears a flag set by a run still saving; that run's own final save
                 # then publishes, so only both failing at once is missed. Key the flag by run if that shows up.
@@ -483,10 +484,9 @@ class SourceAccounts:
                 held = (set(stored.get("openBuckets") or ()) - touched) | {b for b in touched if self._open.get(b)}
                 if held:
                     noted["openBuckets"] = sorted(held)
-                if owed:
-                    noted.pop("owesFullSync", None)
-                elif stored.get("owesFullSync"):
-                    noted["owesFullSync"] = True
+            noted.pop("owesFullSync", None)
+            if open_requests := (set(stored.get("owesFullSync") or ()) - set(asked)) | ({owes} if owes else set()):
+                noted["owesFullSync"] = sorted(open_requests)
             if noted == stored or await self.config_service.compare_and_set_config(key, raw, noted):
                 self._take_marker(noted, fresh)
                 return
@@ -789,9 +789,10 @@ class SourceAccounts:
                     grant_fence().unsettled.add(self)
         # Asserted pairs from a source that dates them: (account, address) -> when it was shown with it.
         shown: dict[tuple[str, str], Span] = {}
-        # Whether data already read has to be read again for its grants to be written; also when an earlier change was saved
-        # and then could not ask for it.
-        owed = marker.get("owesFullSync") is True
+        # Whether data already read has to be read again for its grants to be written; also when an earlier change
+        # could not ask for it.
+        requests = set(marker.get("owesFullSync") or ())
+        owed = bool(requests)
         if asserted:
             pairs: list[tuple[str | None, str]] = list(dict.fromkeys(listed))
             for u in users:
@@ -858,17 +859,24 @@ class SourceAccounts:
             self._pending.discard(email)
         if owed:
             await self.processor.owe_full_sync(self.connector_id)
+        before, after = uuid.uuid4().hex, uuid.uuid4().hex
         if changed:
-            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True, owed=owed)
+            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True, owes=before if owed else None)
         await self._save(changed, deleted)
         if owed:
             # Again, after the save: a full sync that started since the first request cleared it, and may have read before
-            # the change was saved. At worst one more full sync than needed. When this fails, the marker still says so.
+            # the change was saved. At worst one more full sync than needed. When this fails, the marker still says so, by a
+            # token written after the save: a run that read the earlier one may have asked, and dropped it, before the save.
+            # shortcut: that, and this run ending between the save and the new token, loses the request.
+            if changed:
+                await self._update_marker(
+                    changed=True, deleted_checked=None, fresh=touched, saving=True, owes=after, asked=[before])
             await self.processor.owe_full_sync(self.connector_id)
+            requests |= {before, after}
         await self._update_marker(
             changed=bool(changed),
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
-            fresh=touched, open_touched=touched, owed=owed,
+            fresh=touched, open_touched=touched, asked=requests,
         )
         return True
 
