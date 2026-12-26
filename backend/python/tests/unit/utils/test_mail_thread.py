@@ -102,6 +102,9 @@ async def test_a_thread_past_the_limit_is_not_listed(monkeypatch: pytest.MonkeyP
     graph.add("private", 2, readable=False)
     assert await _thread(graph, "m0") == ["m0", "m1", "m2"], "what the reader does not get does not count"
     del graph.mails["private"]
+    graph.add("m1-received", 1, header="<m1>")
+    assert await _thread(graph, "m0") == ["m0", "m1", "m2"], "a mail's second copy does not count"
+    del graph.mails["m1-received"]
     graph.add("m3", 3)
     assert await _thread(graph, "m0") == []
 

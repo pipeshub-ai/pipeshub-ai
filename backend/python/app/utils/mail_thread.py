@@ -64,8 +64,6 @@ async def mail_thread(
         return []
     if within is not None:
         readable = {record_id} | (readable & await within(sorted(readable)))
-    if len(readable) > MAX_THREAD_MAILS:
-        return []
 
     def sent_order(key: str) -> tuple[int, int, str]:
         # Two mails can share a second; a reply's conversation index is longer than that of the mail it answers.
@@ -75,6 +73,8 @@ async def mail_thread(
     copies: dict[str, str] = {}
     for key in (record_id, *sorted(readable, key=sent_order)):
         copies.setdefault(mails[key].get("messageIdHeader") or key, key)
+    if len(copies) > MAX_THREAD_MAILS:
+        return []
     return [
         ThreadMail(
             id=key,
