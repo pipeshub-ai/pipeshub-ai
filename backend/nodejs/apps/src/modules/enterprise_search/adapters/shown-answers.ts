@@ -2,7 +2,7 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import type { CountedAnswers } from '../../agent-harness/ports/collaborator-turns';
 import type { ShownAnswers } from '../../agent-harness/ports/session-forks';
 import type { AppConfig } from '../../tokens_manager/config/config';
-import { CLOCK_MARGIN_MS } from '../services/conversation/privacy/closure';
+import { runIdOfRow } from '../services/conversation/privacy/label';
 import {
   ANSWER_UNCONFIRMED,
   labelMayLack,
@@ -52,41 +52,43 @@ export const answersShownTo =
     return { shown, unconfirmed };
   };
 
+/** How many runs' answers are read at once. */
+const ANSWERS_READ_MAX = 100;
+
 /**
- * The runs whose answer's steps and list allow it to a reader who did not ask (`labelMayLack`). Every asked answer after
- * one that is left out is left out too: it was made with that one. A removed answer says nothing of itself any more, so
- * it is left out, with every one whose run was not admitted clearly after its removal (`CLOCK_MARGIN_MS`: the two times
- * are of two clocks, and a removal counts once it is committed): that run may have been given it.
+ * The runs whose answer's steps and list allow it to a reader who did not ask (`labelMayLack`). Every asked one after
+ * one that is left out is left out too: it was made with that one. A removed answer, or one deleted for its question to
+ * be asked again, says nothing of itself any more, and what its run left (the state a coding engine goes on from, its
+ * files) is still there for the turns after it, whenever they were asked.
  */
 export const countedAnswers: CountedAnswers = async ({
   orgId,
   sessionId,
-  runs,
+  runIds,
 }) => {
-  const asked = new Map(runs.map((run) => [run.id, run.admittedAt]));
-  const rows = await getConversationRepository().listMessagesOfRuns(
-    orgId,
-    [sessionId],
-    [...asked.keys()],
-  );
   const out = new Set<string>();
-  const inOrder = [...rows].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-  let removed: number | undefined;
-  for (const row of inOrder) {
-    if (row.runId === undefined || !asked.has(row.runId)) continue;
-    if (row.removedAt != null) {
-      removed = Math.max(removed ?? 0, new Date(row.removedAt).getTime());
-      continue;
+  const inOrder = [...new Set(runIds)].reverse();
+  for (let at = 0; at < inOrder.length; at += ANSWERS_READ_MAX) {
+    const asked = inOrder.slice(at, at + ANSWERS_READ_MAX);
+    const rows = await getConversationRepository().listMessagesOfRuns(
+      orgId,
+      [sessionId],
+      asked,
+    );
+    for (const id of asked) {
+      const answers = rows.filter((row) => runIdOfRow(row) === id);
+      if (
+        answers.length === 0 ||
+        answers.some(
+          (row) =>
+            row.removedAt != null ||
+            // A harness run's label says nothing of an agent's own sign-in.
+            labelMayLack(row, { tagset: 0, direct: { agents: [] } }),
+        )
+      )
+        return out;
+      out.add(id);
     }
-    // Not by the answer's own time: it is written when its run ends.
-    if (
-      removed !== undefined &&
-      !((asked.get(row.runId) ?? 0) > removed + CLOCK_MARGIN_MS)
-    )
-      break;
-    // A harness run's label says nothing of an agent's own sign-in.
-    if (labelMayLack(row, { tagset: 0, direct: { agents: [] } })) break;
-    out.add(row.runId);
   }
   return out;
 };

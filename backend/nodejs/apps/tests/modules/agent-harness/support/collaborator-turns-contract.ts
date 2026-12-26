@@ -54,7 +54,6 @@ import {
   resetVisibility,
 } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
-import { CLOCK_MARGIN_MS } from '../../../../src/modules/enterprise_search/services/conversation/privacy/closure';
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
@@ -112,6 +111,8 @@ export function describeCollaboratorTurnsContract(
     let holders: MemoryHolderFixture;
     /** The runs whose stored answer's own steps allow it; undefined: no chat module is bound. */
     let counted: CountedAnswers | undefined;
+    /** Of the turns of others, how many a run may be given and how many are judged for that; undefined: the product's. */
+    let othersTurns: { visible: number; judged: number } | undefined;
     /** What the earlier answers of the chat used, by who asks; undefined: no check of them is bound. */
     let givenTo: ((actorId: string) => SourcesGiven) | undefined;
 
@@ -126,6 +127,7 @@ export function describeCollaboratorTurnsContract(
         collaboratorTurns: { enabled: async () => enabled },
         turnLabels: labelCheck,
         ...(counted !== undefined && { countedAnswers: counted }),
+        ...(othersTurns !== undefined && { othersTurns }),
         ...(askedAgain !== undefined ? { askedAgain } : {}),
         senderHistory: () => {
           const given = givenTo;
@@ -210,6 +212,7 @@ export function describeCollaboratorTurnsContract(
       labelCheck = new SharedCitationService(records, undefined, holders.access);
       givenTo = undefined;
       counted = undefined;
+      othersTurns = undefined;
     });
 
     describe("the last question of a chat's earlier owner, asked again by its next owner", () => {
@@ -762,6 +765,7 @@ export function describeCollaboratorTurnsContract(
         admitted: RunAdmissionResult,
         label: TurnLabel | null,
         recalled: string[] = [],
+        tool?: string,
       ): Promise<void> => {
         const run = await h.claim(admitted.run, 'worker-a');
         await h.service.commit({
@@ -772,6 +776,25 @@ export function describeCollaboratorTurnsContract(
           attemptId: 'attempt-worker-a',
           fence: run.fence,
           events: [
+            ...(tool !== undefined
+              ? [
+                  workerEvent('turn.started', { turn: 1 }),
+                  workerEvent('model.response', {
+                    messageRef: inlineContentRef(canonicalJsonBytes({ text: '', toolCalls: [{ id: 'c1', name: tool, args: {} }] })),
+                    toolCalls: [{ callId: 'c1', modelName: tool, argsDigest: `sha256:${'c'.repeat(64)}` }],
+                    usage: { inputTokens: 0, outputTokens: 0 },
+                    provider: 'p',
+                    transport: 't',
+                  }),
+                  workerEvent('x.pipeshub.tool.call_presented', {
+                    callId: 'c1',
+                    toolName: tool,
+                    argsJson: '{}',
+                    argsSummary: 'Used a tool',
+                    displayName: 'Tool',
+                  }),
+                ]
+              : []),
             ...(recalled.length > 0
               ? [
                   workerEvent(
@@ -812,8 +835,8 @@ export function describeCollaboratorTurnsContract(
       const visibleOf = async (admitted: RunAdmissionResult) =>
         (await backend.executionStore.readClaimSubject(orgId, admitted.run.runId))?.audience?.visibleRuns;
 
-      const storedLabels = (sessionId: string, viewer: string) =>
-        backend.admissionStore.labelledTurns!(orgId, sessionId, viewer);
+      const storedLabels = (sessionId: string, viewer: string, limit?: number) =>
+        backend.admissionStore.labelledTurns!(orgId, sessionId, viewer, limit);
 
       it('ST-1: a turn stores its own work joined with the run it saw before it', async () => {
         const first = await send(alice);
@@ -821,8 +844,8 @@ export function describeCollaboratorTurnsContract(
         const second = await send(alice, { sessionId: first.sessionId });
         await answer(second, labelOf('r2'));
         expect(await storedLabels(first.sessionId, bob)).to.deep.equal([
-          { id: second.run.runId, label: labelOf('r1', 'r2'), admittedAt: second.run.createdAt },
-          { id: first.run.runId, label: labelOf('r1'), admittedAt: first.run.createdAt },
+          { id: second.run.runId, label: labelOf('r1', 'r2') },
+          { id: first.run.runId, label: labelOf('r1') },
         ]);
       });
 
@@ -886,20 +909,16 @@ export function describeCollaboratorTurnsContract(
         records.grant(`Bearer ${bob}`, 'r1');
         const first = await sharedSession();
         await answer(first, labelOf('r1'));
-        clock.set(clock.now() + 5);
         const second = await send(alice, { sessionId: first.sessionId });
-        clock.set(clock.now() + 5);
         await answer(second, labelOf('r1'));
         const asked: unknown[] = [];
         counted = async (scope) => {
-          asked.push({ ...scope, runs: scope.runs.map(({ id, admittedAt }) => ({ id, admittedAt })) });
+          asked.push({ ...scope, runIds: [...scope.runIds].sort() });
           return new Set([first.run.runId]);
         };
         const mine = await send(bob, { sessionId: first.sessionId });
         expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
-        const admitted = [second, first].map(({ run }) => ({ id: run.runId, admittedAt: run.createdAt }));
-        expect(admitted[0]!.admittedAt).to.equal(admitted[1]!.admittedAt + 5);
-        expect(asked).to.deep.equal([{ orgId, sessionId: first.sessionId, runs: admitted }]);
+        expect(asked).to.deep.equal([{ orgId, sessionId: first.sessionId, runIds: [first.run.runId, second.run.runId].sort() }]);
         await answer(mine, labelOf('r1'));
         // Not read: none.
         counted = async () => {
@@ -908,33 +927,89 @@ export function describeCollaboratorTurnsContract(
         expect(await visibleOf(await send(bob, { sessionId: first.sessionId }))).to.equal(undefined);
       });
 
-      it("S2-1d: a turn admitted before an earlier answer was removed never reaches another person's model, though it ended later", async function () {
-        if (backend.messages === undefined) this.skip();
-        records.grant(`Bearer ${bob}`, 'r1');
-        const repo = getConversationRepository();
+      describe("what the stored answers say, for another person's model", () => {
         const as = <T>(work: () => Promise<T>): Promise<T> => asRequestUser({ orgId, userId: alice }, work);
-        counted = (scope) => as(() => countedAnswers(scope));
-        // A removal is stamped with the server's own time.
-        clock.set(Date.now() - 1_000);
-        /** Her second turn, admitted `after` her first answer was removed (null: before that), as Bob's run is given it. */
-        const given = async (after: number | null): Promise<{ second: string; visible: unknown }> => {
-          const first = await sharedSession();
-          await answer(first, labelOf('r1'));
-          const ask = () => send(alice, { sessionId: first.sessionId });
-          const early = after === null ? await ask() : undefined;
-          const row = (await as(() => repo.listMessages(first.sessionId, { orgId }))).find(
-            ({ dto }) => dto.messageType === 'bot_response',
-          );
-          expect(await as(() => repo.retireMessages(first.sessionId, orgId, [String(row?.dto._id)], alice))).to.equal(1);
-          clock.set(Date.now() + (after ?? 1_000));
-          const second = early ?? (await ask());
-          await answer(second, labelOf('r1'));
-          return { second: second.run.runId, visible: await visibleOf(await send(bob, { sessionId: first.sessionId })) };
+        const answersOf = async (sessionId: string): Promise<string[]> =>
+          (await as(() => getConversationRepository().listMessages(sessionId, { orgId })))
+            .filter(({ dto }) => dto.messageType === 'bot_response')
+            .map(({ dto }) => String(dto._id));
+        /** Alice's next turn in the chat, answered; the clock moves, so the turns have an order. */
+        const next = async (sessionId: string, tool?: string, over: Partial<SubmitDurableRun> = {}): Promise<string> => {
+          clock.set(clock.now() + 10);
+          const turn = await send(alice, { sessionId, ...over });
+          await answer(turn, labelOf('r1'), [], tool);
+          return turn.run.runId;
         };
-        expect((await given(null)).visible, 'admitted before').to.equal(undefined);
-        expect((await given(1_000)).visible, 'the clocks may differ').to.equal(undefined);
-        const later = await given(CLOCK_MARGIN_MS + 60_000);
-        expect(later.visible, 'admitted after').to.deep.equal([later.second]);
+        const givenToBob = async (sessionId: string): Promise<unknown> => {
+          clock.set(clock.now() + 10);
+          return visibleOf(await send(bob, { sessionId }));
+        };
+        /** A chat whose first turn, made with `tool`, is answered. */
+        const chat = async (tool?: string): Promise<{ sessionId: string; first: string }> => {
+          const { run, sessionId, ...rest } = await sharedSession();
+          await answer({ run, sessionId, ...rest }, labelOf('r1'), [], tool);
+          return { sessionId, first: run.runId };
+        };
+
+        beforeEach(function () {
+          if (backend.messages === undefined) this.skip();
+          records.grant(`Bearer ${bob}`, 'r1');
+          counted = (scope) => as(() => countedAnswers(scope));
+        });
+
+        it('S2-1d: every turn passes while each answer is there and names what it used', async () => {
+          const { sessionId, first } = await chat();
+          const second = await next(sessionId);
+          expect(await givenToBob(sessionId)).to.deep.equal([first, second].sort());
+        });
+
+        it('S2-1e: none after a removed answer passes, asked before or after its removal', async () => {
+          const { sessionId } = await chat();
+          clock.set(clock.now() + 10);
+          const going = await send(alice, { sessionId });
+          const [removed] = await answersOf(sessionId);
+          expect(await as(() => getConversationRepository().retireMessages(sessionId, orgId, [removed!], alice))).to.equal(1);
+          await answer(going, labelOf('r1'));
+          await next(sessionId);
+          expect(await givenToBob(sessionId)).to.equal(undefined);
+        });
+
+        it('S2-1f: none after an answer that was asked again passes: its run may have left more than the answer', async () => {
+          const { sessionId, first } = await chat();
+          const second = await next(sessionId);
+          const messageId = (await answersOf(sessionId)).at(-1)!;
+          const again = await next(sessionId, undefined, { regenerate: { messageId } });
+          expect((await storedLabels(sessionId, bob)).map(({ id }) => id)).to.deep.equal([again, second, first]);
+          expect(await givenToBob(sessionId)).to.deep.equal([first]);
+        });
+
+        it('S2-1g: an answer from before the turns a run may be given still decides for them', async () => {
+          othersTurns = { visible: 2, judged: 10 };
+          const used = await chat('jira__search_issues');
+          await next(used.sessionId);
+          await next(used.sessionId);
+          expect(await givenToBob(used.sessionId), 'made with a tool nothing names').to.equal(undefined);
+
+          const gone = await chat();
+          await next(gone.sessionId);
+          await next(gone.sessionId);
+          const [removed] = await answersOf(gone.sessionId);
+          await as(() => getConversationRepository().retireMessages(gone.sessionId, orgId, [removed!], alice));
+          expect(await givenToBob(gone.sessionId), 'removed').to.equal(undefined);
+
+          const whole = await chat();
+          const last = [await next(whole.sessionId), await next(whole.sessionId)];
+          expect(await givenToBob(whole.sessionId), 'only as many as a run may be given').to.deep.equal(last.sort());
+        });
+
+        it('S2-1h: a chat with as many turns as are judged passes none', async () => {
+          const { sessionId } = await chat();
+          await next(sessionId);
+          await next(sessionId);
+          expect(await storedLabels(sessionId, bob, 2)).to.have.length(2);
+          othersTurns = { visible: 1, judged: 3 };
+          expect(await givenToBob(sessionId)).to.equal(undefined);
+        });
       });
 
       it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {

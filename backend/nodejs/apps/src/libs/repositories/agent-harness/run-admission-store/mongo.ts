@@ -1224,6 +1224,7 @@ export class MongoRunAdmissionStore
     orgId: string,
     sessionId: string,
     actorId: string,
+    limit = MAX_VISIBLE_RUNS,
   ): Promise<LabelledTurn[]> {
     const runs = await AgentRunModel.find({
       orgId,
@@ -1235,13 +1236,12 @@ export class MongoRunAdmissionStore
       'requires.features': { $ne: PINNED_HISTORY_FEATURE },
     })
       .sort({ createdAt: -1, _id: -1 })
-      .limit(MAX_VISIBLE_RUNS)
-      .select('runId label createdAt')
+      .limit(limit)
+      .select('runId label')
       .lean();
     return runs.map((run) => ({
       id: run.runId,
       label: parseTurnLabel((run as { label?: unknown }).label),
-      admittedAt: run.createdAt,
     }));
   }
 
