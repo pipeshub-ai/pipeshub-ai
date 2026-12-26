@@ -62,6 +62,12 @@ def test_blocking_refuses_bad_host_names() -> None:
         block_hosts_script([])
 
 
+def test_blocking_refuses_an_ip_address() -> None:
+    """A hosts file maps names only, so the provider would stay reachable and the outage test would prove nothing."""
+    with pytest.raises(ValueError, match="10.0.0.5 is an IP address"):
+        block_hosts_script(ai_provider_hosts({"TEST_OPENAI_COMPATIBLE_ENDPOINT": "http://10.0.0.5:8000/v1"}))
+
+
 def test_hosts_are_blocked_and_restored_byte_for_byte(tmp_path: Path) -> None:
     hosts, backup = tmp_path / "hosts", tmp_path / "hosts.bak"
     original = "127.0.0.1 localhost\n10.0.0.5 mongodb\n"

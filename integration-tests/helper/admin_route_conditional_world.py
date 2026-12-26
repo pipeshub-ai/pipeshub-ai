@@ -711,10 +711,9 @@ class World:
                 ADMIN, "GET", f"{path}&search={quote(email)}",
                 "Looking for the test service account", ok=(200,),
             )
-            if any(
-                isinstance(row, dict) and row.get("email") == email
-                for row in (listed.get("users") or [])
-            ):
+            # A team answers its people as team.members[].userEmail, the directory as users[].email.
+            people = listed.get("users") or (listed.get("team") or {}).get("members") or []
+            if any(email in (row.get("email"), row.get("userEmail")) for row in people):
                 return
             if time.monotonic() >= deadline:
                 raise RuntimeError(

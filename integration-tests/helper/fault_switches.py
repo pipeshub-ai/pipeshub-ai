@@ -19,6 +19,7 @@ call it in ``finally``.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shlex
@@ -96,6 +97,14 @@ def ai_provider_hosts(env: Mapping[str, str] | None = None) -> list[str]:
     return hosts
 
 
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def block_hosts_script(hosts: Sequence[str], *, hosts_file: str = HOSTS_FILE, backup: str = HOSTS_BACKUP) -> str:
     """Point ``hosts`` at a refused address, keeping the original file to restore."""
     if not hosts:
@@ -103,6 +112,8 @@ def block_hosts_script(hosts: Sequence[str], *, hosts_file: str = HOSTS_FILE, ba
     for host in hosts:
         if not _HOST_NAME.match(host):
             raise ValueError(f"not a host name: {host!r}")
+        if _is_ip_address(host):
+            raise ValueError(f"{host} is an IP address, which a hosts file cannot block: use a host name in the endpoint")
     lines = "".join(f"127.0.0.1 {h}\\n::1 {h}\\n" for h in hosts)
     saved, target, staged = shlex.quote(backup), shlex.quote(hosts_file), shlex.quote(f"{backup}.new")
     return (

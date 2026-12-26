@@ -502,7 +502,9 @@ class TestCreateAndDeleteOAuthApp:
         )
         assert refused.status_code == 403, refused.text
         assert_error_response_matches_openapi_operation(refused.json(), _CREATE_OAUTH_CONFIG, 403)
-        assert name not in oauth_configs_api.list_configs("Jira").text, "the refused app was saved"
+        listed = oauth_configs_api.list_configs("Jira", search=name)
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["oauthConfigs"] == [], "the refused app was saved"
 
     def test_delete_oauth_config_matches_spec(
         self, oauth_configs_api: ConnectorOAuthConfigsClient
