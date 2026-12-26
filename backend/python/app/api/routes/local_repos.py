@@ -327,8 +327,8 @@ async def _kick(request: Request, repo: store.Repo, connector_id: str, incarnati
 
 
 async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
-    """Start a sync of ``connector_id`` and stamp the kick; with ``incarnation``, the stamp lands only on that repository, never on one
-    registered again under the key."""
+    """Start a sync of ``connector_id`` and stamp the kick. The stamp lands only on that connector's repository and, with ``incarnation``, only on
+    that one, never on one registered again under the key."""
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
@@ -337,7 +337,7 @@ async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnatio
     # early restart, and must not report the started sync as refused.
     try:
         # not save_meta: a repository deleted meanwhile stays deleted
-        await asyncio.to_thread(repo.update_meta, incarnation=incarnation, kickedAt=get_epoch_timestamp_in_ms())
+        await asyncio.to_thread(repo.update_meta, incarnation=incarnation, only_connector_id=connector_id, kickedAt=get_epoch_timestamp_in_ms())
     except Exception as exc:
         log_failure(logger, "local_repo.kick_stamp_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 

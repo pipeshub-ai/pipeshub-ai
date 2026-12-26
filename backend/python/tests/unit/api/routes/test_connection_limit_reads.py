@@ -4,6 +4,7 @@ It reuses the helpers of ``test_data_explorer_routes.py`` and the fixture of ``t
 """
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -318,3 +319,14 @@ def test_a_limited_metadata_write_reaches_only_the_repository_it_checked(repo_c1
     assert not repo.update_meta(incarnation=incarnation, only_connector_id="c1", name="mine")
     assert repo.meta()["name"] == "shop"
     assert repo.update_meta(incarnation=incarnation, only_connector_id="c2", name="mine")
+
+
+def test_a_kick_stamps_only_the_repository_of_the_connector_it_started(repo_c1) -> None:
+    repo = store.Repo("org1", "u1", KEY)
+    asyncio.run(local_repos._kick_org("org1", repo, "c1"))
+    assert repo.meta()["kickedAt"] > 0
+    _register_again(repo_c1)
+    asyncio.run(local_repos._kick_org("org1", repo, "c1"))  # a status that read the repository before it was replaced
+    assert {spec.connector_id for spec in repo_c1.submitted} == {"c1"}
+    assert "kickedAt" not in repo.meta()
+    _the_other_repository_is_untouched()
