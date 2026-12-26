@@ -46,6 +46,9 @@ const openRestore = (state: { open: UserPurgeState | null }) => ({
   },
 });
 
+/** The project store's side of `markAccess`: no check runs, and every note is stored. */
+const NOTED = { accessMark: async () => '', moveAccessMark: async () => true };
+
 // The person's own projects: p-private only they reach, p-team has a member, p-org is org-wide.
 const OWNED = [
   { _id: 'p-private', visibility: 'private', members: [] },
@@ -211,7 +214,7 @@ describe('user lifecycle service', () => {
       heirProjectRoles: ['p-moved-before', 'p-member', 'p-left'].map((projectId) => ({ projectId, role: 'viewer' as const })),
     };
     const setPurgeState = sinon.stub().resolves(true);
-    setUserRepository({ holdLiveAdmin: async () => true, setPurgeState, holdRemoved: async () => purge } as never);
+    setUserRepository({ getAny: async () => ({ purge }), holdLiveAdmin: async () => true, setPurgeState, holdRemoved: async () => purge } as never);
     const txs: unknown[] = [];
     setProjectRepository({
       list: async () => ({ rows: [], total: 0 }),
@@ -235,6 +238,7 @@ describe('user lifecycle service', () => {
     // The other one moved p1, where the heir was a member no longer, and added p3.
     let now: UserPurgeState = { heirUserId: A1, handedOverProjects: ['p1', 'p3'], heirProjectRoles: [], deleteData: true };
     setUserRepository({
+      getAny: async () => ({ purge: now }),
       holdLiveAdmin: async () => true,
       holdRemoved: async () => now,
       setPurgeState: async (_o: string, _u: string, _at: Date, purge: UserPurgeState) => ((now = purge), true),
@@ -442,7 +446,7 @@ describe('user lifecycle service', () => {
     const setUp = (owner: string, refused = false): string[] => {
       const calls: string[] = [];
       const row = (id: string, userId = '') => ({ _id: id, orgId: ORG, userId, visibility: 'org', members: [], linkedKnowledgeBaseId: `kb-${id}` });
-      setUserRepository({ holdLiveAdmin: async () => true, setPurgeState: async () => true, holdRemoved: async () => purge } as never);
+      setUserRepository({ getAny: async () => ({ purge }), holdLiveAdmin: async () => true, setPurgeState: async () => true, holdRemoved: async () => purge } as never);
       setProjectRepository({
         list: async () => ({ rows: [row('p1'), row('p2'), row('p3')], total: 3 }),
         // p2 has no files; p4 went to somebody else meanwhile.
@@ -471,6 +475,24 @@ describe('user lifecycle service', () => {
         expect(calls).to.not.include('move');
       });
     }
+
+    it('a hand-over notes also what another delete stored and did not move', async () => {
+      const calls = setUp(U);
+      const stored = { ...purge, handedOverProjects: ['p1', 'p3'] };
+      setUserRepository({ ...getUserRepository(), getAny: async () => ({ purge: stored }), holdRemoved: async () => stored } as never);
+      await handOverProjects(removed, false);
+      expect(calls).to.deep.equal(['note p1 true', 'note p3 true', 'move']);
+    });
+
+    it('a hand-over starts again when another delete adds a project after the note, and moves nothing before that one is noted', async () => {
+      const calls = setUp(U);
+      const more = { ...purge, handedOverProjects: ['p1', 'p3'] };
+      const getAny = sinon.stub().resolves({ purge: more });
+      getAny.onFirstCall().resolves({ purge });
+      setUserRepository({ ...getUserRepository(), getAny, holdRemoved: async () => more } as never);
+      await handOverProjects(removed, false);
+      expect(calls).to.deep.equal(['note p1 true', 'note p1 true', 'note p3 true', 'move']);
+    });
   });
 
   it('giveBackProjects hands the recorded projects back from the heir, and does nothing without a record', async () => {

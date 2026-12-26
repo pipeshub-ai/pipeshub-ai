@@ -215,7 +215,10 @@ export async function handOverProjects(
   const heirUserId = purge?.heirUserId;
   if (!heirUserId || ids.length === 0) return [];
   const users = getUserRepository();
-  await noteOwnerChange(orgId, userId, ids);
+  // Those stored by now move too: another delete may have added some since the account was read.
+  const before = (await users.getAny(orgId, userId))?.purge;
+  const noted = union(before?.handedOverProjects ?? [], ids);
+  await noteOwnerChange(orgId, userId, noted);
   const moved = await createUnitOfWork(rsAvailable).run(async (tx) => {
     if (!(await users.holdLiveAdmin(orgId, heirUserId, tx))) return 'no heir';
     const stored = await holdPurgeState(removed, tx);
@@ -224,6 +227,7 @@ export async function handOverProjects(
     if (stored.heirUserId !== heirUserId) return 'no heir';
     // Added to what is stored now, not written over it: another delete may have moved or added some since.
     const known = stored.handedOverProjects ?? [];
+    if (!known.every((id) => noted.includes(id))) return 'more to note';
     const planned = [
       ...(stored.heirProjectRoles ?? []),
       ...(purge.heirProjectRoles ?? []).filter(
@@ -256,6 +260,8 @@ export async function handOverProjects(
     return now;
   });
   if (moved === 'not removed') throw new RemovedNoLongerError();
+  // Another delete added some between the note and the lock: nothing has moved, and they are noted first.
+  if (moved === 'more to note') return handOverProjects(removed, rsAvailable);
   if (moved === 'no heir')
     throw new Error('The admin who takes the projects over is one no longer');
   return moved;
