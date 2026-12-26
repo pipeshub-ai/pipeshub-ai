@@ -20,6 +20,9 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db.fresh_org_support import (
+    GIVEN_BACK,
+    a_collection_given_back_leaves_the_heir_what_they_had,
+    a_collection_that_does_not_come_back_is_closed_to_the_restored_person,
     a_failed_default_write_is_made_by_the_redelivery,
     a_first_request_after_add_and_delete_writes_nothing,
     a_new_account_takes_nothing_of_a_removed_one,
@@ -27,6 +30,7 @@ from tests.integration.graph_db.fresh_org_support import (
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
     a_removed_owners_team_gets_the_heir_until_a_restore,
+    a_service_account_of_a_used_name_gets_nothing,
     an_address_changed_after_the_read_is_not_overwritten,
     first_calls_after_signup,
     logger,
@@ -60,16 +64,17 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         org_id = f"org-fresh-{uuid.uuid4().hex[:10]}"
 
         async def remove() -> None:
-            apps = await provider.get_nodes_by_filters(CollectionNames.APPS.value, {"orgId": org_id})
-            users = await provider.get_nodes_by_filters(CollectionNames.USERS.value, {"orgId": org_id})
-            for collection, keys in (
-                (CollectionNames.APPS.value, [a.get("id") or a.get("_key") for a in apps]),
-                (CollectionNames.USERS.value, [u.get("id") or u.get("_key") for u in users]),
-                (CollectionNames.TEAMS.value, [f"all_{org_id}"]),
-                (CollectionNames.ORGS.value, [org_id]),
-            ):
-                with contextlib.suppress(Exception):
-                    await provider.delete_nodes_and_edges(keys, collection)
+            for org in (org_id, f"{org_id}-other"):
+                apps = await provider.get_nodes_by_filters(CollectionNames.APPS.value, {"orgId": org})
+                users = await provider.get_nodes_by_filters(CollectionNames.USERS.value, {"orgId": org})
+                for collection, keys in (
+                    (CollectionNames.APPS.value, [a.get("id") or a.get("_key") for a in apps]),
+                    (CollectionNames.USERS.value, [u.get("id") or u.get("_key") for u in users]),
+                    (CollectionNames.TEAMS.value, [f"all_{org}"]),
+                    (CollectionNames.ORGS.value, [org]),
+                ):
+                    with contextlib.suppress(Exception):
+                        await provider.delete_nodes_and_edges(keys, collection)
 
         cleanup.push_async_callback(remove)
         yield provider, org_id
@@ -112,3 +117,22 @@ async def test_an_address_changed_after_the_read_is_not_overwritten(graph: tuple
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:
     async with org_document(*graph):
         await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)
+
+
+@pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])
+@pytest.mark.parametrize("kind", GIVEN_BACK)
+async def test_a_collection_given_back_leaves_the_heir_what_they_had(graph: tuple[Any, str], kind: str, role_before: str | None) -> None:
+    async with org_document(*graph):
+        await a_collection_given_back_leaves_the_heir_what_they_had(*graph, kind, role_before)
+
+
+async def test_a_collection_that_does_not_come_back_is_closed_to_the_restored_person(graph: tuple[Any, str]) -> None:
+    async with org_document(*graph):
+        await a_collection_that_does_not_come_back_is_closed_to_the_restored_person(*graph)
+
+
+async def test_a_service_account_of_a_used_name_gets_nothing_of_the_earlier_one(graph: tuple[Any, str]) -> None:
+    provider, org_id = graph
+    other_org = f"{org_id}-other"
+    async with org_document(provider, org_id), org_document(provider, other_org):
+        await a_service_account_of_a_used_name_gets_nothing(provider, org_id, other_org)

@@ -31,10 +31,10 @@ import type { Tx } from '../uow';
 import type {
   DirectoryQuery,
   MemberSummaryDto,
-  RestoreServiceAccountInput,
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -77,6 +77,13 @@ const COLS = `u.id, u.org_id, u.slug, u.full_name, u.first_name, u.last_name, u.
   u.description, u.is_disabled, u.restore_op_id, u.role, u.address, u.is_deleted, u.deleted_by, u.deleted_at, u.purge, u.version, u.created_at, u.updated_at`;
 
 function dto(r: UserRow): UserDto {
+  const o = withOpenRestore(r);
+  // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
+  if (o.purge && !o.isDeleted) delete o.purge;
+  return o;
+}
+
+function withOpenRestore(r: UserRow): UserDto {
   const o: Record<string, unknown> = {
     _id: r.id,
     orgId: r.org_id,
@@ -288,8 +295,9 @@ export class PgUserRepository implements UserRepository, Importable {
         );
   }
 
-  getForEdit(orgId: string, id: string): Promise<UserDto | null> {
-    return this.getLive(orgId, id);
+  async getForEdit(orgId: string, id: string): Promise<UserDto | null> {
+    const user = await this.getAny(orgId, id);
+    return user?.isDeleted ? null : user;
   }
 
   async getEmail(
@@ -306,13 +314,13 @@ export class PgUserRepository implements UserRepository, Importable {
 
   async getAny(orgId: string, id: string): Promise<UserDto | null> {
     const oid = oidOf(id);
-    return oid === undefined
-      ? null
-      : this.one(
-          '/* pipeshub:identity.user_get_any */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text LIMIT 1',
-          [oid],
-          orgId,
-        );
+    if (oid === undefined) return null;
+    const [row] = await this.rowsOf(
+      '/* pipeshub:identity.user_get_any */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text LIMIT 1',
+      orgId,
+      [oid],
+    );
+    return row ? withOpenRestore(row) : null;
   }
 
   async getLiveById(id: string): Promise<UserDto | null> {
@@ -725,7 +733,7 @@ export class PgUserRepository implements UserRepository, Importable {
         orgId,
         [emails.map((e) => stripNul(e, 'user', 'email').toLowerCase())],
       )
-    ).map(dto);
+    ).map(withOpenRestore);
   }
 
   async listAdminIds(orgId: string): Promise<string[]> {
@@ -1010,12 +1018,14 @@ export class PgUserRepository implements UserRepository, Importable {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
+    tx?: Tx,
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
-    const removed = await inUnit(undefined, { write: true }, async (k) => {
+    const removed = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       // Only the removal of a live account starts the grace window and stores the heir (the right side reads the old row).
       const sets = [
@@ -1041,6 +1051,9 @@ export class PgUserRepository implements UserRepository, Importable {
                   heirUserId: oidOf(extra.heirUserId) ?? null,
                   ...(extra.handedOverProjects?.length
                     ? { handedOverProjects: extra.handedOverProjects }
+                    : {}),
+                  ...(extra.heirProjectRoles?.length
+                    ? { heirProjectRoles: extra.heirProjectRoles }
                     : {}),
                 }
               : {}),
@@ -1074,14 +1087,98 @@ export class PgUserRepository implements UserRepository, Importable {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       await k.query(
-        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', deleted_at = NULL, purge = NULL, updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted AND u.purge->'requestedAt' IS NULL",
-        [k.orgId, list, new Date()],
+        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', deleted_at = NULL, purge = coalesce(u.purge, '{}'::jsonb) || jsonb_build_object('restoredAt', $4::bigint), updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted AND u.purge->'requestedAt' IS NULL",
+        [k.orgId, list, new Date(), Date.now()],
       );
       const { rows } = await k.query<UserRow>(
         `/* pipeshub:identity.user_restored */ SELECT ${COLS} FROM identity.users u WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND NOT u.is_deleted ORDER BY u.id`,
         [k.orgId, list],
       );
-      return rows.map(dto);
+      return rows.map(withOpenRestore);
+    });
+  }
+
+  async setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+    tx?: Tx,
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (oid === undefined) return;
+    await inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        "/* pipeshub:identity.user_set_open_restore */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)",
+        [
+          k.orgId,
+          oid,
+          restoredAt,
+          purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+        ],
+      );
+    });
+  }
+
+  async holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // As in `holdRemoved`: a removal updates the row, so it waits for the caller's commit, or comes first.
+      const { rows } = await k.query(
+        "/* pipeshub:identity.user_hold_open_restore */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint) FOR NO KEY UPDATE",
+        [k.orgId, oid, restoredAt],
+      );
+      return rows.length > 0;
+    });
+  }
+
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.user_take_heir_project_role */ UPDATE identity.users u SET purge = jsonb_set(u.purge, '{heirProjectRoles}', COALESCE(
+             (SELECT jsonb_agg(r) FROM jsonb_array_elements(u.purge->'heirProjectRoles') r WHERE r->>'projectId' <> $4::text), '[]'::jsonb))
+           WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)
+             AND u.purge->'heirProjectRoles' @> jsonb_build_array(jsonb_build_object('projectId', $4::text))`,
+        [k.orgId, oid, restoredAt, projectId],
+      );
+      return rowCount === 1;
+    });
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (oid === undefined) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:identity.user_put_back_heir_project_role */ UPDATE identity.users u SET purge = jsonb_set(u.purge, '{heirProjectRoles}',
+             COALESCE(u.purge->'heirProjectRoles', '[]'::jsonb) || $4::jsonb)
+           WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)
+             AND NOT COALESCE(u.purge->'heirProjectRoles', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('projectId', $5::text))`,
+        [k.orgId, oid, restoredAt, JSON.stringify([role]), role.projectId],
+      );
     });
   }
 
@@ -1124,23 +1221,24 @@ export class PgUserRepository implements UserRepository, Importable {
   async setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
     tx?: Tx,
-    opts?: { whileRequestedAt?: number },
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
-        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric)",
+        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at IS NOT DISTINCT FROM $3::timestamptz AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric) AND (NOT $6::boolean OR u.purge->'requestedAt' IS NULL)",
         [
           k.orgId,
           oid,
           deletedAt,
           purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
           opts?.whileRequestedAt ?? null,
+          opts?.whileRequestedAt === null,
         ],
       );
       return (rowCount ?? 0) > 0;
@@ -1209,10 +1307,30 @@ export class PgUserRepository implements UserRepository, Importable {
       // FOR SHARE: a demotion or removal updates the row, so it waits for the caller's commit, or the caller, coming
       // second, re-reads the row as it committed and finds no admin.
       const { rows } = await k.query(
-        "/* pipeshub:identity.user_hold_live_admin */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.role = 'admin' AND u.kind <> 'service' AND NOT u.is_deleted FOR SHARE",
+        "/* pipeshub:identity.user_hold_live_admin */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.role = 'admin' AND u.kind <> 'service' AND NOT u.is_deleted AND NOT u.is_disabled FOR SHARE",
         [k.orgId, oid],
       );
       return rows.length > 0;
+    });
+  }
+
+  async holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date | null,
+    tx?: Tx,
+  ): Promise<UserPurgeState | null> {
+    const oid = oidOf(id);
+    if (oid === undefined) return null;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // A restore updates the row, so it waits for the caller's commit, or comes first and nothing is found. Not FOR
+      // SHARE: two callers that then write the row would wait for each other.
+      const { rows } = await k.query<Pick<UserRow, 'purge'>>(
+        '/* pipeshub:identity.user_hold_removed */ SELECT u.purge FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at IS NOT DISTINCT FROM $3::timestamptz FOR NO KEY UPDATE',
+        [k.orgId, oid, deletedAt],
+      );
+      return rows[0] ? (rows[0].purge ?? {}) : null;
     });
   }
 
@@ -1394,66 +1512,6 @@ export class PgUserRepository implements UserRepository, Importable {
   }
 
   // ---- service accounts
-  async restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null> {
-    const oid = oidOf(id);
-    if (oid === undefined) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
-      assertOrg(k, orgId);
-      assertServiceAccountRole('service', input.role);
-      const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.service_restore */ UPDATE identity.users u SET full_name = $3, role = $4, is_disabled = true, is_deleted = false, restore_op_id = $5,
-            description = $6, deleted_by = NULL, deleted_at = NULL, purge = NULL, updated_at = $7
-          WHERE u.org_id = $1 AND u.id = $2::text AND u.kind = 'service' AND u.is_deleted AND u.purge->'requestedAt' IS NULL RETURNING ${COLS}`,
-        [
-          k.orgId,
-          oid,
-          stripNul(input.fullName, 'user', 'fullName'),
-          input.role,
-          input.restoreOpId,
-          input.description === undefined
-            ? null
-            : stripNul(input.description, 'user', 'description'),
-          new Date(),
-        ],
-      );
-      return rows[0] ? dto(rows[0]) : null;
-    });
-  }
-
-  async abortServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<void> {
-    const oid = oidOf(id);
-    if (oid === undefined) return;
-    await inUnit(undefined, { write: true }, (k) =>
-      k.query(
-        '/* pipeshub:identity.service_restore_abort */ UPDATE identity.users u SET is_deleted = true, restore_op_id = NULL, updated_at = $4 WHERE u.org_id = $1 AND u.id = $2::text AND u.restore_op_id = $3',
-        [k.orgId, oid, restoreOpId, new Date()],
-      ),
-    );
-  }
-
-  async finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null> {
-    const oid = oidOf(id);
-    if (oid === undefined) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
-      const { rows } = await k.query<UserRow>(
-        `/* pipeshub:identity.service_restore_finish */ UPDATE identity.users u SET is_disabled = false, restore_op_id = NULL, updated_at = $4
-          WHERE u.org_id = $1 AND u.id = $2::text AND u.restore_op_id = $3 AND NOT u.is_deleted RETURNING ${COLS}`,
-        [k.orgId, oid, restoreOpId, new Date()],
-      );
-      return rows[0] ? dto(rows[0]) : null;
-    });
-  }
-
   async enableServiceAccount(orgId: string, id: string): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;

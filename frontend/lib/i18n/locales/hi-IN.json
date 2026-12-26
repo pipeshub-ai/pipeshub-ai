@@ -2611,6 +2611,7 @@
         "alreadyMembersSkipped_other": "{{count}} पते पहले से सदस्यों के हैं, इसलिए उन्हें आमंत्रण नहीं भेजे गए।",
         "noSeatsTitle": "सभी को आमंत्रित नहीं किया गया",
         "noSeatsDescription": "सूची में बचे पतों के लिए कोई खाली सीट नहीं थी। उपयोगकर्ताओं को हटाने या सीटें जोड़ने के बाद फिर से भेजें।",
+        "notRestoredDescription": "इन लोगों को अभी वापस नहीं लाया जा सका: {{emails}}। थोड़ी देर में फिर से भेजें।",
         "alreadyMembersTitle": "पहले से सदस्य — कोई आमंत्रण नहीं भेजा गया",
         "alreadyMembersDescription_one": "यह पता पहले से एक सक्रिय सदस्य का है।",
         "alreadyMembersDescription_other": "हर पता पहले से किसी सक्रिय सदस्य का है।",

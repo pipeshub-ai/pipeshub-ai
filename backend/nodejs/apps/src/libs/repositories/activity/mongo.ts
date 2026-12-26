@@ -10,8 +10,9 @@ import {
 } from '../../utils/userActivities.utils';
 import { Org } from '../../../modules/user_management/schema/org.schema';
 import { Users } from '../../../modules/user_management/schema/users.schema';
-import { ambientOrgId } from '../mongo';
+import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
+import type { Tx } from '../uow';
 import type {
   ActivityAgeRow,
   ActivityDto,
@@ -86,8 +87,13 @@ export async function lastActiveTimes(
 }
 
 export class MongoActivityRepository implements ActivityRepository {
-  async record(entry: NewActivity): Promise<void> {
-    await UserActivities.create(entry as unknown as IUserActivity);
+  async record(entry: NewActivity, tx?: Tx): Promise<void> {
+    const session = sessionOf(tx);
+    if (session)
+      await UserActivities.create([entry as unknown as IUserActivity], {
+        session,
+      });
+    else await UserActivities.create(entry as unknown as IUserActivity);
   }
 
   async recordMany(entries: NewActivity[]): Promise<void> {

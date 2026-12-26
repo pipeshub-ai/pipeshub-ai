@@ -6,7 +6,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { asAccount } from '../../src/libs/context/orgContext';
-import { BadRequestError, InternalServerError } from '../../src/libs/errors/http.errors';
+import { BadRequestError, InternalServerError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
 import { UniqueConstraintError } from '../../src/libs/repositories/errors';
 import { setIdentityPort } from '../../src/libs/repositories/identity';
 import { PgGroupRepository } from '../../src/libs/repositories/group/pg';
@@ -16,6 +16,7 @@ import { PgOrgRepository } from '../../src/libs/repositories/org/pg';
 import { PgResetLinkRepository } from '../../src/libs/repositories/reset-link/pg';
 import { PgUnitOfWork } from '../../src/libs/repositories/pg';
 import { PgUserRepository } from '../../src/libs/repositories/user/pg';
+import { getProjectRepository } from '../../src/libs/repositories/project';
 import { setUserRepository } from '../../src/libs/repositories/user';
 import {
   MAX_ORG_ADMINS,
@@ -23,9 +24,10 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
+import { handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { createOrgLikeSignUp } from './contract/rest.contract';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
-import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
+import { deleteRace, gate, parkAfter, waitUntil, withGroupStore, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
 import { createRace, type CreateOutcome, type CreateRace } from './admin-create-race';
 import { USER_PROMOTED_DURING_DELETE } from '../../src/modules/user_management/controller/users.controller';
 import type { UserRepository } from '../../src/libs/repositories/user/types';
@@ -441,6 +443,139 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           await inOrg(org, () => saveUserEnsuringOrgRetainsAdmin(org, a, { role: 'member' }, false), a);
           del.release();
           await expectKeptAsAdmin(org, u, a, await del.done);
+        });
+
+        it('an heir demoted and removed right after the removal takes nothing over: the projects go to the admin who stays', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const b = (await account(org))._id;
+          await inOrg(org, () => saveUserEnsuringAdminCap(org, b, { role: 'admin' }, false), a);
+          const u = (await account(org))._id;
+          const project = await inOrg(org, () => getProjectRepository().create(org, u, { name: 'Handed over', tools: [] }), u);
+          const park = parkAfter(users, 'markDeleted');
+          const del = inOrg(org, () => race.start(org, a, u), a);
+          await del.parked;
+          del.release();
+          await park.reached;
+          await inOrg(org, () => saveUserEnsuringOrgRetainsAdmin(org, a, { role: 'member' }, false), b);
+          await inOrg(org, () => users.markDeleted(org, a), b);
+          park.release();
+          expect((await del.done).status).to.equal('deleted');
+          expect((await inOrg(org, () => getProjectRepository().getLive(project._id), b))?.userId).to.equal(b);
+          expect((await inOrg(org, () => users.getAny(org, u)))?.purge).to.include({ heirUserId: b });
+        });
+
+        it('an heir who is an admin no longer when the projects move gets none; the next delete hands them to the admin who stays', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const b = (await account(org))._id;
+          await inOrg(org, () => saveUserEnsuringAdminCap(org, b, { role: 'admin' }, false), a);
+          const u = (await account(org))._id;
+          const project = await inOrg(org, () => getProjectRepository().create(org, u, { name: 'Handed over', tools: [] }), u);
+          const ownerNow = async () => (await inOrg(org, () => getProjectRepository().getLive(project._id), b))?.userId;
+          const park = parkAfter(users, 'holdLiveAdmin', 'before');
+          const del = inOrg(org, () => race.start(org, a, u), a);
+          await del.parked;
+          del.release();
+          await park.reached;
+          await inOrg(org, () => saveUserEnsuringOrgRetainsAdmin(org, a, { role: 'member' }, false), b);
+          await inOrg(org, () => users.markDeleted(org, a), b);
+          park.release();
+          const outcome = await del.done;
+          expect(outcome.status).to.equal('refused');
+          expect((outcome as { error: unknown }).error).to.be.instanceOf(ServiceUnavailableError);
+          expect(await ownerNow()).to.equal(u);
+
+          const again = inOrg(org, () => race.start(org, b, u), b);
+          again.release();
+          expect((await again.done).status).to.equal('deleted');
+          expect(await ownerNow()).to.equal(b);
+          expect((await inOrg(org, () => users.getAny(org, u)))?.purge).to.include({ heirUserId: b });
+        });
+
+        it('a person restored between the look at them and the move of their projects keeps the projects', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = await account(org);
+          const project = await inOrg(org, () => getProjectRepository().create(org, u._id, { name: 'Kept', tools: [] }), u._id);
+          const park = parkAfter(users, 'holdLiveAdmin');
+          const del = inOrg(org, () => race.start(org, a, u._id), a);
+          await del.parked;
+          del.release();
+          await park.reached;
+          expect(await inOrg(org, () => users.restoreByEmails(org, [u.email]), a)).to.have.length(1);
+          park.release();
+          expect((await del.done).status).to.equal('deleted');
+          expect((await inOrg(org, () => getProjectRepository().getLive(project._id), a))?.userId).to.equal(u._id);
+          expect(await inOrg(org, () => users.getAny(org, u._id))).to.include({ isDeleted: false });
+        });
+
+        it('a person removed before the time was stored leaves their groups while they are removed, and only then', () => withGroupStore(groups, async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = await account(org);
+          const group = await inOrg(org, () => groups.create(org, { name: 'Left behind', type: 'custom' }), a);
+          const join = () => inOrg(org, () => groups.addMembers(org, [group._id], [u._id]), a);
+          const memberOf = () => count('SELECT count(*) AS n FROM identity.user_group_members WHERE user_id = $1', [u._id]);
+          await join();
+          await inOrg(org, () => users.markDeleted(org, u._id), a);
+          await stack.admin(async (c) => c.query('UPDATE identity.users SET deleted_at = NULL WHERE id = $1', [u._id]));
+          const removed = (await inOrg(org, () => users.getAny(org, u._id), a))!;
+          expect(removed.deletedAt).to.equal(undefined);
+          expect(await memberOf()).to.equal(1);
+          await inOrg(org, () => leaveGroups(removed, false), a);
+          expect(await memberOf()).to.equal(0);
+
+          await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+          await join();
+          const again = await inOrg(org, () => leaveGroups(removed, false), a).then(() => 'left', () => 'refused');
+          expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
+        }));
+
+        it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = (await account(org))._id;
+          const make = (name: string) => inOrg(org, () => getProjectRepository().create(org, u, { name, tools: [] }), u);
+          const [p, q] = [await make('Both know it'), await make('One found it later')];
+          await inOrg(org, () => getProjectRepository().upsertMembers(p._id, [{ principalId: a, principalType: 'user', role: 'editor' }], u), u);
+          const planned = { heirUserId: a, handedOverProjects: [p._id], heirProjectRoles: [{ projectId: p._id, role: 'editor' as const }] };
+          const removed = (await inOrg(org, () => users.markDeleted(org, u, planned), a))!;
+          const later = { ...removed, purge: { ...planned, handedOverProjects: [p._id, q._id] } };
+          // The heir leaves the project before it moves: the first move finds no role of theirs, and the second, which read an
+          // earlier state, does not bring it back.
+          await inOrg(org, () => getProjectRepository().removeMember(p._id, a, 'user'), u);
+          await inOrg(org, () => Promise.all([handOverProjects(removed, false), handOverProjects(later, false)]), a);
+          await inOrg(org, () => handOverProjects(removed, false), a);
+          const purge = (await inOrg(org, () => users.getAny(org, u), a))?.purge;
+          expect(purge?.handedOverProjects).to.have.members([p._id, q._id]);
+          expect(purge?.heirProjectRoles ?? []).to.deep.equal([]);
+          for (const { _id } of [p, q]) expect((await inOrg(org, () => getProjectRepository().getLive(_id), a))?.userId).to.equal(a);
+        });
+
+        it('a demotion of the heir waits while the projects move to them', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const b = (await account(org))._id;
+          await inOrg(org, () => saveUserEnsuringAdminCap(org, b, { role: 'admin' }, false), a);
+          const u = (await account(org))._id;
+          const project = await inOrg(org, () => getProjectRepository().create(org, u, { name: 'Handed over', tools: [] }), u);
+          const park = parkAfter(users, 'holdLiveAdmin');
+          const del = inOrg(org, () => race.start(org, a, u), a);
+          await del.parked;
+          del.release();
+          await park.reached;
+          let demoted = false;
+          const demoting = inOrg(org, () => saveUserEnsuringOrgRetainsAdmin(org, a, { role: 'member' }, false), b).then(() => {
+            demoted = true;
+          });
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const demotedMeanwhile = demoted;
+          park.release();
+          expect((await del.done).status).to.equal('deleted');
+          await demoting;
+          expect(demotedMeanwhile).to.equal(false);
+          expect((await inOrg(org, () => getProjectRepository().getLive(project._id), b))?.userId).to.equal(a);
         });
 
         it('an admin invite that read a pending member before their removal still answers, and leaves them a removed member', async () => {

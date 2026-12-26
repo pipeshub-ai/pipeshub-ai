@@ -85,8 +85,14 @@ export function isValidServiceAccountSlug(slug: string): boolean {
  * whole users collection, not per organisation: without it, two orgs could
  * not both have an account called `nightly-sync`.
  */
-export function buildServiceAccountEmail(slug: string, orgId: string): string {
-  return `svc-${slug}-${orgId}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`.toLowerCase();
+export function buildServiceAccountEmail(
+  slug: string,
+  orgId: string,
+  nth = 1,
+): string {
+  // No slug and no org id holds a dot, so the number is never part of either.
+  const again = nth > 1 ? `.${String(nth)}` : '';
+  return `svc-${slug}-${orgId}${again}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`.toLowerCase();
 }
 
 /**
@@ -117,7 +123,7 @@ export function serviceAccountSlugFromEmail(
   email: string,
   orgId: string,
 ): string {
-  const localPart = email.split('@')[0] ?? '';
+  const localPart = (email.split('@')[0] ?? '').replace(/\.\d+$/, '');
   const withoutPrefix = localPart.startsWith('svc-')
     ? localPart.slice('svc-'.length)
     : localPart;

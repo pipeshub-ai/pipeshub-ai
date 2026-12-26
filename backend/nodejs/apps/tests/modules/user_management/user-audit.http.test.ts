@@ -28,6 +28,7 @@ import { createUserRouter } from '../../../src/modules/user_management/routes/us
 import { createUserGroupRouter } from '../../../src/modules/user_management/routes/userGroups.routes';
 import { createOrgRouter } from '../../../src/modules/user_management/routes/org.routes';
 import { USER_PROMOTED_DURING_DELETE, UserController } from '../../../src/modules/user_management/controller/users.controller';
+import { REMOVAL_NOT_FINISHED } from '../../../src/modules/user_management/services/user-lifecycle.service';
 import { UserGroupController } from '../../../src/modules/user_management/controller/userGroups.controller';
 import { OrgController } from '../../../src/modules/user_management/controller/org.controller';
 import { MailService } from '../../../src/modules/user_management/services/mail.service';
@@ -91,7 +92,7 @@ describe('user and group audit lines (HTTP)', function () {
     // And the grants naming the user as subject; their projects move to the heir.
     setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
     setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
-    setProjectRepository({ transferOwner: async () => [] } as never);
+    setProjectRepository({ transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) } as never);
   });
   afterEach(() => {
     setSlackUserLinkRepository();
@@ -230,12 +231,13 @@ describe('user and group audit lines (HTTP)', function () {
       create: async (o: string, f: Row) => { if (users.some((u) => u.email === f.email)) throw new UniqueConstraintError('duplicate', { key: 'email' }); const u = { _id: oid(), orgId: o, isDeleted: false, kind: 'user', ...f }; users.push(u); return { ...u }; },
       createMany: async (o: string, rows: Row[]) => rows.map((f) => { const u = { _id: oid(), orgId: o, kind: 'user', ...f }; users.push(u); return { ...u }; }),
       deleteById: async (id: string) => { users = users.filter((u) => u._id !== id); },
+      holdRemoved: async (o: string, id: string) => (users.some((u) => u._id === id && u.orgId === o && u.isDeleted) ? {} : null),
       updateProfile: async (o: string, id: string, f: Row) => { const u = live(o, id); if (!u) return null; Object.assign(u, f); return { ...u }; },
       emailTakenByOther: async (_o: string, e: string, id: string) => users.some((u) => u.email === e && u._id !== id && !u.isDeleted),
       hasRemovedAccount: async (o: string, e: string) => users.some((u) => u.orgId === o && u.email === e && u.isDeleted),
       listLiveMembershipsByEmail: async (e: string) => users.filter((u) => u.email === e && !u.isDeleted),
       // Like both stores: matched on org and id (a removed row too), and on the role when asked.
-      markDeleted: async (o: string, id: string, extra?: Row) => { if (softRemovalFails) throw new Error('user store down'); const u = users.find((x) => x._id === id && x.orgId === o); if (!u || (extra?.onlyMember && u.role !== 'member')) return null; u.isDeleted = true; return { ...u }; },
+      markDeleted: async (o: string, id: string, extra?: Row) => { if (softRemovalFails) throw new Error('user store down'); const u = users.find((x) => x._id === id && x.orgId === o); if (u && promotedDuringDelete) u.role = 'admin'; if (!u || (extra?.onlyMember && u.role !== 'member')) return null; Object.assign(u, { isDeleted: true, deletedBy: extra?.deletedBy }); return { ...u }; },
       listByEmails: async (o: string, es: string[]) => users.filter((u) => u.orgId === o && es.includes(u.email)).map((u) => ({ ...u })),
       listAdminIds: async (o: string) => users.filter((u) => u.orgId === o && u.role === 'admin' && !u.isDeleted).map((u) => u._id),
       listLiveByIds: async (o: string, ids: string[]) => users.filter((u) => u.orgId === o && ids.includes(u._id) && !u.isDeleted).map((u) => ({ ...u })),
@@ -274,11 +276,8 @@ describe('user and group audit lines (HTTP)', function () {
     sinon.stub(credentialRepo, 'getCredentialRepository').returns(fake('credential', {
       unblock: async (id: string) => blocked.delete(id),
       blockedUserIds: async () => [],
-      clearPassword: async (id: string) => {
+      clearPassword: async () => {
         if (clearPasswordFails) throw new Error('credential store down');
-        // The last step before the removal: another admin promotes the person meanwhile.
-        const u = promotedDuringDelete ? users.find((x) => x._id === id) : undefined;
-        if (u) u.role = 'admin';
       },
       createWithPassword: async () => credentialOutcome,
       discardForUser: async () => { credentialDiscards++; },
@@ -991,18 +990,36 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
-    it('T21b [guard] deletion fails after the activity row → no user.delete line', async () => {
+    it('T21b a step after the removal fails → 503 without ids, the delete audited once; deleted again → 200', async () => {
       clearPasswordFails = true;
-      expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(500);
+      const res = await call('DELETE', `${U}/${max._id}`, ada);
+      expect(res.status).to.equal(503);
+      expect(res.body.error.message).to.equal(REMOVAL_NOT_FINISHED);
+      expect(JSON.stringify(res.body)).to.not.include(max._id);
+      expect(audits()).to.deep.equal([{ event: 'user.delete', outcome: 'success', actor: ada._id, target: max._id }]);
+      expect(max.isDeleted).to.equal(true);
+      clearPasswordFails = false;
+      expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(200);
       expect(audits()).to.deep.equal([]);
+      expect(published).to.equal(2);
     });
 
-    it('T23 deletion cannot be recorded → no audit line, the failure logged once', async () => {
+    it('T21c a removed person: 404 when of another org or removed another way, 403 for a member', async () => {
+      const elsewhere = mkUser('Olga Other', 'olga@other.test', 'member', { orgId: oid(), isDeleted: true, deletedBy: oid() });
+      users.push(elsewhere);
+      expect((await call('DELETE', `${U}/${elsewhere._id}`, ada)).status).to.equal(404);
+      expect((await call('DELETE', `${U}/${dan._id}`, ada)).status).to.equal(404);
+      dan.deletedBy = ada._id;
+      expect((await call('DELETE', `${U}/${dan._id}`, max)).status).to.equal(403);
+      expect(published).to.equal(0);
+    });
+
+    it('T23 the end of the sessions cannot be recorded → 503, nobody is removed, the cause logged', async () => {
       activityFails = true;
       expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(503);
-      expect(audits()).to.deep.equal([]);
-      expect(failureLines().map((r) => r.message)).to.deep.equal(['http.request.error', 'http.request.end']);
-      expect(failureLines()[0].metadata.error.cause).to.deep.equal({ name: 'Error', message: 'activity store down' });
+      expect(max.isDeleted).to.not.equal(true);
+      const failed = failureLines().find((r) => r.message === 'http.request.error')!;
+      expect(failed.metadata.error.cause).to.deep.equal({ name: 'Error', message: 'activity store down' });
     });
 
     it('T24 [guard] a member is stopped by the admin route guard → no audit line', async () => {

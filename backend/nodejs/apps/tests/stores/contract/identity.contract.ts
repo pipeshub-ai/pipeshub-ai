@@ -356,6 +356,23 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await activities.latestSessionEnding(u, other)).to.not.equal(null);
     });
 
+    it('record in a unit of work is written with it, or not at all', async () => {
+      const org = await fx.newOrg();
+      const [gone, kept] = [fx.newId(), fx.newId()];
+      const entry = (userId: string) => ({ orgId: org, userId, email: email(), activityType: 'ACCOUNT DELETED', ipAddress: 'ip' });
+      const undone = new Error('undone');
+      let failure: unknown;
+      await fx.uow.run(async (tx) => {
+        await activities.record(entry(gone), tx);
+        throw undone;
+      }, { org }).catch((e: unknown) => { failure = e; });
+      expect(failure).to.equal(undone);
+      // A store without transactions takes nothing back.
+      if (fx.transactional) expect(await activities.latestSessionEnding(gone, org)).to.equal(null);
+      await fx.uow.run((tx) => activities.record(entry(kept), tx), { org });
+      expect((await activities.latestSessionEnding(kept, org))?.activityType).to.equal('ACCOUNT DELETED');
+    });
+
     it('record and recordMany write rows the reads can see', async () => {
       const org = await fx.newOrg();
       const [a, b] = [fx.newId(), fx.newId()];
@@ -1184,7 +1201,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.markDeleted(await fx.newOrg(), v._id)).to.equal(null);
     });
 
-    it('markDeleted stamps deletedAt and the heir; a restore clears both, except once the purge is requested', async () => {
+    it('markDeleted stamps deletedAt and the heir; a restore clears the date and keeps the rest until it is finished, except once the purge is requested', async () => {
       const org = await fx.newOrg();
       const heir = fx.newId();
       const u = await person(org);
@@ -1193,11 +1210,74 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(d!.purge).to.deep.include({ heirUserId: heir });
       const [back] = await users.restoreByEmails(org, [u.email]);
       expect(back!.deletedAt ?? undefined).to.equal(undefined);
-      expect(back!.purge ?? undefined).to.equal(undefined);
+      const { restoredAt, ...kept } = back!.purge!;
+      expect(restoredAt).to.be.a('number');
+      expect(kept).to.deep.equal({ heirUserId: heir });
+      // Only its own callers see it: what the API answers with does not carry it.
+      expect((await users.listByEmails(org, [u.email]))[0]!.purge).to.deep.equal(back!.purge);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal(back!.purge);
+      expect((await users.getForEdit(org, u._id))!.purge).to.deep.equal(back!.purge);
+      expect((await users.getLive(org, u._id))!.purge ?? undefined).to.equal(undefined);
+      expect((await users.listLiveByIds(org, [u._id])).map((x) => x.purge ?? undefined)).to.deep.equal([undefined]);
+      const other = await fx.newOrg();
+      const held = await fx.uow.run(
+        async (tx) => [
+          await users.holdOpenRestore(org, u._id, restoredAt!, tx),
+          await users.holdOpenRestore(org, u._id, restoredAt! + 1, tx),
+          await users.holdOpenRestore(org, fx.newId(), restoredAt!, tx),
+        ],
+        { org },
+      );
+      expect(held).to.deep.equal([true, false, false]);
+      expect(await fx.uow.run((tx) => users.holdOpenRestore(other, u._id, restoredAt!, tx), { org: other })).to.equal(false);
+      // Another restore's, or another organisation's, leaves it.
+      await users.setOpenRestore(org, u._id, restoredAt! + 1, null);
+      await users.setOpenRestore(await fx.newOrg(), u._id, restoredAt!, null);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal(back!.purge);
+      await users.setOpenRestore(org, u._id, restoredAt!, { restoredAt });
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal({ restoredAt });
+      await fx.uow.run((tx) => users.setOpenRestore(org, u._id, restoredAt!, null, tx), { org });
+      expect((await users.getAny(org, u._id))!.purge ?? undefined).to.equal(undefined);
+      expect(await users.holdOpenRestore(org, u._id, restoredAt!), 'closed').to.equal(false);
       const again = await users.markDeleted(org, u._id);
+      expect(await users.holdOpenRestore(org, u._id, restoredAt!), 'removed again').to.equal(false);
       expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
       expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
       expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
+    });
+
+    it('a heir\'s role leaves the list of the open restore once, and only of that restore', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const [p1, p2] = [{ projectId: fx.newId(), role: 'viewer' as const }, { projectId: fx.newId(), role: 'editor' as const }];
+      await users.markDeleted(org, u._id, { heirUserId: fx.newId(), handedOverProjects: [p1.projectId, p2.projectId], heirProjectRoles: [p1, p2] });
+      expect(await users.takeHeirProjectRole(org, u._id, 1, p1.projectId), 'still removed').to.equal(false);
+      const [back] = await users.restoreByEmails(org, [u.email]);
+      const { restoredAt, ...kept } = back!.purge!;
+      const roles = async () => (await users.getAny(org, u._id))!.purge!.heirProjectRoles;
+
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt! + 1, p1.projectId), 'another restore').to.equal(false);
+      expect(await users.takeHeirProjectRole(await fx.newOrg(), u._id, restoredAt!, p1.projectId), 'another organisation').to.equal(false);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, fx.newId()), 'another project').to.equal(false);
+      expect(await roles()).to.deep.equal([p1, p2]);
+
+      const both = await Promise.all([1, 2].map(() => users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId)));
+      expect(both.filter(Boolean), 'one of two at once').to.have.length(1);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal({ ...kept, restoredAt, heirProjectRoles: [p2] });
+
+      await users.putBackHeirProjectRole(await fx.newOrg(), u._id, restoredAt!, p1);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt! + 1, p1);
+      expect(await roles()).to.deep.equal([p2]);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      expect(await roles()).to.deep.equal([p2, p1]);
+
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId)).to.equal(true);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p2.projectId)).to.equal(true);
+      expect(await roles()).to.deep.equal([]);
+      await users.setOpenRestore(org, u._id, restoredAt!, null);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId), 'finished').to.equal(false);
     });
 
     it('markDeleted with onlyLive: of two removals, the second answers null and changes nothing', async () => {
@@ -1270,10 +1350,12 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(
         await users.setPurgeState(org, u._id, at, { attempts: 1 }, undefined, { whileRequestedAt: sent + 1 }),
       ).to.equal(false);
+      expect(await users.setPurgeState(org, u._id, at, { heirUserId: 'h' }, undefined, { whileRequestedAt: null })).to.equal(false);
       expect((await users.getAny(org, u._id))!.purge).to.deep.include({ requestedAt: sent, attempts: 2 });
       expect(
         await users.setPurgeState(org, u._id, at, { attempts: 1, heirUserId: 'h' }, undefined, { whileRequestedAt: sent }),
       ).to.equal(true);
+      expect(await users.setPurgeState(org, u._id, at, { attempts: 1, heirUserId: 'h' }, undefined, { whileRequestedAt: null })).to.equal(true);
       const back = (await users.getAny(org, u._id))!.purge;
       expect(back).to.deep.include({ attempts: 1, heirUserId: 'h' });
       expect(back?.requestedAt).to.equal(undefined);
@@ -1374,8 +1456,9 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(seen).to.equal(1);
     });
 
-    it('holdLiveAdmin holds a live human admin inside a unit of work; false for anyone else', async () => {
+    it('holdLiveAdmin holds an active human admin inside a unit of work; false for anyone else', async () => {
       const org = await fx.newOrg();
+      const disabled = await person(org, { role: 'admin', isDisabled: true });
       const admin = await person(org, { role: 'admin' });
       const member = await person(org);
       const removed = await person(org, { role: 'admin' });
@@ -1385,16 +1468,67 @@ export function describeIdentityContract(fx: IdentityFixture): void {
         async (tx) => [
           await users.holdLiveAdmin(org, admin._id, tx),
           await users.holdLiveAdmin(org, member._id, tx),
+          await users.holdLiveAdmin(org, disabled._id, tx),
           await users.holdLiveAdmin(org, removed._id, tx),
           await users.holdLiveAdmin(org, fx.newId(), tx),
           await users.holdLiveAdmin(org, 'not-an-id', tx),
         ],
         { org },
       );
-      expect(held).to.deep.equal([true, false, false, false, false]);
+      expect(held).to.deep.equal([true, false, false, false, false, false]);
       expect(await fx.uow.run((tx) => users.holdLiveAdmin(other, admin._id, tx), { org: other })).to.equal(false);
       // Holding writes nothing a reader sees: the account is unchanged.
       expect((await users.getLive(org, admin._id))!.role).to.equal('admin');
+    });
+
+    it('holdRemoved holds an account that is still removed at that time inside a unit of work; null for anyone else', async () => {
+      const org = await fx.newOrg();
+      const live = await person(org);
+      const [removed, restored] = [await person(org), await person(org)];
+      const at = (await users.markDeleted(org, removed._id))!.deletedAt!;
+      const then = (await users.markDeleted(org, restored._id))!.deletedAt!;
+      await users.restoreByEmails(org, [restored.email]);
+      const other = await fx.newOrg();
+      await users.setPurgeState(org, removed._id, at, { heirUserId: 'h', handedOverProjects: ['p'] });
+      const held = await fx.uow.run(
+        async (tx) => [
+          await users.holdRemoved(org, removed._id, at, tx),
+          await users.holdRemoved(org, removed._id, new Date(at.getTime() - 1), tx),
+          await users.holdRemoved(org, restored._id, then, tx),
+          await users.holdRemoved(org, live._id, at, tx),
+          await users.holdRemoved(org, fx.newId(), at, tx),
+        ],
+        { org },
+      );
+      expect(held[0], 'its purge state, as stored').to.deep.include({ heirUserId: 'h', handedOverProjects: ['p'] });
+      expect(held.slice(1)).to.deep.equal([null, null, null, null]);
+      expect(await fx.uow.run((tx) => users.holdRemoved(other, removed._id, at, tx), { org: other })).to.equal(null);
+      await users.setPurgeState(org, removed._id, at, null);
+      expect(await fx.uow.run((tx) => users.holdRemoved(org, removed._id, at, tx), { org })).to.deep.equal({});
+    });
+
+    it('holdRemoved and setPurgeState with null: an account removed before the time was stored, and no other', async () => {
+      const org = await fx.newOrg();
+      const other = await fx.newOrg();
+      const [old, live] = [await person(org, { isDeleted: true }), await person(org)];
+      const dated = await person(org);
+      const at = (await users.markDeleted(org, dated._id))!.deletedAt!;
+      const hold = (id: string, when: Date | null, as = org) => fx.uow.run((tx) => users.holdRemoved(as, id, when, tx), { org: as });
+
+      expect(await hold(old._id, null)).to.deep.equal({});
+      expect(await hold(old._id, new Date(0)), 'a time it does not have').to.equal(null);
+      expect(await hold(live._id, null)).to.equal(null);
+      expect(await hold(dated._id, null)).to.equal(null);
+      expect(await hold(old._id, null, other)).to.equal(null);
+
+      expect(await users.setPurgeState(org, old._id, null, { heirUserId: 'h' })).to.equal(true);
+      expect(await users.setPurgeState(org, dated._id, null, { heirUserId: 'h' })).to.equal(false);
+      expect(await users.setPurgeState(other, old._id, null, null)).to.equal(false);
+      expect(await hold(old._id, null)).to.deep.include({ heirUserId: 'h' });
+
+      await users.restoreByEmails(org, [old.email]);
+      expect(await hold(old._id, null)).to.equal(null);
+      expect(await hold(dated._id, at)).to.not.equal(null);
     });
 
     it('updateProfile inside a failing unit of work rolls back only when transactional', async () => {
@@ -1911,47 +2045,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getServiceAccount(org, human._id)).to.equal(null);
     });
 
-    it('restore: only a removed service account, disabled and marked until finished', async () => {
+    it('a removed account keeps its address to itself; the next one of the name is another record', async () => {
       const org = await fx.newOrg();
-      const s = await mkSvc(org);
-      const input = { fullName: 'again', description: undefined, restoreOpId: uniq('op'), role: 'member' as const };
-      expect(await users.restoreServiceAccount(org, s._id, input)).to.equal(null); // still live
-      await users.markDeleted(org, s._id);
-      expect(await users.restoreServiceAccount(await fx.newOrg(), s._id, input)).to.equal(null);
-      const r = await users.restoreServiceAccount(org, s._id, input);
-      expect(r).to.include({ isDeleted: false, isDisabled: true, fullName: 'again', restoreOpId: input.restoreOpId });
-      expect(r!.description).to.equal(undefined); // old text cleared
-      expect(r!.deletedBy).to.equal(undefined);
-      // while restoring, enabling is refused
-      expect(await users.enableServiceAccount(org, s._id)).to.equal(false);
-      // a different attempt cannot finish it
-      expect(await users.finishServiceAccountRestore(s._id, 'someone-else')).to.equal(null);
-      const fin = await users.finishServiceAccountRestore(s._id, input.restoreOpId);
-      expect(fin).to.include({ isDisabled: false });
-      expect(fin!.restoreOpId).to.equal(undefined);
-      expect(await users.finishServiceAccountRestore(s._id, input.restoreOpId)).to.equal(null);
-    });
-
-    it('restore keeps a new description when one is given', async () => {
-      const org = await fx.newOrg();
-      const s = await mkSvc(org);
-      await users.markDeleted(org, s._id);
-      const r = await users.restoreServiceAccount(org, s._id, { fullName: 'n', description: 'fresh', restoreOpId: uniq('op'), role: 'member' });
-      expect(r!.description).to.equal('fresh');
-    });
-
-    it('abort puts a restore back only for the attempt that started it', async () => {
-      const org = await fx.newOrg();
-      const s = await mkSvc(org);
-      await users.markDeleted(org, s._id);
-      const op = uniq('op');
-      await users.restoreServiceAccount(org, s._id, { fullName: 'n', restoreOpId: op, role: 'member' });
-      await users.abortServiceAccountRestore(s._id, 'other-attempt');
-      expect((await users.getAny(org, s._id))!.isDeleted).to.equal(false);
-      await users.abortServiceAccountRestore(s._id, op);
-      const after = await users.getAny(org, s._id);
-      expect(after!.isDeleted).to.equal(true);
-      expect(after!.restoreOpId).to.equal(undefined);
+      const old = await mkSvc(org);
+      await users.markDeleted(org, old._id);
+      const err = await users.create(org, { email: old.email, fullName: 'svc', kind: 'service' }).then(() => null, (e: unknown) => e);
+      expect(err).to.be.instanceOf(UniqueConstraintError);
+      const next = await users.create(org, { email: old.email.replace('@', '.2@'), fullName: 'svc', kind: 'service' });
+      expect(next._id).to.not.equal(old._id);
+      expect(next.description).to.equal(undefined);
+      expect((await users.listServiceAccounts(org)).map((r) => r._id)).to.deep.equal([next._id]);
+      expect(await users.getAny(org, old._id)).to.include({ isDeleted: true, email: old.email });
     });
 
     it('enable and update change a live service account', async () => {

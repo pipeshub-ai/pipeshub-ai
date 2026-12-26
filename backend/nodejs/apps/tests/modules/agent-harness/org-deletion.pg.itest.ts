@@ -14,7 +14,7 @@ import { setNotificationRepository } from '../../../src/libs/repositories/notifi
 import { PgNotificationRepository } from '../../../src/libs/repositories/notification/pg';
 import { setOutboxRepository } from '../../../src/libs/repositories/outbox';
 import { PgOutboxRepository } from '../../../src/libs/repositories/outbox/pg';
-import { newObjectId } from '../../../src/libs/repositories/pg-util';
+import { newObjectId, outsideUnit } from '../../../src/libs/repositories/pg-util';
 import { inPgDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/pg';
 import { orgDeletionData } from '../../../src/libs/repositories/agent-harness/org-deletion';
 import { PgGroupMembership } from '../../../src/libs/repositories/agent-harness/group-membership/pg';
@@ -82,6 +82,7 @@ for (const bin of pgBins()) {
       await resetHarnessPg(stack);
       return {
         data: boundStore(orgDeletionData()),
+        as: (orgId, work) => inOrg(orgId, work),
         transact: (orgId, work) => transactAs(work, orgId),
         org: seedOrg,
         user: seedUser,
@@ -100,13 +101,19 @@ for (const bin of pgBins()) {
             if (opts.deleted === true) await repo.softDelete(session._id, { orgId, userId: ownerId });
             return session._id;
           }),
+        share: (orgId, id, userId) =>
+          outsideUnit(() =>
+            inOrg(orgId, () =>
+              getConversationRepository().setSharing({ kind: 'chat' }, id, { isShared: true, sharedWith: [{ userId, accessLevel: 'read' }] }),
+            ),
+          ),
         conversationState: async (orgId, id) => {
           const [row] = await sql<{ user_id: string; initiator: string; is_deleted: boolean; erasure_requested_at: string | null }>(
             `SELECT user_id, initiator, is_deleted, erasure_requested_at FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2`,
             [orgId, id],
           );
           const members = await sql<{ user_id: string }>(
-            `SELECT user_id FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 ORDER BY pos`,
+            `SELECT user_id FROM conversation.session_members WHERE org_id = $1 AND session_id = $2 ORDER BY user_id`,
             [orgId, id],
           );
           return {
@@ -144,7 +151,7 @@ for (const bin of pgBins()) {
           await repo.setSharing({ kind: 'chat' }, b._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
           return [a._id, b._id];
         });
-        expect(await inOrg(org, () => service().handOverUser(org, leaving, admin))).to.deep.equal({ erased: 1, transferred: 1 });
+        expect(await inOrg(org, () => service().handOverUser(org, leaving, admin, { onlyLive: true }))).to.include({ _id: leaving, isDeleted: true });
         const sessions = await sql<{ id: string; user_id: string; is_deleted: boolean }>(
           `SELECT id, user_id, is_deleted FROM conversation.chat_sessions WHERE org_id = $1 ORDER BY id`,
           [org],

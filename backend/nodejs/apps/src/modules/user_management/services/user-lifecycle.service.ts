@@ -1,5 +1,15 @@
+import { isDeepStrictEqual } from 'node:util';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { withCause } from '../../../libs/errors/base.error';
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
+import { getGroupRepository } from '../../../libs/repositories/group';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import {
   getOAuthTokenRepository,
@@ -10,16 +20,22 @@ import {
   type ProjectDto,
 } from '../../../libs/repositories/project';
 import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
+import type { Tx } from '../../../libs/repositories/uow';
 import {
   getUserRepository,
+  type HeirProjectRole,
+  type UserDto,
   type UserPurgeState,
 } from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
+import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
 import { ProjectService } from '../../projects/services/project.service';
 import {
   EventType,
   type Event,
+  type ProjectCollection,
+  type ReturnedCollection,
   type UserDeletedEvent,
 } from './entity_events.service';
 
@@ -130,6 +146,8 @@ export async function transferProjects(
   heirUserId: string,
   onlyIds?: string[],
   signal?: AbortSignal,
+  tx?: Tx,
+  onMemberDropped?: (projectId: string, role: HeirProjectRole['role']) => void,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
   return getProjectRepository().transferOwner(
@@ -138,8 +156,169 @@ export async function transferProjects(
     heirUserId,
     onlyIds,
     signal,
+    tx,
+    onMemberDropped,
   );
 }
+
+/** For `holdRemoved`: null for a person removed before the time was kept. */
+const removedAt = (deletedAt: Date | undefined): Date | null =>
+  deletedAt ? new Date(deletedAt) : null;
+
+/** The account was restored, or its erasure began, while a removal step ran: nothing more is taken from it. */
+class RemovedNoLongerError extends Error {}
+
+/**
+ * Hands the planned projects of a removed account to its heir while they are an active admin and the account is still
+ * removed. In one transaction, so a demotion of the heir and a restore of the account wait for the move, or come first.
+ * Then nothing moves: without the heir this fails and the next delete picks another one. On a standalone MongoDB, which
+ * has no transactions, a change between the checks and the move is not seen.
+ */
+export async function handOverProjects(
+  removed: UserDto,
+  rsAvailable: boolean,
+): Promise<string[]> {
+  const { orgId, _id: userId, purge } = removed;
+  const ids = purge?.handedOverProjects ?? [];
+  const heirUserId = purge?.heirUserId;
+  if (!heirUserId || ids.length === 0) return [];
+  const users = getUserRepository();
+  const moved = await createUnitOfWork(rsAvailable).run(async (tx) => {
+    if (!(await users.holdLiveAdmin(orgId, heirUserId, tx))) return 'no heir';
+    const stored = await holdPurgeState(removed, tx);
+    if (!stored) return 'not removed';
+    // Another delete chose another admin meanwhile.
+    if (stored.heirUserId !== heirUserId) return 'no heir';
+    // Added to what is stored now, not written over it: another delete may have moved or added some since.
+    const known = stored.handedOverProjects ?? [];
+    const planned = [
+      ...(stored.heirProjectRoles ?? []),
+      ...(purge.heirProjectRoles ?? []).filter(
+        (r) => !known.includes(r.projectId),
+      ),
+    ];
+    const next = {
+      ...stored,
+      handedOverProjects: union(known, ids),
+      heirProjectRoles: planned,
+    };
+    await keepPurgeState(removed, next, tx);
+    const dropped: HeirProjectRole[] = [];
+    const now = await transferProjects(
+      orgId,
+      userId,
+      heirUserId,
+      next.handedOverProjects,
+      undefined,
+      tx,
+      (projectId, role) => dropped.push({ projectId, role }),
+    );
+    // The roles of the move itself, not of the plan: a member who left in between is not put back by a restore.
+    const roles = [
+      ...planned.filter((r) => !now.includes(r.projectId)),
+      ...dropped,
+    ];
+    if (!isDeepStrictEqual(new Set(roles), new Set(planned)))
+      await keepPurgeState(removed, { ...next, heirProjectRoles: roles }, tx);
+    return now;
+  });
+  if (moved === 'not removed') throw new RemovedNoLongerError();
+  if (moved === 'no heir')
+    throw new Error('The admin who takes the projects over is one no longer');
+  return moved;
+}
+
+/**
+ * Takes a removed account out of its groups, in one transaction with the check that it is still removed: an invite that
+ * restores it waits, or comes first and the groups it adds stay. A standalone MongoDB has no transactions, as above.
+ */
+export async function leaveGroups(
+  { orgId, _id: userId, deletedAt }: UserDto,
+  rsAvailable: boolean,
+): Promise<void> {
+  const left = await createUnitOfWork(rsAvailable).run(async (tx) => {
+    const removed = await getUserRepository().holdRemoved(
+      orgId,
+      userId,
+      removedAt(deletedAt),
+      tx,
+    );
+    if (removed)
+      await getGroupRepository().removeFromAll(orgId, userId, undefined, tx);
+    return removed;
+  });
+  if (!left) throw new RemovedNoLongerError();
+}
+
+/**
+ * Before an account a delete removed comes back: its groups, tokens and password end again, as a delete that stopped may
+ * not have come to them. The project memberships stay, with the projects' own lists. `account` is as it was read; one
+ * that is live by now is left alone. Any failure keeps the account from coming back.
+ */
+export async function endEarlierAccess(
+  account: UserDto,
+  rsAvailable: boolean,
+): Promise<void> {
+  if (!removedByDelete(account)) return;
+  const { orgId, _id: userId, email } = account;
+  const now = await getUserRepository().getAny(orgId, userId);
+  if (!now?.isDeleted) return;
+  await leaveGroups(now, rsAvailable);
+  await revokeUserAccess(orgId, userId);
+  await getCredentialRepository().clearPassword(userId, email);
+}
+
+/** Takes a removed account out of its projects, in one transaction with the check that it is still removed, as above. */
+export async function leaveProjects(
+  { orgId, _id: userId, deletedAt }: UserDto,
+  rsAvailable: boolean,
+): Promise<void> {
+  await ProjectService.removeUserFromAllProjects(orgId, userId, (removal) =>
+    createUnitOfWork(rsAvailable).run(async (tx) => {
+      const removed = await getUserRepository().holdRemoved(
+        orgId,
+        userId,
+        removedAt(deletedAt),
+        tx,
+      );
+      if (!removed) throw new RemovedNoLongerError();
+      return removal(tx);
+    }),
+  );
+}
+
+const union = (a: string[], b: string[]): string[] => [
+  ...new Set([...a, ...b]),
+];
+
+/** What a restore reads, as it is stored now, held until `tx` ends; null once the account is restored or being erased. */
+const holdPurgeState = async (
+  { orgId, _id: userId, deletedAt }: UserDto,
+  tx?: Tx,
+): Promise<UserPurgeState | null> => {
+  const stored = await getUserRepository().holdRemoved(
+    orgId,
+    userId,
+    removedAt(deletedAt),
+    tx,
+  );
+  return stored?.requestedAt === undefined ? stored : null;
+};
+
+/** Stores what a restore reads while the account is still removed and its erasure has not begun; false otherwise. */
+const keepPurgeState = (
+  { orgId, _id: userId, deletedAt }: UserDto,
+  purge: UserPurgeState,
+  tx?: Tx,
+): Promise<boolean> =>
+  getUserRepository().setPurgeState(
+    orgId,
+    userId,
+    removedAt(deletedAt),
+    purge,
+    tx,
+    { whileRequestedAt: null },
+  );
 
 const PROJECT_PAGE = 200;
 
@@ -196,11 +375,17 @@ export async function settleProjectsForDataDelete(
   return { transferred: transferred.length, deleted };
 }
 
+interface Removal {
+  heirUserId: string | null;
+  handedOverProjects: string[];
+  heirProjectRoles: HeirProjectRole[];
+}
+
 /**
  * The shared part of removing a person. `suspend` only revokes access; `delete` also picks the heir and hands the
  * person's OAuth apps and projects over to them (with `deleteData`, only the projects someone else reaches: the rest
- * wait for the purge, which deletes them). Returns the heir (always null for `suspend`) and the projects it took, for
- * `markDeleted` to keep until a restore or the purge.
+ * wait for the purge, which deletes them). Returns the heir (always null for `suspend`), the projects it took and the
+ * roles the heir had in them as a member, for `markDeleted` to keep until a restore or the purge.
  */
 export async function deactivateUser(
   orgId: string,
@@ -210,7 +395,7 @@ export async function deactivateUser(
     reason: 'delete' | 'suspend';
     deleteData?: boolean;
   },
-): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
+): Promise<Removal> {
   // As the org it names: a sandbox claim or a directory-sync timer calls it with none bound, and the stores read it there.
   return forEnumeratedOrg(orgId, 'user.removal', () =>
     removeAsOrg(orgId, userId, opts),
@@ -221,26 +406,223 @@ async function removeAsOrg(
   orgId: string,
   userId: string,
   opts: Parameters<typeof deactivateUser>[2],
-): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
+): Promise<Removal> {
   await revokeUserAccess(orgId, userId);
   if (opts.reason === 'suspend')
-    return { heirUserId: null, handedOverProjects: [] };
+    return { heirUserId: null, handedOverProjects: [], heirProjectRoles: [] };
+  const plan = await planHandOver(orgId, userId, opts);
+  await handOverUserApps(orgId, userId, plan.heirUserId);
+  if (plan.heirUserId === null) return plan;
+  // From the move itself: a member who left just before it is not put back by a restore.
+  const heirProjectRoles: HeirProjectRole[] = [];
+  const handedOverProjects = await transferProjects(
+    orgId,
+    userId,
+    plan.heirUserId,
+    opts.deleteData ? plan.handedOverProjects : undefined,
+    undefined,
+    undefined,
+    (projectId, role) => heirProjectRoles.push({ projectId, role }),
+  );
+  return { ...plan, handedOverProjects, heirProjectRoles };
+}
+
+/** What a delete will hand over and to whom, for `markDeleted` to keep. Only reads. */
+export async function planHandOver(
+  orgId: string,
+  userId: string,
+  opts: { actorUserId: string | null; deleteData?: boolean },
+): Promise<Removal> {
   const heirUserId = await pickHeir(orgId, userId, opts.actorUserId);
-  await handOverUserApps(orgId, userId, heirUserId);
-  const onlyIds = opts.deleteData
-    ? (await ownedProjects(orgId, userId))
-        .filter(isSharedProject)
-        .map((p) => p._id)
-    : undefined;
-  const handedOverProjects = heirUserId
-    ? await transferProjects(orgId, userId, heirUserId, onlyIds)
+  // Read before the move, which drops the new owner's member row.
+  const owned = heirUserId
+    ? (await ownedProjects(orgId, userId)).filter(
+        (p) => !opts.deleteData || isSharedProject(p),
+      )
     : [];
-  return { heirUserId, handedOverProjects };
+  return {
+    heirUserId,
+    handedOverProjects: owned.map((p) => p._id),
+    heirProjectRoles: rolesOf(owned, heirUserId),
+  };
+}
+
+const rolesOf = (
+  projects: ProjectDto[],
+  userId: string | null,
+): HeirProjectRole[] =>
+  projects.flatMap((p) => {
+    const role = p.members.find(
+      (m) => m.principalType === 'user' && m.principalId === userId,
+    )?.role;
+    return role ? [{ projectId: p._id, role }] : [];
+  });
+
+/**
+ * A removed account with its heir while they are still an active admin, else with the one the
+ * purge would take. That one is stored only when projects are left for them: a restore looks for those with the heir.
+ */
+export async function withActiveHeir(
+  user: UserDto,
+  rsAvailable: boolean,
+): Promise<UserDto> {
+  const { orgId, _id: userId, purge } = user;
+  const heirUserId = await pickHeir(orgId, userId, purge?.heirUserId ?? null);
+  if (heirUserId === (purge?.heirUserId ?? null)) return user;
+  let next: UserPurgeState = { ...purge, heirUserId: heirUserId ?? undefined };
+  let ids = purge?.handedOverProjects ?? [];
+  const planned = async (): Promise<ProjectDto[]> =>
+    (await ownedProjects(orgId, userId)).filter((p) => ids.includes(p._id));
+  let left = await planned();
+  if (heirUserId && left.length > 0) {
+    // As it is stored now: another delete may have moved or added some since this one read it, or chosen an admin.
+    const stored = await holdPurgeState(user);
+    if (!stored) throw new RemovedNoLongerError();
+    ids = union(stored.handedOverProjects ?? [], ids);
+    const now = { ...stored, handedOverProjects: ids };
+    if (stored.heirUserId !== purge?.heirUserId)
+      return withActiveHeir({ ...user, purge: now }, rsAvailable);
+    left = await planned();
+    if (left.length < ids.length) {
+      // The move stopped half way (a standalone MongoDB). What the earlier heir got goes on with the rest: a restore
+      // looks for all of them with one heir.
+      await giveBackProjects(orgId, userId, now);
+      left = await planned();
+    }
+    next = { ...now, heirUserId, heirProjectRoles: rolesOf(left, heirUserId) };
+    await createUnitOfWork(rsAvailable).run(async (tx) => {
+      const held = await holdPurgeState(user, tx);
+      if (!held) throw new RemovedNoLongerError();
+      if (!isDeepStrictEqual(held, stored))
+        throw new Error('Another delete changed what is handed over');
+      await keepPurgeState(user, next, tx);
+    });
+  }
+  // All went to the stored heir, with whom a restore looks for them: none is left to move, and that heir stays stored.
+  if (left.length === 0) next.handedOverProjects = [];
+  return { ...user, purge: next };
+}
+
+/**
+ * A removed account with the projects it still owns added to the planned ones: one that came back to it between the plan
+ * and the removal. `handOverProjects` stores them with the rest, so a restore finds them too.
+ */
+export async function withProjectsLeft(user: UserDto): Promise<UserDto> {
+  const { orgId, _id: userId, purge } = user;
+  // No admin to take them: they wait for the purge, as the planned ones would.
+  if (!purge?.heirUserId) return user;
+  const ids = purge.handedOverProjects ?? [];
+  const more = (await ownedProjects(orgId, userId)).filter(
+    (p) => !ids.includes(p._id) && (!purge.deleteData || isSharedProject(p)),
+  );
+  if (more.length === 0) return user;
+  return {
+    ...user,
+    purge: {
+      ...purge,
+      handedOverProjects: [...ids, ...more.map((p) => p._id)],
+      heirProjectRoles: [
+        ...(purge.heirProjectRoles ?? []),
+        ...rolesOf(more, purge.heirUserId),
+      ],
+    },
+  };
+}
+
+/**
+ * The collections of the handed-over projects, each with the project's owner: its files belong where the project is. That
+ * is the heir, an earlier one, who may be no admin any more, or the person while the project did not move. The heir's are
+ * named too: their files may still be with an earlier heir.
+ */
+export async function projectCollections(
+  orgId: string,
+  purge: UserPurgeState | undefined,
+): Promise<{ projectCollections?: ProjectCollection[] }> {
+  const ids = purge?.handedOverProjects ?? [];
+  if (ids.length === 0) return {};
+  const collections = (
+    await getProjectRepository().listWithLinkedKb(orgId, ids)
+  ).flatMap((p) =>
+    p.linkedKnowledgeBaseId
+      ? [{ id: p.linkedKnowledgeBaseId, ownerUserId: p.userId }]
+      : [],
+  );
+  return collections.length > 0 ? { projectCollections: collections } : {};
+}
+
+export const REMOVAL_NOT_FINISHED =
+  'The account is deleted, but part of the clean-up did not finish. Delete it again to finish.';
+export const REMOVAL_RESTORED =
+  'The account was restored while it was being deleted, and part of the clean-up had failed. Check what the account can still use.';
+
+/**
+ * A person a delete removed, so a repeated delete may finish the clean-up. Not one only switched off or removed another
+ * way (no `deletedBy`), who may come back whole, nor one the purge has begun to erase.
+ */
+export const removedByDelete = (user: UserDto): boolean =>
+  user.isDeleted === true &&
+  Boolean(user.deletedBy) &&
+  user.role === 'member' &&
+  user.kind !== 'service' &&
+  user.purge?.requestedAt === undefined;
+
+export type RemovalStep = [name: string, run: () => unknown];
+
+/**
+ * What a delete does once the account is removed. Each step can run again and holds up no other; when one failed the
+ * error asks for another delete, which runs them all again. Read before each: an account restored meanwhile keeps the
+ * rest.
+ */
+export async function runRemovalSteps(
+  removed: UserDto,
+  steps: RemovalStep[],
+): Promise<void> {
+  const { orgId, _id: userId } = removed;
+  // One without a time may be given one meanwhile (`stampDeletedAt`): still the same removal, and the steps go on with it.
+  const same = (now: UserDto): boolean => {
+    if (!now.isDeleted) return false;
+    removed.deletedAt ??= now.deletedAt;
+    return (
+      removedAt(now.deletedAt)?.getTime() ===
+      removedAt(removed.deletedAt)?.getTime()
+    );
+  };
+  let failed: unknown;
+  let message = REMOVAL_NOT_FINISHED;
+  for (const [step, run] of steps) {
+    try {
+      const now = await getUserRepository().getAny(orgId, userId);
+      if (!now || !same(now)) {
+        message = REMOVAL_RESTORED;
+        break;
+      }
+      await run();
+    } catch (error) {
+      if (error instanceof RemovedNoLongerError) {
+        message = REMOVAL_RESTORED;
+        break;
+      }
+      failed ??= error;
+      Logger.getInstance().error('Clean-up of a deleted account failed', {
+        orgId,
+        userId,
+        step,
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+  if (failed !== undefined)
+    throw markClientSafe(
+      withCause(new ServiceUnavailableError(message), failed),
+    );
 }
 
 /**
  * A restore inside the grace window: the projects the delete handed to the heir come back while the heir still owns
- * them and they are live. `purge` is the removed account's, read before the restore cleared it. Returns their ids.
+ * them and they are live, and the heir is a member again of those they were a member of. `purge` is the account's, as
+ * the restore left it. Returns the collections of their files, for the restore's event, or null, moving nothing, when that
+ * restore is not open any more: another run finished it, and the person may have been removed again since. One that
+ * stopped half-way can run again: what counts is who owns the projects now, not what this run moved.
  * shortcut: a project's update time also moves with chat activity, so it is not compared; a project the heir edited
  * comes back too. Record a content version on projects if that matters.
  */
@@ -248,42 +630,141 @@ export async function giveBackProjects(
   orgId: string,
   userId: string,
   purge: UserPurgeState | undefined,
-): Promise<string[]> {
+): Promise<ReturnedCollection[] | null> {
   const ids = purge?.handedOverProjects ?? [];
   if (!purge?.heirUserId || ids.length === 0) return [];
-  return getProjectRepository().transferOwner(
-    orgId,
-    purge.heirUserId,
-    userId,
-    ids,
+  const { heirUserId, heirProjectRoles, restoredAt } = purge;
+  const projects = getProjectRepository();
+  // On a standalone MongoDB, which has no transactions, a removal between the check and the move is not seen.
+  const open = await createUnitOfWork(isReplicaSet()).run(async (tx) => {
+    if (
+      restoredAt !== undefined &&
+      !(await getUserRepository().holdOpenRestore(
+        orgId,
+        userId,
+        restoredAt,
+        tx,
+      ))
+    )
+      return false;
+    await projects.transferOwner(orgId, heirUserId, userId, ids, undefined, tx);
+    return true;
+  });
+  if (!open) return null;
+  if (heirProjectRoles?.length) {
+    const owned = new Map(
+      (await ownedProjects(orgId, userId)).map((p) => [p._id, p]),
+    );
+    for (const role of heirProjectRoles) {
+      const project = owned.get(role.projectId);
+      await giveBackHeirRole(orgId, userId, heirUserId, restoredAt, role, {
+        // What the heir is there by now stays.
+        isMissing:
+          project !== undefined &&
+          ids.includes(role.projectId) &&
+          !memberKbRole(project, heirUserId),
+      });
+    }
+  }
+  // Read after the members are back: their rows say what the heir still is there.
+  const linked = await projects.listWithLinkedKb(orgId, ids);
+  return linked.flatMap((p) =>
+    p.linkedKnowledgeBaseId && p.userId === userId
+      ? [
+          {
+            id: p.linkedKnowledgeBaseId,
+            heirRole: memberKbRole(p, heirUserId),
+          },
+        ]
+      : [],
   );
 }
 
 /**
- * A removal that failed after the projects had moved: while the account is still there they are its own again. Kept by
- * the heir, a second try would find nothing to hand over, and a later restore nothing to give back. Never throws: the
- * caller is answering the failure that came first.
+ * Puts the heir back on one project, once: the role leaves the open restore's list and the member is added in one unit
+ * of work, and a role another run took off the list is not given. So a member the owner removes since is never put back.
+ * Without transactions a run that stops between the two leaves the heir off the project: the owner can add them again,
+ * whereas the other order would bring back a member the owner removed.
  */
-export async function undoHandOver(
+async function giveBackHeirRole(
   orgId: string,
   userId: string,
-  handOver: Awaited<ReturnType<typeof deactivateUser>>,
+  heirUserId: string,
+  restoredAt: number | undefined,
+  heirRole: HeirProjectRole,
+  { isMissing }: { isMissing: boolean },
 ): Promise<void> {
-  const { heirUserId, ...moved } = handOver;
-  if (!heirUserId || moved.handedOverProjects.length === 0) return;
-  try {
-    const user = await getUserRepository().getAny(orgId, userId);
-    if (!user || user.isDeleted) return;
-    await giveBackProjects(orgId, userId, { ...moved, heirUserId });
-  } catch (error) {
-    Logger.getInstance().error('Projects of a failed removal not given back', {
-      orgId,
-      userId,
-      heirUserId,
-      projectIds: moved.handedOverProjects,
-      error,
-    });
+  const { projectId, role } = heirRole;
+  const users = getUserRepository();
+  const projects = getProjectRepository();
+  const heir = [
+    { principalId: heirUserId, principalType: 'user' as const, role },
+  ];
+  // Still removed: its projects pass through it to another heir, and no owner is there to remove a member meanwhile.
+  if (restoredAt === undefined) {
+    if (isMissing)
+      await projects.upsertMembers(projectId, heir, userId, {
+        onlyNew: true,
+        ownerUserId: userId,
+      });
+    return;
   }
+  let taken = false as boolean;
+  try {
+    await createUnitOfWork(isReplicaSet()).run(async (tx) => {
+      taken = await users.takeHeirProjectRole(
+        orgId,
+        userId,
+        restoredAt,
+        projectId,
+        tx,
+      );
+      if (taken && isMissing)
+        await projects.upsertMembers(projectId, heir, userId, {
+          onlyNew: true,
+          ownerUserId: userId,
+          tx,
+        });
+    });
+  } catch (error) {
+    // Without transactions the role is off the list already. The next run may give it only when this one surely did
+    // not: a project that cannot be read, or where the heir is a member, leaves it off the list.
+    if (taken && !unitsAreAtomic(isReplicaSet())) {
+      try {
+        const now = await projects.getLive(projectId);
+        if (now && !memberKbRole(now, heirUserId))
+          await users.putBackHeirProjectRole(
+            orgId,
+            userId,
+            restoredAt,
+            heirRole,
+          );
+      } catch (failed) {
+        Logger.getInstance().error(
+          "The heir's earlier role in a project may not have come back; its owner can add them again",
+          {
+            projectId,
+            heirUserId,
+            role,
+            error: failed instanceof Error ? failed.name : 'unknown',
+          },
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+/** The role on the project's collection that the person's own member row gives; null without one. */
+function memberKbRole(
+  p: Pick<ProjectDto, 'members'>,
+  userId: string,
+): 'WRITER' | 'READER' | null {
+  const role = p.members.find(
+    (m) => m.principalType === 'user' && m.principalId === userId,
+  )?.role;
+  if (!role) return null;
+  return role === 'editor' ? 'WRITER' : 'READER';
 }
 
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */
@@ -292,6 +773,7 @@ export function userDeletedEvent(
   reason: NonNullable<UserDeletedEvent['reason']>,
   extra: {
     heirUserId?: string | null;
+    projectCollections?: ProjectCollection[];
     deletedAt?: number;
     deleteData?: boolean;
   } = {},

@@ -58,12 +58,4 @@ describe('MongoUserRepository removal and purge', () => {
     expect(find.firstCall.args[0]).to.not.have.property('kind');
     expect(find.firstCall.args[0]).to.deep.include({ orgId: 'o1', isDeleted: true });
   });
-
-  it('a service account is not restored once its purge started, and a restore clears the purge state', async () => {
-    update.returns(answer(null) as never);
-    await repo.restoreServiceAccount('o1', 's1', { fullName: 'svc', restoreOpId: 'op', role: 'member' });
-    const [filter, change] = update.firstCall.args;
-    expect(filter).to.deep.include({ 'purge.requestedAt': { $exists: false }, kind: 'service' });
-    expect(change.$unset).to.include({ deletedAt: '', purge: '' });
-  });
 });

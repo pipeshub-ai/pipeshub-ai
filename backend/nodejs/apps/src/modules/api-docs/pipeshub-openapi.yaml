@@ -9442,7 +9442,8 @@ components:
           type: string
           description: |
             Reserved address under `service.pipeshub.internal`, derived from the
-            slug. Not a mailbox: the domain is reserved by RFC 8375 and never
+            slug, with a number after it (`.2`) when a deleted account of the
+            same name still holds the plain one. Not a mailbox: the domain is reserved by RFC 8375 and never
             resolves. It exists because the user record requires an address and
             the permission-graph sync looks users up by it.
           example: "svc-nightly-sync-507f1f77bcf86cd799439011@service.pipeshub.internal"
@@ -42514,7 +42515,8 @@ paths:
           with no role) gets `400` — demote them first
         - The `userAdminCheck` middleware enforces that only org admins can call this endpoint; it
           runs before the lookup, so a member gets `403` for an unknown id too
-        - An already deleted user is `404`
+        - Deleting a user an earlier delete already removed finishes any clean-up that delete left, and answers as a
+          finished delete. A user removed another way, or already being purged, is `404`
 
         The user's own conversations shared with nobody are erased (with their runs,
         workspaces, uploads and sandboxes); the ones shared with others move to the
@@ -42571,7 +42573,7 @@ paths:
             - The user owns conversations shared with others and the organization has no other active admin to take them over;
               `error.reasonCode` is `owner_handover_no_admin` and nothing is deleted. Make another user an admin, then retry.
             - Target user's role is not `member` (`User cannot be deleted. Please demote the user from admin first.`)
-            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept. Cleanup that had already run is not undone.`). The account stays, as an admin. Cleanup the deletion had already done is not undone: the group and project memberships it removed, the OAuth hand-over to the deleting admin, the cleared password and the sessions ended by the deletion record. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
+            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept.`). The account stays, as an admin, with everything it had. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -42622,13 +42624,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The deletion could not be recorded, so the user was not deleted. Safe to retry:
-            "We couldn't delete this user just now. They are still a member; please try
-            again in a moment." If the write timed out it may still have been saved, in
-            which case the user's existing sessions have ended and they sign in again.
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
 
-            Also when the user's access to project files could not be ended: "We couldn't update this person's
-            access to project files just now. Please try again in a moment." The user was not deleted.
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The user
+              is removed and signed out. The same request finishes the clean-up.
+            - `We couldn't delete this user just now. They are still a member; please
+              check their access to project files.` Nothing else of theirs was changed. Safe to retry.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The user is a member; do not repeat the request to finish.
           content:
             application/json:
               schema:
@@ -43266,7 +43270,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused, notRestored]
                 properties:
                   message:
                     type: string
@@ -43298,11 +43302,16 @@ paths:
                   refusedReason:
                     type: string
                     description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
+                  notRestored:
+                    type: array
+                    items: { type: string }
+                    description: Addresses of deleted accounts that could not be restored this time and stay deleted; invite them again
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
             (`All provided emails already have active accounts`), or one of them belongs to a removed account
             that is being permanently deleted (`This account is being permanently deleted; try again later.`).
+            An address that got no seat is listed in `refused` instead and does not cause this answer.
           content:
             application/json:
               schema:
@@ -43460,7 +43469,7 @@ paths:
                             `member` has signed in; `invited` has an invitation that is still pending.
                             The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
                             for it. `erasing` was removed and is being permanently deleted: an invitation that
-                            includes it is refused with `409`.
+                            includes it is refused with `409`, or lists it in `refused` when the license has no seat left for it.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:
@@ -43497,8 +43506,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the license has no seat left, with the reason).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, how many were
+        not added because the license has no seat left, with the reason, and how many could not be brought back).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -45249,11 +45258,9 @@ paths:
         The account is always a member and never an administrator, whoever
         creates it. It cannot sign in.
 
-        Reusing the name of a previously deleted service account restores that
-        record rather than failing: the address is uniquely indexed and the
-        graph node is keyed by it, so a second record would leave the name
-        permanently unusable. Every field is reset from this request, and the
-        account comes back enabled.
+        Reusing the name of a deleted service account creates a new account,
+        with a new `id` and an `email` of its own. It gets nothing the deleted
+        one had: no tokens, apps, shares, projects or collections.
       operationId: createServiceAccount
       security:
         - bearerAuth: []
@@ -45268,7 +45275,7 @@ paths:
               $ref: '#/components/schemas/ServiceAccountCreateRequest'
       responses:
         '201':
-          description: Service account created, or a deleted one of the same name restored
+          description: Service account created
           content:
             application/json:
               schema:
@@ -45453,13 +45460,13 @@ paths:
       description: |
         Marks the record deleted, removes it from every group and tells the
         permission graph, which marks its node inactive. The name can be used
-        again, which restores this record rather than creating a second one.
+        again: that makes a new account, which gets nothing of this one.
 
         Its conversations shared with nobody are erased; the ones shared with
         others move to the organization's earliest active admin, recorded in the
         audit chain. Its knowledge bases, agents, skills and projects go to the
         admin who deletes it. Its model accounts, memories and control-plane installations,
-        connections and grant are deleted, so a restored record starts empty.
+        connections and grant are deleted.
       operationId: deleteServiceAccount
       security:
         - bearerAuth: []
@@ -45503,6 +45510,19 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such service account in this organisation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
+
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The account
+              is removed; the same request finishes the clean-up and answers `204`.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The account is there again; do not repeat the request to finish.
           content:
             application/json:
               schema:
@@ -64698,7 +64718,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`).
+          description: |
+            The project cannot take files now (`HTTP_CONFLICT`). It is archived: its owner has to
+            unarchive it first. Or its owner's account was just restored and the project's files are
+            not back with them yet: try again shortly. If that keeps failing, the restore stopped
+            part way, and an administrator finishes it by inviting the owner again.
           content:
             application/json:
               schema:
@@ -96583,6 +96607,13 @@ paths:
                   description: |
                     Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
                     Sent before a restore, which another request may have made meanwhile.
+                only:
+                  type: array
+                  description: |
+                    When sent, access ends on these file collections alone; an empty list ends nothing.
+                    Sent to take again what was just given back.
+                  items:
+                    type: string
       responses:
         '200':
           description: Nothing of the user's own access is left outside `keep`

@@ -6,6 +6,10 @@
 import { expect } from 'chai';
 import type { OrgDeletionData } from '../../../../src/libs/repositories/agent-harness/org-deletion';
 import type { Tx } from '../../../../src/libs/repositories/uow';
+import { getUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
+import { createPrincipalErasureJobs } from '../../../../src/libs/repositories/agent-harness/principal-erasure';
+import { createErasureJobStore } from '../../../../src/libs/repositories/agent-harness/session-erasure';
+import { PrincipalDeletionService } from '../../../../src/modules/user_management/services/principal-deletion.service';
 
 export interface SeedUser {
   role?: 'admin' | 'member';
@@ -17,11 +21,15 @@ export interface SeedUser {
 
 export interface OrgDeletionWorld {
   data: OrgDeletionData;
+  /** Runs `work` as a request of the org does. */
+  as: <T>(orgId: string, work: () => Promise<T>) => Promise<T>;
   transact: <T>(orgId: string, work: (tx: Tx) => Promise<T>) => Promise<T>;
   org(name?: { registeredName?: string; shortName?: string }): Promise<string>;
   /** Users are created one after another: a later one is younger. */
   user(orgId: string, opts?: SeedUser): Promise<string>;
   conversation(orgId: string, ownerId: string, opts?: { sharedWith?: string[]; deleted?: boolean }): Promise<string>;
+  /** Shares a chat with one person, outside any transaction open here. */
+  share(orgId: string, id: string, userId: string): Promise<unknown>;
   conversationState(
     orgId: string,
     id: string,
@@ -93,5 +101,110 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
       expect(await w.isDisabled(org, member)).to.equal(false);
     });
 
+    describe("a removed account's chats", () => {
+      /** An org with an admin, a person and a reader; the person has a private chat and one shared by name. */
+      const seed = async () => {
+        const org = await w.org();
+        const admin = await w.user(org, { role: 'admin' });
+        const leaving = await w.user(org);
+        const reader = await w.user(org);
+        const own = await w.conversation(org, leaving);
+        const shared = await w.conversation(org, leaving, { sharedWith: [reader] });
+        const handOver = (service = new PrincipalDeletionService(), asOrg = org): Promise<UserDto | null> =>
+          w.as(asOrg, () => service.handOverUser(asOrg, leaving, admin, { onlyMember: true, onlyLive: true, heirUserId: admin }));
+        const account = () => w.as(org, () => getUserRepository().getAny(org, leaving));
+        const untouched = async () => {
+          expect((await account())?.isDeleted).to.equal(false);
+          expect(await w.conversationState(org, own)).to.deep.equal({ owner: leaving, initiator: leaving, sharedWith: [], isDeleted: false });
+          expect(await w.conversationState(org, shared)).to.deep.equal({ owner: leaving, initiator: leaving, sharedWith: [reader], isDeleted: false });
+        };
+        const handedOver = async () => {
+          expect(await account()).to.deep.include({ isDeleted: true, purge: { heirUserId: admin } });
+          expect(await w.conversationState(org, own)).to.deep.include({ owner: leaving, isDeleted: true });
+          expect(await w.conversationState(org, shared)).to.deep.include({ owner: admin, sharedWith: [reader], isDeleted: false });
+        };
+        /** The person shares the private chat by name, as a request of its own does. */
+        const share = () => w.share(org, own, reader);
+        return { org, admin, leaving, reader, own, share, handOver, untouched, handedOver };
+      };
+
+      /** The service with a queue of chats to erase that is down: the last write but one of a hand-over fails. */
+      const failing = () =>
+        new PrincipalDeletionService(
+          createPrincipalErasureJobs(),
+          new Proxy(createErasureJobStore(), {
+            get: (target, prop) => {
+              if (prop === 'enqueueMany') return () => Promise.reject(new Error('store down'));
+              const value = Reflect.get(target, prop) as unknown;
+              return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+            },
+          }),
+        );
+
+      it('OD-7: go with the account: the private one is erased, the shared one moves, the heir is kept; a second delete finds none', async () => {
+        const a = await seed();
+        expect((await a.handOver())?._id).to.equal(a.leaving);
+        await a.handedOver();
+        expect(await a.handOver()).to.equal(null);
+        await a.handedOver();
+      });
+
+      it('OD-8: a hand-over that fails leaves the account and every chat as they were; tried again it does all of it', async () => {
+        const a = await seed();
+        const failed = await a.handOver(failing()).then(() => null, (error: unknown) => error);
+        expect(failed).to.be.instanceOf(Error);
+        await a.untouched();
+        expect((await a.handOver())?._id).to.equal(a.leaving);
+        await a.handedOver();
+      });
+
+      it('OD-9: a person made an admin during the delete keeps the account and every chat', async () => {
+        const a = await seed();
+        await w.as(a.org, () => getUserRepository().promoteToAdmin(a.org, [a.leaving]));
+        expect(await a.handOver()).to.equal(null);
+        await a.untouched();
+      });
+
+      it('OD-11: a private chat shared after the delete was asked for and before its transaction is handed over, not erased', async () => {
+        const a = await seed();
+        const jobs = createPrincipalErasureJobs();
+        const service = new PrincipalDeletionService(
+          Object.assign(Object.create(jobs) as typeof jobs, {
+            now: async () => {
+              await a.share();
+              return jobs.now();
+            },
+          }),
+        );
+        expect((await a.handOver(service))?._id).to.equal(a.leaving);
+        expect(await w.conversationState(a.org, a.own)).to.deep.include({ owner: a.admin, sharedWith: [a.reader], isDeleted: false });
+      });
+
+      it('OD-12: a private chat shared between the read in the transaction and its erasure is not erased with somebody in it', async () => {
+        const a = await seed();
+        let share: Promise<unknown> | undefined;
+        await w.transact(a.org, async (tx) => {
+          const owned = await w.data.ownedConversations(a.org, a.leaving, tx);
+          if (share === undefined) {
+            // On a connection of its own: it waits for this transaction, or makes it run again.
+            share = a.share().catch(() => null);
+            await Promise.race([share, new Promise((resolve) => setTimeout(resolve, 300))]);
+          }
+          const alone = owned.filter((chat) => !chat.shared).map((chat) => chat.sessionId);
+          await w.data.markConversationsErased(a.org, alone, 1_234, tx);
+        });
+        await share;
+        const chat = await w.conversationState(a.org, a.own);
+        expect(chat.isDeleted && chat.sharedWith.length > 0).to.equal(false);
+        expect(chat.isDeleted || chat.sharedWith.length > 0, 'one of the two took effect').to.equal(true);
+      });
+
+      it("OD-10: another org's delete of the same id removes nobody and moves nothing, there or here", async () => {
+        const [a, b] = [await seed(), await seed()];
+        expect(await a.handOver(undefined, b.org)).to.equal(null);
+        await a.untouched();
+        await b.untouched();
+      });
+    });
   });
 }

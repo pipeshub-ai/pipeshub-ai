@@ -11,6 +11,11 @@ import {
 } from '../../../libs/repositories/agent-harness/org-deletion';
 import { createPrincipalErasureJobs } from '../../../libs/repositories/agent-harness/principal-erasure';
 import { createErasureJobStore } from '../../../libs/repositories/agent-harness/session-erasure';
+import {
+  getUserRepository,
+  type UserDto,
+  type UserRepository,
+} from '../../../libs/repositories/user';
 import { createWorkspaceRepository } from '../../../libs/repositories/agent-harness/workspace';
 import { OwnerTransfer } from '../../agent-harness/domain/principal-erasure';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
@@ -34,6 +39,26 @@ export class NoAdminForHandoverError extends BadRequestError {
   }
 }
 
+/** How often an admin who stopped being one before they could be held is chosen anew. */
+const ADMIN_TRIES = 5;
+
+/**
+ * The org's earliest active admin other than `except`, held until `tx` ends: a demotion or removal of them waits for the
+ * hand-over, or comes first and another one is chosen. Null when there is none.
+ */
+async function heldAdmin(
+  orgId: string,
+  except: string,
+  tx: StoreSession,
+): Promise<string | null> {
+  for (let attempt = 0; attempt < ADMIN_TRIES; attempt += 1) {
+    const admin = await earliestActiveAdmin(orgId, except, tx);
+    if (admin === null) return null;
+    if (await getUserRepository().holdLiveAdmin(orgId, admin, tx)) return admin;
+  }
+  throw new Error('The admin who takes the shared chats over kept changing');
+}
+
 /**
  * Deleting a user or an org (CLEANUP-G1, G2): what
  * happens in the request, in one transaction; the rest is the durable job the
@@ -52,19 +77,8 @@ export class PrincipalDeletionService {
     > = createWorkspaceRepository(),
   ) {}
 
-  /**
-   * A user's own conversations when the user is deleted (CLEANUP-G2): the
-   * private ones are marked deleted and their erasure enqueued; the ones
-   * shared with others move to the org's earliest active admin, so nobody
-   * they were shared with loses them. Each moved conversation's workspace is
-   * retired in the same transaction, so the admin never reaches what the
-   * user's runs wrote there; the job deletes its manifests, heads and write
-   * leases (not the sealed file objects or the session's key), then opens it
-   * to the admin empty. The job also journals each move and erases the
-   * uploads the user never sent.
-   */
-  /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this before the steps that can
-   * hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
+  /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this first, and hands over only
+   * with the removal, so a delete that stops on the way leaves the person's conversations as they were. */
   async assertHandOverPossible(orgId: string, userId: string): Promise<void> {
     const owned = await ownedConversations(orgId, userId);
     if (
@@ -74,25 +88,52 @@ export class PrincipalDeletionService {
       throw new NoAdminForHandoverError();
   }
 
+  /**
+   * Removes the account as `markDeleted` does with `removal`, and in the same
+   * transaction hands over its conversations (CLEANUP-G2): the
+   * private ones are marked deleted and their erasure enqueued; the ones
+   * shared with others move to the org's earliest active admin, so nobody
+   * they were shared with loses them. Each moved conversation's workspace is
+   * retired with it, so the admin never reaches what the user's runs wrote
+   * there; the job deletes its manifests, heads and write leases (not the
+   * sealed file objects or the session's key), then opens it to the admin
+   * empty. The job also journals each move and erases the uploads the user
+   * never sent. If any of it fails, nothing is written and the delete can be
+   * repeated. `onRemoved` writes what belongs with the removal in the same
+   * transaction. The removed account; null, writing
+   * nothing, where `markDeleted` removes none.
+   */
   async handOverUser(
     orgId: string,
     userId: string,
     byUserId: string,
-  ): Promise<{ erased: number; transferred: number }> {
-    const owned = await ownedConversations(orgId, userId);
-    const shared = owned.filter((session) => session.shared);
-    const admin =
-      shared.length > 0 ? await earliestActiveAdmin(orgId, userId) : null;
-    if (shared.length > 0 && admin === null)
-      throw new NoAdminForHandoverError();
+    removal: Parameters<UserRepository['markDeleted']>[2],
+    onRemoved?: (tx: StoreSession) => Promise<void>,
+  ): Promise<UserDto | null> {
     const now = await this.jobs.now();
     const by = principalRefFor(byUserId);
-    const sharedIds = shared.map((session) => session.sessionId);
-    const erased = owned
-      .filter((session) => !session.shared)
-      .map((session) => session.sessionId);
     // One write per kind, not per conversation: a person may own thousands, all in this one transaction.
-    const transfers = await this.transaction(async (tx) => {
+    return this.transaction(async (tx) => {
+      const removed = await getUserRepository().markDeleted(
+        orgId,
+        userId,
+        removal,
+        tx,
+      );
+      if (removed === null) return null;
+      await onRemoved?.(tx);
+      // Who is in each chat is read here: one shared a moment ago is handed over, not erased.
+      const owned = await ownedConversations(orgId, userId, tx);
+      const sharedIds = owned
+        .filter((session) => session.shared)
+        .map((session) => session.sessionId);
+      const admin =
+        sharedIds.length > 0 ? await heldAdmin(orgId, userId, tx) : null;
+      if (sharedIds.length > 0 && admin === null)
+        throw new NoAdminForHandoverError();
+      const erased = owned
+        .filter((session) => !session.shared)
+        .map((session) => session.sessionId);
       // Only what this transaction moved is retired and journaled: a conversation another deletion of the person
       // moved first is already the admin's, and its workspace may hold what the admin wrote since.
       const moved =
@@ -122,12 +163,8 @@ export class PrincipalDeletionService {
         { orgId, userId, by, requestedAt: now, transfers: moves },
         tx,
       );
-      return moves;
+      return removed;
     });
-    return {
-      erased: erased.length,
-      transferred: transfers.length,
-    };
   }
 
   /**

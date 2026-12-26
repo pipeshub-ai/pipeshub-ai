@@ -34,9 +34,11 @@ import {
   appendEntityEvent,
   EventType,
   type Event,
+  type ProjectCollection,
 } from '../services/entity_events.service';
 import {
   pickHeir,
+  projectCollections,
   settleProjectsForDataDelete,
 } from '../services/user-lifecycle.service';
 
@@ -107,6 +109,10 @@ export interface UserPurgeDeps {
     userId: string,
     stored: string | null,
   ) => Promise<string | null>;
+  /** Collections of the projects that were handed over (`projectCollections`), for the event. */
+  projectCollections: (
+    user: UserDto,
+  ) => Promise<{ projectCollections?: ProjectCollection[] }>;
   users: () => Pick<
     UserRepository,
     | 'stampDeletedAt'
@@ -189,6 +195,13 @@ const defaultDeps = (
   unitOfWork: () => createUnitOfWork(isReplicaSet()),
   atomicUnits: () => unitsAreAtomic(isReplicaSet()),
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
+  projectCollections: async (user) => {
+    const { orgId, _id, purge } = user;
+    const all = await projectCollections(orgId, purge);
+    // Nothing waits for the person any more: what is still theirs goes to the heir.
+    const others = all.projectCollections?.filter((c) => c.ownerUserId !== _id);
+    return others?.length ? { projectCollections: others } : {};
+  },
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
   chatsTakenFrom: (orgId, userId, limit) =>
@@ -268,6 +281,7 @@ export function createUserPurgeTask(
         userId: user._id,
         email: user.email,
         heirUserId,
+        ...(await deps.projectCollections(user)),
         deletedAt: deletedAt.getTime(),
         dryRun,
         requestedAt,

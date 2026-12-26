@@ -33,7 +33,11 @@ from app.services.principal_lifecycle.user_connectors import (
     org_connector_ids,
     personal_connectors_of,
 )
-from app.services.principal_lifecycle.user_handover import forget_handover
+from app.services.principal_lifecycle.user_handover import (
+    collections_to_follow,
+    follow_projects,
+    forget_handover,
+)
 from app.services.principal_lifecycle.user_transfer import (
     shared_keys,
     transfer_user_ownership,
@@ -171,6 +175,7 @@ async def purge_user(
     connector_deletes: list[str] | None = None,
     delete_data: bool = False,
     requested_at: int | None = None,
+    project_owners: dict[str, str] | None = None,
     passed_on_chats: list[str] | None = None,
 ) -> dict[str, Any]:
     """Purges one deleted user and stores the answer: done, busy (connector deletes still running), refused (the
@@ -178,14 +183,15 @@ async def purge_user(
     earlier answer listed as deleting (``deleting``), which Node hands back. With ``delete_data`` (the admin's choice at
     the delete) only what someone else reaches passes to the heir; the rest is deleted. ``requested_at`` names the
     request; ``passed_on_chats`` are the user's chats that are someone else's now, whose made files stay (None: not known,
-    so files made in any chat stay); the answer carries the request back, since every request of the user is answered at the same key. Raises only
-    when the answer cannot be stored."""
+    so files made in any chat stay); ``project_owners``: as in ``transfer_user_ownership``; the
+    answer carries the request back, since every request of the user is answered at the same key. Raises only when the answer
+    cannot be stored."""
     counts: dict[str, int] = {}
     step = ["resolve"]
     try:
         result = await _purge(
             deps, org_id, user_id, user_key, heir_user_id, dry_run=dry_run, counts=counts, step=step,
-            connector_deletes=set(connector_deletes or ()), delete_data=delete_data,
+            connector_deletes=set(connector_deletes or ()), delete_data=delete_data, project_owners=project_owners,
             passed_on_chats=None if passed_on_chats is None else frozenset(passed_on_chats),
         )
     except Exception:
@@ -212,6 +218,7 @@ async def _purge(
     step: list[str],
     connector_deletes: set[str],
     delete_data: bool = False,
+    project_owners: dict[str, str] | None = None,
     passed_on_chats: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     graph = deps.graph
@@ -228,9 +235,14 @@ async def _purge(
         if heir_user_id:
             planned = await transfer_user_ownership(
                 graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, dry_run=True,
-                only_shared=delete_data,
+                only_shared=delete_data, project_owners=project_owners,
             )
-            counts.update(kbs=planned.kbs, agents=planned.agents, templates=planned.templates, teams=planned.teams)
+            # What follows its project comes back to the user first, and then goes to the project's owner.
+            follows = [
+                item for item, *_ in await collections_to_follow(graph, deps.config_service, org_id, user_id, project_owners or {})
+                if (project_owners or {}).get(str(item["id"])) != user_id
+            ] if has_node else []
+            counts.update(kbs=planned.kbs + len(follows), agents=planned.agents, templates=planned.templates, teams=planned.teams)
         if delete_data:
             private = await private_items(graph, org_id, user_id, user_key)
             counts.update({f"{name}Deleted": len(docs) for name, (_, docs) in private.items()})
@@ -240,8 +252,11 @@ async def _purge(
     # user id (knowledge bases, skills stamped at run time) and by a known stale key still moves.
     step[0] = "transfer"
     if heir_user_id:
+        if has_node:
+            await follow_projects(graph, deps.config_service, org_id, user_id, user_key, project_owners or {})
         moved = await transfer_user_ownership(
             graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, only_shared=delete_data,
+            project_owners=project_owners,
         )
         counts.update(kbs=moved.kbs, agents=moved.agents, templates=moved.templates, teams=moved.teams)
     if heir_user_id and not delete_data:
