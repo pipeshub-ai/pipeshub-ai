@@ -317,9 +317,11 @@ describe('ProjectKnowledgeBaseService', () => {
     it('gives the organization its missing access when the owner adds a file', async () => {
       sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org' }));
       exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(200, { id: 'kb-1', userRole: 'OWNER' }));
-      exec
-        .withArgs(permissionsUrl('kb-1'), HttpMethod.GET)
-        .resolves(respond(200, { permissions: [{ id: 'k', userId: OWNER_ID, role: 'OWNER' }] }));
+      const owner = { id: 'k', userId: OWNER_ID, role: 'OWNER' };
+      const list = exec.withArgs(permissionsUrl('kb-1'), HttpMethod.GET);
+      // Listed once it was given.
+      list.resolves(respond(200, { permissions: [owner, { id: `all_${ORG_ID}`, type: 'TEAM' }] }));
+      list.onFirstCall().resolves(respond(200, { permissions: [owner] }));
       exec.withArgs(permissionsUrl('kb-1'), HttpMethod.POST).resolves(respond(200));
 
       await ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID, OWNER_ID);
@@ -911,13 +913,48 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().teams).to.deep.equal([team.id]);
     });
 
-    it('does not open the files to the organization a second time under a save that closes them before it is stored', async () => {
-      stored = project({ visibility: 'org' });
-      after = { method: HttpMethod.POST, run: () => { teams.delete(ALL); } };
+    describe('when a save to private closes the files just after they were opened to the organization', () => {
+      const orgGrants = () => bodiesSentTo(exec, permissionsUrl(KB), HttpMethod.POST).filter((b) => b.teamIds.includes(ALL));
+      beforeEach(() => { stored = project({ visibility: 'org' }); });
 
-      await sync();
+      it('opens them again when that save could not be stored', async () => {
+        after = { method: HttpMethod.POST, run: () => { teams.delete(ALL); } };
+        await sync();
+        expect(state().teams).to.deep.equal([ALL]);
+        expect(orgGrants()).to.have.length(2);
+      });
 
-      expect(state().teams).to.deep.equal([]);
+      it('leaves them closed, and sends no second grant, when it is stored before the next look', async () => {
+        after = { method: HttpMethod.POST, run: () => { teams.delete(ALL); stored = project(); } };
+        await sync();
+        expect(state().teams).to.deep.equal([]);
+        expect(orgGrants()).to.have.length(1);
+      });
+
+      it('closes them again when it is stored while the second grant is sent', async () => {
+        after = {
+          method: HttpMethod.POST,
+          run: () => {
+            teams.delete(ALL);
+            after = { method: HttpMethod.POST, run: () => { stored = project(); } };
+          },
+        };
+        await sync();
+        expect(orgGrants()).to.have.length(2);
+        expect(state().teams).to.deep.equal([]);
+      });
+
+      it('leaves a note for the background check when it is stored after the last look and can take nothing more away', async () => {
+        after = { method: HttpMethod.POST, run: () => { teams.delete(ALL); } };
+        await sync();
+        stored = project();
+        const deletes = exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(503));
+        const marks = getProjectRepository().moveAccessMark as sinon.SinonStub;
+        marks.resetHistory();
+        await expectRejection(sync(), ServiceUnavailableError);
+        expect(deletes.called).to.equal(true);
+        expect(marks.called, 'noted for the check').to.equal(true);
+      });
     });
 
     it('gives nobody else anything after a removal', async () => {

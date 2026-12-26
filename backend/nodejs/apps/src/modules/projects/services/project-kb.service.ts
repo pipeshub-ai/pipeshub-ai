@@ -494,9 +494,9 @@ export class ProjectKnowledgeBaseService {
     const given = new Map<string, KbRole>();
     // Whose access this call closed or lowered.
     const reduced = new Set<string>();
-    // Teams not given a second time though the list lacks them: one that is deleted; and the organization, as a save to
-    // private closes the files to it before it is stored, and they must not open again under it.
-    const givenOnce = new Set<string>();
+    // Asked for once: a deleted team is never listed. Any other the list lacks again lost its grant since, and gets it
+    // while the project, read before and after, still names it.
+    const deletedTeams = new Set<string>();
     // Given by this call, taken back when it can't finish. `raised` had access before.
     const added = {
       userIds: new Set<string>(),
@@ -580,7 +580,7 @@ export class ProjectKnowledgeBaseService {
                 (has.teams.get(id) === 'READER' ||
                   has.teams.get(id) === null) &&
                 given.get(id) !== level
-              : !givenOnce.has(id)),
+              : !deletedTeams.has(id)),
         );
         if (
           [
@@ -635,7 +635,6 @@ export class ProjectKnowledgeBaseService {
         const closed = (ids: string[]): void => {
           for (const id of ids) {
             given.delete(id);
-            givenOnce.delete(id);
             reduced.add(id);
           }
         };
@@ -722,7 +721,7 @@ export class ProjectKnowledgeBaseService {
             level,
           );
           given.set(id, level);
-          if (!exists || id === allOrgTeamId(stored.orgId)) givenOnce.add(id);
+          if (!exists) deletedTeams.add(id);
         }
       }
       const [refusal] = left.values();
