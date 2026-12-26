@@ -1,4 +1,4 @@
-import { Etcd3 } from 'etcd3';
+import { Etcd3, GRPCDeadlineExceededError, type IOptions } from 'etcd3';
 import { etcdCredentials, type EtcdTlsFiles } from '../etcd-tls';
 import { redisKvNames, type RedisKvNames } from '../providers/redisKvNames';
 import { withCause } from '../../errors/base.error';
@@ -15,6 +15,8 @@ export interface MigrationConfig {
     host: string;
     port: number;
     dialTimeout?: number;
+    /** How long one attempt of a call may take, in milliseconds. */
+    callTimeout?: number;
     tls?: EtcdTlsFiles;
   };
   redis: {
@@ -42,6 +44,11 @@ export interface MigrationResult {
   /** Keys where Redis holds another value than etcd: nothing is copied over them. */
   conflicts?: string[];
 }
+
+// For one attempt; the etcd client makes three before it gives up. The whole start has about a minute.
+const ETCD_CALL_TIMEOUT_MS = 5_000;
+/** For the list of every name, all attempts together: a slow etcd that does answer must still be copied. */
+const ETCD_LIST_TIMEOUT_MS = 30_000;
 
 // Migration flag key (redisKvNames adds the namespace and the prefix)
 export const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
@@ -80,7 +87,16 @@ export const GENERATED_KEYS: readonly string[] = [
 
 /** The names etcd holds, without their values: every value at once would be held in memory for nothing. */
 async function etcdKeys(etcd: Etcd3): Promise<string[]> {
-  const names = await etcd.getAll().keys();
+  const names = await etcd
+    .getAll()
+    .options({ deadline: Date.now() + ETCD_LIST_TIMEOUT_MS })
+    .keys()
+    .catch((error: unknown) => {
+      throw withCause(
+        new Error(`etcd did not list its keys: ${(error as Error).message}`),
+        error,
+      );
+    });
   return names.filter((name) => name !== MIGRATION_FLAG_KEY);
 }
 
@@ -375,23 +391,34 @@ export class KVStoreMigrationService {
    * Check if etcd is available and has data
    */
   async isEtcdAvailable(): Promise<boolean> {
+    let client: Etcd3 | undefined;
     try {
-      const hostWithPort = `${this.config.etcd.host}:${this.config.etcd.port}`;
-      const credentials = etcdCredentials(this.config.etcd.tls);
-      const client = new Etcd3({
-        hosts: [hostWithPort],
-        dialTimeout: this.config.etcd.dialTimeout || 5000,
-        ...(credentials ? { credentials } : {}),
-      });
-
-      // Try to get maintenance status
+      client = new Etcd3(this.etcdOptions());
       await client.maintenance.status();
-      await client.close();
       return true;
     } catch (error) {
       this.logger.warn('etcd is not available', { error });
       return false;
+    } finally {
+      client?.close();
     }
+  }
+
+  private etcdOptions(): IOptions {
+    const { host, port, tls, dialTimeout, callTimeout } = this.config.etcd;
+    const credentials = etcdCredentials(tls);
+    return {
+      hosts: [`${host}:${port}`],
+      dialTimeout: dialTimeout || 5000,
+      ...(credentials ? { credentials } : {}),
+      // no limit: the list of names alone can pass gRPC's 4 MiB, and the copy would then fail at every start
+      grpcOptions: { 'grpc.max_receive_message_length': -1 },
+      // the client sets no limit of its own: an etcd that takes the call and never answers would hold the start for ever
+      defaultCallOptions: (context) =>
+        context.isStream
+          ? {}
+          : { deadline: Date.now() + (callTimeout ?? ETCD_CALL_TIMEOUT_MS) },
+    };
   }
 
   /**
@@ -594,7 +621,7 @@ export class KVStoreMigrationService {
       // the copy in Redis under the `copying` mark: the next start finds those keys equal and copies the rest.
       const missing: string[] = [];
       const conflicts: string[] = [];
-      for (const key of allKeys) {
+      for (const [at, key] of allKeys.entries()) {
         try {
           const value = await etcdSetting(etcd, key);
           if (value === null) {
@@ -609,6 +636,16 @@ export class KVStoreMigrationService {
           else if (GENERATED_KEYS.includes(key)) result.skippedKeys.push(key);
           else conflicts.push(key);
         } catch (keyError) {
+          if (keyError instanceof GRPCDeadlineExceededError) {
+            // each later read would wait as long, and log a line of its own
+            const rest = allKeys.slice(at);
+            result.failedKeys.push(...rest);
+            this.logger.error(
+              `etcd stopped answering at ${key}: ${String(rest.length)} key(s) were not read`,
+              { error: keyError },
+            );
+            break;
+          }
           result.failedKeys.push(key);
           this.logger.error(`Failed to read key: ${key}`, { error: keyError });
         }
@@ -747,15 +784,7 @@ export class KVStoreMigrationService {
 
   private async connect(): Promise<void> {
     // Connect to etcd
-    const hostWithPort = `${this.config.etcd.host}:${this.config.etcd.port}`;
-    const credentials = etcdCredentials(this.config.etcd.tls);
-    this.etcdClient = new Etcd3({
-      hosts: [hostWithPort],
-      dialTimeout: this.config.etcd.dialTimeout || 5000,
-      ...(credentials ? { credentials } : {}),
-      // no limit: the list of names alone can pass gRPC's 4 MiB, and the copy would then fail at every start
-      grpcOptions: { 'grpc.max_receive_message_length': -1 },
-    });
+    this.etcdClient = new Etcd3(this.etcdOptions());
 
     // Connect to Redis
     this.redisClient = this.redisProvider().createClient();
