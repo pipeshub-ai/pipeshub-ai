@@ -5397,6 +5397,35 @@ describe('UserController', () => {
       expect((restore.firstCall.args[0] as any).email.$in).to.deep.equal(['old@test.com']);
     });
 
+    it('an admin still brings a removed person back when the invite has to read its list again', async () => {
+      req.body = { emails: ['old@test.com', 'new@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const old = { _id: '65a0000000000000000000d1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      const read = sinon.stub(Users, 'find').resolves([old] as any);
+      stubOAuthAppsForDeletedUser([]);
+      sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(old as any);
+      sinon.stub(Users, 'findOneAndUpdate').returns({ lean: async () => old } as any);
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
+      credentialFound.resolves(null);
+      sinon.stub(Users, 'updateMany').resolves({} as any);
+      // Somebody else adds the new address at the same moment.
+      const create = sinon.stub(Users, 'create');
+      create.onFirstCall().rejects(Object.assign(new Error('E11000'), { code: 11000 }));
+      create.resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
+      sinon.stub(Users, 'deleteMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect([create.callCount, read.callCount >= 2]).to.deep.equal([2, true]);
+      expect(res.json.firstCall.args[0]).to.deep.include({ invited: 1, restored: 1, refused: [], notRestored: [] });
+    });
+
     it('takes nothing from a person another invite has brought back meanwhile', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };
       stubActorAsOrgAdmin();
