@@ -251,6 +251,8 @@ def _judged_by(ip: IPAddress) -> list[IPAddress]:
 
 
 def _refused_kind(ip: IPAddress) -> str:
+    if _has_zone(ip):
+        ip = ipaddress.IPv6Address(int(ip))  # a zone is refused on any address; the kind is that of the address in it
     if ip.is_loopback or ip.is_unspecified:
         return "loopback"
     return "metadata" if is_never_allowed_address(ip) else "private"

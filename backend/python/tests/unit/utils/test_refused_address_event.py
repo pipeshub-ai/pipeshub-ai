@@ -42,6 +42,10 @@ def _resolves_to(address: str) -> object:
         ("localhost", "loopback"),
         ("10.0.0.8", "private"),
         ("printer.local", "private"),
+        ("[fd12:3456::1%25eth0]", "private"),
+        ("[fd00:ec2::254%25eth0]", "metadata"),
+        ("[fe80::1%25eth0]", "metadata"),
+        ("[::1%25lo]", "loopback"),
     ],
 )
 def test_the_kind_of_a_refused_url(target: str, kind: str) -> None:
