@@ -84,7 +84,7 @@ describe("the harness's checks of a person's own answers", () => {
   let trashed: string[]
   let accessStatus: number
   /** Called with the records of every access check, before it answers. */
-  let onCheck: (recordIds: string[]) => void
+  let onCheck: (recordIds: string[], agentKey?: string) => void
   /** What the agent `agent-1` can open as itself. */
   let agentOpens: string[]
   /** The chat's own fields beside its owner. */
@@ -106,7 +106,7 @@ describe("the harness's checks of a person's own answers", () => {
     const backend = new FakeAIBackend()
     backend.install()
     backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => {
-      onCheck(body.recordIds as string[])
+      onCheck(body.recordIds as string[], body.agentKey as string | undefined)
       return {
         status: accessStatus,
         body: {
@@ -410,6 +410,77 @@ describe("the harness's checks of a person's own answers", () => {
       })
     })
 
+    describe("a question that names somebody else, in the owner's chat, once a source of the owner's is lost", () => {
+      const QUOTED = 'about "the offer is 9M": is it final?'
+      const turns = async (names: Record<string, unknown>) => {
+        readable = ['rec-2']
+        rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] }), ask(3, QUOTED, names)]
+        return JSON.stringify(await history())
+      }
+
+      it("a collaborator's from the classic loop, which names no sender on it, is a stub", async () => {
+        for (const names of [{ requestedBy: CAROL }, { authorUserId: CAROL }]) {
+          const given = await turns(names)
+          expect(given).to.include('budget?').and.not.include('9M')
+        }
+      })
+
+      it('the same with the owner named as asker or author stays theirs', async () => {
+        for (const names of [{ requestedBy: DANA }, { authorUserId: DANA }]) expect(await turns(names)).to.include('9M')
+      })
+
+      it('an old one that names nobody stays theirs', async () => {
+        expect(await turns({})).to.include('9M')
+      })
+
+      it('one the chat was copied with stays part of it', async () => {
+        expect(await turns({ requestedBy: CAROL, copied: true })).to.include('9M')
+      })
+    })
+
+    describe("which other participants' answers the chat shows its sender", () => {
+      const shared = () => [
+        ask(1, 'budget?', { senderId: CAROL }),
+        answer(2, FACT, { senderId: CAROL, requestedBy: CAROL, citations: [cite('rec-1')], label: label(['rec-1']), sourcesRead: FROM_1, sourcesGiven: NONE }),
+        ask(3, 'hello', { senderId: CAROL }),
+        answer(4, 'Hello.', { senderId: CAROL, requestedBy: CAROL, label: label([]), sourcesRead: NONE, sourcesGiven: NONE }),
+        ask(5, 'and mine?'),
+        answer(6, 'Yours too.', { label: label([]), sourcesRead: NONE, sourcesGiven: NONE }),
+      ]
+
+      it('all of them while every source is open to them', async () => {
+        readable = ['rec-1']
+        rows = shared()
+        const checked = await check()
+        expect(checked?.shownRuns).to.deep.equal(['run-2', 'run-4'])
+        expect(checked).to.not.have.property('unchecked')
+      })
+
+      it('not one whose source is closed to them, and the check answered', async () => {
+        rows = shared()
+        const checked = await check()
+        expect(checked?.shownRuns).to.deep.equal(['run-4'])
+        expect(checked).to.not.have.property('unchecked')
+      })
+
+      it('not the answer that is asked again, nor what follows it: only the turns the new one is given', async () => {
+        readable = ['rec-1']
+        rows = shared()
+        expect((await check({ leaving: rows[3]!._id }))?.shownRuns).to.deep.equal(['run-2'])
+        expect((await check({ leaving: rows[1]!._id }))?.shownRuns).to.deep.equal([])
+        readable = []
+        expect((await check({ leaving: rows[5]!._id }))?.shownRuns).to.deep.equal(['run-4'])
+      })
+
+      it('says so when the access service does not answer', async () => {
+        accessStatus = 503
+        rows = shared()
+        const checked = await check()
+        expect(checked?.shownRuns).to.not.include('run-2')
+        expect(checked?.unchecked).to.equal(true)
+      })
+    })
+
     describe('a chat that was handed over to its sender', () => {
       const of = (recordId: string) => ({
         citations: [cite(recordId)],
@@ -487,6 +558,18 @@ describe("the harness's checks of a person's own answers", () => {
       expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', '', 'again', ''])
       agentOpens = ['rec-agent']
       expect(await history({ agentKey: 'agent-1' })).to.equal(null)
+    })
+
+    it('says so when what the agent can open gets no answer, though the check for the sender does', async () => {
+      const read = { recordIds: ['rec-agent'], complete: true, asAgent: true }
+      rows = [ask(1, 'budget?'), answer(2, FACT, { sourcesRead: read, sourcesGiven: { recordIds: [], complete: true } })]
+      expect(await check({ agentKey: 'agent-1' })).to.not.have.property('unchecked')
+      onCheck = (_ids, agentKey) => {
+        accessStatus = agentKey === undefined ? 200 : 503
+      }
+      const checked = await check({ agentKey: 'agent-1' })
+      expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal(['budget?', ''])
+      expect(checked?.unchecked).to.equal(true)
     })
 
     it('an older stopped answer that kept only its steps, results included, goes while the agent can open what they name', async () => {
@@ -595,7 +678,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(1, 'budget?'),
         answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) }),
       ]
-      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true }, through: rows.at(-1)!.seq })
+      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true }, shownRuns: [], through: rows.at(-1)!.seq })
       rows = [ask(1, 'again'), answer(2, `Again: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1, label: label([]) })]
       expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
     })
@@ -604,7 +687,7 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1', 'kb-1']
       const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
       rows = [ask(1, 'budget?', picked), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
-      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] }, through: rows.at(-1)!.seq })
+      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] }, shownRuns: [], through: rows.at(-1)!.seq })
       readable = ['kb-1']
       expect(contents(await history())).to.deep.equal(['budget?', ''])
     })
@@ -705,6 +788,7 @@ describe("the harness's checks of a person's own answers", () => {
       ]
       expect(await check({ leaving: rows[3]!._id })).to.deep.equal({
         given: { recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true },
+        shownRuns: [],
         through: rows.at(-1)!.seq,
       })
       rows[3] = row(4, 'error', 'It stopped.', { runId: 'run-4', sourcesGiven: NONE })

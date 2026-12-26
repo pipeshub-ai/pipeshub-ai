@@ -97,7 +97,7 @@ class TestAuthorizeReadWrite:
         for read in (policy.authorize_read, policy.authorize_version, policy.readable_versions):
             with pytest.raises(AccessDeniedError):
                 await read(actor, "art-1")
-        assert not await policy.opens_every_version(actor, "art-1")
+        assert not await policy.opens_every_version(actor, "art-1", newest=1)
 
         chats.undecided = {"art-1"}  # in more chats than are looked through: no "yes", and no "no" either
         for read in (policy.authorize_read, policy.authorize_version, policy.readable_versions):

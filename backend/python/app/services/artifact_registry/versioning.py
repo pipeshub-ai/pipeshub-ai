@@ -102,8 +102,11 @@ def compute_content_hash(content: bytes) -> str:
 
 def resolve_storage_version(current_version: int, versions: Any, version: int | None) -> int | None:
     """Map a registry `version` number to the storage layer's
-    `versionHistory` index, or `None` to mean "current" (skip `?version=`
-    entirely — the fast path storage already optimizes).
+    `versionHistory` index, or `None` to mean "whatever is current" (no
+    `?version=`): no version was named, or it is the artifact's current one and
+    storage has no index for it yet, as for a file with one version. The current
+    version of any other file is read by its index too, so a version written
+    after it was checked is never what the read returns.
 
     Pure/no-I/O so both `ArtifactRegistryService._resolve_storage_version`
     (which fetches `versions` from the graph) and the connectors' stream
@@ -118,11 +121,13 @@ def resolve_storage_version(current_version: int, versions: Any, version: int | 
     `strategies.py::BlobBackedContentStrategy` reads it straight off a raw
     graph doc, where it is the serialized string.
     """
-    if version is None or version == current_version:
+    if version is None:
         return None
     for entry in deserialize_artifact_versions(versions):
         if entry.get("registryVersion") == version:
             return entry.get("storageVersion")
+    if version == current_version:
+        return None
     raise VersionMappingNotFoundError(
         f"Version {version} has no recorded storage mapping (current version is {current_version})"
     )

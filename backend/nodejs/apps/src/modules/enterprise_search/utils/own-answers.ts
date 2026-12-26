@@ -128,6 +128,7 @@ export const senderHistoryCheck =
     if (!stored.some(isAnswer))
       return {
         given: await picksGiven(filters, { recordIds: [], complete: true }),
+        shownRuns: [],
         through,
       };
 
@@ -162,6 +163,30 @@ export const senderHistoryCheck =
       },
     );
 
+    // Of the turns given: the answer a regeneration leaves is no turn of the chat once the new one is under way.
+    const shownRuns = rows.flatMap((row, i) => {
+      const seen = judged[i];
+      return isAnswer(row) &&
+        !isOwn(row) &&
+        row.runId !== undefined &&
+        seen !== undefined &&
+        !isHidden(seen) &&
+        !cut.answers.has(i)
+        ? [row.runId]
+        : [];
+    });
+    // Past the deadline an ask still under way has not said that it got no answer.
+    // What a service agent was asked about says so beside the sender's own.
+    const unchecked =
+      [known, ...(known.asAgents?.values() ?? [])].some(
+        (k) =>
+          (k.unsettled?.size ?? 0) > 0 || (k.publishedUnread?.size ?? 0) > 0,
+      ) || Date.now() >= known.deadline;
+    const checked = {
+      shownRuns,
+      ...(unchecked && { unchecked: true as const }),
+    };
+
     const hidden: string[] = [];
     const shown = new Map<Row, Row>();
     stored.forEach((row, i) => {
@@ -194,6 +219,7 @@ export const senderHistoryCheck =
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
         ),
+        ...checked,
         through,
       };
     }
@@ -223,6 +249,7 @@ export const senderHistoryCheck =
           .slice(0, 32),
       },
       given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
+      ...checked,
       through,
     };
   };

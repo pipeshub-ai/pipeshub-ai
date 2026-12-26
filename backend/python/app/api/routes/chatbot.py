@@ -2042,6 +2042,21 @@ async def _agent_reader_id(
         raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
 
 
+async def _file_names_shown(
+    graph_provider: IGraphDBProvider, user_id: str, org_id: str, names: dict[str, str],
+) -> dict[str, str]:
+    """``names`` as the reader may be told them: a file made in a chat goes by a neutral one while its first version,
+    which it was named with, is not open to them."""
+    from app.services.artifact_registry.source_access import shown_names
+
+    try:
+        return await shown_names(graph_provider, Actor(org_id=org_id, user_id=user_id), names)
+    except TimeoutError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+
+
 async def published_to_reader(
     graph_provider: IGraphDBProvider, record_ids: list[str], user_id: str, org_id: str, *, timeout: float,
 ) -> set[str] | None:
@@ -2223,6 +2238,8 @@ async def check_viewer_record_access(
                     if any(limit.values()) else set(readable)
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
+            if payload.agentKey is None:  # an agent's answer gives no names
+                readable = await _file_names_shown(graph_provider, viewer_id, org_id, readable)
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
             # A request limited to some sources reaches only what lies inside them, which a publication does not say.
             # A service agent reads only what is its own to open, so none opens a record to it.
