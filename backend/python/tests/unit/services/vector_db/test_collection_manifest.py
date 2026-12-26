@@ -768,3 +768,51 @@ class TestAdoptionLeavesAnUnreadableEntry:
 
         assert added is False
         assert kv.data[key] == newer
+
+
+class TestAnEntryThatNamesItsModelIsNeverLost:
+    """Which model built a collection is stated only in its manifest entry. A write that does not know the model (any
+    other collection's write repairs what the last read could not use) must never remove that statement, and a reader
+    that acts on what is missing (a model change, a delete) must keep refusing while it cannot be read."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_a_newer_release_entry_is_read_with_its_model(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "records"] = {
+            **asdict(ManagedCollection("records", "records", 1024, "single", self.MODEL)),
+            "a_field_from_a_newer_release": 1,
+        }
+        entries = await _store(kv).list(fresh=True, strict=True)
+        assert [(e.name, e.embedding_model) for e in entries] == [("records", self.MODEL)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key", "whole-map-value-only"])
+    async def test_an_unreadable_entry_naming_a_model_survives_another_collections_write(self, legacy) -> None:
+        kv = FakeKV()
+        unreadable = {"name": "records", "embedding_model": self.MODEL}  # no dimension: this release cannot read it
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"records": unreadable}
+        else:
+            kv.data[MANIFEST_ENTRY_PREFIX + "records"] = unreadable
+
+        await _store(kv).record(_entry("memory"))
+
+        if legacy:
+            assert kv.data[MANIFEST_CONFIG_KEY] == {"records": unreadable}
+            assert MANIFEST_ENTRY_PREFIX + "records" not in kv.data  # no tombstone hides it
+        else:
+            assert kv.data[MANIFEST_ENTRY_PREFIX + "records"] == unreadable
+        with pytest.raises(ValueError):
+            await _store(kv).list(fresh=True, strict=True)  # a model change or a delete keeps refusing
+        assert await _store(kv).record(_entry("records"), only_if_absent=True) is False  # adoption leaves it too
+
+    @pytest.mark.asyncio
+    async def test_the_write_that_knows_the_model_replaces_it(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "records"] = {"name": "records", "embedding_model": self.MODEL}
+        right = ManagedCollection("records", "records", 1024, "single", self.MODEL)
+
+        assert await _store(kv).record(right) is True
+        assert await _store(kv).list(fresh=True, strict=True) == [right]

@@ -32,7 +32,7 @@ a tombstone there.
 import asyncio
 import contextlib
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 from app.config.configuration_service import (
     NO_CHANGE,
@@ -67,12 +67,14 @@ class ManifestConflictError(Exception):
 @dataclass(frozen=True)
 class _Seen:
     """What one read found besides the entries: the collections' own keys (raw), the names the whole-map value holds,
-    whether that value was unusable, and each malformed entry's own value (None when only the whole-map value holds it)."""
+    whether that value was unusable, each malformed entry's own value (None when only the whole-map value holds it),
+    and the unreadable entries that name an embedding model, which nothing but a write that knows the model replaces."""
 
     own_raw: dict[str, object]
     legacy_names: set[str]
     legacy_unusable: bool
     malformed: dict[str, object]
+    kept: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,21 @@ class ManagedCollection:
     embedding_dimension: int
     strategy_name: str
     embedding_model: str | None = None
+
+
+_ENTRY_FIELDS = frozenset(f.name for f in fields(ManagedCollection))
+
+
+def _entry_from(payload: object) -> ManagedCollection:
+    """An entry from its stored value. A field this release does not know (a newer release wrote it, and this one runs
+    after a rollback) is ignored, so the entry, and the model it names, is still read; raises when it cannot be."""
+    if not isinstance(payload, dict):
+        raise TypeError(f"a {type(payload).__name__}, not a mapping")
+    return ManagedCollection(**{key: value for key, value in payload.items() if key in _ENTRY_FIELDS})
+
+
+def _names_a_model(payload: object) -> bool:
+    return isinstance(payload, dict) and isinstance(payload.get("embedding_model"), str) and bool(payload["embedding_model"])
 
 
 class CollectionManifestStore:
@@ -102,6 +119,7 @@ class CollectionManifestStore:
         self._own_raw: dict[str, object] = {}
         self._legacy_unusable = False
         self._malformed: dict[str, object] = {}
+        self._kept: set[str] = set()
 
     @property
     def config_service(self):  # noqa: ANN201
@@ -147,7 +165,9 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
-                if existing == entry or (only_if_absent and (existing is not None or entry.name in seen.malformed)):
+                if existing == entry or (
+                    only_if_absent and (existing is not None or entry.name in seen.malformed or entry.name in seen.kept)
+                ):
                     return False
                 if existing is not None and existing.collection_type != entry.collection_type:
                     raise ManifestConflictError(
@@ -213,7 +233,9 @@ class CollectionManifestStore:
         return wrote
 
     def _seen(self) -> "_Seen":
-        return _Seen(dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed))
+        return _Seen(
+            dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed), frozenset(self._kept)
+        )
 
     async def _repair(self, seen: "_Seen") -> None:
         """Drop what the last read could not use, as rewriting the whole map used to: a strict reader (a delete) raises
@@ -289,7 +311,8 @@ class CollectionManifestStore:
         ``raise_if_unreadable`` raises only on the first. It is for a
         write: acting on a read that failed would take a stored entry for an
         absent one. Malformed content stays permissive there, because the next
-        write drops it (``_repair``), which is how a bad manifest repairs itself.
+        write drops it (``_repair``), which is how a bad manifest repairs itself,
+        unless it names an embedding model: only a write of that collection replaces it.
         """
         if not fresh and self._cache is not None:
             if (time.monotonic() - self._cached_at) < _MANIFEST_TTL_SECONDS:
@@ -330,6 +353,7 @@ class CollectionManifestStore:
             legacy_unusable = True
         legacy_names = set(raw)
         malformed: dict[str, object] = {}
+        kept: set[str] = set()
         # A collection's own key replaces what the whole-map value says of it; a tombstone removes it.
         merged = {**raw, **{name: payload for name, payload in own.items() if payload is not None}}
         entries: dict[str, ManagedCollection] = {}
@@ -337,7 +361,7 @@ class CollectionManifestStore:
             if payload == _FORGOTTEN:
                 continue
             try:
-                entries[name] = ManagedCollection(**payload)
+                entries[name] = _entry_from(payload)
             except (TypeError, ValueError) as e:
                 # A manifest written by a newer/older shape. Dropping the entry
                 # here rather than raising keeps enumeration working; the next
@@ -350,11 +374,20 @@ class CollectionManifestStore:
                         f"Collection manifest entry {name!r} is not in the "
                         f"current shape: {e}"
                     ) from e
+                if _names_a_model(payload):
+                    # It may be the only statement of which model built the collection: never removed by a write
+                    # that does not know the model, and a strict reader (a model change, a delete) keeps refusing.
+                    self._logger.warning(
+                        "Leaving unreadable collection manifest entry for %s: it names an embedding model", name
+                    )
+                    kept.add(name)
+                    continue
                 self._logger.warning(
                     "Dropping malformed collection manifest entry for %s", name
                 )
                 malformed[name] = own.get(name)
         self._legacy_names, self._legacy_unusable, self._malformed = legacy_names, legacy_unusable, malformed
+        self._kept = kept
         self._own_raw = own
         self._cache = entries
         self._cached_at = time.monotonic()
