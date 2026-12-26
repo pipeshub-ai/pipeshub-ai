@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 from fastapi import HTTPException
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
@@ -28,8 +29,8 @@ SIZE = 300 * 1024
 GOOD = hashlib.sha256(b"x" * SIZE).hexdigest()
 
 
-async def _open(serve: Any, content_hash: str, **kwargs: Any) -> StarletteResponse:  # noqa: ANN401, F811
-    serve.add("/api/v1/document/internal/doc-1/buffer", sized_handler(SIZE))
+async def _open(serve: Any, content_hash: str, handler: Any = None, **kwargs: Any) -> StarletteResponse:  # noqa: ANN401, F811
+    serve.add("/api/v1/document/internal/doc-1/buffer", handler or sized_handler(SIZE))
     config = AsyncMock()
     config.get_config = AsyncMock(return_value={"storage": {"endpoint": await serve.up()}})
     record = MagicMock(
@@ -109,4 +110,19 @@ async def test_a_preview_is_made_from_the_bytes(serve, spool) -> None:  # noqa: 
     ):
         _ = await _open(serve, GOOD, convert_to=MimeTypes.PDF.value)
     assert converted.await_args.args[0] == b"x" * SIZE
+    assert _nothing_left(spool)
+
+
+@pytest.mark.parametrize("answer", ["raw bytes", "a list of numbers"])
+async def test_a_json_file_is_given_as_it_was_stored(serve, spool, answer: str) -> None:  # noqa: F811
+    """Storage names every file's bytes octet-stream; a version of it from before that wrote them as numbers."""
+    stored = b'{\n  "data": "x",  "b": 1\n}\n'
+
+    async def handler(_request: web.Request) -> web.Response:
+        if answer == "raw bytes":
+            return web.Response(body=stored, content_type="application/octet-stream")
+        return web.json_response({"data": list(stored)})
+
+    response = await _open(serve, hashlib.sha256(stored).hexdigest(), handler)
+    assert response.body == stored
     assert _nothing_left(spool)
