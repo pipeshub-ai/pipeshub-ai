@@ -309,6 +309,18 @@ def deferral_updates(plan: DeferralPlan, *, reason: str, record: Mapping[str, ob
     return updates
 
 
+# After a hold ends (``services/messaging/work_hold.py``) its records are sent again within this and one recovery pass.
+HOLD_RECHECK_MS = 60_000
+
+
+def set_aside_updates(record: Mapping[str, object], *, now_ms: int) -> dict:
+    """The fields of a record whose event is taken off the queue while its organisation or connector is on hold. The
+    sweep, which passes over what is on hold, sends it again afterwards. ``rateLimitedSince`` stays empty: the time on
+    hold must not count as a source refusing the record."""
+    plan = DeferralPlan(not_before_ms=now_ms + HOLD_RECHECK_MS, since_ms=now_ms, give_up=False)
+    return {**deferral_updates(plan, reason="", record=record, now_ms=now_ms), "reason": None, RATE_LIMITED_SINCE_FIELD: None}
+
+
 def is_deferred(record: Mapping[str, object]) -> bool:
     return record.get(RETRY_NOT_BEFORE_FIELD) is not None or record.get(RATE_LIMITED_SINCE_FIELD) is not None
 

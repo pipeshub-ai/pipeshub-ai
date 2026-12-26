@@ -146,6 +146,8 @@ class PluginHost:
 
     async def start(self, *, config_service: Any, logger: Any) -> None:  # noqa: ANN401 - the service's own objects
         """Run the start hooks in registration order. A hook that raises is logged, and the rest still run."""
+        # ``python -m app.indexing_main`` loads its module twice, so a host that is never started may have provided last.
+        _capabilities.update(self._provided)
         runtime = ServiceRuntime(self.service_name, config_service, logger)
         for plugin, hook in self._start_hooks:
             try:

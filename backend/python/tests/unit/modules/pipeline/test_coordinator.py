@@ -3,9 +3,11 @@
 import asyncio
 import logging
 from typing import ClassVar
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app import plugins
 from app.config.constants.arangodb import ProgressStatus
 from app.modules.pipeline.coordinator import (
     STAGE_JOB_EVENT,
@@ -26,6 +28,7 @@ from app.modules.pipeline.models import (
 from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
 from app.modules.pipeline.publisher import DeferredPublisher
 from app.modules.pipeline.registry import StageRegistry
+from app.services.messaging.work_hold import WORK_HOLD
 from app.services.resource_governor.models import ParseTier
 from tests.unit.modules.pipeline.fakes import (
     Clock,
@@ -261,6 +264,27 @@ async def test_an_unreleasable_claim_stays_queued_and_the_sweeper_publishes_it()
     assert len(h.producer.jobs("pipeline.classify")) == 1
     # The touch makes the next sweep wait a full interval.
     assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 0
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_leaves_a_job_on_hold_until_the_hold_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.pipeline.coordinator import REPUBLISH_BACKSTOP_MS
+
+    hold = AsyncMock()
+    hold.held.return_value = True
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
+    h = _Harness(_classify_after_embed())
+    await h.coordinator.on_external_done("embed", _view(), priority=Priority.BULK, trigger="newRecord")
+    for status in (ProgressStatus.QUEUED, ProgressStatus.PAUSED):
+        key = stage_state_key(VRID, REV, "classify")
+        h.states.states[key] = h.states.states[key].model_copy(update={"status": status, "published_at_ms": None})
+        h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
+        assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 0
+        # Touched: it does not fill the next pass's page.
+        assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).scanned == 0
+    hold.held.return_value = False
+    h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
+    assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 1
 
 
 @pytest.mark.asyncio

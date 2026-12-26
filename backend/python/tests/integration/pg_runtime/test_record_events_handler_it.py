@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app import plugins
 from app.config.constants.arangodb import ProgressStatus
+from app.modules.indexing.rate_limit_deferral import deferral_due
+from app.services.messaging.work_hold import WORK_HOLD
 from tests.integration.pg_runtime.fair_record_world import (
     DELETE,
     NEW,
@@ -244,3 +247,28 @@ async def test_5b_replay_and_idle_events_also_held_while_deleting(w: World) -> N
     await w.call(NEW, w.payload("recev-r1", "n"))
     w.apps[w.conn]["status"] = "DELETING"
     assert await w.call(NEW, w.payload("recev-r1", "dup")) == "RecordHeldForDelete"  # idle path held too
+
+
+async def test_5c_a_record_on_hold_waits_with_nothing_written_and_runs_after(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    on_hold = {w.conn}
+
+    class Hold:
+        async def held(self, _org_id: str, connector_id: str | None, *, fresh: bool, models: bool) -> bool:
+            return connector_id in on_hold
+
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, Hold())
+    w.put("recev-r1", "v1")
+    before = dict(w.records["recev-r1"])
+    # A re-send would not carry what this event asks for, so the event itself waits.
+    assert await w.call(NEW, w.payload("recev-r1", "forced", forceReindex=True)) == "RecordOnHold"
+    assert w.runs == [] and w.records["recev-r1"] == before
+    # An ordinary one leaves the queue: its record waits for the sweep, with no sign of a refusing source.
+    assert await w.call(NEW, w.payload("recev-r1", "n")) == "ok"
+    aside = w.records["recev-r1"]
+    assert w.runs == [] and aside["indexingStatus"] == "QUEUED" and aside["deferralPending"] is True
+    assert aside["rateLimitedSince"] is None and deferral_due(aside, aside["retryNotBefore"]) is True
+    on_hold.clear()
+    assert await w.call(NEW, w.payload("recev-r1", "n")) == "ok" and w.status("recev-r1") == C
+    on_hold.add(w.conn)
+    w.purge("recev-r1")
+    assert await w.call(DELETE, w.payload("recev-r1", "d")) == "ok" and w.index == {}  # a delete never waits

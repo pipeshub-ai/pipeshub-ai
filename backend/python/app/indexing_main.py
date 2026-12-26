@@ -187,6 +187,7 @@ from app.services.messaging.precision_runtime import start_precision_check
 from app.services.messaging.redis_streams.retention import ExternalStreamAges
 from app.services.messaging.storage_protocol import tagged
 from app.services.messaging.utils import MessagingUtils
+from app.services.messaging.work_hold import work_held
 from app.services.messaging.worker_loop import WorkerLoop
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
 from app.services.redis.connection_provider_factory import uses_pg_state
@@ -2121,6 +2122,8 @@ async def _republish_refresh_intents(
         except Exception as exc:
             logger.warning("Could not read connector %s for the refresh sweep; leaving its requests for the next pass: %s", connector_id, error_text(exc))
             return None
+        if await work_held(org_id, connector_id, models=True):
+            return None  # its events wait in the queue: left for a pass after the hold
         return bool(app and app.get("isActive", False) and app.get("status") != APP_STATUS_DELETING)
 
     async def _connector_can_run(record: dict[str, Any]) -> bool | None:
@@ -2550,10 +2553,12 @@ async def _republish_stranded_records(
             else:
                 # A connector or knowledge base being deleted owns its records' fate: a
                 # re-sent event would index content the delete is about to remove.
+                # One on hold is passed over: its records are sent once the hold has ended.
                 connector_active[connector_id] = bool(
                     instance
                     and instance.get("isActive", False)
                     and instance.get("status") != APP_STATUS_DELETING
+                    and not await work_held(org_id, connector_id, models=True)
                 )
         # Unreadable is not active either: the record waits for the next pass.
         return connector_active[connector_id] is True

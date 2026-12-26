@@ -35,6 +35,7 @@ from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.publisher import PublisherNotBoundError
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import HeadlineStatusWriter, Stage, StageStateStore
+from app.services.messaging.work_hold import work_held
 from app.services.resource_governor.models import ParseTier
 
 STAGE_JOB_EVENT = "stageJob"
@@ -437,6 +438,14 @@ class Coordinator:
             self._logger.warning("Stage sweep: state %s has no organisation and is skipped", state.key)
             return False
 
+        async def still_held(state: StageState) -> bool:
+            # Touched, so that the oldest page this reads is not the same held states every time.
+            # shortcut: one page a pass, so many thousands of held states delay the recovery of others' lost claims; read more pages then.
+            if not await work_held(state.org_id, state.connector_id, models=True):
+                return False
+            _ = await self._states.cas(state.key, expected=state.status, new=state.status)
+            return True
+
         queued = await self._states.stale(
             statuses=(ProgressStatus.QUEUED,), updated_before_ms=now - queued_older_than_ms, limit=limit
         )
@@ -446,6 +455,8 @@ class Coordinator:
                 continue
             if state.published_at_ms is not None and now - state.published_at_ms < republish_after_ms:
                 # On the broker, waiting its turn behind the backlog.
+                continue
+            if await still_held(state):
                 continue
             job = state.to_job()
             with for_org(state.org_id, job="stage_sweep"):
@@ -459,7 +470,7 @@ class Coordinator:
         )
         for state in paused:
             scanned += 1
-            if not self._registry.has(state.stage) or not has_org(state):
+            if not self._registry.has(state.stage) or not has_org(state) or await still_held(state):
                 continue
             job = state.to_job()
             with for_org(state.org_id, job="stage_sweep"):
