@@ -1551,7 +1551,8 @@ describe('Enterprise Search Controller', () => {
       })
       // The owner, not the viewer, is the grantor; the viewer's token is never forwarded.
       expect(serviceTokenClaims(artifactCall!)).to.include({ userId: VALID_OID, orgId: VALID_OID3 })
-      expect(artifactCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(artifactCall!.timeoutMs).to.be.within(2000, 3000)
       expect(artifactCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -1640,7 +1641,8 @@ describe('Enterprise Search Controller', () => {
         userId: VALID_OID,
         orgId: VALID_OID3,
       })
-      expect(attachmentCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(attachmentCall!.timeoutMs).to.be.within(2000, 3000)
       expect(attachmentCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false

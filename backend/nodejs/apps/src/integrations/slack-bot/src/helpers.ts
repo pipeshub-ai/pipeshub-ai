@@ -2,7 +2,12 @@ import axios from 'axios';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
 import FormData from 'form-data';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
-import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
+import {
+  escapeSlackText,
+  safeLinkLabel,
+  slackFileLink,
+  slackLink,
+} from './utils/slack-escape';
 import { type SlackBotConfig } from './botRegistry';
 import {
   CUT_OFF_FAIL_REASON,
@@ -2230,6 +2235,16 @@ export function resolveSlackArtifactLink(artifact: {
     return `${getFrontendBaseUrl()}${downloadUrl}`;
   }
   return null;
+}
+
+/**
+ * The link to an artifact from resolveSlackArtifactLink. Only a page of this app shows the file name as given: another
+ * address can come from a marker the model wrote, so its label goes through the check of every other link.
+ */
+export function slackArtifactLink(link: string, fileName: string): string {
+  return link.startsWith(`${getFrontendBaseUrl()}/`)
+    ? slackFileLink(link, fileName)
+    : slackLink(link, fileName);
 }
 
 // ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { REDACTED, readableRecordIds, historyForModel, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access'
 import { addComputedFields, formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -10,6 +11,7 @@ import {
   getAgentConversationById,
   getConversationById,
   getSearchById,
+  shareSearch,
   listAllArchivesConversation,
   searchHistory,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
@@ -18,6 +20,8 @@ import * as handOvers from '../../../../src/libs/repositories/conversation/hand-
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search'
+import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -125,8 +129,8 @@ const richAnswer = () => ({
   parts: [
     { type: 'text', content: 'visible answer text', isFinal: true },
     { type: 'reasoning', content: 'thinking prose' },
-    { type: 'tool_call', toolName: 'read', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
-    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] },
+    { type: 'tool_call', toolName: 'knowledgegraph__lookup_record', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
+    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] },
     { type: 'text', content: 'narration between steps' },
   ],
 })
@@ -573,6 +577,29 @@ describe('shared chats: per-viewer citations', () => {
     expect(asked).to.have.length(1)
   })
 
+  it('sharing a search answers with what its owner may read now, not with what the search once found', async () => {
+    stubAccess(['rec-ok'])
+    const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records: { 'rec-ok': '{"name":"ok"}', 'rec-no': `{"name":"${SECRET}"}` } }
+    setSemanticSearchRepository({
+      findVisible: async () => stored,
+      setSharing: async () => ({ ...stored, isShared: true }),
+    } as never)
+    sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    const r = res()
+    const next = sinon.stub()
+    try {
+      await shareSearch(appConfig)(req(VIEWER, { params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next)
+    } finally {
+      setSemanticSearchRepository()
+    }
+
+    expect(next.firstCall?.args[0]).to.equal(undefined)
+    const out = r.json.firstCall.args[0]
+    expect(out.isShared).to.equal(true)
+    expect(Object.keys(out.records)).to.deep.equal(['rec-ok'])
+    expect(JSON.stringify(out)).to.not.contain(SECRET)
+  })
+
   it('a search the viewer owns hides hit text and record entries for a record they lost', async () => {
     stubAccess(['rec-ok'])
     const bare = new Types.ObjectId()
@@ -801,6 +828,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
+    sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
     const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), OWNER, [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
     const sent = formatPreviousConversations(history as any)
 
@@ -1407,7 +1435,7 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
 
   it("keeps a background job's card, without its steps, its task or the asker's run ids, and drops any other sub-agent", async () => {
     stubAccess(ALL)
-    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
+    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] }
     stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
     const message = await fetchConversation(VIEWER)
 
@@ -1612,7 +1640,7 @@ const withoutActivity = <T extends object>(view: T, row: object): T => {
   return view
 }
 /** A job that ran for the answer: the per-record view keeps its card, without its steps. */
-const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] })
+const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] })
 const useViewsWithoutActivity = () => {
   useConversationExtensions(undefined)
   useConversationExtensions({ views: { ...conversationExtensions().views, viewOthersRow: withoutActivity } })
@@ -1680,7 +1708,7 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
   const handed = (...from: string[]) =>
     sinon.stub(handOvers, 'handedOverChats').resolves(new Map([[SESSION, { ownerId: OWNER, handedOver: from.map((by, i) => ({ from: by, seq: 2 * (i + 1) })) }]]))
   const steps = (text: string) => [
-    { type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', resultPreview: SECRET, resultSummary: SECRET },
+    { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval__search_internal_knowledge', status: 'completed', resultPreview: SECRET, resultSummary: SECRET },
     { type: 'text', content: text, isFinal: true },
   ]
   const at = (seq: number) => ({ _id: String(seq).repeat(24), sessionId: SESSION, orgId: ORG, seq })

@@ -967,13 +967,22 @@ describe('agent-harness projection: RunStreamService', () => {
           runId: world.run.runId,
           content: 'STORED answer',
           reasoning: [{ content: TOOL }],
-          tools: [{ toolName: 'read', toolResult: TOOL }],
+          tools: [{ toolName: 'knowledgegraph__search', toolResult: TOOL }],
           parts: [
             { type: 'text', content: `narration ${TOOL}` },
-            { type: 'tool_call', resultPreview: TOOL },
+            {
+              type: 'tool_call',
+              toolCallId: 'call-search',
+              toolName: 'knowledgegraph__search',
+              args: '{"query":"paid leave"}',
+              status: 'completed',
+              resultPreview: TOOL,
+            },
             { type: 'text', content: 'STORED answer', isFinal: true },
           ],
           notFound: { subject: 's', hits: 0, line: 'l', near: [TOOL] },
+          sourcesRead: { recordIds: [], complete: true, callsCounted: true },
+          sourcesGiven: { recordIds: [], complete: true },
           ...over.answer,
         },
       ],
@@ -1095,6 +1104,18 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.include('STORED answer');
       expect(sink.body).to.not.include(NOTICE);
       expect(sink.body).to.not.include(TOOL);
+    });
+
+    // The same row with a step that doesn't say which tool it was: nothing tells what it read, so it stays with its asker.
+    it('a step that names no tool keeps the answer from other readers, during the run and after', async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([FILE]);
+      const sink = await watch(world, conversation(world, {
+        question: { attachments: [{ recordId: FILE }] },
+        answer: { parts: [{ type: 'tool_call', resultPreview: TOOL }, { type: 'text', content: 'STORED answer', isFinal: true }] },
+      }));
+      expect(sink.body).to.include(NOTICE);
+      for (const leaked of [JSON.stringify(await answerOf(world)).slice(1, -1), 'STORED answer', TOOL]) expect(sink.body, leaked).to.not.include(leaked);
     });
 
     it('what a reader gets of a durable answer they may see: its final text, never a step, and that steps were left out', async () => {
@@ -1290,6 +1311,24 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.include('::artifact[q3-revenue.csv](record:art-q3)');
       expect(sink.body).to.not.include('::artifact_unavailable');
     });
+
+    for (const [name, open, card, marker] of [
+      ['a version closed to the viewer is hidden while an earlier one is open', [1], { unavailable: true }, '::artifact_unavailable'],
+      ['an open version is shown without the name its closed first one was given', [2], { version: 2, fileName: 'Untitled file' }, '::artifact[Untitled file](record:art-q3)'],
+    ] as const) {
+      it(name, async () => {
+        const world = new World('agent_artifact_marker_answer');
+        world.artifacts.grantVersions('Bearer viewer', 'art-q3', open);
+        const sink = new Sink();
+        const handle = world.service.open(shared(world), sink);
+        await world.runWorker();
+        await handle.done;
+        expect(cards(sink)).to.have.length(1);
+        expect(cards(sink)[0]).to.include(card);
+        expect(sink.body).to.include(marker);
+        expect(sink.body).to.not.include('q3-revenue.csv');
+      });
+    }
 
     it('fails closed: a failed check hides the artifact and is logged', async () => {
       const world = new World('agent_artifact_marker_answer');

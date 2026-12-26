@@ -102,7 +102,8 @@ class CandidateKey(NamedTuple):
 class WalkEdge(NamedTuple):
     """A record a ``walk`` reached and one record directly above it in
     the walk: the record that contains it (its parent, or the record an
-    attachment hangs off), or the root it is a member of over a link. A record with several parents in the walk has an edge for each."""
+    attachment hangs off), or the root it is a member of over a link. A record with several parents in the walk has an
+    edge for each, and so has a root that another root may reach."""
 
     id: str
     parent_id: str
@@ -123,8 +124,8 @@ class RecordCandidates:
     walk_capped: bool = False
 
 
-# Edges a walk reads per node it may keep: a diamond reaches one
-# record from several parents, and each edge counts against the bound.
+# Edges or visits a walk reads per node it may keep: a diamond reaches one
+# record from several parents, and each counts against the bound.
 WALK_EDGES_PER_NODE = 2
 # Parents a backend that reads a walked record's parents reads for each one.
 WALK_PARENTS_PER_RECORD = 20
@@ -145,8 +146,10 @@ def with_walked_records(pushed: Pushdown, edges: tuple[WalkEdge, ...]) -> Pushdo
 
 def bounded_walk(roots: list[str], edges: list[WalkEdge], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
     """``edges`` kept to the first ``cap`` records they reach, in walk order,
-    each once, and whether a record was dropped. An edge to a root, or from a
-    record that is neither a root nor kept, is dropped too."""
+    each once, and whether a record was dropped. An edge from a record that is
+    neither a root nor kept is dropped too. A root does not count against
+    ``cap``, and an edge to one is kept only when there is another root it may
+    be reached from: the only root is never within itself."""
     root_set = set(roots)
     kept: dict[str, None] = {}
     capped = False
@@ -158,7 +161,8 @@ def bounded_walk(roots: list[str], edges: list[WalkEdge], cap: int) -> tuple[tup
             continue
         kept[edge.id] = None
     known = root_set | kept.keys()
-    return tuple(dict.fromkeys(e for e in edges if e.id in kept and e.parent_id in known)), capped
+    reached = known if len(root_set) > 1 else kept.keys()
+    return tuple(dict.fromkeys(e for e in edges if e.id in reached and e.parent_id in known)), capped
 
 
 @dataclass(frozen=True)

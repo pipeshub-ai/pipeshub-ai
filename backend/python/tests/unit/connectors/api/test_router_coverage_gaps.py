@@ -2583,11 +2583,13 @@ class TestValidateConnectorPermissions:
             )
 
     def test_personal_admin_non_creator_raises(self):
-        """Admin can access personal connectors of others."""
-        _validate_connector_permissions(
-            {"scope": ConnectorScope.PERSONAL.value, "createdBy": "other"},
-            "u1", is_admin=True, action="update"
-        )
+        """A personal connector is its creator's alone, for an admin too."""
+        with pytest.raises(HTTPException) as refused:
+            _validate_connector_permissions(
+                {"scope": ConnectorScope.PERSONAL.value, "createdBy": "other"},
+                "u1", is_admin=True, action="update"
+            )
+        assert refused.value.status_code == 403
 
     def test_personal_creator_passes(self):
         _validate_connector_permissions(

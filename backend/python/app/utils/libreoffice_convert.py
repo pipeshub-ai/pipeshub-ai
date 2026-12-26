@@ -30,6 +30,7 @@ from app.services.parsing.interface import (
     UnsupportedFormatError,
 )
 from app.utils.env_config import env_int
+from app.utils.untrusted_process import bare_environment
 from app.utils.user_errors import unsupported_file_type
 
 if TYPE_CHECKING:
@@ -43,6 +44,24 @@ _STOP_GRACE_SECONDS = 5.0
 # conversion paths (here and pdf_stream_conversion) in the process.
 conversion_slots = CrossLoopSemaphore(
     max(1, env_int("LIBREOFFICE_MAX_CONCURRENT_CONVERSIONS", max(1, (os.cpu_count() or 2) // 2)))
+)
+# A document of a user is opened with no macros, and nothing it links to is loaded: neither an address the service can
+# reach nor a file of its host. The release we ship follows no link in a headless run anyway; another one may.
+_SETTINGS = (
+    ("Common/Security/Scripting", "DisableMacrosExecution", "true"),
+    ("Common/Security/Scripting", "MacroSecurityLevel", "3"),  # signed macros of trusted places only
+    ("Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+    ("Writer/Content/Update", "Link", "0"),  # never
+    ("Calc/Content/Update", "Link", "1"),  # never
+)
+_PROFILE = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry">'
+    + "".join(
+        f'<item oor:path="/org.openoffice.Office.{path}"><prop oor:name="{name}" oor:op="fuse">'
+        f"<value>{value}</value></prop></item>"
+        for path, name, value in _SETTINGS
+    )
+    + "</oor:items>\n"
 )
 # Printed by LibreOffice (desktop/source/app/dispatchwatcher.cxx) when loading
 # the input leaves no document: a damaged file, but also a missing import filter
@@ -197,6 +216,20 @@ async def _stop_process(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), timeout=_STOP_GRACE_SECONDS)
 
 
+def safe_profile(directory: Path) -> str:
+    """The address of a LibreOffice profile in *directory* for opening untrusted files, made there when it is new."""
+    settings = directory / "user" / "registrymodifications.xcu"
+    if not settings.exists():
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(_PROFILE)
+    return directory.as_uri()
+
+
+def office_environment() -> dict[str, str]:
+    """What LibreOffice sees of the service's environment: none of its secrets."""
+    return bare_environment("SAL_USE_VCLPLUGIN", "JAVA_HOME")
+
+
 async def _run_subprocess(*args: str) -> tuple[int, bytes]:
     proc = await asyncio.create_subprocess_exec(
         *args,
@@ -227,7 +260,7 @@ async def _run_libreoffice(
         # A private profile per conversion: runs that share the default profile
         # lock each other out, and the loser fails or exits having written nothing.
         # A caller that never runs two at once may keep one (*profile_dir*): creating it costs seconds.
-        profile_url = (profile_dir or Path(temp_dir, "lo-profile")).as_uri()
+        profile_url = await asyncio.to_thread(safe_profile, profile_dir or Path(temp_dir, "lo-profile"))
         async with conversion_slots.slot():
             convert_proc = await asyncio.create_subprocess_exec(
                 "libreoffice",
@@ -240,6 +273,7 @@ async def _run_libreoffice(
                 input_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=office_environment(),
                 start_new_session=True,
             )
             try:

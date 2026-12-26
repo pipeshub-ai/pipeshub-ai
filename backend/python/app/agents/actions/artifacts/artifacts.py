@@ -25,7 +25,7 @@ from typing import Any
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
-from app.agent_loop_lib.tools.tags import TAG_SINK_NONE
+from app.agent_loop_lib.tools.tags import TAG_OUTPUT_DERIVED, TAG_SINK_NONE
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER, LEGACY_FORMATTER, ArtifactSSEPayload
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
@@ -167,14 +167,6 @@ def _is_artifact(record: Any) -> bool:  # noqa: ANN401
     return getattr(record_type, "value", record_type) == RecordType.ARTIFACT.value
 
 
-async def _opens_every_version(graph_provider: Any, actor: Actor, record: Any) -> bool:  # noqa: ANN401
-    """Whether `actor` opens every version of the artifact `record` through their own edge (its owner), not version
-    by version through the chat's check."""
-    from app.services.artifact_registry.access import AccessPolicy
-
-    return await AccessPolicy(graph_provider).opens_every_version(actor, str(getattr(record, "id", "") or ""))
-
-
 # Ceiling on artifact text returned to the model in one call. Generous enough
 # for a whole generator program (the case this exists for) while keeping a
 # single read from crowding out the rest of the turn's context; `offset` pages
@@ -259,6 +251,12 @@ class ArtifactManager:
 
         return request_provenance(self.chat_state, task_id=task_id)
 
+    def _note_named(self, *files: ArtifactMetadata) -> None:
+        """The answer of the tool names `files`."""
+        from app.agents.agent_loop.artifact_provenance import note_listed_files
+
+        note_listed_files(self.chat_state, files)
+
     @staticmethod
     async def _record_provenance(registry: Any, artifact_id: str, version: int, provenance: Any) -> None:  # noqa: ANN401
         from app.agents.agent_loop.artifact_provenance import record_output_provenance
@@ -318,7 +316,11 @@ class ArtifactManager:
                 ),
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE],
+        # The answer is a receipt: the name the call gave, an id and a status.
+        tags=[
+            Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE,
+            TAG_OUTPUT_DERIVED,
+        ],
     )
     async def save_artifact(
         self,
@@ -449,6 +451,8 @@ class ArtifactManager:
         provenance = self._provenance("artifacts.update_artifact")
         try:
             current = await registry.resolve(actor=self._actor(), ref=artifact_id)
+            # Every answer below can name it. The new version's own sources are stored after it.
+            self._note_named(current)
             refusal = _not_a_real_document(current.name, mime_type or current.mime_type, raw)
             if refusal:
                 return _result(False, {"success": False, "error": refusal})
@@ -471,8 +475,7 @@ class ArtifactManager:
             logger.exception("[update_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to update artifact"})
 
-        # Viewers are checked against every version's sources, so this one's
-        # adds to the earlier versions' rather than replacing them.
+        # Each version is given by its own sources, so this one's are kept beside the earlier versions'.
         await self._record_provenance(registry, metadata.artifact_id, metadata.version, provenance)
         conversation_id = self.chat_state.get("conversation_id")
         if conversation_id:
@@ -502,8 +505,9 @@ class ArtifactManager:
         path="/tools/artifacts/get_artifact_download_url",
         short_description="Get a short-lived, permission-checked download URL for an existing artifact",
         description=(
-            "Get a short-lived download URL for an artifact you (or another tool) already created, "
-            "by its `artifact_id`. Rarely needed — run_code/save_artifact/update_artifact already "
+            "Get a link to the page of an artifact you (or another tool) already created, "
+            "by its `artifact_id`; signed-in people with access download it from there. "
+            "Rarely needed — run_code/save_artifact/update_artifact already "
             "attach their output as a downloadable artifact automatically. Use this only when the "
             "user explicitly asks for a direct link, or another agent tool needs the URL for its "
             "own purposes. Do NOT use this to feed content into run_code — pass the artifact's name "
@@ -523,7 +527,7 @@ class ArtifactManager:
         if registry is None:
             return _result(False, {"success": False, "error": "Artifact storage is unavailable in this context"})
         try:
-            url = await registry.get_download_url(actor=self._actor(), artifact_id=artifact_id)
+            url = await registry.get_download_url(actor=self._actor(), artifact_id=artifact_id, page=True)
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
@@ -535,7 +539,11 @@ class ArtifactManager:
             "success": True,
             "artifact_id": artifact_id,
             "download_url": url,
-            "note": "This link is short-lived and permission-scoped to this user; request a fresh one if it expires.",
+            "note": (
+                "Link to the file's page in PipesHub: it opens for signed-in users with access, who download the file from "
+                "there. Fetching it yourself does not give the file: read it with get_artifact_content, or pass its name in "
+                "run_code's `input_artifacts`."
+            ),
         })
 
     @tool(
@@ -598,6 +606,7 @@ class ArtifactManager:
             # size means "not recorded" (artifacts predating the field), not
             # "empty" — refusing on that would make them unreadable forever.
             if metadata.size_bytes and metadata.size_bytes > _MAX_ARTIFACT_FETCH_BYTES:
+                self._note_named(metadata)
                 return _result(False, {
                     "success": False,
                     "artifact_id": metadata.artifact_id,
@@ -610,7 +619,10 @@ class ArtifactManager:
                         "run_code's input_artifacts to process it inside the sandbox."
                     ),
                 })
-            raw = await registry.get_content(actor=actor, artifact_id=metadata.artifact_id)
+            # The version named below, whatever was written since: what the model makes next is judged by it.
+            raw = await registry.get_content(
+                actor=actor, artifact_id=metadata.artifact_id, version=metadata.version,
+            )
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found for {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
@@ -624,6 +636,7 @@ class ArtifactManager:
         except UnicodeDecodeError:
             # Binary in the context window is wasted tokens at best and can
             # wedge the turn at worst; the download URL is the right handle.
+            self._note_named(metadata)
             return _result(False, {
                 "success": False,
                 "artifact_id": metadata.artifact_id,
@@ -636,11 +649,13 @@ class ArtifactManager:
                 ),
             })
 
-        from app.agents.agent_loop.artifact_provenance import note_read_artifact
+        from app.agents.agent_loop.artifact_provenance import note_artifact_inputs
 
-        # What this file was made from counts for whatever the model makes of it next.
-        await note_read_artifact(self.chat_state, registry, org_id=actor.org_id, artifact_id=metadata.artifact_id)
-
+        # What the model makes of this file next was made from the file's own sources too.
+        await note_artifact_inputs(
+            self.chat_state, registry, actor, [{"artifact_id": metadata.artifact_id, "version": metadata.version}],
+            read_back=True,
+        )
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))
@@ -717,7 +732,7 @@ class ArtifactManager:
         # A signed URL needs no bearer token, so this is the only permission
         # check between the caller and the bytes.
         try:
-            served = await TieredRecordAuthorizer(graph_provider).authorize(
+            await TieredRecordAuthorizer(graph_provider).authorize(
                 self._record_actor(), record,
                 conversation_id=(self.chat_state or {}).get("conversation_id"),
             )
@@ -738,22 +753,35 @@ class ArtifactManager:
             return _refused("Failed to check access to this record", "unavailable", "access_check_failed", classify_error(exc))
         if outside:
             return not_found
-        from app.modules.agents.privacy.ledger import note_shown
+        from app.modules.agents.privacy.ledger import (
+            note_named,
+            note_shown,
+            note_unnamed,
+        )
 
-        # The link and the file name both come from this record.
-        note_shown(records=[record_id])
+        # The link and the file name both come from this record; a file of a chat says what it was made from.
+        described = {"file_name": record.record_name, "mime_type": record.mime_type}
+        if _is_artifact(record):
+            note_shown(records=[record_id])
+            # The record has the newest version's name and type: the answer has those of the version this person opens.
+            described = {}
+            try:
+                file = await self._registry().resolve(actor=self._record_actor(), ref=record_id)
+                described = {"file_name": file.name, "mime_type": file.mime_type}
+                self._note_named(file)
+            except Exception as exc:
+                log_failure(logger, "artifact.download_url.sources_unknown", exc, record_id=record_id, include_error_text=False)
+                note_unnamed(self.chat_state)
+        else:
+            note_named(self.chat_state, records=[record_id])
 
         if record.origin == OriginTypes.UPLOAD:
             if not record.external_record_id:
                 return _refused("This record has no downloadable content", "not_found", "no_content", "not_found")
-            # A signed URL serves the current object to whoever holds it, and that object takes every later version
-            # of a chat file. Someone else's file gets the signed-in link instead, which serves each viewer a version
-            # they may open when it is opened.
+            # A signed URL serves its object, unchecked, to whoever holds it. A chat file has versions, each with its own
+            # readers, so it gets the link to its page, which checks each viewer when it is opened.
             try:
-                signed = not _is_artifact(record) or (
-                    served is None and await _opens_every_version(graph_provider, self._record_actor(), record)
-                )
-                url = await blob_store.get_download_url(org_id, record.external_record_id) if signed else None
+                url = None if _is_artifact(record) else await blob_store.get_download_url(org_id, record.external_record_id)
             except Exception as exc:
                 log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="signed_url", include_error_text=False)
                 return _refused("Failed to generate a download URL", "unavailable", "signed_url_failed", classify_error(exc))
@@ -768,7 +796,7 @@ class ArtifactManager:
                     "url_type": "direct_download",
                     "note": "Short-lived signed URL for an uploaded file. Can be embedded directly in artifacts.",
                 })
-        # Someone else's chat file, or a connector record: the record's page in the app, which reads it with the
+        # A chat file, or a connector record: the record's page in the app, which reads it with the
         # viewer's own sign-in when opened. A connector record also carries its source link, unless the record hides it.
         source_url = None
         if record.origin != OriginTypes.UPLOAD:
@@ -782,13 +810,12 @@ class ArtifactManager:
             return _refused_with_source(
                 "Failed to generate a download URL.", "unavailable", "page_url_failed", classify_error(exc), source_url,
             )
-        remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=record.record_name)
+        remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=described.get("file_name", "this file"))
         return _answered({
             "success": True,
             "record_id": record_id,
             "download_url": page_url,
-            "file_name": record.record_name,
-            "mime_type": record.mime_type,
+            **described,
             "url_type": "record_page",
             **({"source_url": source_url} if source_url else {}),
             "note": (
@@ -827,6 +854,7 @@ class ArtifactManager:
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
             return _result(False, {"success": False, "error": "Failed to list artifacts"})
+        self._note_named(*artifacts)
 
         return _result(True, {
             "success": True,
@@ -885,6 +913,7 @@ class ArtifactManager:
             logger.exception("[promote_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to promote artifact"})
 
+        self._note_named(metadata)
         # Emit a live SSE artifact event when an event_sink is available in
         # the chat state (stored there by stream_bridge / bridge at context
         # construction time).  Falls back gracefully to the ::artifact marker

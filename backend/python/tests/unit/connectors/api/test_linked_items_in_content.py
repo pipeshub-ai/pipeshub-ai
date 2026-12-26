@@ -429,7 +429,7 @@ async def test_the_signed_link_is_whole_for_indexing_alone(monkeypatch, indexing
     check, request = wire(monkeypatch)
     monkeypatch.setattr(router, "get_record_or_503", AsyncMock(return_value=stored()))
     monkeypatch.setattr(router, "get_org_or_503", AsyncMock(return_value={"_key": "org-1"}))
-    monkeypatch.setattr(router, "can_read_record", AsyncMock(return_value=True))
+    monkeypatch.setattr(router, "_authorize_link_read", AsyncMock())
     monkeypatch.setattr(router, "get_document_or_503", AsyncMock(return_value={"_key": "conn-1", "type": "X", "isActive": True}))
     monkeypatch.setattr(router, "_caller_org_and_user", lambda _request: ("org-1", "" if indexing else "u1", indexing))
     handler = MagicMock()

@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import json
 import secrets
-from collections.abc import Iterable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Optional
 
@@ -118,13 +117,6 @@ HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
-
-
-def _note_grants(permissions: Iterable[Permission]) -> None:
-    """The connector's reindex ledger (its ``_note_grants``), read at call time: the connector module imports this one."""
-    from app.connectors.sources.google.drive.team.connector import _note_grants as note
-
-    note(permissions)
 
 FILTER_CLEANUP_PAGE_SIZE = 500
 
@@ -901,7 +893,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                 ]
                 if named:
                     await self.data_entities_processor.add_permission_to_record(record, named)
-                    _note_grants(named)
             except Exception as e:
                 self.logger.warning(
                     f"The grants of {record.external_record_id} below limited folder {folder_id} could not be given "
@@ -1156,7 +1147,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                 best[email] = p
         if best:
             await self.data_entities_processor.add_permission_to_record(record, list(best.values()))
-            _note_grants(best.values())
         for group in held:
             if group.external_id not in kept_groups:
                 await self.data_entities_processor.delete_group_permission_from_record(
@@ -1624,7 +1614,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                             if _role_rank(p) > _role_rank(None, held.get((p.email or "").lower()))
                         ]:
                             await self.data_entities_processor.add_permission_to_record(existing_record, raising)
-                            _note_grants(raising)
                     elif user_email and member_reads_through_drive and not keeps_own_grant:
                         # They reach it from the drive (a grant of their own, from an earlier sync, would outlast a
                         # limited folder): their own stored grant goes, everyone else's stays.
