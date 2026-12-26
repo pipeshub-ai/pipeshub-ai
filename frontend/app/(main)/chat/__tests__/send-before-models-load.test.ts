@@ -90,6 +90,59 @@ describe('sending before the model list has loaded', () => {
     expect(useChatStore.getState().slots[slotId].composerRestore ?? undefined).toBe(back);
   });
 
+  describe('refused after the wait', () => {
+    const file = { recordId: 'rec-1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v-1' };
+    const failed = [
+      { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      { role: 'assistant', id: 'error-1', content: [{ type: 'text', text: '' }], metadata: { custom: { failed: true } } },
+    ];
+    /** A chat limited to one source; the wait for the model list ends with it `closed` or open. */
+    const chatWith = (closed: boolean) => {
+      const slotId = useChatStore.getState().createSlot(null);
+      useChatStore.setState({ activeSlotId: slotId });
+      useChatStore.getState().updateSlot(slotId, { messages: failed as never });
+      useChatStore.getState().setFilters({ apps: ['lost'], kb: [] });
+      fetchModelsForContext.mockImplementation(async (ctxKey: string) => {
+        useChatStore.getState().setDefaultModelForCtx(ctxKey, MODEL);
+        if (closed) useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+        return [];
+      });
+      return slotId;
+    };
+    const slotOf = (slotId: string) => useChatStore.getState().slots[slotId];
+
+    it('keeps a question with files above the box, files and named sources included', async () => {
+      const slotId = chatWith(true);
+      await send(slotId, { attachments: [file] });
+
+      expect(streamMessageForSlot).not.toHaveBeenCalled();
+      expect(slotOf(slotId).composerRestore ?? null).toBeNull();
+      expect(slotOf(slotId).queue).toMatchObject([
+        { query: 'hello', attachments: [file], failed: expect.stringContaining("can't open any of the sources") },
+      ]);
+    });
+
+    it('leaves the failed turn a retry came from until the question goes', async () => {
+      const refused = chatWith(true);
+      await send(refused, { failedReply: 'error-1' });
+      expect(slotOf(refused).messages).toEqual(failed);
+      expect(slotOf(refused).composerRestore ?? null).toBeNull();
+
+      useChatStore.setState((s) => ({ collectionMetaCache: {}, settings: { ...s.settings, defaultModels: {} } }));
+      const sent = chatWith(false);
+      await send(sent, { failedReply: 'error-1' });
+      expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
+      expect(slotOf(sent).messages).toEqual([]);
+    });
+
+    it('sends a question tried again twice during the wait once', async () => {
+      const slotId = chatWith(false);
+      streamMessageForSlot.mockImplementation((id: string) => useChatStore.getState().updateSlot(id, { isStreaming: true }));
+      await Promise.all([send(slotId, { failedReply: 'error-1' }), send(slotId, { failedReply: 'error-1' })]);
+      expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('does not refetch when a model is already known', async () => {
     const slotId = useChatStore.getState().createSlot(null);
     useChatStore.getState().setDefaultModelForCtx(ASSISTANT_CTX, MODEL);

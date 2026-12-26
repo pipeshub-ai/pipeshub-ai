@@ -33,13 +33,15 @@ export const openChatNow = (): string => {
 };
 
 /**
- * A selection without the sources a lookup said the person can't open, nor those a stored question marks as deleted.
+ * A selection without the sources a lookup said the person can't open, nor those a stored question marks as deleted,
+ * unless a check since found them open (`unavailable: false`).
  * The same object when all can be opened.
  */
 export const withoutClosedSources = <T extends Lists>(filters: T, meta: MetaCache): T =>
   openSources(
     filters,
-    (id, item) => isHiddenSource(id) || meta[id]?.unavailable === true || (item as Partial<AppliedFilterNode>).deleted === true
+    (id, item) =>
+      isHiddenSource(id) || (meta[id]?.unavailable ?? (item as Partial<AppliedFilterNode>).deleted) === true
   );
 
 /** Whether something is picked and none of it can be opened: a request without it would search everything. */
@@ -90,6 +92,16 @@ export function refusesToAskAgain(slotId: string, asked?: ChatKnowledgeFilters):
   return true;
 }
 
+/** Without the `deleted` mark of a source found open since: the question asked again would carry it on. */
+const withoutMarks = (turn: AppliedFilters): AppliedFilters => {
+  if (!SELECTION_KEYS.some((key) => turn[key]?.some((node) => node.deleted))) return turn;
+  const next: AppliedFilters = { ...turn };
+  for (const key of SELECTION_KEYS) {
+    if (next[key]) next[key] = next[key].map(({ deleted: _deleted, ...node }) => node);
+  }
+  return next;
+};
+
 /**
  * The scope a stored question of a plain chat is asked again with: its own, without the sources the person can't open
  * any more, else what the composer has picked. With nothing left it is null and the person is told to choose: the
@@ -100,7 +112,7 @@ export function openTurnScope(
   noSource = looksInNoSource(useChatStore.getState().settings)
 ): AppliedFilters | null {
   const { collectionMetaCache: meta, collectionNamesCache: names, settings } = useChatStore.getState();
-  const open = withoutClosedSources(turn, meta);
+  const open = withoutMarks(withoutClosedSources(turn, meta));
   // It looks in no source, so there is nothing to widen.
   if (!hasAnyFilter(turn) || hasAnyFilter(open) || noSource) return open;
   const picks = withoutClosedSources(settings.filters, meta);

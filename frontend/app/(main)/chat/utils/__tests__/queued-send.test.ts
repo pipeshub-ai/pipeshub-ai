@@ -4,6 +4,7 @@
  * a copy across a reload; deleting or archiving the chat drops it.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { SetStateAction } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 import '@/lib/__tests__/test-i18n';
@@ -290,19 +291,22 @@ describe('the tab keeps its queue', () => {
 });
 
 describe('the box', () => {
-  it('takes an edited question back only while empty, and the slot knows when it holds text', () => {
+  it('takes a question back before what it holds, and the slot knows when it holds text', () => {
     const slotId = streamingChat();
-    const setText = vi.fn();
+    let box = '';
+    const setText = vi.fn((next: SetStateAction<string>) => {
+      box = typeof next === 'function' ? next(box) : next;
+    });
     const hook = renderHook(({ text }) => useQueuedSendComposer(slotId, text, setText), { initialProps: { text: '' } });
     act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'edit me' }));
-    expect(setText).toHaveBeenCalledWith('edit me');
+    expect(box).toBe('edit me');
     expect(slot(slotId).composerRestore).toBeNull();
 
     hook.rerender({ text: 'typing' });
     expect(slot(slotId).composerHasText).toBe(true);
-    setText.mockClear();
-    act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'not over a draft' }));
-    expect(setText).not.toHaveBeenCalled();
+    box = 'typing';
+    act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'refused' }));
+    expect(box).toBe('refused\ntyping');
     expect(slot(slotId).composerRestore).toBeNull();
   });
 });

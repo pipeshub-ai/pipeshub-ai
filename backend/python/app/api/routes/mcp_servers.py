@@ -17,7 +17,7 @@ import copy
 import logging
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, NamedTuple, Optional
 
@@ -2467,6 +2467,33 @@ def _log_listing_failure(instance: dict[str, Any], e: BaseException, reason: MCP
     )
 
 
+# Discoveries given up on that still close their connection; held here so they are not collected meanwhile.
+_given_up: set[asyncio.Task[Any]] = set()
+
+
+def _forget(task: asyncio.Task[Any]) -> None:
+    _given_up.discard(task)
+    if not task.cancelled():
+        task.exception()  # read, or asyncio reports it as never retrieved
+
+
+async def _within[T](discovery: Coroutine[Any, Any, T], seconds: float) -> T:
+    """``discovery``'s answer, or ``asyncio.TimeoutError`` once ``seconds`` are over. Unlike ``asyncio.wait_for`` it does
+    not wait for a cancelled discovery to close its connection, which a server that hangs can hold up: that goes on
+    in the background."""
+    task = asyncio.ensure_future(discovery)
+    try:
+        await asyncio.wait({task}, timeout=seconds)
+        if task.done():
+            return task.result()
+        raise asyncio.TimeoutError
+    finally:
+        if not task.done():
+            _given_up.add(task)
+            task.add_done_callback(_forget)
+            task.cancel()
+
+
 async def _discover_listing_tools(
     entry: dict[str, Any],
     instance: dict[str, Any],
@@ -2497,9 +2524,9 @@ async def _discover_listing_tools(
             log_discover_end(logger, instance["_id"], None, source="listing", reason="listing_deadline")
             return
         try:
-            tools, _ = await asyncio.wait_for(
+            tools, _ = await _within(
                 discover_tools_for_owner(instance, effective_auth, credential_owner, config_service, namespace=namespace),
-                timeout=budget,
+                budget,
             )
             entry["tools"] = await _listed_tools(config_service, instance["_id"], tools)
         except asyncio.TimeoutError as e:

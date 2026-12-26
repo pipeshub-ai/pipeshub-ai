@@ -327,6 +327,8 @@ export function keepUnchangedPairs(
 export type RetryTurn = Pick<MessagePair, 'question' | 'attachments' | 'collections' | 'appliedFilters'> & {
   /** The turn's own scope and nothing else: a turn asked with none is not given what the composer has selected. */
   exactScope?: boolean;
+  /** The failed reply the question is asked again from: its turn leaves the chat once the question goes. */
+  failedReply?: string;
 };
 
 /**
@@ -370,6 +372,7 @@ export function retryTurnMessage(turn: RetryTurn) {
       custom: {
         collections: collections.length > 0 ? collections : undefined,
         attachments: turn.attachments?.length ? turn.attachments : undefined,
+        failedReply: turn.failedReply,
         resendFilters: turn.exactScope
           ? turn.appliedFilters ?? { apps: [], kb: [] }
           : hasAnyFilter(turn.appliedFilters)

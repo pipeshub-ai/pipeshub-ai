@@ -1223,9 +1223,6 @@ export const ChatResponse = React.memo(function ChatResponse({
         return;
       }
     }
-    // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
-    const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
-    if (rows && slotId) updateSlot(slotId, { messages: rows });
     // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
     onRetry?.({
       question,
@@ -1233,6 +1230,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       collections,
       appliedFilters,
       ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+      // The failed copy gives way to the question once it goes (`runtime`): a send that is refused leaves it.
+      ...(slot && rowId && withoutFailedTurn(slot.messages, rowId) ? { failedReply: rowId } : {}),
     });
   };
 
