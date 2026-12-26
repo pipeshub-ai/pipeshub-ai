@@ -669,6 +669,7 @@ async def test_two_first_requests_for_a_reindex_are_both_kept() -> None:
     await _sync(connector)
     checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
     point = connector.issues_sync_point
+    del point.store[checkpoint._reread_key]  # as left by a version that did not make it
     read, interleaved = point.read_sync_point.side_effect, []
 
     async def slow(key: str) -> dict[str, Any]:
@@ -683,12 +684,30 @@ async def test_two_first_requests_for_a_reindex_are_both_kept() -> None:
     assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
 
 
-async def test_a_first_request_is_kept_by_a_store_that_cannot_create_a_point_if_absent() -> None:
+async def test_first_requests_are_kept_by_a_store_that_cannot_create_a_point_if_absent() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    point = connector.issues_sync_point
+    point.create_sync_point_if_absent.side_effect = NotImplementedError("no unique constraint")
+    await _sync(connector)
+    checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
+    written = point.update_sync_point.await_count
+    await checkpoint.ask_reread(UPDATED - 50)
+    await other.ask_reread(UPDATED)
+    assert (await checkpoint.begin()).since == UPDATED - 51
+    assert point.update_sync_point.await_count == written, "a reindex never writes the point without a comparison"
+
+
+async def test_a_store_that_cannot_create_a_point_if_absent_refuses_a_reindex_before_the_sync_has_made_it() -> None:
     connector, _ = _world(_Linear(_workspace(), a=["s1"]))
     connector._now.return_value = LATER
     await _sync(connector)
-    connector.issues_sync_point.create_sync_point_if_absent.side_effect = NotImplementedError("no unique constraint")
-    checkpoint = connector._team_issue_checkpoint("team-1")
+    checkpoint, point = connector._team_issue_checkpoint("team-1"), connector.issues_sync_point
+    del point.store[checkpoint._reread_key]
+    point.create_sync_point_if_absent.side_effect = NotImplementedError("no unique constraint")
+    with pytest.raises(NotImplementedError):
+        await checkpoint.ask_reread(UPDATED)
+    await _sync(connector)
     await checkpoint.ask_reread(UPDATED)
     assert (await checkpoint.begin()).since == UPDATED - 1
 

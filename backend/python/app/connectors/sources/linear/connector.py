@@ -1461,7 +1461,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 self._labels_awaited = set()
                 run = self._listing_run = await checkpoint.begin(
                     reads=self._label_groups_read_as() if entities.writes_claims(self.connector_name) else None,
-                    listed=self._group_of_label or ())
+                    listed=self._group_of_label or (), rereads=True)
 
                 if run.is_full:
                     full_sync_team_ids.add(team_id)
