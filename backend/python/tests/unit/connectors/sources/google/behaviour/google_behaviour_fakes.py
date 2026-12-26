@@ -472,7 +472,8 @@ class FakeEntitiesProcessor:
         group = await self.get_record_group_by_external_id(connector_id, external_group_id)
         if group is None:
             return []
-        return [r for r in self.records.values() if getattr(r, "external_record_group_id", None) == external_group_id
+        return [copy.copy(r) for r in self.records.values()      # read from the store: a change to one is not stored
+                if getattr(r, "external_record_group_id", None) == external_group_id
                 and getattr(r, "connector_id", None) == connector_id and matches_visibility(r, visibility)
                 and (after_key is None or r.id > after_key)][:limit]
 
@@ -668,9 +669,13 @@ class FakeEntitiesProcessor:
         self.records[record.external_record_id] = record
         self._note_written(record)
 
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Any], *, read_at_source: bool = True
+    ) -> None:
         self._check_write(record.external_record_id)
         self.permissions[record.external_record_id] = list(permissions)
+        if (stored := self.records.get(record.external_record_id)) is not None:
+            stored.access_rule = record.access_rule     # written with the grants
         self._note_written(record)
 
     async def add_permission_to_record(self, record: Record, permissions: list[Any]) -> None:
@@ -767,7 +772,8 @@ class FakeEntitiesProcessor:
             if existing is not None:
                 group.id = existing.id
             self.record_groups[group.external_group_id] = group
-            self.record_group_permissions[group.external_group_id] = list(permissions)
+            if permissions is not None:  # None: not read, the stored grants stay
+                self.record_group_permissions[group.external_group_id] = list(permissions)
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         for user in users:

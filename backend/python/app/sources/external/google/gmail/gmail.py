@@ -2246,7 +2246,7 @@ class GoogleGmailDataSource:
         if userId is not None:
             kwargs['userId'] = userId
 
-        request = self.client.users_settings_delegates().list(**kwargs) # type: ignore
+        request = self.client.users().settings().delegates().list(**kwargs) # type: ignore
         return await self._execute(request)
 
     async def users_settings_delegates_get(
@@ -2272,7 +2272,7 @@ class GoogleGmailDataSource:
         if delegateEmail is not None:
             kwargs['delegateEmail'] = delegateEmail
 
-        request = self.client.users_settings_delegates().get(**kwargs) # type: ignore
+        request = self.client.users().settings().delegates().get(**kwargs) # type: ignore
         return await self._execute(request)
 
     async def users_settings_delegates_create(
@@ -2297,9 +2297,9 @@ class GoogleGmailDataSource:
         # Handle request body if needed
         if 'body' in kwargs:
             body = kwargs.pop('body')
-            request = self.client.users_settings_delegates().create(**kwargs, body=body) # type: ignore
+            request = self.client.users().settings().delegates().create(**kwargs, body=body) # type: ignore
         else:
-            request = self.client.users_settings_delegates().create(**kwargs) # type: ignore
+            request = self.client.users().settings().delegates().create(**kwargs) # type: ignore
         return await self._execute(request)
 
     async def users_settings_delegates_delete(
@@ -2325,7 +2325,7 @@ class GoogleGmailDataSource:
         if delegateEmail is not None:
             kwargs['delegateEmail'] = delegateEmail
 
-        request = self.client.users_settings_delegates().delete(**kwargs) # type: ignore
+        request = self.client.users().settings().delegates().delete(**kwargs) # type: ignore
         return await self._execute(request)
 
     async def get_client(self) -> object:

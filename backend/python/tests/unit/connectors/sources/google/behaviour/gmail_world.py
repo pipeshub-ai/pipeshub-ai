@@ -97,6 +97,7 @@ class Mailbox:
         self.messages: dict[str, Message] = {}
         self.history: list[_HistoryRecord] = []
         self.history_floor = 0
+        self.delegates: dict[str, str] = {}  # delegate address -> verificationStatus
 
 
 class GmailWorld:
@@ -194,6 +195,7 @@ class GmailWorld:
         r("GET", f"{GMAIL_API}/messages/([^/]+)", self._messages_get)
         r("GET", f"{GMAIL_API}/messages/([^/]+)/attachments/([^/]+)", self._attachments_get)
         r("GET", f"{GMAIL_API}/history", self._history_list)
+        r("GET", f"{GMAIL_API}/settings/delegates", self._delegates_list)
 
     def _mailbox(self, req: ApiRequest) -> tuple[Optional[Mailbox], Optional[object]]:
         caller = self.aliases.get(req.identity or "", req.identity)
@@ -209,6 +211,12 @@ class GmailWorld:
     @staticmethod
     def _segment(req: ApiRequest, name: str) -> str:
         return unquote(req.path.split(f"/{name}/")[1].split("/")[0])
+
+    def _delegates_list(self, req: ApiRequest) -> object:
+        mailbox, error = self._mailbox(req)
+        if error:
+            return error
+        return {"delegates": [{"delegateEmail": e, "verificationStatus": v} for e, v in mailbox.delegates.items()]}
 
     def _profile(self, req: ApiRequest) -> object:
         mailbox, error = self._mailbox(req)

@@ -95,6 +95,14 @@ def classify(error: BaseException) -> GmailFailure:
     return GmailFailure.OTHER
 
 
+def is_refusal(error: BaseException) -> bool:
+    """Google answered the call, and would answer the same next time: the account has no Gmail or cannot sign in, or
+    a 4xx that names no rate limit, missing scope or lost sign-in."""
+    failure = classify(error)
+    return failure in {GmailFailure.MAIL_DISABLED, GmailFailure.USER_UNAVAILABLE, GmailFailure.NOT_FOUND} or (
+        failure is GmailFailure.OTHER and any(isinstance(e, HttpError) for e in _chain(error)))
+
+
 def retry_after_seconds(error: BaseException, now_s: float) -> float | None:
     """Seconds until the time a rate-limit error names ("Retry after <time>"), if it names one."""
     import datetime

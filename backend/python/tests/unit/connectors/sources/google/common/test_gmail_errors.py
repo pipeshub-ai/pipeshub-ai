@@ -7,6 +7,7 @@ from google.auth.exceptions import RefreshError
 from app.connectors.sources.google.common.gmail_errors import (
     GmailFailure,
     classify,
+    is_refusal,
     retry_after_seconds,
 )
 
@@ -43,6 +44,23 @@ def test_classify_reads_the_cause_of_a_wrapped_error() -> None:
             raise RuntimeError("Failed to get enterprise token") from inner
     except RuntimeError as outer:
         assert classify(outer) is GmailFailure.DELEGATION_REFUSED
+
+
+@pytest.mark.parametrize(("error", "refused"), [
+    (http_error(400, "failedPrecondition", "Mail service not enabled"), True),
+    (http_error(400, "failedPrecondition", "Precondition check failed."), True),
+    (http_error(403, "domainPolicy"), True),
+    (http_error(404, "notFound"), True),
+    (RefreshError("invalid_grant: Invalid email or User ID"), True),
+    (http_error(403, "rateLimitExceeded"), False),
+    (http_error(403, "insufficientPermissions"), False),
+    (http_error(401, "authError"), False),
+    (http_error(503, "backendError"), False),
+    (RefreshError("unauthorized_client: nope"), False),
+    (ValueError("a fault of our own"), False),
+])
+def test_a_refusal_is_an_answer_that_would_come_again(error: BaseException, refused: bool) -> None:
+    assert is_refusal(error) is refused
 
 
 def test_retry_after_reads_the_time_gmail_names() -> None:

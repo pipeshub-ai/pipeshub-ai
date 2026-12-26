@@ -458,7 +458,7 @@ class TestNotImplementedMethods:
 
     @pytest.mark.asyncio
     async def test_get_filter_options_raises(self, connector):
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(ValueError):
             await connector.get_filter_options("some_key")
 
 

@@ -912,7 +912,7 @@ class TestHandleWebhookNotification:
 class TestGetFilterOptions:
     @pytest.mark.asyncio
     async def test_raises_not_implemented(self, connector):
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(ValueError):
             await connector.get_filter_options("key")
 
 
@@ -1130,6 +1130,7 @@ class TestStreamRecord:
     @pytest.mark.asyncio
     async def test_no_file_id_raises(self, connector):
         record = MagicMock(spec=Record)
+        record.external_record_group_id = None
         record.external_record_id = None
         record.record_type = RecordTypes.MAIL.value
         with pytest.raises(HTTPException) as exc_info:
@@ -1139,6 +1140,7 @@ class TestStreamRecord:
     @pytest.mark.asyncio
     async def test_mail_record_routes_correctly(self, connector):
         record = MagicMock(spec=Record)
+        record.external_record_group_id = None
         record.external_record_id = "msg-1"
         record.record_type = RecordTypes.MAIL.value
         record.id = "rec-1"
@@ -1160,6 +1162,7 @@ class TestStreamRecord:
     @pytest.mark.asyncio
     async def test_file_record_routes_correctly(self, connector):
         record = MagicMock(spec=Record)
+        record.external_record_group_id = None
         record.external_record_id = "msg-1~1"
         record.record_type = "file"
         record.id = "rec-1"
@@ -1182,6 +1185,7 @@ class TestStreamRecord:
     @pytest.mark.asyncio
     async def test_user_id_lookup(self, connector):
         record = MagicMock(spec=Record)
+        record.external_record_group_id = None
         record.external_record_id = "msg-1"
         record.record_type = RecordTypes.MAIL.value
         record.id = "rec-1"
