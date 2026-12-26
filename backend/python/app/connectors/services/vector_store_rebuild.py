@@ -175,8 +175,10 @@ async def find_busy_connectors(
     graph_provider: IGraphDBProvider,
     apps: list[tuple[str, str]],
     statuses: tuple[str, ...] = PENDING_INDEXING_STATUSES,
+    *,
+    is_placeholder: bool | None = None,
 ) -> list[str]:
-    """Connector ids with real indexing work still queued or running.
+    """Connector ids with real indexing work still queued or running; ``is_placeholder=False`` leaves stubs out.
 
     Pages rather than probing a single row, because folder records must be
     skipped and an unlucky first row would otherwise decide the answer. Bounded
@@ -194,6 +196,7 @@ async def find_busy_connectors(
                 status_filters=list(statuses),
                 limit=BUSY_SCAN_PAGE_SIZE,
                 after_key=after_key,
+                **({} if is_placeholder is None else {"is_placeholder": is_placeholder}),
             )
             if not records:
                 break
