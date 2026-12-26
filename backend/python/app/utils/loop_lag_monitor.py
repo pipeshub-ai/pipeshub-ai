@@ -12,7 +12,8 @@ the last line), and the figures are kept for ``/health``.
 A sleeping task cannot report a loop that never comes back, so a watchdog
 thread also checks how long ago the task last ran. Past ``stack_after`` it
 logs what the loop thread is executing at that moment, once per stall: the
-frame that is holding the loop.
+frame that is holding the loop. When that frame is harmless, the loop may be
+waiting for the GIL, so the line also says where the other threads are.
 
 Overhead: one wake-up per interval on the loop and one on the thread.
 
@@ -27,18 +28,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import selectors
 import sys
 import threading
 import time
 import traceback
 from collections import deque
+from concurrent.futures import thread as futures_thread
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import spawn_detached
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
+    from types import FrameType
 
 __all__ = ["LoopLagMonitor", "loop_held_seconds", "loop_lag_monitor_from_env"]
 
@@ -48,6 +52,14 @@ _DEFAULT_STACK_AFTER_SECONDS = 5.0
 _DEFAULT_WARN_EVERY_SECONDS = 10.0
 _RECENT_WINDOW_SECONDS = 60.0
 _STACK_FRAMES = 12
+_OTHER_THREADS = 8
+_OTHER_THREAD_FRAMES = 4
+# A thread whose innermost frame is one of these waits for work, a signal or a socket, without the GIL.
+_IDLE_CODE = frozenset({
+    threading.Condition.wait.__code__,
+    futures_thread._worker.__code__,
+    selectors.DefaultSelector.select.__code__,
+})
 # A tick this late or later is a hold; an earlier one is on time and ends a run of holds.
 _LATE_SECONDS = 0.05
 # Holds are kept this long for held_since. Ticks are at least an interval apart, so this bounds the deque too.
@@ -69,6 +81,29 @@ def _env_seconds(name: str, default: float) -> float:
     except ValueError:
         return default
     return value if value >= 0 else default
+
+
+def _describe_threads(frames: Iterable[FrameType]) -> str:
+    """Where each thread is, innermost frame first, idle ones only counted.
+
+    Code locations only: a thread's name can hold a connector's id.
+    """
+    lines: list[str] = []
+    idle = 0
+    for top in frames:
+        if top.f_code in _IDLE_CODE:
+            idle += 1
+            continue
+        calls: list[str] = []
+        frame: FrameType | None = top
+        while frame is not None and len(calls) < _OTHER_THREAD_FRAMES:
+            calls.append(f"{frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}")
+            frame = frame.f_back
+        lines.append("  " + " <- ".join(calls))
+    heading = f"Other threads: {len(lines)} not idle, {idle} idle"
+    if len(lines) > _OTHER_THREADS:
+        heading += f"; first {_OTHER_THREADS} shown"
+    return "\n".join([heading, *lines[:_OTHER_THREADS]])
 
 
 class LoopLagMonitor:
@@ -265,7 +300,7 @@ class LoopLagMonitor:
         self._pending_max = 0.0
 
     def check_stalled(self, now: float | None = None) -> bool:
-        """Log the loop thread's stack if the loop has not run for ``stack_after``.
+        """Log the loop thread's stack, and where the other threads are, if the loop has not run for ``stack_after``.
 
         Returns True when a stack was logged. Called by the watchdog thread.
         """
@@ -277,17 +312,23 @@ class LoopLagMonitor:
             return False
         self._stall_reported = True
         self.stalls += 1
-        frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
+        frames = sys._current_frames()
+        frame = frames.pop(self._loop_thread_id, None) if self._loop_thread_id else None
+        # Our own frame holds this dict: left in, the cycle would keep every thread's locals alive until a collection.
+        frames.pop(threading.get_ident(), None)
+        # Before the loop's stack: frames are live, and formatting that one reads source files, which lets threads move on.
+        others = _describe_threads(frames.values())
         stack = (
             "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
             if frame is not None
             else "<loop thread not found>"
         )
         self.logger.warning(
-            "Event loop %s has not run for %.1fs; it is executing:\n%s",
+            "Event loop %s has not run for %.1fs; it is executing:\n%s\n%s",
             self.name,
             silent_for,
             stack,
+            others,
         )
         return True
 
