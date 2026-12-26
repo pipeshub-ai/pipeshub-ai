@@ -403,19 +403,36 @@ export class PgIdentityPort implements IdentityPort, Importable {
   }
 
   // These three name only the account: the organisation is the one the unit runs as.
-  private async ownUnit(userId: string, text: string): Promise<void> {
+  private async ownUnit(
+    userId: string,
+    text: string,
+    extra: unknown[] = [],
+  ): Promise<void> {
     const uid = oidOf(userId);
     if (uid === undefined) return;
     await inUnit(undefined, { write: true }, (k) =>
-      k.query(text, [k.orgId, uid]),
+      k.query(text, [k.orgId, uid, ...extra]),
     );
   }
 
-  clearPassword(userId: string, _email: string): Promise<void> {
+  async storedPasswordHash(
+    userId: string,
+    orgId: string,
+    _email: string,
+  ): Promise<string | undefined> {
+    return (await this.find(userId, orgId))?.hashedPassword;
+  }
+
+  clearPassword(
+    userId: string,
+    _email: string,
+    storedHash?: string,
+  ): Promise<void> {
     return this.ownUnit(
       userId,
       `/* pipeshub:identity.credential_clear_password */ UPDATE identity.user_credentials SET password_hash = NULL, updated_at = now()
-        WHERE org_id = $1 AND user_id = $2::text`,
+        WHERE org_id = $1 AND user_id = $2::text AND ($3::text IS NULL OR password_hash = $3::text)`,
+      [storedHash ?? null],
     );
   }
 

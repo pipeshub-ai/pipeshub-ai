@@ -669,6 +669,7 @@ async def test_two_first_requests_for_a_reindex_are_both_kept() -> None:
     await _sync(connector)
     checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
     point = connector.issues_sync_point
+    del point.store[checkpoint._reread_key]  # as left by a version that did not make it
     read, interleaved = point.read_sync_point.side_effect, []
 
     async def slow(key: str) -> dict[str, Any]:
@@ -681,6 +682,34 @@ async def test_two_first_requests_for_a_reindex_are_both_kept() -> None:
     point.read_sync_point.side_effect = slow
     await checkpoint.ask_reread(UPDATED)
     assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
+
+
+async def test_first_requests_are_kept_by_a_store_that_cannot_create_a_point_if_absent() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    point = connector.issues_sync_point
+    point.create_sync_point_if_absent.side_effect = NotImplementedError("no unique constraint")
+    await _sync(connector)
+    checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
+    written = point.update_sync_point.await_count
+    await checkpoint.ask_reread(UPDATED - 50)
+    await other.ask_reread(UPDATED)
+    assert (await checkpoint.begin()).since == UPDATED - 51
+    assert point.update_sync_point.await_count == written, "a reindex never writes the point without a comparison"
+
+
+async def test_a_store_that_cannot_create_a_point_if_absent_refuses_a_reindex_before_the_sync_has_made_it() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    await _sync(connector)
+    checkpoint, point = connector._team_issue_checkpoint("team-1"), connector.issues_sync_point
+    del point.store[checkpoint._reread_key]
+    point.create_sync_point_if_absent.side_effect = NotImplementedError("no unique constraint")
+    with pytest.raises(NotImplementedError):
+        await checkpoint.ask_reread(UPDATED)
+    await _sync(connector)
+    await checkpoint.ask_reread(UPDATED)
+    assert (await checkpoint.begin()).since == UPDATED - 1
 
 
 async def test_a_continued_listing_does_not_take_a_changed_list_of_labels_as_read_for(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -772,6 +801,19 @@ async def test_groups_that_could_not_be_closed_with_the_switch_off_are_closed_be
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_the_projector_hides_for_now_are_closed_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    coverage = CoverageStore(connector.config_service)
+    await coverage.hold("org-1", CONNECTOR_ID, {}, first_pass=True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    await connector._load_label_groups(["team-1"])
+    await coverage.release("org-1", CONNECTOR_ID, {}, first_pass=True)
+    assert INDEXED not in (await _coverage(connector)).values()
+    assert (await connector._team_issue_checkpoint("team-1").begin(reads="g")).is_full
 
 
 @pytest.mark.usefixtures("claims_on")

@@ -89,7 +89,9 @@ interface IMessageMetadata {
   aiTransactionId?: string;
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
-  partAuthorId?: string;
+  partAuthorId?: string | null;
+  /** An answer copied from another chat: whether it ran an action there. */
+  ranAction?: 'yes' | 'unknown';
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -122,7 +124,7 @@ export interface IAppliedFilterNode {
   picked?: boolean;
   /** In a copy of another person's question: a source its copier could not open, with no id. */
   redacted?: boolean;
-  /** Only when read back: the source was deleted since. */
+  /** Only when read back: its asker can't open it now, whether it is there or not. */
   deleted?: boolean;
 }
 
@@ -247,7 +249,7 @@ export interface IMessagePart {
   args?: string;
   /** Human-readable summary of `args`, computed server-side (see PipesHubToolSummarizer). */
   argsSummary?: string;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';

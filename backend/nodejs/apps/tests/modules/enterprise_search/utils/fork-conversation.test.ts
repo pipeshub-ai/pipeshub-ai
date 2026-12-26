@@ -30,7 +30,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { SESSION_FORK_MAX_MESSAGES } from '../../../../src/modules/agent-harness/domain/session-forks'
 import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
-import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import { FakeAIBackend, fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
@@ -41,6 +41,8 @@ import type { ChatSessionDto } from '../../../../src/libs/repositories/conversat
 import { withMemories } from '../../../../src/modules/agent-harness/domain/sources-read'
 import type { TurnSession } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { asRequestUser } from '../../../helpers/request-org-context'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
 const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
@@ -509,7 +511,7 @@ describe('copySessionUpToMessage', () => {
     const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
 
     /** `opens`: the sources the forker can open; null when that can't be checked. */
-    const forkOf = async (forker: 'owner' | 'other', opens: string[] | null = ['app-1'], handedOver = false) => {
+    const forkOf = async (forker: 'owner' | 'other', opens: string[] | null = ['app-1'], handedOver = false, copied = false) => {
       const store = new InMemoryChatStore()
       store.install()
       const orgId = oid()
@@ -521,14 +523,14 @@ describe('copySessionUpToMessage', () => {
         labelRule: async () => true,
         readable: async (_who, ids) => ({ readable: new Set(opens ?? []), asked: new Set(opens === null ? [] : ids), deleted: new Set<string>(), failed: opens === null, validUntil: Date.now() + 30_000 }),
       })
-      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied(), copied } as any)
       // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
       const content = 'A'
       const parts = [{ type: 'text', content }]
       const ver = String(oid())
       const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
       const last = store.addMessage(source, {
-        messageType: 'bot_response', requestedBy: owner, content, parts, labelVer: ver,
+        messageType: 'bot_response', ...(!copied && { requestedBy: owner }), copied, content, parts, labelVer: ver,
         provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
         consent: { by: owner, ver, scope: 'everyone' },
       } as never)
@@ -545,9 +547,15 @@ describe('copySessionUpToMessage', () => {
       )
       const copies = store.messagesOf(result.conversation._id) as any[]
       // Who said the turn goes with it, for the memory parts registry, whoever copies it.
-      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal([String(handedOver ? other : owner), String(owner)])
+      // An older copy notes nobody: no hand-over makes it the earlier owner's.
+      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal(copied ? [null, null] : [String(handedOver ? other : owner), String(owner)])
       return copies[0]
     }
+
+    for (const handedOver of [false, true])
+      it(`an older copy that notes nobody is credited to nobody when it is copied on${handedOver ? ', in a chat that was handed over' : ''}`, async () => {
+        expect((await forkOf('owner', ['app-1'], handedOver, true)).content).to.equal('Q')
+      })
 
     it('the asker forks and keeps their people and place chips', async () => {
       const copy = await forkOf('owner')
@@ -1556,6 +1564,10 @@ describe('replaceTurnWithBranch', () => {
       { _id: 'q1', messageType: 'user_query', content: 'Bob asks', authorUserId: OTHER },
       { _id: 'a1', messageType: 'bot_response', content: 'For Bob', requestedBy: OTHER },
       { _id: 'n1', messageType: 'note', content: 'Bob notes', authorUserId: OTHER },
+      // A turn on the harness names its sender alone.
+      ...['user_query', 'bot_response', 'error', 'tool_call'].map((messageType) => ({ _id: 's1', messageType, content: 'Bob', senderId: OTHER })),
+      // A chat that was given away and back: the owner is named as author of what someone else sent.
+      ...['user_query', 'note'].map((messageType) => ({ _id: 's2', messageType, content: 'Bob', senderId: OTHER, authorUserId: OWNER })),
     ]) {
       const repo = fakeRepo([{ _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER }, theirs])
       const out = await replaceTurnWithBranch(target, branch, 2, undefined, repo as never).then(
@@ -1564,6 +1576,7 @@ describe('replaceTurnWithBranch', () => {
       )
       expect(out, theirs.messageType).to.be.instanceOf(ConflictError)
       expect(repo.deleteMessages.called, theirs.messageType).to.equal(false)
+      expect(await othersWroteFrom(target, 2, repo as never), theirs.messageType).to.equal(true)
     }
   })
 
@@ -1591,6 +1604,8 @@ describe('replaceTurnWithBranch', () => {
   })
 
   it("replaces rows that are all the owner's, rows from before authors were stored included", async () => {
+    // Sent by the owner, with someone else named as author: the sender counts.
+    expect(await othersWroteFrom(target, 0, fakeRepo([{ _id: 'q-given', messageType: 'user_query', senderId: OWNER, authorUserId: OTHER }]) as never)).to.equal(false)
     const repo = fakeRepo([
       { _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER },
       { _id: 'a0', messageType: 'bot_response', content: 'For me', requestedBy: OWNER },
@@ -1701,6 +1716,7 @@ describe("a fork of the forker's own answers built with an agent", () => {
 describe('who a copied row is by', () => {
   afterEach(() => {
     resetVisibility()
+    registerUpstreams({})
     sinon.restore()
   })
 
@@ -1764,7 +1780,16 @@ describe('who a copied row is by', () => {
   })
 
   it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {
-    configureVisibility({ labelRule: async () => true })
+    const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
+    registerAppUpstreams(appConfig)
+    // The agent both answers name can open what it read.
+    const backend = new FakeAIBackend()
+    backend.install()
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
+      status: 200,
+      body: { agentKey: body.agentKey, accessible: body.agentKey === 'agent-1' ? ['rec-1'] : [], deleted: [], published: [], publishedUnread: [], accessibleUrls: [], unmatchedUrls: [], names: {} },
+    }))
+    configureVisibility({ appConfig: () => appConfig, labelRule: async () => true, canUseAgent: async () => true, isServiceAgent: async () => true })
     const store = new InMemoryChatStore()
     store.install()
     const orgId = oid()
@@ -1774,7 +1799,7 @@ describe('who a copied row is by', () => {
     const labelled = (content: string) => {
       const ver = String(oid())
       const parts = [{ type: 'text', content }]
-      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: 'agent-1', kind: 'service' }], chat: [], projects: [], marks: [] }
       return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false } }
     }
     store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })

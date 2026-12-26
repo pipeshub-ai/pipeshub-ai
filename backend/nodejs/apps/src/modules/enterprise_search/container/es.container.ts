@@ -47,6 +47,7 @@ import {
   startAgentHarnessBackgroundServices,
   startSessionErasureServices,
   startScheduleServices,
+  runJournal,
   stopAgentHarnessBackgroundServices,
 } from '../../agent-harness/composition';
 import {
@@ -294,6 +295,7 @@ export class EnterpriseSearchAgentContainer {
           feed: new RepositoryConversationHistory(),
           users: new MongoUserDirectory(),
           appConfig,
+          runJournal: () => runJournal(container),
         });
       // The Redis the workers stream token deltas to (REPORT 6.2.4); only
       // touched when the deployment asked for the harness.

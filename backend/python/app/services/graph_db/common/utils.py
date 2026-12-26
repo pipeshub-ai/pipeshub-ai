@@ -15,6 +15,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     RecordRelations,
 )
+from app.core.org_context import org_of
 from app.models.source_dates import (
     DATE_ONLY_FIELDS,
     SOURCE_VERSION_TIME_FIELD,
@@ -1299,15 +1300,13 @@ def jira_issue_browse_url_regex(issue_key: str) -> str:
     return f".*{re.escape(f'/browse/{issue_key}')}(?:[/?#].*)?$"
 
 
-async def org_id_from_app_edge(
-    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = False
-) -> str | None:
-    """The org an app belongs to, from its org-app edge.
+async def app_linking_orgs(
+    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = True
+) -> list[str]:
+    """The orgs whose org-app edge leads to the app, each once, in the store's order.
 
-    Connector apps created before ``orgId`` was stored on the document have
-    their org only on this edge. Neo4j returns a bare id in ``from_id``;
-    Arango a document handle in ``_from`` ("organizations/<key>").
-    ``raise_on_error=True`` raises a failed edge read instead of answering None.
+    Neo4j returns a bare id in ``from_id``; Arango a document handle in ``_from`` ("organizations/<key>"). A store that
+    scopes reads by org tells only the bound org's edge. ``raise_on_error=False`` answers a failed read with no org.
     """
     node_id = f"{CollectionNames.APPS.value}/{app_id}"
     # Only passed when set, so the default call is unchanged for every caller and test double.
@@ -1315,10 +1314,47 @@ async def org_id_from_app_edge(
         edges = await graph_provider.get_edges_to_node(node_id, CollectionNames.ORG_APP_RELATION.value, raise_on_error=True)
     else:
         edges = await graph_provider.get_edges_to_node(node_id, CollectionNames.ORG_APP_RELATION.value)
-    for edge in edges or []:
-        if not isinstance(edge, dict):
-            continue
-        source = edge.get("from_id") or edge.get("_from")
-        if source:
-            return str(source).rsplit("/", 1)[-1]
-    return None
+    sources = [e.get("from_id") or e.get("_from") for e in edges or [] if isinstance(e, dict)]
+    return list(dict.fromkeys(str(source).rsplit("/", 1)[-1] for source in sources if source))
+
+
+async def org_id_from_app_edge(
+    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = False
+) -> str | None:
+    """The org an app that stores no ``orgId`` belongs to: the one org that links it, None when none or several do.
+
+    ``raise_on_error=True`` raises a failed edge read instead of answering None.
+    """
+    orgs = await app_linking_orgs(graph_provider, app_id, raise_on_error=raise_on_error)
+    return orgs[0] if len(orgs) == 1 else None
+
+
+#: The ``orgId`` of an app whose organisation is not certain: no organisation has it, so the app is in nobody's list and
+#: nobody runs or deletes it. An operator who knows the owner writes the owner's id instead.
+NOBODYS_ORG = "nobody"
+
+
+async def run_org_from_app_edge(graph_provider: "IGraphDBProvider", app_id: str) -> str | None:
+    """The org a schedule, a sync or a settings upgrade of an app that stores no ``orgId`` runs under: the one that links
+    it. None when none does and ``NOBODYS_ORG`` when several do: it runs for no org then. Raises a failed read."""
+    orgs = await app_linking_orgs(graph_provider, app_id)
+    return NOBODYS_ORG if len(orgs) > 1 else next(iter(orgs), None)
+
+
+async def runs_for_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
+    """Whether the app is ``org_id``'s to sync: it names that org, or names none and that org alone links it. An app that no
+    org links is nobody's to sync, though its delete may still be finished (``held_by_another_org``). Raises a failed read."""
+    return (org_of(app) or await run_org_from_app_edge(graph_provider, app_id)) == org_id
+
+
+async def held_by_another_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
+    """Whether the app is not ``org_id``'s to switch off or delete: it names another org, or it names none and another
+    org links it. Asked by whatever does either for an org: a store that does not scope reads by org answers an app for
+    any caller.
+
+    An app that names no org and that no org links is not another's: a delete that stopped part way may have removed the
+    link already. Raises when the links cannot be read, so nothing is deleted on a guess.
+    """
+    if owner := org_of(app):
+        return owner != org_id
+    return any(org != org_id for org in await app_linking_orgs(graph_provider, app_id))

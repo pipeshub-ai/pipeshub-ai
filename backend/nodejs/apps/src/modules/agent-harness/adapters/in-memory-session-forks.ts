@@ -1,3 +1,4 @@
+import type { StoredAnswer } from '../domain/started-actions';
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -58,6 +59,8 @@ export interface InMemoryMessage {
   copied?: boolean;
   /** A durable run's answer: its turn's label (P2.5a). */
   label?: TurnLabel;
+  /** An answer as it is asked whether it ran an action. */
+  stored?: StoredAnswer;
   /** Whatever else a source message held (tool rows, reasoning, …); never copied. */
   extra?: Record<string, unknown>;
 }
@@ -146,6 +149,7 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
             fields: message.fields,
             ...(message.earlier !== undefined && { earlier: message.earlier }),
             label: message.label ?? null,
+            ...(message.stored !== undefined && { stored: message.stored }),
             ...(message.copied === true ? { copied: true } : {}),
           }),
         ),

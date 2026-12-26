@@ -350,7 +350,7 @@ describe("another person's answer whose label names memories", () => {
         const [ordinary, harness] = await sourceMessages(ORG, [
           { messageType: 'bot_response', sourcesRead: none },
           { messageType: 'bot_response', sourcesRead: none, runId: 'run-1', label: incomplete },
-        ]);
+        ], []);
         expect(ordinary?.fields).to.deep.include({ sourcesRead: { ...none, memories: false } });
         expect(harness?.fields).to.deep.include({ sourcesRead: none });
       });

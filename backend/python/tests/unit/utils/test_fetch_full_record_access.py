@@ -8,7 +8,7 @@ revocation. These cases put entries in the map directly, as any of those writers
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -223,6 +223,17 @@ async def test_fr8_a_failed_check_is_a_storage_error_and_serves_nothing() -> Non
     graph = FakeGraph(access={(READER, "r1")}, fail=True)
     result = await _fetch(graph, {"v1": _entry()})
     assert result["unavailable_reasons"] == {"r1": STORAGE_ERROR}
+
+
+async def test_fr8_a_record_the_check_could_not_decide_is_a_storage_error_and_the_others_are_served() -> None:
+    class SomeUndecided(FakeGraph):
+        async def check_access(self, user_key: str, org_id: str, **kwargs: Any) -> AccessCheck:  # noqa: ANN401
+            return replace(await super().check_access(user_key, org_id, **kwargs), undecided=frozenset({"r2"}))
+
+    graph = SomeUndecided(access={(READER, "r1")})
+    result = await _fetch(graph, {f"v{n}": _entry(f"r{n}") for n in (1, 2, 3)}, ids=("r1", "r2", "r3"))
+    assert _served(result) == ["r1"]
+    assert result["unavailable_reasons"] == {"r2": STORAGE_ERROR, "r3": UNAVAILABLE}
 
 
 async def test_fr3_the_miss_path_is_unchanged_for_the_readers_own_record() -> None:

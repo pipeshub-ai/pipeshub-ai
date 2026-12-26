@@ -4281,6 +4281,73 @@ class TestArticleSyncPoint:
         assert zendesk_connector._rebuild_article_edges is False
 
 
+class TestNoHelpCenter:
+    """Zendesk answers 404 for the Help Center of an account that has none."""
+
+    @staticmethod
+    def _refused(zendesk_connector, processor, status, stored_groups, stored_articles=()) -> None:
+        _ready(zendesk_connector).list_categories = AsyncMock(
+            return_value=_make_response(success=False, status_code=status, error="refused")
+        )
+        processor.get_nodes_by_filters = AsyncMock(
+            return_value=[{"externalGroupId": g} for g in stored_groups]
+        )
+        processor.get_records_by_record_type = AsyncMock(return_value=list(stored_articles))
+
+    async def test_an_account_without_one_was_read_in_full(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is True
+        assert zendesk_connector._skipped_this_sync == []
+
+    @pytest.mark.parametrize(("status", "stored_groups"), [
+        (404, ["7", "category_5"]),
+        (404, ["section_9"]),
+        (403, []),
+    ])
+    async def test_anything_less_certain_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor, status, stored_groups
+    ) -> None:
+        # Counted as read, a full sync would remove every stored article.
+        self._refused(zendesk_connector, mock_data_entities_processor, status, stored_groups)
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+    async def test_an_article_stored_without_a_section_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"], [MagicMock()])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+        mock_data_entities_processor.get_records_by_record_type.assert_awaited_once_with(
+            zendesk_connector.connector_id, RecordType.WEBPAGE
+        )
+
+    async def test_a_404_after_a_page_of_categories_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, [])
+        zendesk_connector.data_source.list_categories.side_effect = [
+            _make_response(data={"categories": [{"id": 5}], "next_page": "p2"}),
+            _make_response(success=False, status_code=404, error="refused"),
+        ]
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+
 class TestHelpCenterHierarchy:
     """Zendesk nests up to five section levels under a flat top-level category. Filed
     flat, a subsection's articles land under a group with no App edge and vanish."""

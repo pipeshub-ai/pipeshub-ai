@@ -2,7 +2,10 @@ import { NextFunction, Response } from 'express';
 import { ProjectService } from '../../projects/services/project.service';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AICommandOptions } from '../../../libs/commands/ai_service/ai.service.command';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  NotFoundError,
+} from '../../../libs/errors/http.errors';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -120,6 +123,8 @@ export const followUpStream = (
           String(conversationId),
           { orgId: String(orgId), userId: String(userId) },
         );
+        // The chat was deleted or got another owner since the request was let in.
+        if (!reservation) throw new NotFoundError('Conversation not found');
         gate = reservedGate(reservation);
       }
 

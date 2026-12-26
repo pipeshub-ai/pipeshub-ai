@@ -1217,7 +1217,7 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
 
 
 class ProjectAccessLimitRequest(BaseModel):
-    """The most a project gives on its file collection: its people, each with a role, and its teams. All required, no org.
+    """The most a project gives on its file collection: its people and its teams, each with a role. All required, no org.
 
     ``ownerGone``: the owner can't be given the files now, as they are gone or deactivated, so no other owner is kept for them."""
 
@@ -1225,7 +1225,7 @@ class ProjectAccessLimitRequest(BaseModel):
 
     collectionId: str = Field(min_length=1, max_length=128)
     users: dict[str, Literal["OWNER", "WRITER", "READER"]]
-    teamIds: list[str]
+    teams: dict[str, Literal["WRITER", "READER"]]
     ownerGone: bool = False
 
     @field_validator("users")
@@ -1258,7 +1258,7 @@ async def limit_project_access_route(request: Request) -> JSONResponse:
     # An owner who is gone keeps what lower role they hold.
     users = {u: "WRITER" if body.ownerGone and role == "OWNER" else role for u, role in body.users.items()}
     try:
-        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, users, body.teamIds)
+        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, users, body.teams)
     except Exception as e:
         logger.error("project_access.limit_failed orgId=%s errorType=%s", org_id, type(e).__name__)
         raise HTTPException(status_code=503, detail="The access could not be limited yet; try again") from e
@@ -1274,7 +1274,8 @@ async def limit_project_access_route(request: Request) -> JSONResponse:
 class ProjectAccessEndRequest(BaseModel):
     """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
     is about to come back. Those have no default: a caller that could not tell must not have an owner's access taken. What
-    was given at ``givenBefore`` (epoch ms) or later stays."""
+    was given at ``givenBefore`` (epoch ms) or later stays. With ``only`` it ends on those collections alone, an empty list
+    being none."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -1282,6 +1283,7 @@ class ProjectAccessEndRequest(BaseModel):
     keep: list[str]
     restore: bool
     givenBefore: int | None = Field(default=None, gt=0)
+    only: list[str] | None = None
 
 
 class ProjectAccessTaken(BaseModel):
@@ -1319,7 +1321,7 @@ async def end_project_access_route(request: Request, body: ProjectAccessEndReque
     try:
         taken = await end_project_file_access(
             services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
-            restore=body.restore, given_before=body.givenBefore,
+            restore=body.restore, given_before=body.givenBefore, only=body.only,
         )
     except Exception as e:
         logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)

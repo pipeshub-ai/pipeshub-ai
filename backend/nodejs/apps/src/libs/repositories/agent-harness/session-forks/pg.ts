@@ -110,6 +110,7 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
         messages: await sourceMessages(
           scope.orgId,
           messages.map((message) => message.dto),
+          row.session.conversationErrors,
         ),
       };
     });

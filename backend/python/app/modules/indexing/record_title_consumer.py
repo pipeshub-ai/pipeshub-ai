@@ -179,18 +179,35 @@ class RecordTitleWriter:
         if not self._pending:
             return
         events = dict(self._pending)
-        sent = False
-        if self._requeue is not None:
+        unsent = await self._put_back(list(events.values()), counted=False)
+        kept = {(e.org_id, e.record_id) for e in unsent}
+        for key, event in events.items():  # a newer one may have come in meanwhile
+            if key not in kept and self._pending.get(key) is event:
+                del self._pending[key]
+        if unsent:
+            self.logger.error("Could not put %d record title event(s) back on the topic", len(unsent))
+
+    async def _put_back(self, events: list[TitleEvent], *, counted: bool) -> list[TitleEvent]:
+        """Publish events again, org by org; returns those of the orgs whose publish failed.
+
+        Each org's events go out under that org: a producer signs a message only for the org that is bound, and with
+        signing on the consumer refuses an unsigned one. ``counted``: the failed write counts as an attempt.
+        """
+        if self._requeue is None:
+            return events
+        by_org: dict[str, list[TitleEvent]] = {}
+        for event in events:
+            by_org.setdefault(event.org_id, []).append(event)
+        unsent: list[TitleEvent] = []
+        for org_id, own in by_org.items():
             try:
-                sent = await self._requeue([self._message_of(e, e.attempt) for e in events.values()])
+                with for_org(org_id, job="record_title"):
+                    sent = await self._requeue([self._message_of(e, e.attempt + counted) for e in own])
             except Exception:
                 sent = False
-        if sent:
-            for key, event in events.items():  # a newer one may have come in meanwhile
-                if self._pending.get(key) is event:
-                    del self._pending[key]
-        else:
-            self.logger.error("Could not put %d record title event(s) back on the topic", len(events))
+            if not sent:
+                unsent.extend(own)
+        return unsent
 
     @staticmethod
     def _message_of(event: TitleEvent, attempt: int) -> dict[str, Any]:
@@ -265,12 +282,9 @@ class RecordTitleWriter:
             len(batch), attempts, reason, len(again), len(batch) - len(again),
         )
         if again and self._requeue is not None:
-            try:
-                sent = await self._requeue([self._message_of(e, e.attempt + 1) for e in again])
-            except Exception:
-                sent = False
-            if not sent:
-                self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(again))
+            unsent = await self._put_back(again, counted=True)
+            if unsent:
+                self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(unsent))
         return False
 
     async def _on_worker(self, make: Callable[[], Coroutine[Any, Any, str]]) -> str:

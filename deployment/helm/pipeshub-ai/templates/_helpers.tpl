@@ -2962,14 +2962,15 @@ An extraEnv entry of the same name wins. */}}
                   optional: true
             {{- end }}
             {{- end }}
-            {{- if ne (include "pipeshub-ai.sandboxMode" .) "broker" }}
+            {{- /* Not docker or local: their sandboxes run in or beside the app, and nothing but a broker would end them. */}}
+            {{- if has (include "pipeshub-ai.sandboxMode" .) (list "e2b" "off") }}
             {{- $extraNames := list }}
             {{- range .Values.extraEnv }}
             {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
             {{- end }}
             {{- /* An empty value here would mask an address from extraEnvFrom, whose names the chart cannot see. */}}
             {{- if not (or .Values.extraEnvFrom (has "SANDBOX_BROKER_BACKEND" $extraNames)) }}
-            # Empty: this release runs no sandbox broker, so nothing waits for one.
+            # Empty: this release runs no sandbox broker and no sandbox of its own, so nothing waits for one.
             - name: SANDBOX_BROKER_BACKEND
               value: ""
             {{- end }}
@@ -3467,6 +3468,7 @@ An extraEnv entry of the same name wins. */}}
             {{- $composeEnv := dict
                   "HIDE_EMAIL" .Values.config.hideEmail
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN" .Values.config.janitorConversationRecordRedactionDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url

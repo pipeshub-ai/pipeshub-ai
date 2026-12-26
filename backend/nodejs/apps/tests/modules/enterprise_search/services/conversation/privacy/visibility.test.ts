@@ -25,6 +25,7 @@ import {
   type VisibilityDeps,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { asOfItsOwner } from '../../../../../../src/libs/repositories/conversation/chat-files'
+import { NOBODY } from '../../../../../../src/libs/repositories/conversation/hand-overs/turn-writer'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
@@ -486,11 +487,20 @@ describe('the reader check: who may see an answer', () => {
     })
 
     it('a label store that cannot be read leaves every answer to its asker', async () => {
-      const a = answer('R says.', {}, { direct: { records: [R] } })
+      const a = answer('R says.', { sourcesRead: null }, { direct: { records: [R] } })
       const w = world([a])
       w.deps.labels = () => Promise.reject(new Error('down'))
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'label_missing' })
       expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
+    })
+
+    it("a label store that cannot be read, for a row that doesn't say what its run read: it can't be checked, for its asker too", async () => {
+      const a = answer('R says.', {}, { direct: { records: [R] } })
+      expect(a).to.not.have.any.keys('sourcesRead', 'sourcesGiven')
+      const w = world([a])
+      w.deps.labels = () => Promise.reject(new Error('down'))
+      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('unchecked')
+      expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))?.verdict).to.equal('hidden')
     })
 
     it('an agent nobody can check hides the answer', async () => {
@@ -2278,6 +2288,13 @@ describe('the reader check: who may see an answer', () => {
       expect(view.content).to.equal('')
     })
 
+    it('who asked, also when the row names them only as its sender', () => {
+      const a = answer('R says.', { requestedBy: undefined, senderId: CAROL }, { direct: { records: [R] } })
+      const view = hiddenView(a)
+      expect(view).to.not.have.property('requestedBy')
+      expect(view).to.include({ senderId: CAROL, content: '' })
+    })
+
     it('keeps how sure the model was only on an answer shared with the reader, never on one hidden from them', () => {
       const sure = answer('R says revenue grew 12%.', { confidence: 'Very High' }, { direct: { records: [R] } })
       expect(hiddenView(sure)).to.not.have.property('confidence')
@@ -2437,6 +2454,40 @@ describe('the reader check: who may see an answer', () => {
       const w = world([card, a])
       expect((await read(BOB, a, w)).row).to.include({ messageType: 'bot_response' }).and.have.property('answerHidden')
       expect((await read(BOB, card, w)).row).to.include({ messageType: 'tool_call' }).and.have.property('answerHidden')
+    })
+
+    describe('that names only its sender, or nobody', () => {
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const CANARY = 'CANARY-7Q2'
+      const failedRun = { messageType: 'error', content: CANARY }
+      const card = {
+        messageType: 'tool_call',
+        content: '',
+        tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: CANARY }] } }],
+      }
+      for (const [kind, shape] of [['failed run', failedRun], ['question card', card]] as const) {
+        for (const [who, by, theirs] of [
+          ['its sender alone is shown to them and to no one else', { senderId: CAROL }, CAROL],
+          ["that it is nobody's is shown to no one", { requestedBy: NOBODY }, undefined],
+          ["no one is its owner's", {}, DANA],
+        ] as const) {
+          it(`a ${kind} that names ${who}`, async () => {
+            const row = { _id: nextId(), ...shape, labelVer: nextId(), sessionId: ROOM, orgId: ORG, createdAt: T1, ...by }
+            for (const labelRule of [true, false]) {
+              // Without the label rule the per-record view alone decides on a card.
+              if (!labelRule && kind === 'question card') continue
+              const w = world([row])
+              w.deps.labelRule = async () => labelRule
+              // Nothing was said in the chat before this row.
+              w.deps.rowsUpTo = async () => []
+              for (const person of [DANA, CAROL, BOB]) {
+                const view = await readerView(reader(person), session, [row], { deps: w.deps, member: true, perRecordView })
+                expect(JSON.stringify(view.rows).includes(CANARY), `read by ${person}, label rule ${String(labelRule)}`).to.equal(person === theirs)
+              }
+            }
+          })
+        }
+      }
     })
 
     it("in an agent's thread it hides as any answer, as before", async () => {
@@ -2620,18 +2671,66 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(dana.rows[1])).to.include('R says.')
     })
 
-    it('marks a source the asker narrowed the question to as deleted once it is, for them only', async () => {
-      const kept = { id: 'kb-kept', name: 'Handbook' }
-      const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: 'kb-gone', name: 'Old handbook' }, kept] } }
-      const known = { ...newReadable(), deleted: new Set(['kb-gone']) }
+    describe('a source the asker narrowed the question to', () => {
       const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
-      const appsFor = async (who: string) => {
-        const { rows } = await readerView(reader(who), session, [q], { deps: world([q]).deps, member: true, perRecordView, known })
+      const kept = { id: 'kb-kept', name: 'Handbook' }
+      /** The question's sources as `who` reads them; the check asked about `picked` found `deleted` gone. */
+      const appsFor = async (
+        who: string,
+        picked: string,
+        over: { deleted?: string[]; unasked?: boolean; chat?: object; browsable?: string[]; recheckFails?: boolean; asks?: unknown[][] } = {},
+      ) => {
+        const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: picked, name: 'Old handbook' }, kept] } }
+        const w = world([q])
+        w.deps.readable = async (reader, ids, _timeout, _known, _config, placeholders) => {
+          over.asks?.push([reader.userId, [...ids], placeholders])
+          if (over.recheckFails === true) throw new Error('down')
+          const open = (over.browsable ?? []).filter(() => placeholders === true)
+          return { readable: new Set(open), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 }
+        }
+        const known = {
+          ...newReadable(),
+          ids: new Set([kept.id]),
+          asked: new Set(over.unasked === true ? [] : [`i:${picked}`, `i:${kept.id}`]),
+          deleted: new Set(over.deleted ?? []),
+        }
+        const { rows } = await readerView(reader(who), { ...session, ...over.chat }, [q], { deps: w.deps, member: true, perRecordView, known })
         return (rows[0] as unknown as typeof q).appliedFilters.apps
       }
+      // As the check answers them: an id of another organization is one that names nothing.
+      const CLOSED: Array<[string, string, string[]]> = [
+        ['an id nobody has', 'kb-invented', ['kb-invented']],
+        ['an id of another organization', 'kb-elsewhere', ['kb-elsewhere']],
+        ['one that is there and closed to them', 'kb-closed', []],
+        ['their own, deleted since', 'kb-gone', ['kb-gone']],
+      ]
 
-      expect(await appsFor(DANA)).to.deep.equal([{ id: 'kb-gone', name: 'Old handbook', deleted: true }, kept])
-      expect(await appsFor(CAROL)).to.deep.equal(q.appliedFilters.apps)
+      it('reads the same whether it is missing or not accessible, for its asker only', async () => {
+        const told = await Promise.all(
+          CLOSED.map(async ([, id, deleted]) => JSON.stringify(await appsFor(DANA, id, { deleted })).split(id).join('ID')),
+        )
+        expect(told[0]).to.equal(JSON.stringify([{ id: 'ID', name: 'Old handbook', deleted: true }, kept]))
+        for (const [n, [what]] of CLOSED.entries()) expect(told[n], what).to.equal(told[0])
+        for (const [what, id, deleted] of CLOSED)
+          expect(await appsFor(CAROL, id, { deleted }), what).to.deep.equal([{ id, name: 'Old handbook' }, kept])
+      })
+
+      it('is not marked when it is a placeholder folder they may browse, nor when that could not be asked', async () => {
+        const shown = [{ id: 'kb-folder', name: 'Old handbook' }, kept]
+        const asks: unknown[][] = []
+        expect(await appsFor(DANA, 'kb-folder', { browsable: ['kb-folder'], asks })).to.deep.equal(shown)
+        expect(asks).to.deep.equal([[DANA, ['kb-folder'], true]])
+        expect(await appsFor(DANA, 'kb-folder', { recheckFails: true })).to.deep.equal(shown)
+      })
+
+      it('is not marked in an agent\'s or a project\'s chat, nor when the check could not be made', async () => {
+        for (const [what, id, deleted] of CLOSED)
+          for (const over of [{ chat: { agentKey: 'agent-1' } }, { chat: { projectId: 'project-1' } }, { unasked: true }])
+            expect(await appsFor(DANA, id, { deleted, ...over }), `${what} ${JSON.stringify(over)}`).to.deep.equal([
+              { id, name: 'Old handbook' },
+              kept,
+            ])
+      })
     })
 
     it("tells a reader of another person's answer that its steps were left out, and never its asker", async () => {
@@ -3116,7 +3215,7 @@ describe('the reader check: who may see an answer', () => {
     const off = (w: World): Partial<VisibilityDeps> => ({ ...w.deps, labelRule: async () => false })
 
     it('every row is shown, no access is asked and no label is read', async () => {
-      const a = answer('Unlabelled.', {}, null)
+      const a = answer('Unlabelled.', { sourcesRead: null }, null)
       const w = world([a])
       w.deps.labels = async () => {
         throw new Error('no label is read')

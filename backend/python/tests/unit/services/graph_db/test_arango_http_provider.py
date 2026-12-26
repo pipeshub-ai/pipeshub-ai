@@ -34,7 +34,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.services.graph_db.arango.arango_http_provider import (
     ArangoHTTPProvider,
 )
-from app.services.graph_db.common.org_scope import aql_user_in_org
+from app.services.graph_db.common.org_scope import aql_app_in_org, aql_user_in_org
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.team_grant_role import aql_team_grant_role
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -13852,7 +13852,7 @@ class TestGetAppPermissionRoleAql:
         assert 'team_member.type == "USER"' in aql
         assert 'STARTS_WITH(team_member._to, "teams/")' in aql
         assert 'team_grant.type == "TEAM"' in aql
-        assert aql_team_grant_role("team_grant", "team_member") in aql
+        assert aql_team_grant_role("team_grant", "team_member", "node") in aql
         
         # Check for team KB role prioritization
         assert 'team_kb_role' in aql
@@ -14872,7 +14872,7 @@ class TestGetUserSyncState:
         assert result["syncState"] == "COMPLETED"
         connected_provider.get_entity_id_by_email.assert_awaited_once_with("user@test.com", org_id="org-1")
         call = connected_provider.http_client.execute_aql.await_args
-        assert "app.orgId == @org_id" in call.args[0] and call.kwargs["bind_vars"]["org_id"] == "org-1"
+        assert aql_app_in_org("app", "@org_id") in call.args[0] and call.kwargs["bind_vars"]["org_id"] == "org-1"
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, connected_provider):
@@ -14911,7 +14911,7 @@ class TestUpdateUserSyncState:
         assert result["syncState"] == "RUNNING"
         connected_provider.get_entity_id_by_email.assert_awaited_once_with("user@test.com", org_id="org-1")
         call = connected_provider.http_client.execute_aql.await_args
-        assert "app.orgId == @org_id" in call.args[0] and call.kwargs["bind_vars"]["org_id"] == "org-1"
+        assert aql_app_in_org("app", "@org_id") in call.args[0] and call.kwargs["bind_vars"]["org_id"] == "org-1"
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, connected_provider):
