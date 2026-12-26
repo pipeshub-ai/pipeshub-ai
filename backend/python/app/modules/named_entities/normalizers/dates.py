@@ -195,10 +195,12 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     for word in each:
         alone = {} if word in _DAY_FIRST_WORDS else language_confidences(word)
         leaning += word in _DAY_FIRST_WORDS or alone.get(language, 0) > alone.get("en", 0)
-    # Three or four words and a date can be an English note about "Bonjour Paris": it takes more to tell those.
     if more >= 3:
         return leaning * 3 >= 2 * len(each)
-    return (before_date > 0 or len(each) >= 5) and leaning > _WORDS_OF_LANGUAGE * len(each)
+    if before_date > 0:
+        return leaning >= _WORDS_OF_LANGUAGE * len(each)
+    # "Merci beaucoup San Francisco office" is an English note too: one listed word tells only in a longer text.
+    return len(each) >= (5 if more >= 2 else 7) and leaning > _WORDS_OF_LANGUAGE * len(each)
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:
