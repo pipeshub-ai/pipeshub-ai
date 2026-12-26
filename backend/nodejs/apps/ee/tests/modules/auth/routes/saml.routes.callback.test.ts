@@ -381,6 +381,22 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       expect(cookie).to.equal(undefined);
     });
 
+    it('is refused when the assertion names another address than the one it was started for, and issues nothing', async () => {
+      const { redirect, token } = await startedCallback(undefined, { email: 'mallory@orga.com' });
+      expect(redirect).to.equal('http://frontend/login?saml_error=account_changed');
+      expect(token).to.equal(null);
+      expect(sessionService.completeAuthentication.called).to.equal(false);
+      expect(jitService.provisionUser.called).to.equal(false);
+    });
+
+    it('signs in when the assertion names the address it was started for, in any case, or none was given', async () => {
+      for (const email of [' Ada@OrgA.com ', '', undefined]) {
+        const { token } = await startedCallback(undefined, { email });
+        expect(token, String(email)).to.include({ orgId: ORG, userId: MEMBER_ID });
+        handoff.issue.resetHistory();
+      }
+    });
+
     it('restarts when its sign-in session has ended', async () => {
       startedHere('_gone');
       const { redirect } = await callback({
