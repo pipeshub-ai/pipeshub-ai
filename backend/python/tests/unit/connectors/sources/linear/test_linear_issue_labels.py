@@ -75,6 +75,8 @@ class _Linear:
         assert name in LinearGraphQLOperations.QUERIES, f"{name} is not registered"
         if name == "issueChildren":  # attachments and documents of an issue new to the store
             return _ok({"issues": _page([])})
+        if name in ("issueAttachments", "issueDocuments"):  # of an issue that changed team
+            return _ok({"issue": {"id": variables["id"], "attachments": _page([]), "documents": _page([])}})
         assert name == "labelsOfIssue"
         self.label_requests.append(variables)
         if self.label_answer is not None:
@@ -251,8 +253,14 @@ async def test_an_issue_that_cannot_be_refreshed_holds_up_no_other_issue_or_proj
         connector._api.complete = refused
     activity = {"commentActivity": [{"issue": {"id": "first"}}, {"issue": {"id": "second"}}], "projectUpdateActivity": [{"project": {"id": "p"}}]}
 
-    async def pages(operation: str, *_a: object, **_k: object) -> AsyncIterator[tuple[list, None, None]]:
-        yield activity[operation], None, None
+    listed = connector._api.pages
+
+    async def pages(operation: str, *args: object, **kwargs: object) -> AsyncIterator[tuple[list, Any, Any]]:
+        if operation in activity:
+            yield activity[operation], None, None
+            return
+        async for page in listed(operation, *args, **kwargs):
+            yield page
 
     connector._api.pages = pages
     connector._refresh_projects = AsyncMock()
