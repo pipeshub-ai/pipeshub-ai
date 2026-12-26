@@ -1230,7 +1230,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -3839,6 +3839,8 @@ parsing_in_file() { # args: file
   LC_ALL=C awk '
     NR == 1 { sub(/^\357\273\277/, "") }
     { sub(/\r$/, "") }
+    # Services brought in from another file, or merged in from an anchor, are not read here.
+    /^(["\047]?include["\047]?[ \t]*:|<<[ \t]*:)/ { unread = 1 }
     /^[^ \t#]/ {
       in_services = /^["\047]?services["\047]?[ \t]*:([ \t]+&[^ \t]+)?[ \t]*(#.*)?$/; depth = 0
       if (!in_services && /^["\047]?services["\047]?[ \t]*:/) unread = 1
@@ -3846,6 +3848,7 @@ parsing_in_file() { # args: file
     !in_services || /^[ \t]*(#.*)?$/ { next }
     { match($0, /^ */); if (!depth) depth = RLENGTH }
     RLENGTH == depth && /^ *["\047]?parsing["\047]?[ \t]*:([ \t]|$)/ { found = 1 }
+    RLENGTH == depth && /^ *(<<[ \t]*:|\?([ \t]|$))/ { unread = 1 }
     END { exit found ? 0 : unread ? 2 : 1 }' "$1"
 }
 

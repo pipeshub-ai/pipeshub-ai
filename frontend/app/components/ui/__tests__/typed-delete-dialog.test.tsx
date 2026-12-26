@@ -60,6 +60,7 @@ describe('TypedDeleteDialog', () => {
     const dialog = screen.getByRole('dialog', { name: en.chat.deleteChatConfirm });
     expect(dialog.textContent).toContain('Weekly sync');
     expect(dialog.textContent).toContain(en.chat.deleteChatArtifactsNote);
+    expect(dialog.textContent).toContain(en.chat.deleteChatSkillsNote);
   });
 
   it('TYPEDDEL-4: Delete stays off until the keyword is typed in the labelled box, then confirms once', async () => {

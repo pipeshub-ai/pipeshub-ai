@@ -132,13 +132,21 @@ def search_time_range(query: RecordQuery) -> dict[str, int] | None:
 
 
 def start_search(query: RecordQuery, names: Mapping[str, str], search: Search, *,
-                 deadline_seconds: float = RECALL_DEADLINE_SECONDS) -> asyncio.Task[list[str]] | None:
-    """The bounded search, started so it runs beside the engine; None when
-    the query has nothing search can look for."""
-    terms = recall_terms(query, names)
-    if not terms:
+                 add_names: Callable[[], Awaitable[None]] | None = None,
+                 deadline_seconds: float = RECALL_DEADLINE_SECONDS) -> asyncio.Task[list[str] | None] | None:
+    """The bounded search, started so it runs beside the engine; None, or a task that answers None, when
+    the query has nothing search can look for. ``add_names`` completes ``names`` first, in the same time."""
+    if add_names is None and not recall_terms(query, names):
         return None
-    return spawn_in_request(asyncio.wait_for(search(" ".join(terms), search_time_range(query)), deadline_seconds))
+    time_range = search_time_range(query)
+
+    async def run() -> list[str] | None:
+        if add_names is not None:
+            await add_names()
+        terms = recall_terms(query, names)
+        return await search(" ".join(terms), time_range) if terms else None
+
+    return spawn_in_request(asyncio.wait_for(run(), deadline_seconds))
 
 
 def _asks_for_people(query: RecordQuery) -> bool:
@@ -214,7 +222,7 @@ async def reconcile(
 
 async def finish_recall(
     graph: IGraphDBProvider, context: EntityAccessContext, result: RecordQueryResult,
-    task: asyncio.Task[list[str]] | None, *, correlation_id: str = "", people_and_companies: bool = False,
+    task: asyncio.Task[list[str] | None] | None, *, correlation_id: str = "", people_and_companies: bool = False,
 ) -> RecallCheck:
     """The recall check once the engine is done: never an error for the
     whole call; a failed or late search says the check did not run."""
@@ -222,6 +230,8 @@ async def finish_recall(
         return RecallCheck(skipped="no_terms")
     try:
         hits = await task
+        if hits is None:
+            return RecallCheck(skipped="no_terms")
         return await asyncio.wait_for(
             reconcile(graph, context, result, hits, correlation_id=correlation_id,
                       people_and_companies=people_and_companies),

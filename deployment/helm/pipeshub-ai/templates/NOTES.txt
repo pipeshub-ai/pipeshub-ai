@@ -244,31 +244,50 @@ policies are inert.
 
 {{- if not .Values.secretManagement.existingSecrets.enabled }}
 {{- if not .Values.secretManagement.externalSecrets.enabled }}
+{{- $mongoListed := not (include "pipeshub-ai.external.mongodb" .) }}
+{{- $redisListed := not ((.Values.redis).external).enabled }}
+{{- if or $mongoListed $redisListed .Values.neo4j.enabled .Values.arango.enabled (not (include "pipeshub-ai.external.qdrant" .)) }}
 
 ⚠️  Default passwords are in use! Please set secure passwords:
 
+  {{- if $mongoListed }}
   MongoDB: --set mongodb.auth.rootPassword=<secure-password>
+  {{- end }}
+  {{- if $redisListed }}
   Redis: --set redis.auth.password=<secure-password>
+  {{- end }}
   {{- if .Values.neo4j.enabled }}
   Neo4j: --set neo4j.auth.password=<secure-password>
   {{- end }}
   {{- if .Values.arango.enabled }}
   ArangoDB: --set arango.auth.rootPassword=<secure-password>
   {{- end }}
+{{- else }}
+
+⚠️  Set a secret key of your own:
+{{- end }}
+  {{- if not (include "pipeshub-ai.external.qdrant" .) }}
   Qdrant: --set qdrant.apiKey=$(openssl rand -hex 32)
+  {{- end }}
   App Secret: --set secretKey=$(openssl rand -hex 32)
 
 {{- end }}
 {{- end }}
 
+{{- if or (not (include "pipeshub-ai.external.mongodb" .)) (not (include "pipeshub-ai.external.redisSecret" .)) .Values.neo4j.enabled }}
 == DEFAULT CREDENTIALS ==
+
+{{- if not (include "pipeshub-ai.external.mongodb" .) }}
 
 MongoDB:
   Username: {{ .Values.mongodb.auth.rootUser | default "root" }}
   Password: *** (set via --set mongodb.auth.rootPassword)
+{{- end }}
+{{- if not (include "pipeshub-ai.external.redisSecret" .) }}
 
 Redis:
   Password: *** (set via --set redis.auth.password)
+{{- end }}
 
 {{- if .Values.neo4j.enabled }}
 
@@ -279,6 +298,7 @@ Neo4j:
             ({{ dig "limits" "memory" "unset" (.Values.neo4j.resources | default dict) }}) when the pod starts. The limit is required and must be
             at least 3977Mi; a smaller one stops the pod with the reason, and a release with no limit is refused.
 
+{{- end }}
 {{- end }}
 
 == NEXT STEPS ==
@@ -503,3 +523,79 @@ answer window as it is now, so it is given only when that value is readable. */}
 {{- end }}
 
 For more information, visit: https://pipeshub.com
+{{- $moved := list }}
+{{- range $store := list "mongodb" "redis" "neo4j" "qdrant" "kafka" }}
+{{- if ((index $.Values $store).external | default dict).enabled }}{{ $moved = append $moved $store }}{{ end }}
+{{- end }}
+{{- with $moved }}
+
+External stores: {{ join ", " . }}. A render without cluster access (helm template, Argo CD) cannot check that the data
+was moved or that their Secrets exist: check both yourself before you switch a running release, in either direction.
+{{- end }}
+{{- $clear := "crosses the network unencrypted" }}
+{{- if and ((.Values.redis).external).enabled .Values.redis.auth.enabled (not (.Values.redis.clientTls).enabled) }}
+
+WARNING: External Redis: its password {{ $clear }}. Set redis.clientTls.enabled=true if the server offers TLS.
+{{- end }}
+{{- if and (include "pipeshub-ai.external.qdrant" .) (not (include "pipeshub-ai.external.qdrantTls" .)) }}
+{{- $set := dict }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "QDRANT_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
+{{- if include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "QDRANT_TLS_ENABLED") }}
+
+External Qdrant: whether TLS is used comes from QDRANT_TLS_ENABLED in extraEnv or extraEnvFrom, which the chart cannot read.
+Without it, the secret {{ $clear }}.
+{{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
+
+WARNING: External Qdrant: its API key {{ $clear }} (qdrant.external.tls.enabled=false).
+{{- end }}
+{{- end }}
+{{- if and (include "pipeshub-ai.external.neo4j" .) (not (include "pipeshub-ai.external.neo4jTls" .)) (not (regexMatch "^(neo4j|bolt)\\+s" (toString .Values.neo4j.external.uri))) }}
+{{- $set := dict }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "NEO4J_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
+{{- if include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "NEO4J_TLS_ENABLED") }}
+
+External Neo4j: whether TLS is used comes from NEO4J_TLS_ENABLED in extraEnv or extraEnvFrom, which the chart cannot read.
+Without it, the secret {{ $clear }}.
+{{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
+
+WARNING: External Neo4j: its password {{ $clear }} (neo4j.external.tls.enabled=false).
+{{- end }}
+{{- end }}
+{{- if include "pipeshub-ai.external.mongodb" . }}
+{{- /* The URI is in the operator's Secret; it is read only to look at its TLS setting and never printed. */ -}}
+{{- $m := .Values.mongodb.external }}
+{{- $data := (include "pipeshub-ai.live.secret" (dict "root" . "name" $m.existingSecret) | fromJson).data | default dict }}
+{{- $uri := index $data ($m.uriKey | default "mongodb-uri") | default "" | b64dec | trim }}
+{{- if not $uri }}
+
+External MongoDB: the chart cannot read its URI here. Unless it sets tls=true, or starts with mongodb+srv:// without
+tls=false or ssl=false, its password {{ $clear }}.
+{{- else if not (or (regexMatch "(?i)[?&](tls|ssl)=true(&|$)" $uri) (and (hasPrefix "mongodb+srv://" $uri) (not (regexMatch "(?i)[?&](tls|ssl)=false(&|$)" $uri)))) }}
+
+WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if the server offers TLS.
+{{- end }}
+{{- end }}
+{{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
+{{- $said := list }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{ $said = append $said (toString .name) }}{{ end }}
+{{- $unsaid := list }}
+{{- range $name := list "REDIS_DB" "REDIS_KV_PREFIX" }}
+{{- if and (not (has $name $said)) (gt (len (include "pipeshub-ai.brokerRedisSources" (dict "root" $ "name" $name) | fromJson).sources) 1) }}
+{{- $unsaid = append $unsaid $name }}
+{{- end }}
+{{- end }}
+{{- if $unsaid }}
+
+Sandbox broker: several extraEnvFrom sources could hold {{ join " and " $unsaid }}, and it takes them from none. If one
+does, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
+{{- end }}
+{{- end }}
+{{- if include "pipeshub-ai.external.kafka" . }}
+
+External Kafka: the app reads brokers, TLS and login from these values at every start. Pointing at another cluster
+leaves the events still queued in the old one behind.
+{{- end }}
+{{- if and (include "pipeshub-ai.external.kafka" .) (eq (toString .Values.kafka.external.ssl) "false") (eq (toString .Values.kafka.external.saslMechanism) "plain") }}
+
+WARNING: External Kafka: its password crosses the network unencrypted (kafka.external.ssl=false with SASL plain).
+{{- end }}

@@ -23,5 +23,5 @@ event: STATE_SNAPSHOT
 data: {"type": "STATE_SNAPSHOT", "runId": "uuid-1", "snapshot": {"final": true, "parts": [{"type": "text", "content": "Hello! No planning needed for that.", "runId": "uuid-1", "isFinal": true}], "answer": "Hello! No planning needed for that.", "citations": [], "confidence": null, "succeeded_tool_names": [], "failed_tool_names": []}}
 
 event: RUN_FINISHED
-data: {"type": "RUN_FINISHED", "runId": "uuid-1", "threadId": "conv-golden", "result": {"parts": [{"type": "text", "content": "Hello! No planning needed for that.", "runId": "uuid-1", "isFinal": true}], "answer": "Hello! No planning needed for that.", "citations": [], "confidence": null, "succeeded_tool_names": [], "failed_tool_names": [], "label": {"complete": true, "sources": []}}}
+data: {"type": "RUN_FINISHED", "runId": "uuid-1", "threadId": "conv-golden", "result": {"parts": [{"type": "text", "content": "Hello! No planning needed for that.", "runId": "uuid-1", "isFinal": true}], "answer": "Hello! No planning needed for that.", "citations": [], "confidence": null, "succeeded_tool_names": [], "failed_tool_names": [], "sourcesRead": {"recordIds": [], "complete": true}, "label": {"complete": true, "sources": []}}}
 
