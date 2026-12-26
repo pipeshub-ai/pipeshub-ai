@@ -292,6 +292,23 @@ async def test_only_a_write_of_the_whole_list_confirms_a_records_access(write: A
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/f"})) is whole
 
 
+async def test_a_list_that_was_read_but_not_written_holds_the_limit() -> None:
+    """One person read the whole list and its write failed; another who cannot read it writes the record after them."""
+    proc, tx, seen = _licensed()
+    tx.get_record_by_external_id = AsyncMock(return_value=_file())
+    tx.get_record_by_key = AsyncMock(return_value=_file())
+    tx.replace_record_permissions = AsyncMock(side_effect=RuntimeError("database down"))
+    with pytest.raises(RuntimeError, match="database down"):
+        await proc.on_updated_record_permissions(_file(), _READ)
+    await proc.on_record_metadata_update(_file())
+    assert seen.by_collection[RECORDS] == {"f"}, "the second person's write landed"
+    assert not await _lifts(proc, seen, _Graph({f"{RECORDS}/f"}))
+
+    tx.replace_record_permissions = AsyncMock()
+    await proc.on_updated_record_permissions(_file(), _READ)
+    assert await _lifts(proc, seen, _Graph({f"{RECORDS}/f"})), "once the list is written it counts"
+
+
 async def _new(proc: DataSourceEntitiesProcessor, record: FileRecord, grants: list[Permission]) -> None:
     await proc.on_new_records([(record, grants)])
 

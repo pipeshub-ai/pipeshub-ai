@@ -7236,9 +7236,9 @@ async def test_a_limited_full_sync_settles_an_item_nobody_can_reread(ws: Workspa
     assert (ws.records.records["doc"].id in ws.records.settled_records) is limited
 
 
-async def test_a_sharing_list_read_this_run_is_not_replaced_by_asking(ws: Workspace) -> None:
-    """Carol reads the doc's sharing first, then Bob lists the doc without being able to: the group Drive just named keeps
-    its grant though the contractor in it cannot be asked."""
+async def _limited_full_sync_with_carol_first(ws: Workspace) -> None:
+    """Carol reads the doc's sharing first; Bob lists the doc after her and cannot read it. A contractor in the group
+    cannot be asked."""
     _folder_of_a_suspended_owner_shared_with_a_group(ws)
     ws.world.groups[ENG]["members"].append("contractor@partner.org")
     ws.records.active_users.append(User(id="u-contractor", email="contractor@partner.org", is_active=True))
@@ -7246,17 +7246,38 @@ async def test_a_sharing_list_read_this_run_is_not_replaced_by_asking(ws: Worksp
     ws.records.access_limit = "CREATOR"
     ws.sync_points.sync_points.clear()
     ws.records.begin_full_sync_run(CONNECTOR_ID)
+    ws.records.metadata_updates.clear()
     users_to_sync = ws.connector._get_users_to_sync
 
     async def carol_first(users: list[Any]) -> list[Any]:
         return sorted(await users_to_sync(users), key=lambda u: u.email != CAROL)
 
     ws.connector._get_users_to_sync = carol_first
-    ws.connector.max_concurrent_batches = 1
     await ws.sync()
+    assert "doc" in {r.external_record_id for r in ws.records.metadata_updates}, "Bob wrote it without its sharing"
+
+
+async def test_a_sharing_list_read_this_run_is_not_replaced_by_asking(ws: Workspace) -> None:
+    """The group Drive just named keeps its grant though one of its people cannot be asked."""
+    await _limited_full_sync_with_carol_first(ws)
 
     assert (ENG, "GROUP", "READ") in ws.grants("doc")
     assert {CAROL, BOB} <= ws.records.perm_emails("doc")
+
+
+async def test_a_sharing_list_read_but_not_stored_does_not_count_as_read(ws: Workspace) -> None:
+    store = ws.records.on_updated_record_permissions
+
+    async def fails_for_the_doc(record: Any, permissions: list[Any]) -> None:  # noqa: ANN401
+        if record.external_record_id == "doc":
+            raise RuntimeError("database unavailable")
+        await store(record, permissions)
+
+    ws.records.on_updated_record_permissions = fails_for_the_doc
+    await _limited_full_sync_with_carol_first(ws)
+
+    assert ws.records.records["doc"].id not in ws.records.settled_records, "so its stored grants hold the access limit"
+    assert not ws.connector.full_sync_coverage().complete
 
 
 async def _runner_full_sync_with_failures(ws: Workspace) -> set[str]:
