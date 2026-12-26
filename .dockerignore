@@ -133,3 +133,6 @@ frontend/playwright*.config.ts
 !backend/python/harness_engines/pipeshub/AGENTS.md
 # The licence texts shipped beside the Docling models: `**/LICENSE*` above would drop the directory.
 !deployment/docling-models/LICENSES/**
+# The migration image's recipe (its pinned base included) is part of the source it records a digest of (backend/db/source-digest.sh),
+# so an image built from an older recipe is not taken for this one.
+!backend/db/Dockerfile
