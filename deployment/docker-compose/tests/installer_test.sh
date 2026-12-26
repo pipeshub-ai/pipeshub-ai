@@ -542,6 +542,7 @@ check_exact "the baseline is reset once, before the snapshot, not after the stac
 
 echo "== In-tree installer: damaged Redis append-only log (real function) =="
 eval "$(extract_fn repair_redis_aof "$INNER_INSTALLER")"
+eval "$(extract_fn external_store_override "$INNER_INSTALLER")"
 eval "$(extract_fn redis_volume_unused "$INNER_INSTALLER")"
 redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker calls, one per line
   (
@@ -1366,6 +1367,78 @@ STUB
     [[ "$mode" != build ]] || check_exact "the images are built before the proxy goes" \
       "$(awk '/^compose .* build/ && !b {b=NR} /^rm -f c4ddy/ {r=NR} END {print (b && r>b) ? "yes" : "no"}' "$work/log")" "yes"
   done
+)
+
+# A store on the operator's server is said on every launch while the bundled volume is still here: whether an earlier launch
+# already used the server cannot be told after --stop or --print-env-only. The whole installer against a stub.
+(
+  work="$TMP_ROOT/moved-stores"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/docker-compose.external-mongodb.yml" \
+    "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "compose version --short") echo 2.34.0 ;;
+  "volume inspect"*) [[ " ${VOLUMES:-} " == *" ${*: -1} "* ]] || exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"
+  launch() { # args: saved overrides, then NAME=value for the run
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPUBLIC_HOST=a.example.com\nMONGO_URI=mongodb://db.example.com\nREDIS_HOST=r.example.com\nREDIS_TLS_ENABLED=true\nPIPESHUB_COMPOSE_OVERRIDES=%s\n' "$1" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "${@:2}" bash ./install.sh --upgrade --yes 2>&1 </dev/null); }
+
+  both=docker-compose.external-mongodb.yml:docker-compose.external-redis.yml
+  said() { printf '%s' "$out" | grep -c 'none of it was copied'; }
+  out="$(launch $both VOLUMES="testproj_mongodb_data testproj_redis_data")"
+  check "moving MongoDB says which volume keeps the data" "$out" "testproj_mongodb_data"
+  check "and that an empty server has no accounts" "$out" "the first account created on it is its administrator"
+  check "and what protects that sign-up" "$out" "asks for PIPESHUB_SETUP_TOKEN, except on releases 1.3.0 and earlier"
+  check "and how to end the note" "$out" "docker compose -p testproj rm -sf mongodb && docker volume rm testproj_mongodb_data"
+  check_exact "Redis is said too" "$(said)" "2"
+  again() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 VOLUMES=testproj_mongodb_data "$@" 2>&1 </dev/null); }
+  out="$(again bash ./install.sh --upgrade --yes)"
+  check_exact "a second launch says it again" "$(said)" "1"
+  again bash ./install.sh --stop >/dev/null
+  out="$(again bash ./install.sh --upgrade --yes)"
+  check_exact "so does the launch after --stop" "$(said)" "1"
+  launch '' >/dev/null
+  out="$(again env PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml bash ./install.sh --upgrade --yes --print-env-only)"
+  check_exact "--print-env-only launches nothing and says nothing" "$(said)" "0"
+  out="$(again bash ./install.sh --upgrade --yes)"
+  check_exact "the launch after it does" "$(said)" "1"
+  out="$(again env VOLUMES= bash ./install.sh --upgrade --yes)"
+  check_exact "with the volume removed, or a new install, nothing is said" "$(said)" "0"
+  out="$(launch '' VOLUMES="testproj_mongodb_data")"
+  check_exact "nor about a bundled store in use" "$(said)" "0"
+)
+
+# Only the HTTPS proxy's removal takes HTTPS away, and a Redis repair is for the bundled one.
+(
+  log="$TMP_ROOT/neutral.log"; : >"$log"
+  PROJECT_NAME=testproj COMPOSE_FILES=(-f docker-compose.yml) ENV_FILE=/dev/null _USE_BUILD=false RELEASED_NOTE=""
+  info() { :; }; warn() { echo "$*" >>"$log"; }
+  docker() {
+    case "$*" in
+      *"config --services"*) echo pipeshub-ai ;;
+      *" config") echo '        published: "8095"' ;;
+      ps*"service=sandbox-broker"*) echo "br0ker /x/docker-compose.yml" ;;
+      "port br0ker") echo '8095/tcp -> 0.0.0.0:8095' ;;
+      ps*"service=redis"*) echo redis-asked >>"$log" ;;
+    esac
+  }
+  for fn in external_store_override pg_only_override no_broker_override remove_withdrawn_containers repair_redis_aof; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml
+  remove_withdrawn_containers before-start
+  check "another service's early removal is said" "$(cat "$log")" "The sandbox-broker container was removed"
+  check_exact "without a word about HTTPS" "$(grep -c HTTPS "$log")" "0"
+  : >"$log"; REDIS_AOF_HEAL_TRIED=false; repair_redis_aof || true
+  check_exact "an external Redis: the old bundled container is not inspected" "$(cat "$log")" ""
+  PIPESHUB_COMPOSE_OVERRIDES=; repair_redis_aof || true
+  check_exact "the bundled one is" "$(cat "$log")" "redis-asked"
 )
 
 # Coding engines run only in the broker's sandboxes: an install moved to files without it stops saying they are on.

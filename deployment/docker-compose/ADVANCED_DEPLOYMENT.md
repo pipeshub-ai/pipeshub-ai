@@ -734,9 +734,10 @@ run: only listing the file does, so an upgrade never drops a bundled store.
 
 **No data is copied.** On an install that already holds data, move it to the new server first. Then add the file, start
 again, and remove the old container once (`docker compose -p pipeshub-ai rm -sf mongodb`); a container that is only stopped starts
-again with Docker. Its volume stays. Each file's
-header says what else applies to it. `install.sh` steps that work on a bundled store (its upgrades, backups and
-store logins) are not for an external one.
+again with Docker. Its volume stays, and `install.sh` says so on every launch until you remove it
+(`docker volume rm pipeshub-ai_mongodb_data`, after the container), which deletes the old data. Each file's header says
+what else applies to it. `install.sh` steps that work on a bundled store (its upgrades, backups and store logins) are not
+for an external one.
 
 External Redis does not work with the sandbox broker (`SANDBOX_MODE=broker`, profile `sandbox-broker`): the egress
 proxy is on internal networks only and cannot reach it. With `docker-compose.external-redis.yml` in

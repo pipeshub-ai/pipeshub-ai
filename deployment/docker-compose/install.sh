@@ -1339,6 +1339,20 @@ no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" 
 # the installer's maintenance of it, even with its old volume still there.
 external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
 
+# Said on every launch while a store is on the operator's server and its bundled volume is still here: nothing is copied.
+# Not only in the run that moves it: .env naming the file is no sign of an earlier launch (--print-env-only saves it and
+# launches nothing, --stop leaves no container to ask). Removing the volume ends it.
+warn_moved_stores() {
+  local pair store volume
+  for pair in mongodb:mongodb_data redis:redis_data qdrant:qdrant_storage neo4j:neo4j_data; do
+    store="${pair%%:*}" volume="${PROJECT_NAME}_${pair#*:}"
+    external_store_override "$store" && volume_exists "$volume" || continue
+    warn "${store} is on your server; the bundled data is still in the volume ${volume}, and none of it was copied. This note ends when you delete that old data, once you are sure you no longer need it: docker compose -p ${PROJECT_NAME} rm -sf ${store} && docker volume rm ${volume}"
+    [[ "$store" != mongodb ]] \
+      || warn "Accounts are in MongoDB: if PipesHub comes up empty, the first account created on it is its administrator. Creating it asks for PIPESHUB_SETUP_TOKEN, except on releases 1.3.0 and earlier, where anyone who reaches the sign-up page can."
+  done
+}
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
 # service has the postgres profile, so its override turns it on too: the server would archive with nothing taking backups.
@@ -5955,7 +5969,7 @@ redis_volume_unused() {
 # backups folder, then redis-check-aof cuts it at the first bad entry. What is cut is lost, so --yes never does it.
 # Returns 0 when it repaired the log, so the caller can retry the start.
 repair_redis_aof() {
-  if $REDIS_AOF_HEAL_TRIED; then return 1; fi
+  if $REDIS_AOF_HEAL_TRIED || external_store_override redis; then return 1; fi
   local id started logs image volume report line file size cut backup reply
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=redis" 2>/dev/null | sed -n 1p)" || id=""
@@ -7291,7 +7305,9 @@ remove_withdrawn_containers() { # args: [before-start]
       # --build has not built yet: nothing goes for images that do not exist.
       ! $_USE_BUILD || docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build \
         || die "Fix the build error above and re-run install.sh. Nothing was removed."
-      RELEASED_NOTE="The ${svc} container was removed before the start, because it held a port this run publishes: HTTPS is off. To get it back, move APP_PORT off 80 and 443 and add docker-compose.https.yml to PIPESHUB_COMPOSE_OVERRIDES."
+      RELEASED_NOTE="The ${svc} container was removed before the start, because it held a port this run publishes."
+      [[ "$svc" != caddy ]] \
+        || RELEASED_NOTE+=" HTTPS is off. To get it back, move APP_PORT off 80 and 443 and add docker-compose.https.yml to PIPESHUB_COMPOSE_OVERRIDES."
       warn "$RELEASED_NOTE"
     fi
     # shellcheck disable=SC2086 # one id per line
@@ -7331,6 +7347,7 @@ prepare_mongo_for_launch() {
 if ! docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config -q; then
   die "Compose cannot read this configuration (its message is above). This run pulled and started nothing; a stack that is already running is left as it is."
 fi
+warn_moved_stores
 
 if $_USE_BUILD; then
   $FLAG_UPGRADE && info "Rebuilding image from source for tag: ${IMAGE_TAG:-local}..."
