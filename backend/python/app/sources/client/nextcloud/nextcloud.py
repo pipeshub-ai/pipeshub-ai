@@ -79,7 +79,7 @@ def check_nextcloud_base_url(base_url: str, *, public_only: bool = False) -> str
 
 def nextcloud_address_rule(*, public_only: bool = False) -> str:
     if public_only:
-        return "it must be a public address; a private network address needs a team connector set up by an admin"
+        return "it must be a public address this server can reach; a private network address is not supported"
     rule = "it must not point to this server (loopback), a link-local or a cloud metadata address"
     if private_addresses_blocked():
         rule += f", or a private network address ({PRIVATE_ADDRESS_SWITCH_ENV} is on)"
