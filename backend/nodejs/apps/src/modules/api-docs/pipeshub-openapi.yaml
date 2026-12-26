@@ -61083,6 +61083,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            Answered before the stream opens when the chat is continued by the MCP server's chat tool
+            and none of the sources it was limited to can be opened any more
+            (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
+            may have been removed, or you may no longer have access to them.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           $ref: '#/components/responses/SetupRequired'
         '500':
@@ -68548,6 +68558,16 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            Answered before the stream opens when the chat is continued by the MCP server's chat tool
+            and none of the sources it was limited to can be opened any more
+            (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
+            may have been removed, or you may no longer have access to them.").
           content:
             application/json:
               schema:
