@@ -3,6 +3,7 @@ import inspect
 import logging
 import time
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4
@@ -102,6 +103,7 @@ from app.services.principal_lifecycle.user_handover import (
 )
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from app.services.principal_lifecycle.user_transfer import (
+    HeirNotActiveError,
     project_owners,
     transfer_user_ownership,
 )
@@ -1157,23 +1159,39 @@ class EntityEventService(BaseEventService):
             delete_data = payload.get("deleteData") is True
             owners = project_owners(payload)
             await follow_projects(self.graph_provider, config_service, org_id, user_id, user_key, owners)
-            moved = await transfer_user_ownership(
-                self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
+            user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
+            is_service = (user or {}).get("kind") == "service"
+            transfer = partial(
+                transfer_user_ownership, self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
                 record=record if heir_key else None, only_shared=delete_data, project_owners=owners,
             )
-            skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
-                self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
-            )
-            self.logger.info(
-                "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
-                "%d skill(s), %d team(s); %d shared skill(s) passed to the org",
-                user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
-                skills, moved.teams, reassigned,
-            )
+            passed_on = True
+            try:
+                moved = await transfer()
+            except HeirNotActiveError:
+                # Another delivery would find the same. An heir who is only switched off has the person's projects, and
+                # their files belong with them; a removed one has passed them on, so the files wait. What else the person
+                # owned stays theirs: a restore finds it, and the purge, which chooses an heir again, moves it. A service
+                # account never comes back, so nothing waits for it.
+                moved = await transfer(also_to_inactive="everything" if is_service else "project files")
+                passed_on = is_service
+                self.logger.warning(
+                    "Deleted user %s: the heir is removed or switched off: %s passed on", user_key,
+                    "everything" if is_service else f"only {moved.kbs} project collection(s)",
+                )
+            if passed_on:
+                skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
+                    self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
+                )
+                self.logger.info(
+                    "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
+                    "%d skill(s), %d team(s); %d shared skill(s) passed to the org",
+                    user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
+                    skills, moved.teams, reassigned,
+                )
             # A person comes back with what was shared with them. A service account never does: the next one of its name
             # is another account, so nothing stays shared with this one.
-            user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
-            if (user or {}).get("kind") == "service":
+            if is_service:
                 async with self.graph_data_store.transaction() as tx_store:
                     await tx_store.delete_edges_from(user_key, CollectionNames.USERS.value, CollectionNames.PERMISSION.value)
                 await notify_principals_changed(org_id)

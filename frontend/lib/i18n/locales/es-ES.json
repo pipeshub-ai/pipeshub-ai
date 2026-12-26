@@ -130,6 +130,7 @@
       "quarantined": "Esta ejecución falló repetidamente y se detuvo. Envía tu mensaje de nuevo para volver a intentarlo.",
       "capabilityLost": "Una herramienta o conexión que necesita este agente ya no está disponible. Inténtalo de nuevo; si sigue ocurriendo, consulta a tu administrador.",
       "modelNoLongerConfigured": "El modelo de IA que usaba esta conversación ya no está configurado. Vuelve a enviar tu mensaje para continuar con un modelo actual o pide a tu administrador que revise los modelos de IA.",
+      "historyChanged": "Una respuesta anterior de este chat ya no está disponible para ti, así que esta tarea se detuvo. Vuelve a enviar tu mensaje para ejecutarla sin esa respuesta.",
       "engineUnavailable": "El motor de código de este agente no puede ejecutarse ahora en esta instalación. No se hizo nada. Consulta a tu administrador.",
       "mcpUnavailable": "No se puede conectar con los servidores MCP en este momento. Vuelve a intentarlo en un minuto; si sigue ocurriendo, consulta a tu administrador.",
       "mcpToolWithdrawn_one": "{{servers}} ya no ofrece una herramienta que usaba esta tarea, así que la tarea se detuvo. Envía tu mensaje de nuevo para continuar sin ella o pide a tu administrador que revise las herramientas de la aplicación.",

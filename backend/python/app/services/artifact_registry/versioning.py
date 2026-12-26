@@ -14,10 +14,11 @@ losing the update — see `mark_pending_reconcile`/`app/sandbox/artifact_cleanup
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from uuid import uuid4
 
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
@@ -33,12 +34,16 @@ from app.models.entities import (
     serialize_artifact_versions,
 )
 from app.utils.logging_fields import log_event
+from app.utils.spool import SpoolHandle
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.engines.durable.inputs import input_name
 from harness_core.workspace.safe_names import safe_name
 
 from .access import AccessPolicy
 from .models import Actor, ArtifactMetadata, ArtifactVersion, written_by_service_agent
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 def storage_file_name(name: str) -> str:
@@ -96,14 +101,78 @@ class VersionMappingNotFoundError(Exception):
     serving the wrong bytes."""
 
 
+class VersionNotStoredError(Exception):
+    """Storage's current object isn't the version asked for, and no index holds it. Callers answer it as "not found"."""
+
+
 def compute_content_hash(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+StoredBytes = TypeVar("StoredBytes", bytes, bytes | SpoolHandle)
+
+
+async def _hash_of(content: bytes | SpoolHandle) -> str:
+    """`compute_content_hash`, of a file in the spool too, which is never held whole."""
+    return await asyncio.to_thread(content.hash_file) if isinstance(content, SpoolHandle) else compute_content_hash(content)
+
+
+def version_entry(versions: Any, version: int) -> dict:  # noqa: ANN401 - either stored shape
+    """The bookkeeping entry of `version`; empty when there is none."""
+    return next((e for e in deserialize_artifact_versions(versions) if e.get("registryVersion") == version), {})
+
+
+async def read_version(
+    *,
+    version: int,
+    current_version: int,
+    index: int | None,
+    versions: Any,  # noqa: ANN401 - either stored shape
+    content_hash: str | None,
+    read: Callable[[int | None], Awaitable[StoredBytes]],
+    history: Callable[[], Awaitable[list[dict]]],
+) -> StoredBytes:
+    """The bytes of `version`, which storage keeps at `index` (`resolve_storage_version`), never another's.
+
+    They are compared with the hash the version was saved with: two bumps at once can write the same index. With no
+    index, the current object is all storage names for it, and a later version is written there before the graph knows of it,
+    for good when that bump is cut short. So the bytes are given only when they are known to be this version's: by the
+    hash the version was saved with (`content_hash` is the artifact's, so the first version's only while `current_version`
+    is 1: a later version whose bookkeeping was lost leaves the newest one's there).
+    Else the first version is looked for where storage puts it when a second one is written, index 0. A file from before
+    hashes were kept is given while storage holds no version after this one: it could never be opened again otherwise.
+
+    `read` gives an index's bytes, None the current object's; `history` storage's own list of versions."""
+    entries = deserialize_artifact_versions(versions)
+    expected = version_entry(entries, version).get("contentHash") or (
+        content_hash if not entries and version == current_version == 1 else None
+    )
+    content = await read(index)
+    if expected and await _hash_of(content) == expected:
+        return content
+    if index is not None:
+        if expected:
+            raise VersionNotStoredError(f"Storage does not hold version {version} of this file")
+        return content
+    # Read after the bytes: a version stored since then is in it.
+    stored = await history()
+    if not expected and len(stored) <= version:
+        return content
+    if version == 1 and stored:
+        content = await read(0)
+        if not expected or await _hash_of(content) == expected:
+            return content
+    raise VersionNotStoredError(f"Storage does not hold version {version} of this file")
+
+
 def resolve_storage_version(current_version: int, versions: Any, version: int | None) -> int | None:
     """Map a registry `version` number to the storage layer's
-    `versionHistory` index, or `None` to mean "current" (skip `?version=`
-    entirely — the fast path storage already optimizes).
+    `versionHistory` index, or `None` to mean "whatever is current" (no
+    `?version=`): no version was named, or it is the artifact's current one and
+    storage has no index for it yet, as for a file with one version. The current
+    version of any other file is read by its index too, so a version written
+    after it was checked is never what the read returns. For an artifact, None
+    is read only through `read_version`, and never signed.
 
     Pure/no-I/O so both `ArtifactRegistryService._resolve_storage_version`
     (which fetches `versions` from the graph) and the connectors' stream
@@ -118,11 +187,13 @@ def resolve_storage_version(current_version: int, versions: Any, version: int | 
     `strategies.py::BlobBackedContentStrategy` reads it straight off a raw
     graph doc, where it is the serialized string.
     """
-    if version is None or version == current_version:
+    if version is None:
         return None
     for entry in deserialize_artifact_versions(versions):
         if entry.get("registryVersion") == version:
             return entry.get("storageVersion")
+    if version == current_version:
+        return None
     raise VersionMappingNotFoundError(
         f"Version {version} has no recorded storage mapping (current version is {current_version})"
     )
@@ -154,14 +225,20 @@ def rebuild_version_bookkeeping(current_version: int, existing: object = None) -
     the original entries would have had are unrecoverable, and nothing
     reads them (`resolve_storage_version` uses registryVersion ->
     storageVersion alone). The run an `existing` entry recorded is kept: who
-    may open a version depends on it."""
+    may open a version depends on it. So is one kept without an index: the
+    storage history doesn't hold that version where its length says."""
+    unheld = {
+        entry.get("registryVersion"): entry
+        for entry in deserialize_artifact_versions(existing)
+        if entry.get("contentHash") and entry.get("storageVersion") is None
+    }
     runs = {
         entry.get("registryVersion"): entry.get(ARTIFACT_VERSION_RUN_KEY)
         for entry in deserialize_artifact_versions(existing)
         if ARTIFACT_VERSION_RUN_KEY in entry
     }
     return [
-        {
+        unheld.get(v) or {
             "registryVersion": v,
             "storageVersion": v - 1,
             **({ARTIFACT_VERSION_RUN_KEY: runs[v]} if v in runs else {}),
@@ -286,7 +363,9 @@ async def complete_pending_version(
     # Versions between: a bump whose artifact write and marker were both lost. Where the history holds one entry per
     # version, its length proves where each lives (as the read path's recovery does); otherwise they stay for that path.
     if newest < new_version - 1 and len(version_history) == new_version and all(st == r - 1 for r, st in recorded.items()):
-        versions += [e for e in rebuild_version_bookkeeping(new_version - 1) if e["registryVersion"] not in recorded]
+        # An entry kept without an index stays the only one of its version: that index was found not to hold it.
+        named = {e.get("registryVersion") for e in versions}
+        versions += [e for e in rebuild_version_bookkeeping(new_version - 1) if e["registryVersion"] not in named]
     again = newest == new_version and recorded[new_version] == storage_version
     # The marker's version is the newest, at an index no other version holds; anything else means the record moved
     # back under a version already completed, which the guarded marker write in add_version no longer does.
@@ -409,6 +488,9 @@ class VersionManager:
             logical_name=logical_name or name,
             content_hash=content_hash,
             result_schema=result_schema,
+            versions=[] if (index := upload_info.get("storageVersion")) is None else [self._first_version_entry(
+                1, index, content_hash, len(content), now, mime_type, actor.run_id,
+            )],
         )
 
         permission_edge = await self._access.grant_owner_permission(actor, artifact_id, now=now)
@@ -562,11 +644,16 @@ class VersionManager:
 
         new_version = current_version + 1
         existing_versions: list[dict] = deserialize_artifact_versions(artifact_doc.get("versions"))
+        prior_index = upload_result.get("priorStorageVersion")
         new_versions = self._append_version_bookkeeping(
             existing_versions,
             current_version=current_version,
             new_version=new_version,
             upload_result=upload_result,
+            # Only the first bump takes an index storage chose; every later version keeps the one of its own upload.
+            held_index=None if existing_versions or prior_index is None else await self._held_index(
+                actor.org_id, document_id, current_version, prior_index, artifact_doc.get("contentHash"),
+            ),
             prior_content_hash=artifact_doc.get("contentHash"),
             prior_size_bytes=artifact_doc.get("sizeInBytes"),
             prior_created_at=record.get("createdAtTimestamp") or now,
@@ -652,12 +739,52 @@ class VersionManager:
         return record
 
     @staticmethod
+    def _first_version_entry(
+        version: int, storage_version: int | None, content_hash: str | None, size_bytes: int | None, created_at: int,
+        mime_type: str | None, run_id: str | None,
+    ) -> dict:
+        """The bookkeeping of the version a file had before its first bump. With no index it is read through
+        `read_version`, by its hash."""
+        return {
+            "registryVersion": version,
+            "storageVersion": storage_version,
+            "contentHash": content_hash,
+            "sizeBytes": size_bytes,
+            "createdAt": created_at,
+            **({"mimeType": mime_type} if mime_type else {}),
+            # The only version an artifact can have before its first bump is the one its creating run wrote.
+            **({ARTIFACT_VERSION_RUN_KEY: run_id or None} if version == 1 else {}),
+        }
+
+    async def _held_index(
+        self, org_id: str, document_id: str, version: int, reported: int | None, content_hash: str | None,
+    ) -> int | None:
+        """The index storage keeps `version` at, the one a file had before its first bump, or None when what it holds
+        there isn't that version or can't be read: storage took it from its current object, which a bump cut short
+        inside storage had already overwritten. A file from before hashes were kept can't be compared."""
+        # The first version is at index 0; what is before the new one is a bump the graph never heard of.
+        index = 0 if version == 1 else reported
+        if index is None or not content_hash:
+            return index
+        try:
+            if compute_content_hash(await self._blob_store.read_stored_version(org_id, document_id, index)) == content_hash:
+                return index
+            outcome = "does not hold"
+        except Exception:
+            outcome = "could not be read for"
+            logger.warning("add_version: reading back document=%s failed", document_id, exc_info=True)
+        logger.warning("add_version: storage index %d of document=%s %s version %d; kept without an index",
+                       index, document_id, outcome, version)
+        return None
+
+    @staticmethod
     def _append_version_bookkeeping(
         existing_versions: list[dict],
         *,
         current_version: int,
         new_version: int,
         upload_result: dict[str, Any],
+        held_index: int | None,
         prior_content_hash: str | None,
         prior_size_bytes: int | None,
         prior_created_at: int,
@@ -689,16 +816,10 @@ class VersionManager:
         # it never got one at create() time because no blob version existed
         # yet to point at.
         if not versions and prior_storage_version is not None:
-            versions.append({
-                "registryVersion": current_version,
-                "storageVersion": prior_storage_version,
-                "contentHash": prior_content_hash,
-                "sizeBytes": prior_size_bytes,
-                "createdAt": prior_created_at,
-                **({"mimeType": prior_mime_type} if prior_mime_type else {}),
-                # The only version an artifact can have before its first bump is the one its creating run wrote.
-                **({ARTIFACT_VERSION_RUN_KEY: prior_run_id or None} if current_version == 1 else {}),
-            })
+            versions.append(VersionManager._first_version_entry(
+                current_version, held_index, prior_content_hash, prior_size_bytes, prior_created_at, prior_mime_type,
+                prior_run_id,
+            ))
         elif not versions:
             # The backfill above is the ONLY chance to record where version
             # `current_version`'s bytes live, so losing it here makes every

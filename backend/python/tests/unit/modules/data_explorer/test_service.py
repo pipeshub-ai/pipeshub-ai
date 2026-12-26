@@ -1,4 +1,6 @@
 """The explorer service: answers in one shape, pages with opaque cursors, caps and redacts."""
+import asyncio
+
 import pytest
 
 from app.modules.data_explorer.models import (
@@ -57,6 +59,80 @@ async def test_a_search_never_matches_a_value_the_answer_masks() -> None:
     for value in ("eyJ", '{"password'):
         got = await svc.search(SearchRequest(collection="users", filter=Filter(field="note", op="prefix", value=value)))
         assert [x["key"] for x in got["nodes"]] == (["u003"] if value == "eyJ" else [])
+
+
+async def test_the_cursor_says_nothing_of_a_match_on_a_masked_value() -> None:
+    """Named or only hinted at, a dropped hit in the cursor would tell a right guess from a wrong one."""
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlX2hlcmU"
+    graph = world()
+    users = graph.nodes["users"]
+    svc = DataExplorerService(graph, "o1")
+
+    async def ask(limit: int = 1, cursor: str | None = None) -> dict:
+        return await svc.search(SearchRequest(
+            collection="users", limit=limit, cursor=cursor, filter=Filter(field="note", op="prefix", value="eyJ")))
+
+    for key in ("u001", "u002", "u004", "u006"):
+        users[key]["note"] = jwt
+    assert await ask() == {"nodes": [], "edges": [], "nextCursor": None}  # as if nothing had matched
+    for key in ("u003", "u005"):
+        users[key]["note"] = "eyJ is how a token starts"
+    first = await ask()
+    assert [n["key"] for n in first["nodes"]] == ["u003"]
+    assert decode_cursor(first["nextCursor"], str) == "u003"
+    last = await ask(cursor=first["nextCursor"])
+    assert ([n["key"] for n in last["nodes"]], last["nextCursor"]) == (["u005"], None)
+
+
+async def test_reading_on_past_masked_matches_never_ends_in_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many masked matches answer as none do: an empty page, not "too slow"."""
+    monkeypatch.setattr("app.modules.data_explorer.service.READ_ON_S", 0.05)
+    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl"
+    reads = 0
+
+    class Slow:
+        async def explorer_find_nodes(self, *_a: object, limit: int, after: str | None, **_k: object) -> list[dict]:
+            nonlocal reads
+            reads += 1
+            await asyncio.sleep(0.02)
+            start = int(after or 0) + 1
+            return [{"id": f"{i:09d}", "note": token} for i in range(start, start + limit)]
+
+    ask = SearchRequest(collection="users", limit=1, filter=Filter(field="note", op="prefix", value="eyJ"))
+    assert await asyncio.wait_for(DataExplorerService(Slow(), "org-1").search(ask), 2) == {
+        "nodes": [], "edges": [], "nextCursor": None}
+    assert 1 < reads < 10
+
+
+async def test_a_slow_first_read_leaves_less_time_to_read_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both together stay inside the limit of the route, whose timeout is another answer."""
+    monkeypatch.setattr("app.modules.data_explorer.service.READ_TIMEOUT_S", 1.3)
+    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl"
+
+    class Slow:
+        async def explorer_find_nodes(self, *_a: object, limit: int, after: str | None, **_k: object) -> list[dict]:
+            await asyncio.sleep(0.2)
+            start = int(after or 0) + 1
+            return [{"id": f"{i:09d}", "note": token} for i in range(start, start + limit)]
+
+    ask = SearchRequest(collection="users", limit=1, filter=Filter(field="note", op="prefix", value="eyJ"))
+    assert (await asyncio.wait_for(DataExplorerService(Slow(), "org-1").search(ask), 1.3))["nodes"] == []
+
+
+async def test_a_search_cut_short_after_shown_hits_can_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.data_explorer.service.READ_ON_S", 0.05)
+    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl"
+
+    class Slow:
+        async def explorer_find_nodes(self, *_a: object, limit: int, after: str | None, **_k: object) -> list[dict]:
+            await asyncio.sleep(0.02)
+            start = int(after or 0) + 1
+            return [{"id": f"{i:09d}", "note": "eyJ is how it starts" if i == 1 else token} for i in range(start, start + limit)]
+
+    ask = SearchRequest(collection="users", limit=2, filter=Filter(field="note", op="prefix", value="eyJ"))
+    page = await DataExplorerService(Slow(), "org-1").search(ask)
+    assert [n["key"] for n in page["nodes"]] == ["000000001"]
+    assert decode_cursor(page["nextCursor"], str) == "000000001"  # a shown row, never a masked one
 
 
 async def test_a_filter_on_a_secret_field_is_refused() -> None:

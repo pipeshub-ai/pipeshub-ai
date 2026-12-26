@@ -64,6 +64,12 @@ from app.services.graph_db.common.inheritance_walk import (
     read_pages,
     walk_inheritance,
 )
+from app.services.graph_db.common.people_merge import (
+    MERGED_KEY_PREFIX,
+    merged_key,
+    merged_prefix,
+    plan_mark,
+)
 from app.services.graph_db.common.query_shape import (
     check_max_generation_text_inputs,
     clamp_hops,
@@ -217,6 +223,7 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.containment import containment_param
+from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
     cypher_file_name,
@@ -447,6 +454,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
     TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
     Neo4jClient,
+    is_constraint_failure,
     is_write_conflict,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
@@ -5190,10 +5198,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 RETURN {return_expr}
                 """
 
+            # Named fields are property values, which need no conversion by the driver; a whole node does.
             results = await self.client.execute_query(
                 query,
                 parameters=parameters,
-                txn_id=transaction
+                txn_id=transaction,
+                plain=bool(return_fields),
             )
 
             # Convert results
@@ -14626,6 +14636,44 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         )
         note_marked(rows)
 
+    async def _refuse_without_delete_role(
+        self, record: dict, user_id: str, org_id: str, transaction: str | None
+    ) -> dict | None:
+        """As the PostgreSQL provider's: a refusal unless the user holds a deleting role on the record, granted to them,
+        to a source account they are linked to in the record's connector, or to a group, role or team either is in."""
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        if not user:
+            return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
+        rows = await self.client.execute_query(
+            """
+            MATCH (u:User {id: $user_key})
+            OPTIONAL MATCH (u)-[:AUTHENTICATED_AS {connectorId: $connector_id}]->(a:User|SourceAccount)
+              WHERE coalesce(a.state, '') <> 'withdrawn'
+            WITH u, collect(a) AS accounts
+            UNWIND [u] + accounts AS member
+            MATCH (r:Record {id: $record_id})
+            CALL {
+                WITH member, r
+                MATCH (member)-[p:PERMISSION {type: 'USER'}]->(r)
+                RETURN p.role AS role
+                UNION
+                WITH member, r
+                MATCH (member)-[:PERMISSION {type: 'USER'}]->(via:Group|Role|Teams)-[p:PERMISSION]->(r)
+                RETURN p.role AS role
+            }
+            RETURN DISTINCT role
+            """,
+            parameters={
+                "user_key": user.get("id") or user.get("_key"),
+                "connector_id": record.get("connectorId") or "",
+                "record_id": record.get("id") or record.get("_key"),
+            },
+            txn_id=transaction,
+        )
+        if may_delete(record.get("connectorName", ""), {row["role"] for row in rows or []}):
+            return None
+        return {"success": False, "code": 403, "reason": "User lacks permission to delete this record"}
+
     async def delete_record(
         self,
         record_id: str,
@@ -14711,6 +14759,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "orgId": record.get("orgId"),
                     "isKb": True,
                 }
+
+            if DeleteSource(delete_source) is DeleteSource.USER and (
+                refusal := await self._refuse_without_delete_role(record, user_id, org_id, transaction)
+            ):
+                return refusal
 
             if soft_delete:
                 deleted_by = None
@@ -14834,7 +14887,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     record.id, user_id, record.org_id, transaction,
                     soft_delete=True, delete_source=DeleteSource.CONNECTOR,
                 )
-            result = await self.delete_record(record.id, user_id, record.org_id, transaction)
+            result = await self.delete_record(
+                record.id, user_id, record.org_id, transaction, delete_source=DeleteSource.CONNECTOR
+            )
             # Raised, as on ArangoDB, so the caller's transaction rolls back.
             if not result.get("success"):
                 raise Exception(f"Deletion failed: {result.get('reason', 'Unknown error')}")
@@ -21944,6 +21999,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first gallery listing. ``user_id`` is the graph user key."""
         try:
@@ -21983,8 +22040,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 + '\n            RETURN coalesce(perm.role = "OWNER", false) AS owned, count(rec) AS total\n            '
             )
             results = await self.client.execute_query(query, parameters=params)
-            count_results = await self.client.execute_query(count_query, parameters=params)
             records = [row.get("result", row) for row in (results or [])]
+            if not with_counts:
+                return records, {}
+            count_results = await self.client.execute_query(count_query, parameters=params)
             counts = {"mine": 0, "shared": 0}
             for row in count_results or []:
                 counts["mine" if row.get("owned") else "shared"] += int(row.get("total") or 0)
@@ -22820,6 +22879,159 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="upsert_person_by_source_key")
             return None
+
+    _PERSON_ROW = (
+        "p.id AS id, p.sourceKey AS sourceKey, p.email AS email, p.createdAtTimestamp AS createdAtTimestamp, "
+        "p.updatedAtTimestamp AS updatedAtTimestamp"
+    )
+
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        if not prefix:
+            raise ValueError("a source key range needs a prefix")
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            RETURN {self._PERSON_ROW}
+            ORDER BY p.sourceKey LIMIT $limit
+            """,
+            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
+        keys = sorted({k for k in source_keys if k})
+        if not keys:
+            return []
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey IN $keys RETURN {self._PERSON_ROW} ORDER BY p.id",
+            parameters={"org_id": org_id, "keys": keys},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """See :meth:`IGraphDBProvider.mark_people_merged`. The persons are write-locked first, so two merges of one
+        group serialise; a holder written meanwhile fails the key constraint, which answers None."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        ids = sorted({into_id, *(f for f in from_ids if f)})
+        txn = await self.begin_transaction([], [CollectionNames.PEOPLE.value])
+        try:
+            rows = await self.client.execute_query(
+                f"""
+                CALL {{
+                    MATCH (p:{label}) WHERE p.id IN $ids RETURN p
+                    UNION
+                    MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey = $source_key RETURN p
+                }}
+                WITH p WHERE p.orgId = $org_id
+                SET p.orgId = p.orgId
+                RETURN p.id AS id, p.email AS email, p.sourceKey AS sourceKey,
+                       EXISTS {{ (p)-[x]-() WHERE type(x) <> '{entity_rel}' }} AS other_edges
+                """,
+                parameters={"ids": ids, "org_id": org_id, "source_key": source_key}, txn_id=txn,
+            )
+            plan = plan_mark(into_id, from_ids, source_key=source_key, holder_id=holder_id,
+                             persons={str(r["id"]): dict(r) for r in rows or []})
+            if plan is None or not plan.writes:
+                await self.rollback_transaction(txn)
+                return None if plan is None else plan.result()
+            now = get_epoch_timestamp_in_ms()
+            if plan.marked:
+                await self.client.execute_query(
+                    f"""
+                    UNWIND $marks AS m
+                    MATCH (p:{label} {{id: m.id}}) WHERE p.orgId = $org_id
+                    SET p.sourceKey = m.key, p.updatedAtTimestamp = $now
+                    """,
+                    parameters={"marks": [{"id": f, "key": merged_key(into_id, f)} for f in plan.marked],
+                                "org_id": org_id, "now": now}, txn_id=txn,
+                )
+                # Folded earlier into one now folded: their survivor is ours.
+                await self.client.execute_query(
+                    f"""
+                    UNWIND $prefixes AS pre
+                    MATCH (q:{label}) WHERE q.orgId = $org_id AND q.sourceKey STARTS WITH pre
+                    SET q.sourceKey = $merged + $into_id + ':' + q.id
+                    """,
+                    parameters={"prefixes": [merged_prefix(f) for f in plan.marked], "org_id": org_id,
+                                "into_id": into_id, "merged": MERGED_KEY_PREFIX}, txn_id=txn,
+                )
+            if plan.rekey:
+                await self.client.execute_query(
+                    f"MATCH (p:{label} {{id: $into_id}}) WHERE p.orgId = $org_id "
+                    "SET p.sourceKey = $source_key, p.updatedAtTimestamp = $now",
+                    parameters={"into_id": into_id, "org_id": org_id, "source_key": source_key, "now": now}, txn_id=txn,
+                )
+            await self.commit_transaction(txn)
+            return plan.result()
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            if is_constraint_failure(exc):
+                return None
+            raise
+
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        rows = await self.client.execute_query(
+            f"""
+            OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
+            OPTIONAL MATCH (into:{label} {{id: $into_id}})
+                WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
+            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
+            CALL {{
+                WITH p, into, ok
+                WITH p, into WHERE ok
+                MATCH (p)-[r:{entity_rel}]-()
+                WITH DISTINCT p, into, r LIMIT $limit
+                WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
+                        CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
+                CALL {{
+                    WITH r, a, b
+                    OPTIONAL MATCH (a)-[d:{entity_rel}]->(b)
+                        WHERE d <> r AND (d.edgeType = r.edgeType OR (d.edgeType IS NULL AND r.edgeType IS NULL))
+                    WITH r, a, b, count(d) AS same
+                    // A person-to-person edge between the two would join the survivor to itself: dropped.
+                    FOREACH (_ IN CASE WHEN same = 0 AND a <> b THEN [1] ELSE [] END |
+                        CREATE (a)-[m:{entity_rel}]->(b) SET m = properties(r))
+                    DELETE r
+                    RETURN 1 AS one
+                }}
+                RETURN count(one) AS moved
+            }}
+            RETURN ok, moved
+            """,
+            parameters={"from_id": from_id, "into_id": into_id, "org_id": org_id, "marked": merged_key(into_id, from_id),
+                        "merged": MERGED_KEY_PREFIX, "limit": max(1, limit)},
+        )
+        if not rows or not rows[0]["ok"]:
+            return None
+        return int(rows[0]["moved"] or 0)
+
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.delete_merged_person`."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (p:{label} {{id: $id}})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            DELETE p
+            RETURN count(*) AS deleted
+            """,
+            parameters={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},
+        )
+        return bool(rows and rows[0]["deleted"])
+
     async def ensure_app_membership(
         self,
         principal_id: str,
@@ -24844,17 +25056,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "kh v3 access query:\n%s\nparams=%s",
             query, {"user_key": user_key, "org_id": org_id},
         )
-        try:
-            rows = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
-                **({"timeout": timeout} if timeout is not None else {}),
-            )
-        except Exception:
-            raise
+        # As long to plan as the gate alone (`get_knowledge_hub_access_context_v2`) and more: the plan is kept and renewed the same way.
+        rows = await self._kh_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction, timeout=timeout,
+        )
         payload = rows[0] if rows else {}
-        grantee_ids = [x for x in (payload.get("grantees") or []) if x]
+        grantee_ids =[x for x in (payload.get("grantees") or []) if x]
         gated_app_ids = [x for x in (payload.get("gatedApps") or []) if x]
         by_connector: dict[str, list[str]] = {app_id: [] for app_id in gated_app_ids}
         dropped = 0
@@ -25236,7 +25443,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
         if self._kh_time_left(None) == 0:
             raise KnowledgeHubListingBusy(timed_out=True)
+        arrived = time.monotonic()
         await self._kh_server_restarted(timeout)
+        if timeout is not None:
+            # A caller's own limit covers the wait for that read too, not only the planning and the statement after it.
+            timeout -= time.monotonic() - arrived
+            if timeout <= 0:
+                raise KnowledgeHubListingBusy(timed_out=True)
         planning, planned = self._kh_plans()
         # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
@@ -35173,47 +35386,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # Use it directly to match the user node
             user_key = user_id
 
-            # Get user document by id to extract userId for team queries
-            user_query = f"""
-            MATCH (u:{user_label} {{id: $user_key}})
-            RETURN u
-            LIMIT 1
-            """
-            user_result = await self.client.execute_query(
-                user_query,
-                parameters={"user_key": user_key},
-                txn_id=transaction
-            )
-
-            # Get user's teams - need userId (external ID) for team lookup
+            # Teams of this user node only: the same person can have one in another organization, with teams of its own.
             user_team_ids = []
             team_failure: Exception | None = None
-            if user_result:
-                try:
-                    user_dict = dict(user_result[0]["u"])
-                    user_doc = self._neo4j_to_arango_node(user_dict, CollectionNames.USERS.value)
-                    actual_user_id = user_doc.get("userId")
-
-                    if actual_user_id:
-                        # Get user's teams using userId (external ID)
-                        user_teams_query = f"""
-                        MATCH (u:{user_label} {{userId: $user_id}})-[p:{permission_rel}]->(t:{team_label})
-                        WHERE p.type = 'USER'
-                        RETURN t.id AS team_id
-                        """
-                        user_teams_result = await self.client.execute_query(
-                            user_teams_query,
-                            parameters={"user_id": actual_user_id},
-                            txn_id=transaction
-                        )
-                        user_team_ids = [r["team_id"] for r in user_teams_result] if user_teams_result else []
-                except Exception as e:
-                    if raise_on_error:
-                        team_failure = e  # raised below only when the user's own grant does not answer
-                    else:
-                        error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                                op="get_template", step="user_teams")
-                    # Continue without teams - individual permission check will still work
+            try:
+                user_teams_query = f"""
+                MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(t:{team_label})
+                WHERE p.type = 'USER' AND (u.orgId IS NULL OR t.orgId IS NULL OR t.orgId = u.orgId)
+                RETURN t.id AS team_id
+                """
+                user_teams_result = await self.client.execute_query(
+                    user_teams_query, parameters={"user_key": user_key}, txn_id=transaction
+                )
+                user_team_ids = [r["team_id"] for r in user_teams_result] if user_teams_result else []
+            except Exception as e:
+                if raise_on_error:
+                    team_failure = e  # raised below only when the user's own grant does not answer
+                else:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                            op="get_template", step="user_teams")
+                # Continue without teams - individual permission check will still work
 
             # Check individual user permissions on the template
             individual_query = f"""

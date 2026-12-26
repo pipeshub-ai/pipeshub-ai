@@ -488,6 +488,10 @@ tick.
 
   Each retry before that is a WARNING `connector schedule reconcile: retrying after error` with `attempt`. `is_active`,
   `selected_strategy` and `interval_minutes` are metadata.
+- **A schedule sweep** that cannot read the schedules or the connector list changes nothing and writes one
+  `Connector schedule sweep aborted; nothing changed` with `error_class` and the error, at `levelFor(error_class)`: an unreachable
+  connector service is WARNING; our bug, or the service refusing this server's own token (401/403, `misconfigured`), ERROR with the
+  stack. The next sweep tries again.
 
 ## Messaging consumers
 
@@ -1674,14 +1678,23 @@ line of its own.
 
 ### Health probe (Node)
 
-`GET /api/v1/health` (the Helm probe) checks the graph and vector databases through the connector service and writes one
+`GET /api/v1/health` (the Helm probe) checks the stores, the graph and vector databases through the connector service, and
+`GET /api/v1/health/services` (the Docker health check and the app's health notice) checks the Python services. Each writes one
 `health.check.changed` line when a check's state changes: WARNING when it turns `unhealthy` or `unknown` (the connector service
 refused the connection), INFO when it is `healthy` again, DEBUG while a probe finds the state the last one found. The first probe
-of a healthy check is DEBUG; a pod that starts before the connector service writes one WARNING `unknown` and then one INFO. The
-line has `status` (the check's HTTP status), `error_class` and `reason` (`timeout`, `request_failed`, `connector_refused`), with
-`check` (`graph_db`, `vector_db`), `state` and `previous` in the metadata. The state is kept per process. A store type the Python
-services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
-middleware: one `http.request.error` and a 500.
+of a healthy check is DEBUG; a pod that starts before the connector service writes one WARNING per check that needs it and then one
+INFO each. The line has `status` (the check's HTTP status), `error_class` and `reason`, with `check`, `state` and `previous` in the
+metadata. The state is kept per process.
+
+| `check` | Route | `reason` |
+|---|---|---|
+| `graph_db`, `vector_db` | `/health` | `timeout`, `request_failed`, `connector_refused` |
+| `redis` (the cache, whichever store holds it), `message_broker`, `mongodb` or `postgres`, `kv_store` (etcd only) | `/health` | `timeout`, `check_failed` |
+| `query`, `connector` | `/health/services` | `timeout`, `request_failed`, `connection_refused`, `degraded` (a 200 that says so), `unexpected_answer` |
+
+A service's answer body is never logged. The other Python services on `/health/services` do not make its answer unhealthy and
+write no line there. A store type the Python services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of
+`GET /api/v1/health` goes to the error middleware: one `http.request.error` and a 500.
 
 The Node process asks `query`, `connector`, `indexing` and `docling` for their health itself every 30 seconds
 (`watchServiceOutages`; no route has to be called, so it works under Helm with no dashboard open), and writes one ERROR
