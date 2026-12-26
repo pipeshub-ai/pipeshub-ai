@@ -3860,6 +3860,21 @@ describe('ConfigurationManager Controller', () => {
   // Kafka Config
   // -----------------------------------------------------------------------
   describe('createKafkaConfig', () => {
+    it('refuses while KAFKA_CONFIG_FROM_ENV makes the environment the source, and writes nothing', async () => {
+      const kvs = createMockKeyValueStore()
+      const next = createMockNext()
+      const fromEnv = process.env.KAFKA_CONFIG_FROM_ENV
+      process.env.KAFKA_CONFIG_FROM_ENV = 'true'
+      try {
+        await createKafkaConfig(kvs)(createMockRequest({ body: { brokers: ['localhost:9092'] } }), createMockResponse(), next)
+      } finally {
+        if (fromEnv === undefined) delete process.env.KAFKA_CONFIG_FROM_ENV
+        else process.env.KAFKA_CONFIG_FROM_ENV = fromEnv
+      }
+      expect(kvs.set.called).to.equal(false)
+      expect(next.firstCall.args[0].message).to.contain('KAFKA_CONFIG_FROM_ENV')
+    })
+
     it('should save Kafka config successfully', async () => {
       const kvs = createMockKeyValueStore()
       const handler = createKafkaConfig(kvs)

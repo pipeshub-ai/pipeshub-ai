@@ -42,6 +42,7 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
     DEADLINE_SECONDS,
     accepted_caveats,
     build_linker,
+    names_look_alikes,
     unlinked_line,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_iso_to_epoch_ms
@@ -50,6 +51,7 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.config.constants.service import config_node_constants
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import VALUE_KINDS, EntityKind
@@ -426,6 +428,8 @@ async def _link_name(
         logger.warning("find_records_by_value: name lookup failed", exc_info=True)
         return [], LOOKUP_FAILED_MSG, ""
     result = linking.results[0]
+    if names_look_alikes(result):
+        note_unnamed(state)
     # A cut-short access check is never mentioned, beside an accepted name or not: only
     # candidates not yet found readable keep a check running, so saying so would hint
     # that unreadable ones exist.
