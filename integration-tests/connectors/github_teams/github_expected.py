@@ -53,6 +53,21 @@ from app.utils.time_conversion import datetime_to_epoch_ms
 # write time, so a test cannot know them ahead of time. Pass as ``skip_compare``.
 PROCESSOR_ASSIGNED_FIELDS = frozenset({"created_at", "updated_at"})
 
+# ``RecordGroup.from_arango_base_record_group`` does not hydrate
+# ``inherit_permissions``, so a group read back from the graph always reports the
+# model default regardless of what was written. Comparing the field would assert
+# nothing; the tests assert the real INHERIT_PERMISSIONS edge instead.
+GROUP_SKIP = PROCESSOR_ASSIGNED_FIELDS | frozenset({"inherit_permissions"})
+
+# ``extraction_status`` and ``md5_hash`` are written by the indexing pipeline after the
+# record lands, so comparing them races the pipeline exactly the way ``indexing_status``
+# (already in the validator's default skip set) would.
+RECORD_SKIP = PROCESSOR_ASSIGNED_FIELDS | frozenset({"extraction_status", "md5_hash"})
+
+# Code-file source timestamps are filled by the background backfill that outlives the
+# sync, so a comparison races it. The timestamp tests poll for them instead.
+CODE_SKIP = RECORD_SKIP | frozenset({"source_created_at", "source_updated_at"})
+
 # Same set the connector derives its preview flag from — the shared ExtensionTypes
 # enum, not a copy of the connector's private constant.
 _PREVIEW_RENDERABLE_EXTENSIONS = frozenset(ext.value for ext in ExtensionTypes)

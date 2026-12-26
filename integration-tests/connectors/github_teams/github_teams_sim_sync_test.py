@@ -65,6 +65,7 @@ class TestGithubSimSync:
         task = await g.get_record_parent_external_id(w.connector_id, f"{rid}/issues/3")
         assert task == f"{rid}/issues/2", f"the sub-issue's parent is {task}"
         assert f"{rid}/issues/4" in await g.get_record_outgoing_relations(w.connector_id, f"{rid}/issues/5", "BLOCKS")
+        assert not await g.get_record_outgoing_relations(w.connector_id, f"{rid}/issues/4", "BLOCKS"), "the link is stored both ways"
         asked = [c["path"] for c in w.sim.calls() if c["path"].endswith("/dependencies/blocking")]
         assert asked == ["/repos/acme/widgets/issues/5/dependencies/blocking"], \
             f"the dependency read must be asked for the blocker alone: {asked}"

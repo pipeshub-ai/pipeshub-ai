@@ -56,7 +56,8 @@ class TestGithubSimFilters:
         status = {}
         for r in await w.records():
             status.setdefault(r["recordType"], set()).add(r["indexingStatus"])
-        assert status["TICKET"] == {"AUTO_INDEX_OFF"} and status["CODE_FILE"] == {"AUTO_INDEX_OFF"}, status
+        # FILE: the folders, which take the code files' switch.
+        assert status["TICKET"] == status["CODE_FILE"] == status["FILE"] == {"AUTO_INDEX_OFF"}, status
         assert "AUTO_INDEX_OFF" not in status["PULL_REQUEST"], status
         await w.assert_matches_source("indexing off")
 
@@ -66,6 +67,8 @@ class TestGithubSimFilters:
         assert outcome == "refused", "an instance holding two repositories was enabled"
         assert not w.connector().get("isActive")
         assert not await w.records()
+        refusal = w.client.request("POST", f"/api/v1/connectors/{w.connector_id}/toggle", json={"type": "sync"})
+        assert refusal.status_code == 400 and "Narrow it down to one" in refusal.text, refusal.text[:300]
         assert succeeded(await w.restart(repo_filter("acme/widgets")))
         await w.assert_matches_source("narrowed to one repository")
 
@@ -84,6 +87,11 @@ class TestGithubSimFilters:
         assert {"acme/widgets", "acme/gadgets"} <= set(repos), repos
         assert all("/" in r for r in repos)
         assert options("repo_ids", limit=1)["hasMore"] is True
+        # A search also reaches public repositories: the account's own come first.
+        w.ops({"op": "add_user", "login": "stranger"},
+              {"op": "add_repo", "owner": "stranger", "name": "widgets", "visibility": "public", "files": {"x.py": "x\n"}})
+        found = [o["id"] for o in options("repo_ids", search="widgets")["options"]]
+        assert found[0] == "acme/widgets" and "stranger/widgets" in found, found
         assert w.client.request("GET", f"/api/v1/connectors/{w.connector_id}/filters/issues/options",
                                 params={"page": 1, "limit": 20}).status_code == 400
 

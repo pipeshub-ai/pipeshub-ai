@@ -348,6 +348,13 @@ class GithubSim:
     def expected(self) -> dict[str, Any]:
         return self.call("GET", "/_sim/github/expected")
 
+    def api(self, path: str) -> dict[str, Any] | list[dict[str, Any]]:
+        """What GitHub's REST API answers the sync account for ``path``: the source a stored record is compared with."""
+        resp = self.http.get(f"{self.base_url}{path}", timeout=self.timeout,
+                             headers={"Host": API_HOST, "Authorization": f"Bearer {ADMIN_TOKEN}"})
+        resp.raise_for_status()
+        return resp.json()
+
     def calls(self, since: int = 0) -> list[dict[str, Any]]:
         return self.call("GET", f"/_sim/github/calls?since={since}")["calls"]
 
@@ -497,6 +504,10 @@ class GithubWorld:
         self.sim.call("DELETE", "/_sim/faults")
         assert not (rules and must_fire) or fired, f"no injected fault fired, so the test proves nothing: {rules}"
         return len(fired)
+
+    def emails(self) -> dict[str, str]:
+        """GitHub account id -> the address the connector knows that person by."""
+        return {str(u["id"]): u["email"] for u in self.sim.expected()["users"] if u["email"]}
 
     def repo_id(self, key: str = "widgets") -> int:
         return next(r["id"] for r in self.sim.expected()["repos"] if key in (r["key"], r["full_name"]))

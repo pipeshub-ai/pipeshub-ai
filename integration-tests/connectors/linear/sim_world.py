@@ -65,6 +65,8 @@ from pipeshub_client import (  # type: ignore[import-not-found]
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.constants import ConnectorStateKeys
+from app.sources.client.linear.linear import LinearClient, LinearTokenConfig
+from app.sources.external.linear.linear import LinearDataSource
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -297,6 +299,12 @@ class LinearSim:
 
     def expected(self) -> dict[str, Any]:
         return self.call("GET", "/_sim/linear/expected")
+
+    def datasource(self) -> LinearDataSource:
+        """Linear's API as the sync account sees it, on the published port: the source a stored record is compared with."""
+        client = LinearClient.build_with_config(LinearTokenConfig(token=API_KEY))
+        client.get_client().endpoint = f"{self.base_url}/graphql"
+        return LinearDataSource(client)
 
     def stats(self) -> dict[str, Any]:
         return self.call("GET", "/_sim/linear/stats")
