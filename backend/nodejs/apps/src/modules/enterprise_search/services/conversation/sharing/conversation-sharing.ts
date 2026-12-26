@@ -10,6 +10,7 @@ import {
   type SessionScope,
   type SessionShareDto,
 } from '../../../../../libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../../../libs/repositories/conversation/chat-files';
 import { createUnitOfWork } from '../../../../../libs/repositories/doc-store';
 import type { Tx } from '../../../../../libs/repositories/uow';
 import { getUserRepository } from '../../../../../libs/repositories/user';
@@ -328,10 +329,14 @@ export class ConversationSharing implements IConversationSharing {
     const userIds = normalizedIds(requestedIds);
     // Revoke before the list changes: a refused revoke leaves the people listed, so the owner can retry. A chat
     // that is gone asks the query service nothing.
-    if (!(await findConversation(grant, identity))) {
+    const shared = await findConversation(grant, identity);
+    if (!shared) {
       throw new NotFoundError('Conversation not found or unauthorized');
     }
-    const change = this.shareChange(grant, identity, userIds);
+    const change = {
+      ...this.shareChange(grant, identity, userIds),
+      earlierOwnerIds: earlierOwnersOf(shared),
+    };
     await conversationExtensions().content.revoke(change);
     let projectId: string | undefined;
     const result = await this.withParticipantRecord(
