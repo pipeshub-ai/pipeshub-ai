@@ -586,7 +586,9 @@ class BaseConnector(ABC):
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
             )
             return
-        spec = SyncSpec(connector_id=self.connector_id, connector_name=self.connector_name.value, org_id=org_id)
+        # A few connectors keep the name as its plain value, not the enum member.
+        connector_name = getattr(self.connector_name, "value", self.connector_name)
+        spec = SyncSpec(connector_id=self.connector_id, connector_name=connector_name, org_id=org_id)
         result = await dispatcher.submit(spec)
         if result is SubmitResult.DECLINED_RUNNING:
             # The running sync may have read the source before this change; its finalizer re-issues the request.
@@ -808,7 +810,7 @@ class BaseConnector(ABC):
                     )
                     if user and user.get("email"):
                         self.creator_email = user.get("email")
-                        self.logger.debug(f"Cached creator email: {self.creator_email}")
+                        self.logger.debug(f"Read the address of creator {self.created_by}")
             except Exception as e:
                 if raise_on_error:
                     raise
@@ -857,7 +859,7 @@ class BaseConnector(ABC):
             self.logger.warning(
                 "USER_APP_RELATION upsert failed for connector %s creator %s: %s.",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
                 e,
             )
 
@@ -987,7 +989,7 @@ class BaseConnector(ABC):
                 "USER_APP_RELATION upsert failed for connector %s creator %s: %s. "
                 "Continuing with ConnectorGroup upsert.",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
                 e,
             )
 
@@ -1016,7 +1018,7 @@ class BaseConnector(ABC):
         self.logger.info(
             "ConnectorGroup ensured for connector %s (members: %s)",
             self.connector_id,
-            self.creator_email,
+            self.created_by,
         )
         return self._connector_group_permission
 

@@ -77,6 +77,7 @@ class TestArango:
         provider.execute_query = AsyncMock(side_effect=[
             [{"root_keys": ["folder"], "tree_keys": ["folder", "file", "column"], "keys": ["folder", "file", "column"], "guard_edges": []}],
             marked,
+            [],     # the marked records' link key edges move in the same transaction
         ])
 
         result = await provider.soft_delete_records(["folder"], "conn-1", delete_source="CONNECTOR", batch_id="b1")
@@ -138,7 +139,9 @@ class TestPostgres:
         provider = self._provider()
         live = {r["id"]: r for r in _records("id") if r["id"] != "trashed"}
         provider._walk_subtree = AsyncMock(return_value=(["folder"], live, {}))
-        tx = MagicMock(fetch=AsyncMock(return_value=[{"id": key, "name": key, "vrid": None, "oid": "org-1"} for key in live]))
+        marked = [{"id": key, "name": key, "vrid": None, "oid": "org-1"} for key in live]
+        # The mark, then the move of the marked records' link key edges (no key edges here).
+        tx = MagicMock(fetch=AsyncMock(side_effect=[marked, []]))
 
         async def q(fn: object, _transaction: object, *, write: bool = False) -> object:
             return await fn(tx)

@@ -652,6 +652,26 @@ describe('MessageList — scrolling', () => {
     expect(loadOlder).not.toHaveBeenCalled();
   });
 
+  it('does not ask for a page of a chat that is opened just after a page landed in another', () => {
+    const pagination = (currentPage: number) => ({ messagePagination: { currentPage, hasOlderMessages: true, isLoadingOlder: false } });
+    thread.messages = TWO_TURNS;
+    const first = openConversation('conv-1', pagination(1));
+    const second = useChatStore.getState().createSlot('conv-2');
+    useChatStore.getState().updateSlot(second, { isInitialized: true, savedScrollTop: 0, ...pagination(2) });
+    render(<MessageList />);
+    settle();
+
+    act(() => useChatStore.getState().updateSlot(first, pagination(2)));
+    act(() => {
+      thread.messages = [user('v1', 'Another chat'), assistant('b1', 'Another answer')];
+      useChatStore.getState().setActiveSlot(second);
+    });
+    settle();
+
+    expect(scroller().scrollTop).toBe(0);
+    expect(loadOlder).not.toHaveBeenCalled();
+  });
+
   describe('at the very top, where the browser does not keep the reader in place', () => {
     const page = (n: number): ThreadMessage[] => [
       user(`p${n}-u`, `Question on page ${n}`),

@@ -12,12 +12,17 @@ from app.connectors.services.deletion_log_trim import (
     DeletionLogTrimmer,
 )
 from app.core.org_context import current_org_id
+from app.modules.record_index.projector_state import trim_horizon_key
 from app.services.graph_db.deletion_log import RETENTION_S
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     import pytest
 
 NOW = 10_000_000_000
+# Raised by name, so the traceback's quoted source line does not hold the text the failure line must leave out.
+STORE_DOWN = "trim-store-down-7f3a"
 
 
 class Lock:
@@ -45,14 +50,15 @@ class Graph:
         assert current_org_id() == org_id
         self.calls.append((org_id, before_ms, limit))
         if org_id in self.failing:
-            raise RuntimeError("store down")
+            raise RuntimeError(STORE_DOWN)
         n = min(limit, self.rows[org_id])
         self.rows[org_id] -= n
         return n
 
 
-def _trimmer(graph: Graph, lock: Lock) -> DeletionLogTrimmer:
-    return DeletionLogTrimmer(logger=logging.getLogger("t"), graph_provider=graph, lock=lock, now_ms=lambda: NOW)
+def _trimmer(graph: Graph, lock: Lock, config: InMemoryConfigService | None = None) -> DeletionLogTrimmer:
+    return DeletionLogTrimmer(logger=logging.getLogger("t"), graph_provider=graph, lock=lock,
+                              config=config if config is not None else InMemoryConfigService(), now_ms=lambda: NOW)
 
 
 async def test_each_org_is_trimmed_to_the_retention_page_by_page() -> None:
@@ -76,10 +82,7 @@ async def test_one_org_failing_leaves_the_others_trimmed(caplog: pytest.LogCaptu
     with caplog.at_level(logging.INFO):
         out = await _trimmer(graph, Lock()).tick()
     assert out == {"orgs": 2, "removed": 3, "failed": 1}
-    failed = [r for r in caplog.records if r.getMessage() == "deletion_log.trim.org_failed"]
-    assert len(failed) == 1
-    # the traceback quotes the raising source line; the exception's own text is left out
-    assert "RuntimeError: store down" not in str(failed[0].__dict__)
+    failure_line(caplog.records, "deletion_log.trim.org_failed", "internal", logging.ERROR, STORE_DOWN, handler="tick")
 
 
 async def test_a_replica_that_does_not_lead_trims_nothing() -> None:
@@ -111,3 +114,41 @@ async def test_pages_removed_before_a_failing_page_are_counted() -> None:
     out = await _trimmer(graph, Lock()).tick()
     assert out == {"orgs": 1, "removed": PAGE, "failed": 1}
     assert graph.rows["a"] == PAGE * 2
+
+
+class _WatchedGraph(Graph):
+    """Records the trim horizon stored when each delete runs."""
+
+    def __init__(self, rows: dict[str, int], config: InMemoryConfigService) -> None:
+        super().__init__(rows)
+        self.config = config
+        self.horizons: list[object] = []
+
+    async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:
+        self.horizons.append(self.config.values.get(trim_horizon_key(org_id)))
+        return await super().trim_deletion_log(org_id, before_ms=before_ms, limit=limit)
+
+
+async def test_the_trim_horizon_is_written_before_the_first_delete() -> None:
+    config = InMemoryConfigService()
+    graph = _WatchedGraph({"a": 3}, config)
+    await _trimmer(graph, Lock(), config).tick()
+    cutoff = NOW - RETENTION_S * 1000
+    assert graph.horizons == [{"before_ms": cutoff}]
+
+
+async def test_the_trim_horizon_never_goes_back() -> None:
+    config = InMemoryConfigService()
+    config.values[trim_horizon_key("a")] = {"before_ms": NOW}
+    await _trimmer(Graph({"a": 3}), Lock(), config).tick()
+    assert config.values[trim_horizon_key("a")] == {"before_ms": NOW}
+
+
+async def test_a_failed_horizon_write_trims_nothing() -> None:
+    class Refusing(InMemoryConfigService):
+        async def compare_and_set_config(self, key: str, expected: object, new: object) -> bool:
+            return False
+
+    graph = Graph({"a": 3, "b": 2})
+    out = await _trimmer(graph, Lock(), Refusing()).tick()
+    assert out == {"orgs": 2, "removed": 0, "failed": 2} and graph.calls == []

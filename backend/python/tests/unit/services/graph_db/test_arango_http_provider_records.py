@@ -1531,6 +1531,7 @@ class TestUpdateQueuedDuplicatesStatus:
 # batch_upsert_record_permissions
 # ===================================================================
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchUpsertRecordPermissions:
     async def test_success(self, connected_provider):
         perms = [{"_from": "users/u1", "_to": "records/r1", "role": "OWNER"}]
@@ -3196,6 +3197,11 @@ class TestDeleteIsoftypeTargetsFromCollected:
 # ===================================================================
 
 class TestDeleteNodesByKeys:
+    @pytest.fixture(autouse=True)
+    def _no_link_statement(self, connected_provider):
+        # A records delete first runs the link-key statement (TestLinkFactsGoOnlyWithTheirRecords); these count delete batches.
+        connected_provider._link_hard_delete = AsyncMock()
+
     async def test_success(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [1, 1]
         deleted, failed = await connected_provider._delete_nodes_by_keys(
@@ -3367,6 +3373,7 @@ class TestDeleteConnectorSyncEdges:
 # remove_user_access_to_record  (lines 7616-7673)
 # ===================================================================
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecord:
     async def test_success_with_permissions(self, connected_provider):
         mock_record = _make_mock_record("r1")

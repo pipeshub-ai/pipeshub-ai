@@ -39,7 +39,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-import orjson
 import regex
 from pydantic import BaseModel, Field
 
@@ -275,6 +274,27 @@ _XARGS_VALUE_FLAGS: frozenset[str] = frozenset({
 })
 
 
+# The only options an xargs stage may carry, each token on its own: an option this list does not know could take the next
+# token as its value, and the program after that would start unchecked (`--process-slot-var grep sh`, `-0I cat sh`).
+_XARGS_OPTION_RE = re.compile(
+    r"--|-[0rtx]+|--null|--no-run-if-empty|--verbose|--exit"
+    r"|-[ILnPsdE].*|-[ile][^-]*"
+    r"|--(?:max-args|max-lines|max-procs|max-chars|replace|delimiter|eof)=.*",
+    re.DOTALL,
+)
+
+
+def _xargs_option_error(parts: list[str], index: int) -> str | None:
+    """Refuse an option of the xargs at ``parts[index]`` that is not on the list, before its sub-command is looked for."""
+    sub_index = _find_xargs_sub_binary(parts, index)
+    i = index + 1
+    while i < (len(parts) if sub_index is None else sub_index):
+        if _XARGS_OPTION_RE.fullmatch(parts[i]) is None:
+            return f"Error: the xargs option '{parts[i]}' is not allowed."
+        i += 2 if parts[i] in _XARGS_VALUE_FLAGS else 1
+    return None
+
+
 def _find_xargs_sub_binary(parts: list[str], index: int) -> int | None:
     """Return the index in *parts* of the token that xargs at ``parts[index]``
     will actually invoke.
@@ -299,6 +319,8 @@ def _find_xargs_sub_binary(parts: list[str], index: int) -> int | None:
     n = len(parts)
     while i < n:
         tok = parts[i]
+        if tok == "--":  # the end of xargs's own options: whatever follows is the sub-command
+            return i + 1 if i + 1 < n else None
         if tok.startswith("-"):
             i += 2 if tok in _XARGS_VALUE_FLAGS else 1
             continue
@@ -318,6 +340,9 @@ def _validate_xargs_subcommand(parts: list[str], xargs_index: int) -> str | None
     """
     index = xargs_index
     while True:
+        option_err = _xargs_option_error(parts, index)
+        if option_err:
+            return option_err
         sub_index = _find_xargs_sub_binary(parts, index)
         if sub_index is None:
             return None
@@ -1302,6 +1327,8 @@ def _force_xargs_null_delimited(tokens: list[str]) -> list[str]:
         return tokens
     sub_index = _find_xargs_sub_binary(tokens, 0)
     insert_at = sub_index if sub_index is not None else len(tokens)
+    if insert_at > 1 and tokens[insert_at - 1] == "--" and tokens[insert_at - 2] not in _XARGS_VALUE_FLAGS:
+        insert_at -= 1  # after the end-of-options marker it would be the sub-command
     return tokens[:insert_at] + ["-0"] + tokens[insert_at:]
 
 
@@ -1962,13 +1989,7 @@ def _record_search_text(raw: str) -> str:
     only its block data strings.
     """
     try:
-        try:
-            doc = orjson.loads(raw)
-        except orjson.JSONDecodeError:
-            # orjson refuses NaN/Infinity, lone surrogates and nesting past 1024,
-            # which json accepts. (Ints past 64 bits come back as floats; only
-            # strings reach the text, so that cannot change it.)
-            doc = json_mod.loads(raw)
+        doc = json_mod.loads(raw)
         rec = doc.get("record")
     except (ValueError, AttributeError, RecursionError):
         return "\n".join(_unescaped_block_data(raw))

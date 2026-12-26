@@ -95,6 +95,14 @@ class TestArangoListAccessibleArtifactsQueryShape:
 
 class TestArangoGalleryOwnership:
     @pytest.mark.asyncio
+    async def test_without_counts_it_asks_only_for_the_page(self, provider) -> None:
+        rows, counts = await provider.list_accessible_artifacts(
+            "user-key", "org-1", 0, 50, None, None, None, None, None, "createdAtTimestamp", "desc", with_counts=False,
+        )
+        assert ([row["id"] for row in rows], counts) == (["a1"], {})
+        assert provider.execute_query.await_count == 1
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("ownership", "clause"),
         [("mine", 'FILTER permissionEdge.role == "OWNER"'), ("shared", 'FILTER permissionEdge.role != "OWNER"')],

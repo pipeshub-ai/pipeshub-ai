@@ -44,7 +44,7 @@ from app.services.graph_db.common.utils import (
     ROOT_SCOPED_CONNECTOR_TYPES,
     org_id_from_app_edge,
 )
-from app.services.graph_db.conditions import Cond
+from app.services.graph_db.conditions import EQ, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
@@ -1914,6 +1914,7 @@ class ConnectorRegistry:
         transaction: str | None = None,
         raise_on_error: bool = False,
         conditions: Sequence[Cond] = (),
+        unset: Sequence[str] = (),
     ) -> dict[str, Any] | None:
         """
         Update a connector instance in the database with access control.
@@ -1929,6 +1930,7 @@ class ConnectorRegistry:
                 None, for a route that answers it. Not found and no access are still None.
             conditions: Write only while these hold on the stored instance, in the write's own statement
                 (``update_node_fields_if``); None when they no longer hold.
+            unset: Fields the same write removes (never left null).
         Returns:
             Updated connector instance document or None if failed
         Raises:
@@ -2003,9 +2005,11 @@ class ConnectorRegistry:
                 if k not in ('_key', '_id', '_rev', 'id')
             }
 
-            if conditions:
+            if conditions or unset:
+                # A conditional write is the one that can remove a field; with no condition of the caller's, the node itself.
                 if not await graph_provider.update_node_fields_if(
-                    connector_id, CollectionNames.APPS.value, node_updates, conditions, transaction=transaction,
+                    connector_id, CollectionNames.APPS.value, node_updates,
+                    conditions or (Cond("_key", EQ, connector_id),), transaction=transaction, unset=unset,
                 ):
                     return None
             elif not await graph_provider.update_node(

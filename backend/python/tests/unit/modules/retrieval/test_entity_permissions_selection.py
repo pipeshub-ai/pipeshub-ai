@@ -28,6 +28,7 @@ from app.modules.retrieval.selection_scope import (
 )
 from app.services.graph_db.common.utils import within_param
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from app.utils.turn_memo import one_call
 from tests.unit.modules.retrieval.entity_access_fakes import (
     RESOLVED_ACCESS,
     entity_graph,
@@ -79,7 +80,7 @@ class TestTheContextCarriesTheLimit:
         monkeypatch.setattr(ep, "resolve_request_scopes", resolve)
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], strict=True,
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], strict=True,
             filters=SELECTION_FILTERS,
         )
 
@@ -95,23 +96,24 @@ class TestTheContextCarriesTheLimit:
         monkeypatch.setattr(ep, "resolve_request_scopes", resolve)
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], filters={"apps": [JIRA]},
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], filters={"apps": [JIRA]},
         )
 
         assert context.row_scopes == ()
         resolve.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_each_limit_gets_its_own_cached_context(self, monkeypatch) -> None:
+    async def test_each_limit_gets_its_own_context_in_a_tool_call(self, monkeypatch) -> None:
         monkeypatch.setattr(ep, "resolve_request_scopes", AsyncMock(return_value=(SELECTED, [SELECTED])))
-        graph, state = _access_graph(), {}
+        graph = _access_graph()
 
-        first = await get_entity_access_context(state, graph, org_id=ORG, user_id=USER, source_ids=[JIRA],
-                                                filters=SELECTION_FILTERS)
-        same = await get_entity_access_context(state, graph, org_id=ORG, user_id=USER, source_ids=[JIRA],
-                                               filters=dict(SELECTION_FILTERS))
-        other = await get_entity_access_context(state, graph, org_id=ORG, user_id=USER, source_ids=[JIRA],
-                                                filters={**SELECTION_FILTERS, "recordGroups": ["proj-b"]})
+        with one_call():
+            first = await get_entity_access_context(graph, org_id=ORG, user_id=USER, source_ids=[JIRA],
+                                                    filters=SELECTION_FILTERS)
+            same = await get_entity_access_context(graph, org_id=ORG, user_id=USER, source_ids=[JIRA],
+                                                   filters=dict(SELECTION_FILTERS))
+            other = await get_entity_access_context(graph, org_id=ORG, user_id=USER, source_ids=[JIRA],
+                                                    filters={**SELECTION_FILTERS, "recordGroups": ["proj-b"]})
 
         assert same is first
         assert other is not first
@@ -123,7 +125,7 @@ class TestTheContextCarriesTheLimit:
         monkeypatch.setattr(ep, "resolve_request_scopes", resolve)
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[], strict=True, filters=SELECTION_FILTERS,
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[], strict=True, filters=SELECTION_FILTERS,
         )
 
         assert context.app_ids == frozenset()
@@ -136,7 +138,7 @@ class TestTheContextCarriesTheLimit:
         monkeypatch.setattr(ep, "resolve_request_scopes", AsyncMock())
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[], strict=True, filters=SELECTION_FILTERS,
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[], strict=True, filters=SELECTION_FILTERS,
         )
 
         assert context.app_ids == frozenset()
@@ -149,7 +151,7 @@ class TestTheContextCarriesTheLimit:
         )
         with pytest.raises(EntityAccessError):
             await get_entity_access_context(
-                {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], filters=SELECTION_FILTERS,
+                _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], filters=SELECTION_FILTERS,
             )
 
     @pytest.mark.asyncio
@@ -161,7 +163,7 @@ class TestTheContextCarriesTheLimit:
         )
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA],
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA],
             filters={"allowedApps": [JIRA, "kb-9"], "allowedRecordGroups": [], "allowedRecords": []},
         )
 
@@ -173,7 +175,7 @@ class TestTheContextCarriesTheLimit:
         monkeypatch.setattr(ep, "resolve_request_scopes", AsyncMock(return_value=(None, [bound])))
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA],
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA],
             filters={"allowedApps": ["kb-9"], "allowedRecordGroups": [], "allowedRecords": []},
         )
 
@@ -184,7 +186,7 @@ class TestTheContextCarriesTheLimit:
         monkeypatch.setattr(ep, "resolve_request_scopes", AsyncMock(return_value=(None, [])))
 
         context = await get_entity_access_context(
-            {}, _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], filters={"allowedApps": []},
+            _access_graph(), org_id=ORG, user_id=USER, source_ids=[JIRA], filters={"allowedApps": []},
         )
 
         assert context.row_scopes == (SelectionScope(),)

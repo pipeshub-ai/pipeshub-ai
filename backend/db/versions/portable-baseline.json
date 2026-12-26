@@ -3,6 +3,9 @@
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 5
  },
+ "conversation/0002_tables.py": {
+  "formatted-sql": 1
+ },
  "conversation/0002_tables.sql": {
   "ban-create-domain-with-constraint": 1,
   "prefer-bigint-over-int": 10
@@ -327,15 +330,11 @@
   "ban-drop-function": 1
  },
  "retrieval/0005_term_frequencies.py": {
-  "ban-drop-function": 1,
-  "formatted-sql": 7
+  "ban-drop-function": 1
  },
  "retrieval/0005_term_frequencies.sql": {
   "prefer-bigint-over-int": 3,
   "prefer-bigint-over-smallint": 6
- },
- "retrieval/0006_member_keys.py": {
-  "formatted-sql": 1
  },
  "retrieval/0008_lexical_bounds.py": {
   "ban-drop-function": 1,

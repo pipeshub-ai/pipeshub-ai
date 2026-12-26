@@ -83,12 +83,21 @@ class FieldCondition:
     ``recordGroupIds``), and only ever valid in a MUST clause — callers apply
     the bound conjunctively, so under ``must_not`` it would come back with its
     meaning inverted.
+
+    ``gte`` / ``lt`` bound an integer field to the closed-open range ``[gte, lt)``
+    (either end may be open); built only by ``filter_collection(ranges=...)``,
+    always in MUST. A point without the field does not match.
     """
 
     key: str
     value: FilterValue | None = None
     values: list[str | int | float | bool] | None = None
     values_count_lte: int | None = None
+    gte: int | None = None
+    lt: int | None = None
+
+    def is_range(self) -> bool:
+        return self.gte is not None or self.lt is not None
 
 
 @dataclass
@@ -261,6 +270,11 @@ class VectorPoint:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
+# Points an exact search scans by default (``IVectorDBService.exact_search_max_points``); a store whose exact scan reaches further
+# or less far says so itself.
+MAX_TEXT_EXACT_POINTS = 40_000
+
+
 @dataclass
 class HybridSearchRequest:
     dense_query: list[float] | None = None
@@ -275,6 +289,9 @@ class HybridSearchRequest:
     with_payload: bool | list[str] = True
     # What one viewer may read (filters.ScopeFilter), ANDed with ``filter``; only a store that translates it accepts a request carrying one.
     scope_filter: Any | None = None
+    # Score every point the filter admits on its stored vector instead of walking the approximate index: the dense order then depends
+    # only on the admitted points and the query. A store that cannot raises ``ExactSearchRefused``; it never answers approximately.
+    exact: bool = False
 
 
 @dataclass

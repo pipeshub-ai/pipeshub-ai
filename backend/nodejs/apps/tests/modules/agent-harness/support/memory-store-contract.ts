@@ -68,6 +68,16 @@ export function describeMemoryStoreContract(
       expect(await store.get(entry.orgId, entry.memoryId)).to.deep.equal(entry);
     });
 
+    it('keeps whether its label may leave reads out, once settled; before that it says nothing', async () => {
+      const entry = memoryFixture({ status: 'pending', label: null });
+      await store.propose(entry);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.not.have.property('unnamedReads');
+      for (const unnamedReads of [true, false]) {
+        await store.update(entry.orgId, entry.memoryId, { unnamedReads, updatedAt: 9 });
+        expect((await store.get(entry.orgId, entry.memoryId))?.unnamedReads).to.equal(unnamedReads);
+      }
+    });
+
     it('MEM-PAGE-1: a list pages on from the last memory it answered, ties by id, never skipping or repeating one', async () => {
       const tied = [memoryFixture({ createdAt: 70 }), memoryFixture({ createdAt: 70 }), memoryFixture({ createdAt: 70 })];
       const older = memoryFixture({ createdAt: 60 });
@@ -681,6 +691,21 @@ export function describeMemoryStoreContract(
         expect(await store.citing(MEMORY_ORG, 'rec-paged', { limit: 0 })).to.deep.equal([]);
         expect(await store.citing(MEMORY_ORG, 'rec-paged', { limit: -5 })).to.deep.equal([]);
         expect((await store.citing(MEMORY_ORG, 'rec-paged', { limit: 1e9 })).map((e) => e.memoryId)).to.deep.equal(ids);
+      });
+
+      it('CIT-3b: citationsByIds answers the org\'s memory citations among the ids, once each, and none once their memory is gone', async () => {
+        const a = memoryFixture({ memoryId: 'mem_ids_a', citations: [cite('ci-1', 'rec-a'), cite('ci-2', 'rec-b')] });
+        const b = memoryFixture({ memoryId: 'mem_ids_b', citations: [cite('ci-1', 'rec-a')] });
+        const other = memoryFixture({ orgId: MEMORY_OTHER_ORG, citations: [cite('ci-3', 'rec-a')] });
+        for (const entry of [a, b, other, memoryFixture()]) await store.propose(entry);
+        const ids = async (org: string, wanted: string[]) =>
+          (await store.citationsByIds(org, wanted)).map((c) => c.citationId).sort();
+        expect(await ids(MEMORY_ORG, ['ci-1', 'ci-2', 'ci-3', 'ci-none'])).to.deep.equal(['ci-1', 'ci-2']);
+        expect((await store.citationsByIds(MEMORY_ORG, ['ci-2']))[0]).to.deep.equal(cite('ci-2', 'rec-b'));
+        expect(await ids(MEMORY_OTHER_ORG, ['ci-1', 'ci-3'])).to.deep.equal(['ci-3']);
+        expect(await store.citationsByIds(MEMORY_ORG, [])).to.deep.equal([]);
+        expect(await store.delete(MEMORY_ORG, a.memoryId)).to.equal(true);
+        expect(await ids(MEMORY_ORG, ['ci-1', 'ci-2'])).to.deep.equal(['ci-1']);
       });
 
       it('a deleted memory is no longer found from the record it cited', async () => {

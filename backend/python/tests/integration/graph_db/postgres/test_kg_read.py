@@ -313,6 +313,44 @@ async def test_a_virtual_record_id_is_decided_from_kg(layer, pg_provider, pg_db,
     assert left == [len(vrids) + 1]                                      # an id the vetted read refuses: the walk answers for all
 
 
+async def test_only_a_file_outside_every_app_is_a_chat_file_whoever_answers(orgs, pg_provider, pg_db, monkeypatch) -> None:
+    """``chatFile`` through the real entry: the walk answers for a chat's upload and for an artifact, which are in no app, and marks them; kg answers for the records of a
+    served app, an artifact among them, and marks none, as the walk does."""
+    made = orgs()
+    org = made.org
+    app, upload, artifact, doc, app_artifact = (f"{n}-{org}" for n in ("app", "upload", "artifact", "doc", "app-artifact"))
+    outside, inside = [upload, artifact], [doc, app_artifact]
+    with _bound(org):
+        await made.nodes("users", {"_key": f"u-{org}"})
+        await made.nodes("apps", {"_key": app, "type": "CONNECTOR", "isActive": True})
+        await made.edge("permission", ("users", f"u-{org}"), ("apps", app), type="USER", role="READER")
+        await made.nodes(
+            "records",
+            {"_key": upload, "recordType": "FILE", "origin": "UPLOAD", "connectorId": f"attachments_{org}", "connectorName": "ATTACHMENTS"},
+            {"_key": artifact, "recordType": "ARTIFACT", "origin": "UPLOAD", "connectorId": f"sandbox_{org}", "connectorName": "CODING_SANDBOX"},
+            {"_key": doc, "recordType": "FILE", "origin": "CONNECTOR", "connectorId": app, "accessRule": "OPEN"},
+            {"_key": app_artifact, "recordType": "ARTIFACT", "origin": "UPLOAD", "connectorId": app, "accessRule": "OPEN"},
+        )
+        for r in inside:
+            await made.child(("apps", app), ("records", r), inherits=False)
+        for r in (*outside, *inside):
+            await made.edge("permission", ("users", f"u-{org}"), ("records", r), type="USER", role="READER")
+        access = await pg_provider.get_knowledge_hub_access_v3(f"u-{org}", org)
+    try:
+        assert await flip(pg_db, org) == (1, 1)
+        reasons: list[str] = []
+        monkeypatch.setattr(kg_read.platform_events, "emit", lambda name, **k: reasons.append(k["reason"]) if name == "knowledge_graph.access.fell_back" else None)
+        d = await _decide(pg_db, org, [*outside, *inside], access)
+        assert (d.admit, sorted(d.walk)) == (set(inside), sorted(outside))
+        assert reasons == ["no_app"] * len(outside)
+        got = {switch: await _ask(pg_provider, org, f"u-{org}", [*outside, *inside], access, switch) for switch in (None, "0")}
+        assert got[None] == got["0"]                                      # kg first, then the walk; and the walk alone
+        assert {i: r["chatFile"] for i, r in got[None].items()} == {**dict.fromkeys(outside, True), **dict.fromkeys(inside, False)}
+    finally:
+        for t in KG_TABLES:
+            await _admin(f"DELETE FROM kg.{t} WHERE org_id = $1", org)
+
+
 async def test_a_record_the_source_deleted_asked_by_virtual_record_id_takes_the_walk(layer, pg_provider, pg_db) -> None:
     c = await _case(layer, pg_provider, pg_db)
     vrids = [c.ns.id(v) for v in world_vrids(c.world)]

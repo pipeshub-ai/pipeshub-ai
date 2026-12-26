@@ -45,10 +45,12 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
                                                              "citation_verifications")}  # conversation_0021
         retrieval = {f"retrieval.{t}": "org" for t in ("org_spaces", "points", "point_text", "point_groups", "group_members", "point_tombstones", "placement_requests",
                                                        "postings", "lexical_df_delta", "collection_stats", "member_stats", "space_checks",
-                                                       "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending")}
+                                                       "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending",
+                                                       "record_index_v2")}      # retrieval_0015
         retrieval |= {"retrieval.embedding_spaces": "global", "retrieval.collections": "global"}
         stored = {f"graph.{t}": "org" for t in ("nodes", "edges")}      # partitioned: the leaves are not registry rows
         stored |= {f"graph.{t}": "org" for t in ("stats_changes", "stats_records", "stats_counts", "stats_apps")}      # graph_0021, plain tables
+        stored["graph.deletion_log"] = "org"                                                                     # graph_0047
         stored["graph.stats_sweeps"] = "org"                                                                     # graph_0023
         stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members", "prompts")}
         stored |= {f"identity.{t}": "org" for t in ("orgs", "users", "user_groups", "user_group_members", "org_auth_config", "user_activities", "used_reset_links", "org_logos", "user_pictures", "slug_counters", "user_credentials", "session_families")}
@@ -66,7 +68,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
             "cp_capability_ledger", "cp_catalog_items", "cp_grants", "cp_installation_history", "cp_installations", "cp_migration_ledger",
             "cp_org_heads", "cp_policy_history", "cp_policy_layers", "data_keys", "engine_signins", "erasure_backfill_items",
-            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "journal_record_refs", "memories", "memory_cited_records", "memory_part_holders", "memory_parts", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
+            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "journal_record_refs", "memories", "memory_cited_records", "memory_index_feed", "memory_part_holders", "memory_parts", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
             "run_end_notices", "run_events", "run_watchers", "runs", "sandbox_snapshots", "schedule_counters", "schedule_firings", "schedules",
             "session_counters", "session_erasures", "session_events", "session_forks", "stream_counters", "workspace_heads", "workspace_keys",
             "workspace_manifests", "workspace_writers")}

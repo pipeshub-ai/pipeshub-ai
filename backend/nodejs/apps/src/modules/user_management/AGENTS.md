@@ -44,8 +44,17 @@ Any write that can make or unmake an admin goes through `user-admin.service.ts`:
 **Restore and invite bring an account back as a member, never as an admin.**
 `restoreByEmails` sets `role: 'member'` in both stores; an admin invite then promotes, inside `writeEnsuringAdminCap`. The restore is recorded (`ACCOUNT_RESTORED` activity) before any account comes back, and nothing is restored when that record fails. Pinned by the identity contract test "restoreByEmails brings a removed admin back as a member" (`tests/stores/contract/identity.contract.ts`).
 
+**A restore is open until everything went back.**
+`restoreByEmails` keeps `purge` (the heir, the ids of the projects they took over, the roles they had there) and adds `restoredAt`; `finishRestore` in `users.controller.ts` gives the projects back, sends `userAdded` and then clears it with `setOpenRestore`. Each role the heir had before leaves the list (`takeHeirProjectRole`) in the unit of work that adds the member, so a member the owner removes since is not put back. When a step fails, the next invite, resent invite or removal of the person runs it again, so every step must be safe to repeat. Of a live account only `getForEdit`, `getAny`, `listByEmails` and `restoreByEmails` return `purge`: never answer it to a client. Pinned by "a give-back of projects that stopped half-way" (`user-lifecycle.service.test.ts`) and "a restore an earlier request could not finish" (`users.controller.test.ts`).
+
 **Only a member is deleted, judged at the moment of the write.**
 `deleteUser` refuses a non-member (`not_member`) and then calls `markDeleted(..., { onlyMember: true })`, so a user promoted after the check is not removed. The `ACCOUNT_DELETED` activity is recorded first; if it cannot be written, nothing is deleted. A failed create takes its account back the same way, and keeps it (an audit `partial`, reason `kept_after_failure`) when removing it could leave the org without an admin.
+
+**A new account never becomes a removed one.**
+A removed account keeps its address, so an invite restores that same account; `checkInviteStatus` reports it to an administrator as `removed`, or `erasing` once its erasure started, and answers a member as for a new address. A sample account created again at a removed one's address is a new person: `releaseRemovedSampleAddress` (`services/demo-accounts.service.ts`) moves the removed row to an address that receives no mail and tells the graph, and the row stays for its purge. Do not delete the row: the purge finds the person's data through it. Pinned by the `releaseRemovedAddress` case of `tests/stores/contract/identity.contract.ts` and `demo-accounts.service.test.ts`.
+
+**A removed person's personal access tokens stop working but stay in the administrator's list.**
+`revokeUserAccess` stores `OWNER_REMOVED` as the reason, and `listAccessForClientPage` returns those tokens as revoked until they expire, an administrator revokes them or the purge erases the person. Tokens a deactivation revoked (`OWNER_DEACTIVATED`) are relabelled at the removal; one revoked before it for any other reason, or with none recorded, keeps that and stays unlisted. The token list of an OAuth app shows live tokens only. Pinned by `tests/stores/contract/oauth-token.contract.ts`.
 
 **A profile write never lands on a removed account.**
 `updateProfile` in the user repository matches only a live account at the write, and returns `null` when it was removed after the read. Callers treat `null` as "User not found". Pinned by the identity contract test "updateProfile writes fields; null for a removed or other-organisation account".
@@ -77,7 +86,7 @@ Refusals say "A user with this email already exists", not the address. A 4xx mes
 - Route it through the matching helper in `services/user-admin.service.ts`, passing `this.config.rsAvailable === 'true'`.
 - If no helper fits, add one there with both paths (transaction and lease), not in the controller.
 - Write `user.role.change` with `promote`, `demote` or `new_admin` after the write.
-- End the user's sessions as `updateUser` does: record `ROLE_CHANGED` for each live membership of the email (`listLiveMembershipsByEmail`), then `emitForceLogout(id, 'role_changed')` for each. Without it, issued tokens keep the old role. It is best effort: `updateUser` logs a failed `recordMany` and sends no `force_logout`, and `activityEndsSession` spares a token issued up to a second before the activity (`SESSION_INVALIDATE_TOKEN_DELAY_MS`).
+- End the user's sessions as `updateUser` does: record `ROLE_CHANGED` for the account whose role changed, then `emitForceLogout(id, 'role_changed')`. Not for the person's accounts in other organizations: a session carries the role of its own organization, and an admin of one must not sign people out of another. Without it, issued tokens keep the old role. It is best effort: `updateUser` logs a failed `recordMany` and sends no `force_logout`, and `activityEndsSession` spares a token issued up to a second before the activity (`SESSION_INVALIDATE_TOKEN_DELAY_MS`).
 - Add a race to `tests/stores/mongo-transactions.itest.ts` and `pg-identity-checks.itest.ts`.
 
 ### Adding an audit event or reason

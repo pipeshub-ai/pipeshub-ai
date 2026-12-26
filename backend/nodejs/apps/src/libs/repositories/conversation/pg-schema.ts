@@ -20,6 +20,8 @@ const FILTER_ITEM = [
   'extension',
   'mimeType',
   'mentioned',
+  'picked',
+  'redacted',
 ] as const;
 const FILTER_KEYS = [
   'apps',
@@ -44,6 +46,7 @@ export const shapeAppliedFilters = (v: unknown): Obj => ({
   ...(isObj(v) && typeof v.narrowed === 'boolean'
     ? { narrowed: v.narrowed }
     : {}),
+  ...(isObj(v) && v.limitedFurther === true ? { limitedFurther: true } : {}),
   // Kept only when the turn sent them, as the document schemas do (no default).
   ...(isObj(v) && Array.isArray(v.people)
     ? {
@@ -107,8 +110,13 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourceRemoved',
     'earlierResults',
     'sourcesRead',
+    'sourcesGiven',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {
@@ -131,7 +139,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
 }
 
 export const shapeReference = (r: unknown): Obj =>
-  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata']);
+  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata', 'redacted']);
 
 export const shapeTool = (t: unknown): Obj =>
   pick(t, ['toolName', 'toolResult']);

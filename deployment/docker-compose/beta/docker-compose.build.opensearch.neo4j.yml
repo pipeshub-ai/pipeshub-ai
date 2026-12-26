@@ -80,6 +80,8 @@ services:
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
 
       # Public endpoints
@@ -102,7 +104,8 @@ services:
       - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-}
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-}
       - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
-      - OPENSEARCH_VERIFY_CERTS=${OPENSEARCH_VERIFY_CERTS:-false}
+      - OPENSEARCH_VERIFY_CERTS=${OPENSEARCH_VERIFY_CERTS:-}
+      - OPENSEARCH_CA_CERTS=${OPENSEARCH_CA_CERTS:-}
       # HNSW index tuning — change these to tune search/indexing performance.
       # OPENSEARCH_HNSW_M: bidirectional links per node (lower = faster insert + less memory;
       - OPENSEARCH_HNSW_M=${OPENSEARCH_HNSW_M:-16}
@@ -124,6 +127,10 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # Accepts one change of stores: the code the refused start prints (empty: none)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DOC_STORE=mongo
 
       # Graph Database config
       - DATA_STORE=neo4j
@@ -173,6 +180,8 @@ services:
 
       # Set to true to replace secrets in config API responses with **** markers
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -536,7 +545,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     deploy:
       resources:
         limits:
@@ -559,7 +568,7 @@ services:
     image: opensearchproject/opensearch-dashboards:3.6.0@sha256:1ddd64e3a07fd98bc20ccf5174760b51795630a602b81102b37d1e9ee82cb7a9
     restart: always
     ports:
-      - "5601:5601"
+      - "127.0.0.1:5601:5601"
     environment:
       - OPENSEARCH_HOSTS=["http://opensearch:9200"]
       # Mirror the security-disabled setting from the opensearch service.

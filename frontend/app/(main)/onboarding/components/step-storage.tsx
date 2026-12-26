@@ -20,8 +20,9 @@ import {
   type StorageFormData,
 } from '@/app/components/storage-config';
 
-// Azure Blob is not offered during first-run setup; Workspace settings > Storage offers it.
+// The first-run wizard offers only these. The setup side panel offers every provider the setup card does.
 const ONBOARDING_PROVIDERS = ['local', 's3'] as const;
+const SETTINGS_PROVIDERS = ['local', 's3', 'azureBlob', 'gcs'] as const;
 
 interface StepStorageProps {
   onSuccess: (nextStep: OnboardingStepId | null) => void;
@@ -194,7 +195,7 @@ export function StepStorage({
           form={form}
           onChange={handleChange}
           saved={saved}
-          providers={ONBOARDING_PROVIDERS}
+          providers={inSettings ? SETTINGS_PROVIDERS : ONBOARDING_PROVIDERS}
           disabled={submitting}
         />
 

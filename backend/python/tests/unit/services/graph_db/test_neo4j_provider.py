@@ -1724,7 +1724,10 @@ class TestAdvancedEdgeOperations:
         # Record deletes go through _delete_records_with_their_types (type nodes too).
         neo4j_provider.client.execute_query.assert_awaited_once()
         kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["parameters"] == {"record_ids": ["r1", "r2"]}
+        params = kwargs["parameters"]
+        assert params["record_ids"] == ["r1", "r2"]
+        # The same statement gives a token to every link key the records lived at.
+        assert set(params) == {"record_ids", "link_token", "link_now"}
         assert kwargs["txn_id"] == "txn-delne"
         assert "IS_OF_TYPE" in neo4j_provider.client.execute_query.await_args.args[0]
 
@@ -1832,6 +1835,7 @@ class TestQueryAndFilterHelpers:
         kwargs = neo4j_provider.client.execute_query.await_args.kwargs
         assert kwargs["parameters"] == {"status": "ACTIVE"}
         assert kwargs["txn_id"] == "txn-f1"
+        assert kwargs["plain"] is True, "named fields are property values: the driver's per-value conversion is skipped"
 
     @pytest.mark.asyncio
     async def test_get_nodes_by_filters_projects_key_from_id(self, neo4j_provider: Neo4jProvider) -> None:
@@ -1859,6 +1863,8 @@ class TestQueryAndFilterHelpers:
         result = await neo4j_provider.get_nodes_by_filters("apps", {})
 
         assert result == [{"_key": "n1", "name": "A"}]
+        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
+        assert kwargs["plain"] is False, "a whole node still needs the driver's conversion"
 
     @pytest.mark.asyncio
     async def test_get_nodes_by_filters_returns_empty_on_exception(self, neo4j_provider: Neo4jProvider):

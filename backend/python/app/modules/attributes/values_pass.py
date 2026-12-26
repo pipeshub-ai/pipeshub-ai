@@ -28,11 +28,13 @@ from app.modules.attributes.claims import (
     encode_map,
     write_claims,
 )
+from app.modules.attributes.definition import ClaimMethod
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
+    from app.modules.attributes.definition import AttributeDefinition
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,27 @@ def chunk_is_current(node: Mapping[str, Any], chunk: int) -> bool:
     if not isinstance(as_of, (int, float)):
         return False
     return not isinstance(version, (int, float)) or as_of >= version
+
+
+def chunk_token(chunk: int) -> str:
+    """A stale chunk's entry in a record's unknown list (``attr_unknown``, ``rv_unknown``): every key of the chunk the
+    record holds no claim on is unknown there, not absent. Listing those keys would cost up to ``CHUNK_SIZE`` entries per
+    changed record, on the document and on the graph node; one token per chunk costs at most ``MAX_VALUE_PASSES``. It is
+    not a key (``keys.is_well_formed`` refuses it), so it never names an attribute."""
+    return f"#c{chunk}"
+
+
+def key_is_unknown(unknown: Iterable[str], definition: AttributeDefinition, *, present: Iterable[str] = ()) -> bool:
+    """The one test of "unknown" for a reader of a record's lists (``attr_unknown``/``rv_unknown`` and ``attr_present``):
+    the key is listed as unknown, or the record holds no value for it and the chunk it is read in is listed as stale.
+    A reader that checks only for the key reads an unclaimed key of a stale chunk as absent. A chunk token speaks only for
+    a key the source claims: one whose value comes only from extraction or a verdict was resolved on its own."""
+    held = unknown if isinstance(unknown, (set, frozenset)) else set(unknown)
+    if definition.key in held:
+        return True
+    chunk = definition.values_chunk
+    return (ClaimMethod.CONNECTOR in definition.claim_methods and 1 <= chunk <= MAX_VALUE_PASSES
+            and chunk_token(chunk) in held and definition.key not in set(present))
 
 
 def merge_chunk(

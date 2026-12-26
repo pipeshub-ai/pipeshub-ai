@@ -1204,7 +1204,7 @@ class TestUpdateKbPermission:
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
             "users": {"gk_u1": "OWNER"}, "teams": {}
         })
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
 
         result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "READER")
         assert result["success"] is False
@@ -1364,7 +1364,7 @@ class TestRemoveKbPermission:
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
             "users": {"gk_u1": "OWNER"}, "teams": {}
         })
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
 
         result = await service.remove_kb_permission("kb1", "u1", ["u1"], [])
         assert result["success"] is False

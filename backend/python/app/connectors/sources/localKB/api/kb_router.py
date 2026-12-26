@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
@@ -17,13 +18,16 @@ from app.api.connection_limit import (
     ids_outside_connection,
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
+    page_inside_connection,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.middlewares.token_policy import is_service_token
 from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
-from app.config.constants.service import OAuthScopes
+from app.config.constants.service import OAuthScopes, TokenScopes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -52,6 +56,7 @@ from app.connectors.sources.localKB.api.models import (
 from app.connectors.sources.localKB.handlers.kb_service import (
     MAX_TRASH_CURSOR_LENGTH,
     PAGE_BEYOND_LIMIT,
+    PROJECT_FILES_SHARING_REASON,
     ConnectionCheck,
     KnowledgeBaseService,
     _hidden_kb_follows_project_membership,
@@ -70,7 +75,8 @@ from app.connectors.sources.localKB.upload_grant import (
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
-from app.services.graph_db.common.utils import api_record
+from app.services.cache.invalidation_hooks import notify_kb_records_changed
+from app.services.graph_db.common.utils import shown_api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_document_or_503
@@ -159,6 +165,7 @@ def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Aw
 HTTP_MIN_STATUS = 100
 HTTP_MAX_STATUS = 600
 HTTP_INTERNAL_SERVER_ERROR = 500
+PROJECT_GRANT_SECONDS = 25
 
 
 def _raise_refusal(result: dict[str, Any] | None, fallback: str = "Unknown error") -> NoReturn:
@@ -210,7 +217,10 @@ def _parse_string_id_list(value: object, field: str) -> list[str] | None:
         400: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_WRITE)),
+        Depends(refuse_new_source_with_connection_limit),
+    ],
 )
 @inject
 async def create_knowledge_base(
@@ -251,6 +261,13 @@ async def create_knowledge_base(
                 )
             owner_user_id = raw_owner.strip()
 
+        replaces_id = body.get("replacesId")
+        if replaces_id is not None and (not isinstance(replaces_id, str) or not replaces_id.strip() or not is_hidden):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="'replacesId' must be a non-empty string, and is only valid when isHidden is true",
+            )
+
         writer_user_ids = _parse_string_id_list(body.get("writerUserIds"), "writerUserIds")
         reader_user_ids = _parse_string_id_list(body.get("readerUserIds"), "readerUserIds")
         team_ids = _parse_string_id_list(body.get("teamIds"), "teamIds")
@@ -271,6 +288,7 @@ async def create_knowledge_base(
             writer_user_ids=writer_user_ids,
             reader_user_ids=reader_user_ids,
             team_ids=team_ids,
+            replaces_id=replaces_id,
         )
 
         if not result or result.get("success") is False:
@@ -314,30 +332,23 @@ async def list_user_knowledge_bases(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        result = await kb_service.list_user_knowledge_bases(
+        async def inside_limit(kbs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            outside = await ids_outside_connection(
+                request, request.app.state.graph_provider, org_id, user_id, [kb["id"] for kb in kbs],
+            )
+            return [kb for kb in kbs if kb["id"] not in outside]
+
+        result = await page_inside_connection(request, partial(
+            kb_service.list_user_knowledge_bases,
             user_id=user_id,
             org_id=org_id,
-            page=page,
-            limit=limit,
             search=search,
             permissions=parsed_permissions,
             sort_by=sort_by,
-            sort_order=sort_order
-        )
+            sort_order=sort_order,
+        ), inside_limit, key="knowledgeBases", page=page, limit=limit)
         if isinstance(result, dict) and result.get("success") is False:
             _raise_refusal(result)
-
-        if isinstance(result, dict) and result.get("knowledgeBases"):
-            # shortcut: hiding after paging can leave a page short and the totals
-            # high; filter in the listing query if that matters to a client.
-            outside = await ids_outside_connection(
-                request, request.app.state.graph_provider, org_id, user_id,
-                [kb.get("id") for kb in result["knowledgeBases"] if isinstance(kb, dict)],
-            )
-            if outside:
-                result["knowledgeBases"] = [
-                    kb for kb in result["knowledgeBases"] if not (isinstance(kb, dict) and kb.get("id") in outside)
-                ]
 
         return result
 
@@ -1147,8 +1158,9 @@ async def get_folder_children(
     response_model=CreatePermissionsResponse,
     responses={403: {"model": ErrorResponse}},
     # Node's project visibility/member writes (project:write) grant on the project's linked KB.
+    # It sends a service token, as it notes the grant first; nobody else's call is the project's.
     dependencies=[
-        Depends(require_scopes(OAuthScopes.KB_WRITE, OAuthScopes.PROJECT_WRITE)),
+        Depends(require_scopes(OAuthScopes.KB_WRITE, OAuthScopes.PROJECT_WRITE, service_scopes=(TokenScopes.PROJECT_FILES_GRANT,))),
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_WRITE)),
     ],
 )
@@ -1173,13 +1185,29 @@ async def create_kb_permissions(
                 detail="Role is required when adding users"
             )
 
-        result = await kb_service.create_kb_permissions(
-            kb_id=kb_id,
-            requester_id=user_id,
-            user_ids=user_ids,
-            team_ids=team_ids,
-            role=role,
-        )
+        by_project = body.get("byProject") is True
+        if by_project != is_service_token(request.state.user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PROJECT_FILES_SHARING_REASON)
+        if by_project and not user_id and (role != "OWNER" or len(user_ids) != 1 or team_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Without a user, only a project's owner can be given access")
+        try:
+            # Shorter than its caller's wait (30 s in project-kb.service.ts), so that hardly any is written after the caller gave up.
+            async with asyncio.timeout(PROJECT_GRANT_SECONDS if by_project else None):
+                if by_project and not user_id:
+                    result = await kb_service.give_project_files_to_owner(kb_id, user_ids[0])
+                else:
+                    result = await kb_service.create_kb_permissions(
+                        kb_id=kb_id,
+                        requester_id=user_id,
+                        user_ids=user_ids,
+                        team_ids=team_ids,
+                        role=role,
+                        by_project=by_project,
+                    )
+        except TimeoutError as e:
+            # Part of it may be written.
+            await notify_kb_records_changed(kb_id, scope_org=org_context.current_org_id())
+            raise HTTPException(status_code=503, detail=action_failed("share this knowledge base")) from e
         if not result or result.get("success") is False:
             _raise_refusal(result)
         return result
@@ -1255,9 +1283,9 @@ async def update_kb_permission(
     "/{kb_id}/permissions",
     response_model=RemovePermissionResponse,
     responses={403: {"model": ErrorResponse}},
-    # Node's project visibility/member writes (project:write) revoke on the project's linked KB.
+    # Node's project visibility/member writes (project:write) revoke on the project's linked KB, with a service token as they grant.
     dependencies=[
-        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_WRITE)),
+        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_WRITE, service_scopes=(TokenScopes.PROJECT_FILES_GRANT,))),
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
     ],
 )
@@ -1273,11 +1301,15 @@ async def remove_kb_permission(
     try:
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
+        by_project = body.get("byProject") is True
+        if by_project != is_service_token(request.state.user) or (by_project and not user_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PROJECT_FILES_SHARING_REASON)
         result = await kb_service.remove_kb_permission(
             kb_id=kb_id,
             requester_id=user_id,
             user_ids=body.get("userIds"),
             team_ids=body.get("teamIds"),
+            by_project=by_project,
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)
@@ -1297,7 +1329,11 @@ async def remove_kb_permission(
     "/{kb_id}/permissions",
     response_model=ListPermissionsResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    # Node's project visibility/member writes (project:write) read who may open the project's linked KB.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.PROJECT_WRITE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_READ)),
+    ],
 )
 @inject
 async def list_kb_permissions(
@@ -1374,7 +1410,7 @@ async def update_record(
 
         # The stored document, as the record endpoint returns it.
         if isinstance(result.get("updatedRecord"), dict):
-            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
+            result = {**result, "updatedRecord": await shown_api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider

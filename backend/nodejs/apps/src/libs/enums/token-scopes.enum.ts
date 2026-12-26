@@ -13,6 +13,8 @@ export const TokenScopes = Object.freeze({
   AGENT_ERASE: 'agent:erase',
   // The usage report and budget notices asking the query service for one org's agent names (WP-51).
   AGENT_NAMES: 'agent:names',
+  // Citation checks asking the query service's verifier about one org's citations (MEM-V2-CIT-3b).
+  CITATION_VERIFY: 'citation:verify',
   VALIDATE_EMAIL: 'email:validate',
   ENTITY_USER_WRITE: 'entity:user:write',
   ORG_EMAIL_VERIFY: 'org:email:verify',
@@ -40,14 +42,23 @@ export const TokenScopes = Object.freeze({
   // dual write). Never accepted by the Python services.
   CAPABILITIES_SYNC: 'capabilities:sync',
   // Node user and org deletion -> connectors: erase the principal's personal
-  // toolset and MCP instances (C-14); the org is the token's.
+  // toolset and MCP instances (C-14); the org is the token's. Also Node's check
+  // of project files -> connectors: takes away the access a project doesn't
+  // give, and can't give any.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node's projects -> connectors: give access to a project's files. With a
+  // `userId`, for that owner of the collection; without, to make the project's
+  // stored owner its owner. The org is the token's.
+  PROJECT_FILES_GRANT: 'project-files:grant',
   // Node's memory reconciliation -> connectors: the org's chat-record nodes in
   // memory's own graph collection (memory v2 CHAT-3); the org is the token's.
   MEMORY_GRAPH: 'memory:graph',
   // Connectors' abandoned-upload sweep -> Node: which of the org's chat
   // attachments a message carries. Never accepted by the Python services.
   CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',
+  // The Python services -> Node: which chat files a person may open now through
+  // a chat that holds them. Never accepted by the Python services.
+  CONVERSATION_FILE_READERS: 'conversation:file-readers',
   // Connectors' janitor -> Node: mark or look up the org's conversations for
   // their lifecycle (an agent's chats on its purge). Never accepted by the
   // Python services.

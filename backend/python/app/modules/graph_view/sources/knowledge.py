@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
 from app.config.constants.service import OAuthScopes
+from app.exceptions.graph_db_exceptions import (
+    PermissionVerificationUnavailableError,
+)
 from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
     search_entities_for_user,
@@ -174,7 +177,7 @@ class KnowledgeSource:
     async def _context(self) -> EntityAccessContext:
         if self._access_context is None:
             self._access_context = await get_entity_access_context(
-                None, self._graph, org_id=self._org_id, user_id=self._user_id,
+                self._graph, org_id=self._org_id, user_id=self._user_id,
             )
         return self._access_context
 
@@ -381,6 +384,8 @@ class KnowledgeSource:
         if req.virtualRecordId:
             key = await self._user_key()
             found = await self._graph.check_access(key, self._org_id, virtual_record_ids=[req.virtualRecordId])
+            if req.virtualRecordId in found.undecided:
+                raise PermissionVerificationUnavailableError()
             rid = found.records_by_vrid.get(req.virtualRecordId)
             return _nid("record", rid) if rid else None
         if req.recordId:

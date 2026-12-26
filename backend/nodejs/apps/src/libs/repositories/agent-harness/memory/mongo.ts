@@ -1,6 +1,7 @@
 import { idOperator } from '../../id-filter-guard/mongo';
 import type { QueryFilter } from 'mongoose';
 import {
+  MemoryCitation,
   citingLimit,
   CorrectionPrecondition,
   correctionPreconditionOf,
@@ -122,6 +123,31 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
       .limit(limit)
       .lean();
     return stored.map((document) => entryOf(document as MemoryDocument));
+  }
+
+  async citationsByIds(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<MemoryCitation[]> {
+    const wanted = new Set(citationIds);
+    if (wanted.size === 0) return [];
+    // Index `org_cited_citation` (migration `memory-citation-ids`): partial on `citations`, so the filter names it too.
+    const stored = await AgentMemoryModel.find(
+      {
+        orgId,
+        citations: { $exists: true },
+        'citations.citationId': { $in: [...wanted] },
+      },
+      { citations: 1 },
+    ).lean();
+    const found = new Map<string, MemoryCitation>();
+    for (const document of stored) {
+      for (const citation of document.citations ?? []) {
+        if (wanted.has(citation.citationId) && !found.has(citation.citationId))
+          found.set(citation.citationId, structuredClone(citation));
+      }
+    }
+    return [...found.values()];
   }
 
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {

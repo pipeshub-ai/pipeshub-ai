@@ -4,6 +4,7 @@ usage: live2.py <label> <node-base> <python-base> <sink-ip>
 Events on a second person (B) and a third (C), made by the org admin (A): password change, role demotion, account lock,
 deletion. Python is asked with the person's token before, at 0 s and at 1 s after each event."""
 import os, json, sys, time, re, base64, urllib.request, urllib.error
+from harness import SETUP_TOKEN
 LABEL, NODE, PY, SINK = sys.argv[1:5]
 PW = 'Passw0rd!x9'; NEW = 'N3w!Passw0rd7'; A_EMAIL = 'admin@logout-live.test'
 out = []
@@ -34,7 +35,7 @@ def sink_token(email):
                 t = re.search(r'#token=([\w\-.]+)', d['HTML'] + d['Text'])
                 if t: return t.group(1)
     return None
-c0, b0, _ = req(NODE, 'POST', '/api/v1/org', {'accountType': 'business', 'registeredName': 'LogoutLive', 'shortName': 'logoutlive', 'contactEmail': A_EMAIL, 'adminFullName': 'Admin Live', 'password': PW, 'sendEmail': False})
+c0, b0, _ = req(NODE, 'POST', '/api/v1/org', {'accountType': 'business', 'registeredName': 'LogoutLive', 'shortName': 'logoutlive', 'contactEmail': A_EMAIL, 'adminFullName': 'Admin Live', 'password': PW, 'sendEmail': False, 'setupToken': SETUP_TOKEN})
 # A signs in, points the SMTP at the sink, invites B (admin) and C (member)
 p(f'== {LABEL}: node {NODE}, python {PY}')
 for _ in range(20):

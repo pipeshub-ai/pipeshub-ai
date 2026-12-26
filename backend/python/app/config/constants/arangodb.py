@@ -323,6 +323,11 @@ class CollectionNames(Enum):
     # Storage mappings
     VIRTUAL_RECORD_TO_DOC_ID_MAPPING = "virtualRecordToDocIdMapping"
     STAGE_STATES = "stageStates"
+    # Link keys: the key nodes references and targets meet at, each holder's link state, and the edges between
+    # records and key nodes (kinds REFERS_TO, LIVES_AT, LIVED_AT). Written and read by the connectors service only.
+    LINK_KEYS = "linkKeys"
+    LINK_STATES = "linkStates"
+    LINK_REFS = "linkRefs"
     # Agent Builder collections
     AGENT_TEMPLATES = "agentTemplates"
     AGENT_INSTANCES = "agentInstances"
@@ -435,6 +440,7 @@ class ExtensionTypes(Enum):
     YAML = "yaml"
     YML = "yml"
     MSG = "msg"
+    EML = "eml"
     ODT = "odt"
     RTF = "rtf"
     XLSM = "xlsm"
@@ -515,6 +521,7 @@ class MimeTypes(Enum):
     SQL_VIEW = "application/vnd.sql.view"  
     SQL_COLUMN = "application/vnd.sql.column"
     MSG = "application/vnd.ms-outlook"
+    EML = "message/rfc822"
     ODT = "application/vnd.oasis.opendocument.text"
     RTF = "application/rtf"
     XLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"

@@ -26,6 +26,10 @@ from tests.unit.services.paid_calls.paid_references import (
     scan_closure,
 )
 
+# The first test to read the closure parses all of it (about 2,800 modules): tens of seconds, and over a minute on a loaded runner
+# under coverage. Every later test reuses that scan.
+pytestmark = pytest.mark.timeout(240)
+
 BASELINE = Path(__file__).with_name("parsing_paid_references_baseline.json")
 #: A build that carries more code in the pod's import closure keeps that code's references in a file of its own beside this
 #: one (the same shape); the file is absent from a build without such code.

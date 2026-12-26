@@ -1,30 +1,37 @@
 name: Base images
 
-# CI builds the app image FROM ghcr.io/pipeshub-ai/pipeshub-ai-base instead of
-# Docker Hub, so test runs neither hit Docker Hub's anonymous pull limit nor
-# show up in its pull counts. This workflow keeps those GHCR tags current.
-# Docker Hub's pipeshubai/pipeshub-ai-base, which releases build from, is still
-# published by hand (see the header of Dockerfile.base); nothing here pushes to
-# Docker Hub.
+# contracts/supply-chain/release-bases.json names, by digest, the base images of
+# pipeshubai/pipeshub-ai-base that releases build from. CI builds the app image
+# from the same digests (scripts/base_ref.py), so a pull
+# request that moves them is tested on the new bases. This workflow keeps the
+# GHCR tags of ghcr.io/pipeshub-ai/pipeshub-ai-base at the pinned digests, which
+# also keeps those digests on GHCR.
 #
-#   mirror  copies each Docker Hub tag, every platform, as it is, so CI tests on
-#           the base releases build from. It runs daily, so GHCR follows a
-#           hand-published base within a day; run it by hand to sync sooner. It
-#           compares digests first (a HEAD request, which Docker Hub does not
-#           count as a pull) and copies only the tags that differ.
-#   build   rebuilds every tag from main, by hand only: run automatically it
-#           would let CI drift ahead of the Docker Hub base. The next daily
-#           mirror puts the Docker Hub tags back.
+#   mirror  copies each pinned digest to its GHCR tag. It runs when the file
+#           changes on main, and daily; it copies only the tags that differ.
+#   build   rebuilds every base from main, weekly, so the bases take current OS
+#           packages. It pushes them under a tag of the run only, then opens a
+#           pull request that moves the digests in release-bases.json; CI and
+#           releases move to them when it is merged. Nothing here pushes to
+#           Docker Hub.
 #
 # CI pulls these anonymously and falls back to Docker Hub when a tag is missing,
-# so the package must be public: Package settings -> Change visibility -> Public.
+# and releases pull them by digest, so the package must be public: Package
+# settings -> Change visibility -> Public. The pull request is opened with the
+# job token: close and reopen it to start its checks, then add the label ci:full,
+# without which nothing is built on the new bases.
 on:
+  push:
+    branches: [main]
+    paths: ['contracts/supply-chain/release-bases.json']
   schedule:
+    # Daily mirror; weekly rebuild (Monday).
     - cron: '17 4 * * *'
+    - cron: '43 2 * * 1'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'mirror: copy the current Docker Hub tags; build: rebuild from main'
+        description: 'mirror: copy the pinned digests; build: rebuild from main and propose new digests'
         required: true
         default: mirror
         type: choice
@@ -36,23 +43,30 @@ permissions:
   contents: read
 
 concurrency:
-  group: base-images
+  group: base-images-${{ github.event.schedule || inputs.mode || github.event_name }}
   cancel-in-progress: false
 
 env:
   GHCR_IMAGE: ghcr.io/pipeshub-ai/pipeshub-ai-base
-  HUB_IMAGE: docker.io/pipeshubai/pipeshub-ai-base
 
 jobs:
   mirror:
-    name: Mirror Docker Hub tags to GHCR
+    name: Mirror the pinned digests to GHCR
     # A fork's copy of the schedule must not try to push here.
-    if: github.repository == 'pipeshub-ai/pipeshub-ai' && (github.event_name == 'schedule' || inputs.mode == 'mirror')
+    if: >-
+      github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event.schedule == '17 4 * * *' || inputs.mode == 'mirror')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      contents: read
       packages: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Log in to GHCR
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
@@ -63,30 +77,31 @@ jobs:
       - name: Install crane
         uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
 
-      - name: Copy the tags that changed
+      - name: Copy the pinned digests whose tags differ
         run: |
           set -euo pipefail
+          pins=contracts/supply-chain/release-bases.json
+          repository="$(jq -er .repository "$pins")"
           {
             echo "| Tag | Result |"
             echo "| --- | --- |"
           } >> "$GITHUB_STEP_SUMMARY"
           for tag in python-deps python-deps-slim runtime; do
-            if ! hub="$(crane digest "${HUB_IMAGE}:${tag}")"; then
-              echo "::error::Could not read ${HUB_IMAGE}:${tag} from Docker Hub. Check that the tag is published (see the header of Dockerfile.base), then run this workflow again."
-              exit 1
-            fi
+            pinned="$(jq -er --arg t "$tag" '.digests[$t]' "$pins")"
             ghcr="$(crane digest "${GHCR_IMAGE}:${tag}" 2>/dev/null || true)"
-            if [ "$hub" = "$ghcr" ]; then
-              echo "| \`${tag}\` | skipped, already ${hub} |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$pinned" = "$ghcr" ]; then
+              echo "| \`${tag}\` | skipped, already ${pinned} |" >> "$GITHUB_STEP_SUMMARY"
             else
-              crane copy "${HUB_IMAGE}:${tag}" "${GHCR_IMAGE}:${tag}"
-              echo "| \`${tag}\` | copied ${hub} (GHCR had ${ghcr:-nothing}) |" >> "$GITHUB_STEP_SUMMARY"
+              crane copy "${repository}@${pinned}" "${GHCR_IMAGE}:${tag}"
+              echo "| \`${tag}\` | copied ${pinned} (GHCR had ${ghcr:-nothing}) |" >> "$GITHUB_STEP_SUMMARY"
             fi
           done
 
   build:
     name: Build ${{ matrix.tag }} (${{ matrix.arch }})
-    if: github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref == 'refs/heads/main' && inputs.mode == 'build'
+    if: >-
+      github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref == 'refs/heads/main' &&
+      (github.event.schedule == '43 2 * * 1' || inputs.mode == 'build')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
@@ -138,8 +153,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Pushed under a per-architecture tag; the publish job joins the two, so
-      # the tag CI pulls never points at a half-built set of platforms.
+      # Pushed under a tag of this run and architecture; the publish job joins the
+      # two. The tags CI pulls move only through a merged change to the pins.
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -154,7 +169,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           tags: |
-            ${{ env.GHCR_IMAGE }}:${{ matrix.tag }}-${{ matrix.arch }}
+            ${{ env.GHCR_IMAGE }}:${{ matrix.tag }}-${{ github.run_id }}-${{ matrix.arch }}
 
   publish:
     name: Publish ${{ matrix.tag }}
@@ -174,9 +189,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Join the architectures under ${{ matrix.tag }}
+      - name: Join the architectures of ${{ matrix.tag }}
         env:
-          TAG: ${{ matrix.tag }}
+          TAG: ${{ matrix.tag }}-${{ github.run_id }}
+          NAME: ${{ matrix.tag }}
           SOURCE: https://github.com/${{ github.repository }}
         run: |
           set -euo pipefail
@@ -184,4 +200,74 @@ jobs:
             --annotation "index:org.opencontainers.image.source=${SOURCE}" \
             -t "${GHCR_IMAGE}:${TAG}" \
             "${GHCR_IMAGE}:${TAG}-amd64" "${GHCR_IMAGE}:${TAG}-arm64"
-          docker buildx imagetools inspect "${GHCR_IMAGE}:${TAG}"
+          digest="$(docker buildx imagetools inspect "${GHCR_IMAGE}:${TAG}" --format '{{json .Manifest}}' | jq -er .digest)"
+          printf '%s' "$digest" > "$RUNNER_TEMP/${NAME}.digest"
+
+      - name: Keep the digest for the pull request
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: base-digest-${{ matrix.tag }}
+          path: ${{ runner.temp }}/${{ matrix.tag }}.digest
+          if-no-files-found: error
+          overwrite: true
+
+  # Writes one file through the API, holding only the repository and three sha256 digests.
+  propose:
+    name: Open the digest pull request
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Collect the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: base-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Commit the new pins on a branch and open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          path=contracts/supply-chain/release-bases.json
+          new="$RUNNER_TEMP/release-bases.json"
+          cp "$path" "$new"
+          for tag in python-deps python-deps-slim runtime; do
+            digest="$(cat "$RUNNER_TEMP/digests/${tag}.digest")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for ${tag}: '${digest}'"; exit 1; }
+            jq --arg r "$GHCR_IMAGE" --arg t "$tag" --arg d "$digest" '.repository = $r | .digests[$t] = $d' \
+              "$new" > "$new.next"
+            mv "$new.next" "$new"
+          done
+          repo="$GITHUB_REPOSITORY"
+          branch="ci/base-image-digests-${GITHUB_RUN_ID}"
+          # A re-run keeps the run id, so it finds what an earlier attempt made and carries on from there.
+          if ! gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
+            gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$BASE_SHA" >/dev/null
+          fi
+          blob="$(gh api "repos/$repo/contents/$path?ref=$branch" --jq .sha)"
+          if [ "$blob" != "$(git hash-object "$new")" ]; then
+            gh api -X PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" \
+              -f message="chore(images): move the base image digests" -f content="$(base64 -w0 "$new")" >/dev/null
+          fi
+          open="$(gh pr list --repo "$repo" --head "$branch" --state open --json url --jq '.[].url')"
+          if [ -n "$open" ]; then
+            echo "already open: ${open}"
+            exit 0
+          fi
+          gh pr create --repo "$repo" --base main --head "$branch" \
+            --title "chore(images): weekly base image rebuild" \
+            --body "$(printf '%s\n\n%s\n' \
+              "Moves the base images releases and CI build from to the ones built from \`Dockerfile.base\` on main (${RUN_URL})." \
+              "Opened with the job token, so no check has started. Close and reopen this pull request, then add the label \`ci:full\`: only with that label are the images built and tested on the new bases. Do not merge without it.")"

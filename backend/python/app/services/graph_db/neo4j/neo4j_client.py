@@ -50,6 +50,7 @@ from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
+from app.utils.store_deadline import store_timeout
 from app.utils.store_tls import env_flag, store_ssl_context
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -160,6 +161,11 @@ _SKIP = (__name__,)
 _CONSTRAINT_FAILED = "Neo.ClientError.Schema.ConstraintValidationFailed"
 
 
+def is_constraint_failure(error: BaseException) -> bool:
+    """The statement was refused by a uniqueness (or other) constraint."""
+    return isinstance(error, Neo4jError) and error.code == _CONSTRAINT_FAILED
+
+
 def _is_pool_exhausted(error: BaseException) -> bool:
     """Driver 6 has a class for it, outside ``ClientError``; before it was a ``ClientError`` known by its text."""
     return isinstance(error, ConnectionAcquisitionTimeoutError) or (
@@ -178,7 +184,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
     gql_status = getattr(error, "gql_status", None) if isinstance(error, Neo4jError) else None
     if isinstance(error, (ServiceUnavailable, SessionExpired)):
         cls = "unavailable"
-    elif is_write_conflict(error) or lost_to_a_delete(error) or code == _CONSTRAINT_FAILED:
+    elif is_write_conflict(error) or lost_to_a_delete(error) or is_constraint_failure(error):
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
@@ -959,7 +965,8 @@ class Neo4jClient:
             # takes the requested limit like any other.
             tx = self._active_txs.get(txn_id)
             runner = tx if tx is not None else session
-            statement = Query(query, timeout=timeout) if tx is None and timeout is not None else query
+            limit = store_timeout(timeout) if tx is None else None
+            statement = Query(query, timeout=limit) if limit is not None else query
 
             async def run() -> list[dict[str, Any]]:
                 # Serialize access to the session to prevent concurrent operations
@@ -1094,7 +1101,8 @@ class Neo4jClient:
     ) -> list[dict[str, Any]]:
         async def run() -> list[dict[str, Any]]:
             async with (await self._live_driver()).session(database=self.database) as session:
-                statement = Query(query, timeout=timeout) if timeout is not None else query
+                limit = store_timeout(timeout)  # read per attempt: a retry has less time left
+                statement = Query(query, timeout=limit) if limit is not None else query
                 return await self._run_and_read(session, statement, parameters, plain=plain, notices=notices)
 
         try:

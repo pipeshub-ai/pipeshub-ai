@@ -73,6 +73,8 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "upsert_authenticated_as": "user relationships",
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
+    "mark_people_merged": "Person nodes",
+    "move_merged_person_relations": "entity relationships of Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
     "_cypher_log_deletion": "deletion log nodes",
     "log_scope_deletion": "deletion log nodes",
@@ -88,6 +90,7 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "batch_update_team_member_roles": "team membership relationships",
     "hard_delete_agent": "locks on agent tool nodes, set and removed",
     "update_agent_permission": "agent permission relationships",
+    "write_resolved_values": "the record's resolved values, an output of the record index: a bump would hand the record back to the feed",
 }
 
 

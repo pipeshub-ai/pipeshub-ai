@@ -134,7 +134,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         self._pending_lock = threading.Lock()
         # At most one retry task per loop; each clears its own slot when it ends.
         self._retry_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task[None]] = {}
-        # REDIS_KEY_NAMESPACE (R9): set by `create()` from the provider;
+        # REDIS_KEY_NAMESPACE: set by `create()` from the provider;
         # stays empty when a raw `redis_client` is injected directly without
         # a namespace (mostly tests), same as an unset namespace.
         self._key_namespace = key_namespace

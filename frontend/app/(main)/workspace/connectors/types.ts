@@ -751,7 +751,7 @@ export type PermissionFilterMode = 'inherit' | 'legacy' | 'scopes';
 export interface PermissionFilter {
   mode: PermissionFilterMode;
   effective: 'legacy' | 'scopes';
-  blockers: Array<'serving_off' | 'store_unsupported'>;
+  blockers: Array<'serving_off' | 'store_unsupported' | 'switch_again'>;
 }
 
 /** A person's own source account on a team connector in per-user mode. The token is never returned. */
