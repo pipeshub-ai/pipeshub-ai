@@ -23,6 +23,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query.model import (
     AnyOf,
@@ -97,7 +98,9 @@ async def test_a_name_naming_several_people_lists_them_and_never_guesses(
     engine: AsyncMock, readable: dict[str, list[str]],
 ) -> None:
     readable["u-p"], readable["u-n"] = ["r1"], ["r2"]
-    ok, text = await op.execute_find_records(_state([PRIYA, NAMESAKE]), where=[{"person": {"name": "Priya Nair"}}])
+    state = _state([PRIYA, NAMESAKE])
+    ok, text = await op.execute_find_records(state, where=[{"person": {"name": "Priya Nair"}}])
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert ok and "Several people match" in text
     assert "priya@x.io" in text and "pnair@y.io" in text and "find_records again" in text
     engine.assert_not_awaited()

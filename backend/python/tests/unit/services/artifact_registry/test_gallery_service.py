@@ -18,7 +18,7 @@ from app.services.artifact_registry.gallery import (
 from app.services.artifact_registry.models import Actor
 from tests.support.shared_chats import SharedChats
 
-from .fakes import FakeGraphProvider
+from .fakes import FakeGraphProvider, stored_provenance
 
 
 def _service(graph=None) -> ArtifactGalleryService:
@@ -76,10 +76,16 @@ def _row(**overrides):
     return row
 
 
+async def _made_from_nothing(_collection: str, _field: str, ids: list[str], **_: object) -> list[dict]:
+    """Every file asked about, both its versions known to be made from no record."""
+    return [{"id": artifact_id, "provenance": stored_provenance([], [])} for artifact_id in ids]
+
+
 @pytest.fixture
 def graph():
     g = AsyncMock()
     g.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "id": "user-key-1"})
+    g.get_nodes_by_field_in = AsyncMock(side_effect=_made_from_nothing)
     g.get_edges_to_node = AsyncMock(return_value=[reader_edge("user-key-1", "art-1", direct=True, chat=False, now=1)])
     return g
 
@@ -100,6 +106,7 @@ class TestGalleryList:
         kwargs = graph.list_accessible_artifacts.await_args.kwargs
         assert kwargs["user_id"] == "user-key-1"
         assert kwargs["skip"] == 0
+        assert kwargs["with_counts"] is False
 
     @pytest.mark.asyncio
     async def test_reads_every_batch_once_and_counts_a_file_met_twice_once(self, graph) -> None:
@@ -161,6 +168,7 @@ class TestGalleryList:
             {"from_id": "user-key-2", "from_collection": "users", "to_id": "art-1", "role": "OWNER"},
             reader_edge("user-key-1", "art-1", direct=False, chat=True, now=1),
         ]
+        graph.nodes["artifacts"] = {aid: {"provenance": stored_provenance([])} for aid in ("art-1", "art-2")}
         row = _row(permission={"role": "READER", "type": "USER"})
         graph.list_accessible_artifacts = AsyncMock(side_effect=lambda **_: ([dict(row)], {"mine": 0, "shared": 1}))
         graph.get_artifact_detail = AsyncMock(side_effect=lambda *_: dict(row))

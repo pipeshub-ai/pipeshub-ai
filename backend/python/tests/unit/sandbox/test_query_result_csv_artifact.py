@@ -29,6 +29,7 @@ from app.services.artifact_registry.access import (
     AccessDeniedError,
     ArtifactNotFoundError,
 )
+from app.services.artifact_registry.models import ArtifactProvenance
 from app.services.artifact_registry.versioning import compute_content_hash
 from app.services.record_content import RecordAccessDeniedError, TieredRecordAuthorizer
 from tests.support.shared_chats import SharedChats
@@ -84,11 +85,13 @@ def _setup(*, signs_urls: bool = False) -> tuple[_Graph, FakeBlobStore, Artifact
 
 async def _export(
     graph: _Graph, blob: FakeBlobStore, *, user_id: str | None = OWNER, run_id: str | None = RUN,
+    provenance: ArtifactProvenance | None = None,
 ) -> dict[str, Any]:
     result = await save_query_result_csv(
         blob_store=blob, graph_provider=graph, org_id=ORG, user_id=user_id,
         conversation_id=CONVERSATION, columns=COLUMNS, rows=ROWS,
         file_name="query_result_1.csv", source_tool="sql.execute_sql_query", run_id=run_id,
+        provenance=provenance,
     )
     assert result is not None and result["type"] == "artifacts"
     (entry,) = result["artifacts"]
@@ -200,7 +203,8 @@ class TestSharingTheConversation:
     async def test_share_grants_reader_and_unshare_revokes_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         graph, blob, registry = _setup()
         chats = SharedChats(monkeypatch)
-        entry = await _export(graph, blob)
+        no_records = ArtifactProvenance(version=0, run_id=RUN, task_id="sql", source_record_ids=[])
+        entry = await _export(graph, blob, provenance=no_records)
         record_id = entry["recordId"]
         colleague = Actor(org_id=ORG, user_id=COLLEAGUE)
 
@@ -224,6 +228,18 @@ class TestSharingTheConversation:
         assert await _revoke_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], shared) == 1
         with pytest.raises(AccessDeniedError):
             await registry.get_download_url(actor=colleague, artifact_id=record_id)
+
+    async def test_an_export_that_does_not_say_what_it_read_stays_with_its_owner(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        graph, blob, registry = _setup()
+        record_id = (await _export(graph, blob))["recordId"]
+        SharedChats(monkeypatch).opens = {(ORG, COLLEAGUE, record_id)}
+        assert await _grant_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], [record_id]) == 1
+
+        with pytest.raises(AccessDeniedError):
+            await registry.get_download_url(actor=Actor(org_id=ORG, user_id=COLLEAGUE), artifact_id=record_id)
+        await registry.get_download_url(actor=Actor(org_id=ORG, user_id=OWNER), artifact_id=record_id)
 
     async def test_someone_who_does_not_own_it_cannot_share_it(self) -> None:
         graph, blob, _ = _setup()
@@ -267,9 +283,10 @@ class TestArtifactTools:
         assert (version.version, metadata.version) == (2, 2)
         assert blob.documents[entry["documentId"]]["content"] == revised
 
-    async def test_reader_cannot_add_a_version(self) -> None:
+    async def test_reader_cannot_add_a_version(self, monkeypatch: pytest.MonkeyPatch) -> None:
         graph, blob, registry = _setup()
         entry = await _export(graph, blob)
+        SharedChats(monkeypatch).opens = {(ORG, COLLEAGUE, entry["recordId"])}
         await _grant_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], [entry["recordId"]])
 
         with pytest.raises(AccessDeniedError):

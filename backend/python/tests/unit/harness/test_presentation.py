@@ -9,6 +9,8 @@ from tests.contracts.golden_support import Scenario
 from tests.contracts.test_durable_goldens import run_durably
 
 if TYPE_CHECKING:
+    import pytest
+
     from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
 
@@ -51,6 +53,38 @@ async def test_st15_a_stalled_model_ends_in_the_legacy_timeout_answer() -> None:
     assert "took too long" in finalized["answer"]
     assert events[-1].data == {"errorType": "timeout"}
     assert len([e for e in events if e.type == "model.response"]) == 0
+
+
+async def test_an_answer_whose_label_can_t_say_what_it_used_lists_it_right_before_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.harness import presentation
+    from app.harness.labels import (
+        ANSWER_SOURCES,
+        SessionSourceLedger,
+        label_from_wire,
+        unknown_label,
+    )
+
+    def plain(transport: ScriptedTransport) -> None:
+        _ = transport.add_text("Hello!")
+
+    scenario = Scenario("agent_plain", "agent", "quick", "Hi there", plain)
+    events, _ = await run_durably(scenario)
+    assert not [e for e in events if ANSWER_SOURCES in str(e.data)]
+
+    # Its own work is unknown (it ran code), or that of a turn before it is: Node's label of the answer joins both.
+    for target, name, unknown, own_complete in (
+        (presentation, "own_work", lambda *_, **__: (unknown_label(), "first_party"), False),
+        (SessionSourceLedger, "label_for", lambda *_: unknown_label(), True),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(target, name, unknown)
+            events, _ = await run_durably(scenario)
+        [at] = [i for i, e in enumerate(events) if ANSWER_SOURCES in str(e.data)]
+        assert (events[at].type, events[at + 1].type) == ("x.pipeshub.citations.recorded", "x.pipeshub.answer.finalized")
+        assert events[at + 1].seq == events[at].seq + 1
+        assert events[at].data["skillLabels"][0]["label"] == {"complete": True, "sources": [], "unnamedReads": False}
+        said = label_from_wire(events[at + 1].data["label"])
+        assert said is not None and said.complete is own_complete
 
 
 async def test_a_rate_limit_is_a_backoff_the_run_yields_on() -> None:

@@ -6,6 +6,7 @@
  * (`collaborator-turns.mongo.itest.ts`, real replica set) and PostgreSQL
  * (`execution-store.pg.itest.ts`, behind PgBouncer).
  */
+import type { CountedAnswers } from '../../../../src/modules/agent-harness/ports/collaborator-turns';
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
@@ -31,6 +32,7 @@ import {
 import { NextRunService } from '../../../../src/modules/agent-harness/application/next-run-service';
 import { SessionRoleLookup } from '../../../../src/modules/agent-harness/ports/session-roles';
 import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
+import type { SourcesGiven } from '../../../../src/modules/agent-harness/domain/sources-given';
 import { SESSION_ROLES_FEATURE } from '../../../../src/modules/agent-harness/domain/session-audience';
 import {
   joinLabels,
@@ -91,6 +93,10 @@ export function describeCollaboratorTurnsContract(
     let records: InMemoryRecordReadAccess;
     let labelCheck: Pick<SharedCitationService, 'passingAnswers'>;
     let holders: MemoryHolderFixture;
+    /** The runs whose stored answer's own steps allow it; undefined: no chat module is bound. */
+    let counted: CountedAnswers | undefined;
+    /** What the earlier answers of the chat used, by who asks; undefined: no check of them is bound. */
+    let givenTo: ((actorId: string) => SourcesGiven) | undefined;
 
     const admission = (): RunAdmissionService =>
       new RunAdmissionService({
@@ -102,6 +108,11 @@ export function describeCollaboratorTurnsContract(
         roles: backend.roles,
         collaboratorTurns: { enabled: async () => enabled },
         turnLabels: labelCheck,
+        ...(counted !== undefined && { countedAnswers: counted }),
+        senderHistory: () => {
+          const given = givenTo;
+          return given === undefined ? undefined : async ({ actorId }) => ({ given: given(actorId) });
+        },
       });
 
     const send = async (
@@ -178,6 +189,8 @@ export function describeCollaboratorTurnsContract(
       records = new InMemoryRecordReadAccess();
       holders = new MemoryHolderFixture();
       labelCheck = new SharedCitationService(records, undefined, holders.access);
+      givenTo = undefined;
+      counted = undefined;
     });
 
     describe('admission as the sender (CA)', () => {
@@ -217,6 +230,40 @@ export function describeCollaboratorTurnsContract(
             .map((message) => message.senderId ?? null);
           expect(senders).to.deep.equal([null, bob]);
         }
+      });
+
+      it("every later turn names the records its own person could open of the earlier answers", async function () {
+        // The in-memory store journals nothing of a chat's earlier turns.
+        if (backend.messages === undefined) this.skip();
+        const first = await sharedSession();
+        await end(first.run);
+        givenTo = (actorId) => ({ recordIds: [`rec-of-${actorId}`], read: ['rec-lacks'], mayLack: ['rec-lacks'], complete: true });
+        const named = async (run: HarnessRun) =>
+          (await backend.journal.readStream(run.orgId, run.sessionId, 0, 200))
+            .filter((event) => event.type === 'x.pipeshub.history.labelled' && event.runId === run.runId)
+            .map((event) => event.data?.['label']);
+        const label = (actorId: string) => ({ complete: false, sources: [{ kind: 'indexed', recordId: `rec-of-${actorId}` }] });
+
+        const again = await send(alice, { sessionId: first.sessionId });
+        expect(await named(again.run)).to.deep.equal([label(alice)]);
+        await end(again.run);
+        const bobs = await send(bob, { sessionId: first.sessionId });
+        expect(await named(bobs.run)).to.deep.equal([label(bob)]);
+        await end(bobs.run);
+        // A `/run` keeps no list on its answer, and the files it writes close with these all the same.
+        const command = await send(alice, {
+          sessionId: first.sessionId,
+          input: {
+            query: '/run ls',
+            recordIds: [],
+            filters: {},
+            attachments: [],
+            model: { chatMode: 'auto' },
+            sandboxCommand: { timeoutS: 60 },
+          } as SubmitDurableRun['input'],
+        });
+        expect(command.run.sourcesGiven).to.equal(undefined);
+        expect(await named(command.run)).to.deep.equal([label(alice)]);
       });
 
       it('CA-3: with the org switch off, a collaborator is refused and nothing is written', async () => {
@@ -638,6 +685,28 @@ export function describeCollaboratorTurnsContract(
         const pinned = await backend.executionStore.readClaimSubject(orgId, mine.run.runId);
         const audience = (pinned?.pinned?.spec?.extensions?.['x.pipeshub'] as Record<string, unknown>)['audience'];
         expect(audience).to.deep.include({ visibleRuns: [first.run.runId] });
+      });
+
+      it("S2-1c: a turn whose stored answer's own steps do not allow it never reaches another person's model", async () => {
+        records.grant(`Bearer ${bob}`, 'r1');
+        const first = await sharedSession();
+        await answer(first, labelOf('r1'));
+        const second = await send(alice, { sessionId: first.sessionId });
+        await answer(second, labelOf('r1'));
+        const asked: unknown[] = [];
+        counted = async (scope) => {
+          asked.push({ ...scope, runIds: [...scope.runIds].sort() });
+          return new Set([first.run.runId]);
+        };
+        const mine = await send(bob, { sessionId: first.sessionId });
+        expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
+        expect(asked).to.deep.equal([{ orgId, sessionId: first.sessionId, runIds: [first.run.runId, second.run.runId].sort() }]);
+        await answer(mine, labelOf('r1'));
+        // Not read: none.
+        counted = async () => {
+          throw new Error('the chat cannot be read');
+        };
+        expect(await visibleOf(await send(bob, { sessionId: first.sessionId }))).to.equal(undefined);
       });
 
       it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {

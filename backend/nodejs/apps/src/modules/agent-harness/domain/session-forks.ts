@@ -6,6 +6,7 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
+import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -47,12 +48,19 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** What its run read, and whether that is all of it. */
+  label?: unknown;
+  sourcesRead?: unknown;
+  /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
+  sourcesGiven?: SourcesGiven;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
 export interface ForkSourceMessage {
+  /** The stored row's id, which its chat's page is asked about (`ShownAnswers`). */
+  id?: string;
   messageType: string;
   /** Who sent it (SS2); null: the session's owner. */
   senderId: string | null;
@@ -77,7 +85,20 @@ export interface ForkedMessage {
    * credential, whoever owns the session. Never stored.
    */
   passed?: boolean;
+  /**
+   * The forker's own answer that the chat's page hides from them: its citations are all kept, so that the copy hides
+   * it for what it cites as the page does. Never stored.
+   */
+  hidden?: boolean;
 }
+
+/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
+const readByOther = (sourcesRead: unknown): unknown => {
+  if (typeof sourcesRead !== 'object' || sourcesRead === null)
+    return sourcesRead;
+  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
+  return read;
+};
 
 /**
  * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
@@ -104,22 +125,27 @@ const stubPair = (
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
- * copy; a turn of another participant that passes the label check is copied without them.
+ * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
+ * all that the earlier turns it was given had read.
  */
-function withPeopleOfSenderOnly(
+function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
 ): ForkedMessageFields {
-  const { appliedFilters } = message.fields;
-  if (appliedFilters === undefined) return message.fields;
+  const senderId = message.senderId ?? ownerId;
+  const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   return {
     ...message.fields,
-    appliedFilters: appliedFiltersFor(
-      appliedFilters,
-      message.senderId ?? ownerId,
-      forkerId,
-    ),
+    ...(appliedFilters !== undefined && {
+      appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
+    }),
+    ...(sourcesGiven !== undefined &&
+      senderId !== forkerId && {
+        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
+      }),
+    ...(sourcesRead !== undefined &&
+      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
   };
 }
 
@@ -158,17 +184,19 @@ export function forkTranscript(
   forkerId: string,
   ownerId: string,
   passing: ReadonlySet<string> = new Set(),
+  /** The answers the chat's page shows the forker, by index; undefined: not asked. */
+  shown?: ReadonlySet<string>,
 ): ForkedMessage[] {
   const answerOf = turnAnswers(messages);
   const own = (message: ForkSourceMessage): boolean =>
     (message.senderId ?? ownerId) === forkerId;
   const turns = messages
-    .map((message, index) => ({ message, answer: answerOf[index] }))
+    .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
     ({ message, answer }) => own(message) || passing.has(String(answer)),
-    ({ message }) => ({
+    ({ message, index }) => ({
       messageType: message.messageType as ForkMessageType,
       // Another person's question goes without the excerpt it quotes: only its author reads that.
       content:
@@ -177,13 +205,18 @@ export function forkTranscript(
           : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: own(message)
-        ? withPeopleOfSenderOnly(message, forkerId, ownerId)
+        ? copiedFields(message, forkerId, ownerId)
         : withPartAuthor(
-            withPeopleOfSenderOnly(message, forkerId, ownerId),
+            copiedFields(message, forkerId, ownerId),
             message.senderId ?? ownerId,
           ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
+      ...(own(message) &&
+      message.messageType === 'bot_response' &&
+      shown?.has(String(index)) === false
+        ? { hidden: true }
+        : {}),
     }),
     stubPair,
   );
@@ -218,6 +251,18 @@ export function foreignAnswers(
     (message.senderId ?? ownerId) !== forkerId
       ? [{ id: String(index), label: message.label ?? null }]
       : [],
+  );
+}
+
+/** The answers the chat's page shows the forker (`shown`, by row id), by message index as `foreignAnswers` names them. */
+export function shownAnswers(
+  messages: readonly ForkSourceMessage[],
+  shown: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set(
+    messages.flatMap((message, index) =>
+      message.id !== undefined && shown.has(message.id) ? [String(index)] : [],
+    ),
   );
 }
 

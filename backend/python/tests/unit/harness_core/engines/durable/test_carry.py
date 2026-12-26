@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from harness_core.contracts import dump_contract, validate_contract
+from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.engines.controller import RESUME_NOTE
 from harness_core.engines.durable.carry import SessionEngineRuns
 from harness_core.engines.durable.fold import fold_engine_run
@@ -15,6 +17,7 @@ from harness_core.testing.engines.durable import (
     SESSION,
     EngineWorld,
     ScriptedEngineAdapter,
+    engine_run_spec,
 )
 
 if TYPE_CHECKING:
@@ -96,6 +99,28 @@ async def test_ca4_a_redriven_first_turn_restores_the_same_carried_state() -> No
     restored = adapter_of(w).restored
     assert len(restored) == 3 and restored[1] is not None and restored[1] == restored[2]
     assert RESUME_NOTE not in w.gateway.model_calls[-1].system
+
+
+def pinned_spec(w: EngineWorld) -> RunSpec:
+    """The world's spec for a run whose host pinned the earlier turns its model is given."""
+    raw = dump_contract(engine_run_spec(tools=w.tools))
+    raw["extensions"] = {**raw.get("extensions", {}), "x.pipeshub": {"history": {"earlierTurns": "pinned"}}}
+    return validate_contract(RunSpec, raw)
+
+
+async def test_ca7_a_run_whose_host_pinned_its_earlier_turns_starts_fresh() -> None:
+    w = EngineWorld()
+    w.admit("run-a", "say first answer")
+    assert await finish(w, "run-a") == "completed"
+    w.admit("run-b", "say second answer", spec=pinned_spec(w))
+    assert await finish(w, "run-b") == "completed"
+    assert adapter_of(w).restored == [None, None]
+    assert user_messages(w) == ["say second answer"]
+    assert RESUME_NOTE not in w.gateway.model_calls[-1].system
+    # What it left out is no reason for the next run, whose earlier turns are not pinned, to start fresh too.
+    w.admit("run-c", "say third answer")
+    assert await finish(w, "run-c") == "completed"
+    assert adapter_of(w).restored[-1] is not None
 
 
 # --- the choice itself, as a table over session events ---------------------------------------------------

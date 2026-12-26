@@ -270,7 +270,7 @@ class KbListingsMixin(PgBase):
     # ---- the artifact gallery ---------------------------------------------------------------------------------------
     async def list_accessible_artifacts(self, user_id: str, org_id: str, skip: int, limit: int, search: str | None, artifact_types: list[str] | None,
                                         conversation_id: str | None, date_from: int | None, date_to: int | None, sort_by: str, sort_order: str,
-                                        ownership: str = "all") -> tuple[list[dict], dict[str, int]]:
+                                        ownership: str = "all", *, with_counts: bool = True) -> tuple[list[dict], dict[str, int]]:
         """The visible artifacts the user holds a grant on, by the user's own USER grant alone (no team, no group). ``counts`` ignore ``ownership``."""
         org = current_org_id()
         key = {"name": 1, "updatedAtTimestamp": 3, "artifactType": 4}.get(sort_by, 2)
@@ -297,6 +297,8 @@ class KbListingsMixin(PgBase):
                          (CASE WHEN $10::int = 4 AND $11::boolean THEN g.adoc->>'artifactType' END) COLLATE "C" ASC, (CASE WHEN $10::int = 4 AND NOT $11::boolean THEN g.adoc->>'artifactType' END) COLLATE "C" DESC, g.id
                 OFFSET $12 LIMIT $13""", org, user_id, org_id, search or None, artifact_types, conversation_id or None, date_from or None, date_to or None, own, key,
                                   (sort_order or "").lower() == "asc", max(skip, 0), max(limit, 0))
+            if not with_counts:
+                return [_artifact(r["rdoc"], r["adoc"], r["pdoc"]) for r in rows], {}
             tallies = await tx.fetch("""/* pipeshub:graph.list_accessible_artifacts_counts */ WITH g AS (
                   SELECT rec.id, rec.doc AS rdoc, art.doc AS adoc, perm.doc AS pdoc, coalesce(perm.doc->>'role' = 'OWNER', false) AS owned
                   FROM graph.nodes u JOIN graph.edges perm ON perm.org_id = u.org_id AND perm.coll = 'permission' AND perm.from_coll = 'users' AND perm.from_id = u.id

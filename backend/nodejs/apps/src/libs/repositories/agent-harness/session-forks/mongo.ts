@@ -50,6 +50,9 @@ const COPIED_FIELDS = [
   'modelInfo',
   'appliedFilters',
   'metadata',
+  'label',
+  'sourcesRead',
+  'sourcesGiven',
 ] as const;
 
 /** A stored citation's own content, without the document's bookkeeping. */
@@ -132,7 +135,9 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     });
   }
   const sender = senderOf(message);
+  const id = message['_id'] as StoredId;
   return {
+    ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),
     content: typeof message['content'] === 'string' ? message['content'] : '',

@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { REDACTED, readableRecordIds, historyForModel, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access'
 import { addComputedFields, formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -124,8 +125,8 @@ const richAnswer = () => ({
   parts: [
     { type: 'text', content: 'visible answer text', isFinal: true },
     { type: 'reasoning', content: 'thinking prose' },
-    { type: 'tool_call', toolName: 'read', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
-    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] },
+    { type: 'tool_call', toolName: 'knowledgegraph__lookup_record', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
+    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] },
     { type: 'text', content: 'narration between steps' },
   ],
 })
@@ -679,12 +680,23 @@ describe("an answer that states what its own search read, without citing it (sou
     expect(a).to.not.have.property('sourcesRead')
   })
 
-  it("its asker's own read is as before: judged by what it cites", async () => {
-    const calls = stubAccess([])
+  it('its asker reads it while they can open what the run read; one that names a source goes by that source', async () => {
+    const calls = stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
-    const { answer: a } = await fetchAll(OWNER)
-    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
-    expect(calls).to.have.length(0)
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(calls.flat()).to.include('rec-private')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), uncited])
+    const { answer: lost } = await fetchAll(OWNER)
+    expect(lost.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(JSON.stringify(lost)).to.not.include('CANARY-CODE-7Q2')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), { ...uncited, citations: [{ citationId: citation(CIT_OK, 'rec-ok', 'readable text') }] }])
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
   })
 })
 
@@ -788,6 +800,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
+    sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
     const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
     const sent = formatPreviousConversations(history as any)
 
@@ -827,6 +840,8 @@ describe('lost access hides the whole answer, for the owner too', () => {
 describe('a hidden answer takes its turn with it; web links are not records', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }
+  /** An answer whose run read nothing and was given no earlier answer. */
+  const READ_NOTHING = { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } }
   const at = (i: number) => ({ createdAt: new Date(1000 + i) })
   const card = (i: number) => ({ messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: SECRET }] } }], ...at(i) })
   const fetchRows = async (userId: string) => {
@@ -844,7 +859,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: 'User selections: A', ...at(3) },
       card(4),
       { messageType: 'user_query', content: 'Next question', ...at(5) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(6) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(6) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(7) },
     ])
     const rows = await fetchRows(OWNER)
@@ -1076,7 +1091,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: QUESTION },
       answer(),
       { messageType: 'user_query', content: 'And in plain words?' },
-      { messageType: 'bot_response', content: SECRET, citations: [] },
+      { messageType: 'bot_response', content: SECRET, citations: [], ...READ_NOTHING },
     ]
 
     it('is withheld from a shared viewer', async () => {
@@ -1128,7 +1143,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { ...answer(), ...at(1) },
       card(2),
       { messageType: 'user_query', content: 'Next question', ...at(3) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(4) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(4) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(5) },
     ])
     const r = res()
@@ -1392,7 +1407,7 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
 
   it("keeps a background job's card, without its steps, its task or the asker's run ids, and drops any other sub-agent", async () => {
     stubAccess(ALL)
-    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
+    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] }
     stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
     const message = await fetchConversation(VIEWER)
 
@@ -1597,7 +1612,7 @@ const withoutActivity = <T extends object>(view: T, row: object): T => {
   return view
 }
 /** A job that ran for the answer: the per-record view keeps its card, without its steps. */
-const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] })
+const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] })
 const useViewsWithoutActivity = () => {
   useConversationExtensions(undefined)
   useConversationExtensions({ views: { ...conversationExtensions().views, viewOthersRow: withoutActivity } })
