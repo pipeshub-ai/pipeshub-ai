@@ -9173,8 +9173,9 @@ class DataSourceEntitiesProcessor:
     async def forget_record_place(self, record: Record) -> bool:
         """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
         until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
-        record is gone, was placed elsewhere since ``record`` was read, or has no place left to leave. Returns whether
-        it was written."""
+        record is gone, was placed elsewhere since ``record`` was read, or has no place left to leave. The last drops the
+        cached access lists too: an earlier run may have stopped between its write and that. Returns whether it was
+        written."""
         if await self.skips_permission_writes(record.connector_id):
             return False
         # One real transaction on every store: stopped partway, the record would keep the folder without inheriting
@@ -9190,8 +9191,7 @@ class DataSourceEntitiesProcessor:
             ):
                 return False
             inherited = await self._drop_inherit_edges(tx_store, stored.id)
-            if not inherited and not stored.parent_external_record_id:
-                return False
+            placed = bool(inherited or stored.parent_external_record_id)
             if stored.parent_external_record_id:
                 await tx_store.delete_parent_child_edge_to_record(stored.id)
                 await tx_store.batch_update_nodes(
@@ -9200,7 +9200,7 @@ class DataSourceEntitiesProcessor:
                 unplaced = stored.model_copy(update={"parent_external_record_id": None, "inherit_permissions": False})
                 await self._link_record_to_group(unplaced, stored.record_group_id, tx_store, stored)
         await self._access_changed([record.connector_id])
-        return True
+        return placed
 
     async def _drop_inherit_edges(self, tx_store: TransactionStore, record_id: str) -> bool:
         """Remove the record's edges to what it inherits from; whether it had any. A failed read raises."""

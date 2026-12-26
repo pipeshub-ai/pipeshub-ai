@@ -1267,6 +1267,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             return
         # Also what a second report of a proven item finds, so it asks Google nothing.
         if not await self.data_entities_processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, stored.id):
+            if not stored.parent_external_record_id:  # out of its place already: the cached lists may not be dropped yet
+                await self.data_entities_processor.forget_record_place(stored)
             return
         try:
             contradicted = await self._opens_the_place_but_not_the_item(stored, user, sources, drive_id)

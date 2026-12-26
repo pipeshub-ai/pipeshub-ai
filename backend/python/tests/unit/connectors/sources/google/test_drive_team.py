@@ -6,7 +6,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -2515,7 +2515,13 @@ class TestForeignSharedDrive:
         dep.get_record_by_external_id = AsyncMock(return_value=stored)
         inherits = {"rec-1"}
         dep.inheritance_when_unreadable = AsyncMock(side_effect=lambda _c, record_id: record_id in inherits)
-        dep.forget_record_place = AsyncMock(side_effect=lambda record: inherits.discard(record.id) or True)
+
+        def forget(record: MagicMock) -> bool:
+            record.parent_external_record_id = None
+            inherits.discard(record.id)
+            return True
+
+        dep.forget_record_place = AsyncMock(side_effect=forget)
         dep.delete_permission_from_record = AsyncMock()
 
         def answer(what: object) -> dict:
@@ -2539,14 +2545,27 @@ class TestForeignSharedDrive:
         user = self._user("bob@example.com")
         connector._foreign_drives_reached = {("0APG", "bob@example.com")}
 
-        for _ in range(2):  # a second report asks Google nothing
+        # A second report asks Google nothing; it only has the cached access lists dropped again.
+        for reports in (1, 2):
             await connector._drop_reporters_grant(stored, user, {user.email: source}, drive)
+            assert connector.data_entities_processor.forget_record_place.await_args_list == [call(stored)] * reports
 
-        connector.data_entities_processor.forget_record_place.assert_awaited_once_with(stored)
         assert source.files_get.await_count + source.drives_get.await_count == 2
         # Only the reporter's own grant goes.
         assert {c.kwargs["user_email"] for c in
                 connector.data_entities_processor.delete_permission_from_record.await_args_list} == {"bob@example.com"}
+
+    async def test_a_limited_item_that_has_a_folder_keeps_it_and_asks_google_nothing(self, connector) -> None:
+        stored, source = self._reported_removed(
+            connector, parent="folder-F", file=self._google_says(404), place={"id": "folder-F", "driveId": "own-drive"}
+        )
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+        user = self._user("bob@example.com")
+
+        await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
+
+        connector.data_entities_processor.forget_record_place.assert_not_awaited()
+        source.files_get.assert_not_awaited()
 
     @pytest.mark.parametrize("parent", ["folder-F", None], ids=["lost-the-folder", "left-the-drive"])
     @pytest.mark.parametrize("answer", [(404, "notFound"), (403, "insufficientFilePermissions")], ids=["404", "403"])

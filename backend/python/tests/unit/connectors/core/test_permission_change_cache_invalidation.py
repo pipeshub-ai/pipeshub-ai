@@ -2,6 +2,7 @@
 access lists once it has committed, so a user who lost access stops finding the
 records in search without waiting for the sync to end or the entry to expire."""
 
+import asyncio
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -436,17 +437,25 @@ class TestRemovalsDropTheConnector:
         assert tx.delete_inherit_permissions_relation_record.await_count == 2 and tx.batch_update_nodes.await_count == 1
         notify.assert_called_once()
 
-    async def test_a_record_with_no_place_left_is_not_written_again(self, notify, events) -> None:
+    async def test_a_repeat_after_a_stop_before_the_drop_writes_nothing_and_drops_the_lists(self, notify, events) -> None:
+        """The write is stored and the run stops before the cached access lists are dropped: the repeat drops them."""
         tx = AsyncMock()
-        record = _placed_record(None)
-        tx.get_record_by_external_id = AsyncMock(return_value=record)
-        tx.get_edges_from_node = AsyncMock(return_value=[])
+        tx.get_record_by_external_id = AsyncMock(return_value=_placed_record("folder-ext"))
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/folder-1"}])
         proc = _processor(tx, events)
+        proc._link_record_to_group = AsyncMock()
+        with patch(_NOTIFY, new=AsyncMock(side_effect=asyncio.CancelledError)), pytest.raises(asyncio.CancelledError):
+            await proc.forget_record_place(_placed_record("folder-ext"))
+        assert events == ["commit"]
+        notify.assert_not_called()
 
-        assert await proc.forget_record_place(record) is False
+        tx.reset_mock()
+        tx.get_record_by_external_id.return_value = _placed_record(None)
+        tx.get_edges_from_node.return_value = []
+        assert await proc.forget_record_place(_placed_record(None)) is False
 
         assert [c[0] for c in tx.mock_calls] == ["get_record_by_external_id", "get_edges_from_node"]
-        notify.assert_not_called()
+        assert events[1:] == ["commit", ("drop", CONNECTOR, ORG)]
 
     @pytest.mark.parametrize("stored", ["deleted", "placed-elsewhere"])
     async def test_a_record_deleted_or_placed_again_since_it_was_read_is_left_alone(self, notify, events, stored) -> None:
