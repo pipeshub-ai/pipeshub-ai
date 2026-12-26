@@ -167,16 +167,6 @@ def _is_artifact(record: Any) -> bool:  # noqa: ANN401
     return getattr(record_type, "value", record_type) == RecordType.ARTIFACT.value
 
 
-async def _opens_every_version(graph_provider: Any, actor: Actor, record: Any, served: int | None) -> bool:  # noqa: ANN401
-    """Whether `actor` opens every version of the artifact `record` through their own edge (its owner), not version
-    by version through the chat's check, and `served`, the one they were allowed, is its newest."""
-    from app.services.artifact_registry.access import AccessPolicy
-
-    return await AccessPolicy(graph_provider).opens_every_version(
-        actor, str(getattr(record, "id", "") or ""), newest=served or 1,
-    )
-
-
 # Ceiling on artifact text returned to the model in one call. Generous enough
 # for a whole generator program (the case this exists for) while keeping a
 # single read from crowding out the rest of the turn's context; `offset` pages
@@ -515,8 +505,9 @@ class ArtifactManager:
         path="/tools/artifacts/get_artifact_download_url",
         short_description="Get a short-lived, permission-checked download URL for an existing artifact",
         description=(
-            "Get a short-lived download URL for an artifact you (or another tool) already created, "
-            "by its `artifact_id`. Rarely needed — run_code/save_artifact/update_artifact already "
+            "Get a link to the page of an artifact you (or another tool) already created, "
+            "by its `artifact_id`; signed-in people with access download it from there. "
+            "Rarely needed — run_code/save_artifact/update_artifact already "
             "attach their output as a downloadable artifact automatically. Use this only when the "
             "user explicitly asks for a direct link, or another agent tool needs the URL for its "
             "own purposes. Do NOT use this to feed content into run_code — pass the artifact's name "
@@ -536,7 +527,7 @@ class ArtifactManager:
         if registry is None:
             return _result(False, {"success": False, "error": "Artifact storage is unavailable in this context"})
         try:
-            url = await registry.get_download_url(actor=self._actor(), artifact_id=artifact_id)
+            url = await registry.get_download_url(actor=self._actor(), artifact_id=artifact_id, page=True)
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
@@ -548,7 +539,11 @@ class ArtifactManager:
             "success": True,
             "artifact_id": artifact_id,
             "download_url": url,
-            "note": "This link is short-lived and permission-scoped to this user; request a fresh one if it expires.",
+            "note": (
+                "Link to the file's page in PipesHub: it opens for signed-in users with access, who download the file from "
+                "there. Fetching it yourself does not give the file: read it with get_artifact_content, or pass its name in "
+                "run_code's `input_artifacts`."
+            ),
         })
 
     @tool(
@@ -737,7 +732,7 @@ class ArtifactManager:
         # A signed URL needs no bearer token, so this is the only permission
         # check between the caller and the bytes.
         try:
-            served = await TieredRecordAuthorizer(graph_provider).authorize(
+            await TieredRecordAuthorizer(graph_provider).authorize(
                 self._record_actor(), record,
                 conversation_id=(self.chat_state or {}).get("conversation_id"),
             )
@@ -778,22 +773,10 @@ class ArtifactManager:
         if record.origin == OriginTypes.UPLOAD:
             if not record.external_record_id:
                 return _refused("This record has no downloadable content", "not_found", "no_content", "not_found")
-            # A signed URL serves the current object to whoever holds it, and that object takes every later version
-            # of a chat file. Someone else's file gets the signed-in link instead, which serves each viewer a version
-            # they may open when it is opened.
+            # A signed URL serves its object, unchecked, to whoever holds it. A chat file has versions, each with its own
+            # readers, so it gets the link to its page, which checks each viewer when it is opened.
             try:
-                signed, pinned = True, {}
-                if _is_artifact(record):
-                    from app.services.artifact_registry.versioning import (
-                        resolve_storage_version,
-                    )
-
-                    signed = await _opens_every_version(graph_provider, self._record_actor(), record, served)
-                    if signed:
-                        pinned = {"version": resolve_storage_version(served, getattr(record, "versions", None), served)}
-                        # With no index of its own, a link would serve whatever is written there next.
-                        signed = pinned["version"] is not None
-                url = await blob_store.get_download_url(org_id, record.external_record_id, **pinned) if signed else None
+                url = None if _is_artifact(record) else await blob_store.get_download_url(org_id, record.external_record_id)
             except Exception as exc:
                 log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="signed_url", include_error_text=False)
                 return _refused("Failed to generate a download URL", "unavailable", "signed_url_failed", classify_error(exc))
@@ -808,7 +791,7 @@ class ArtifactManager:
                     "url_type": "direct_download",
                     "note": "Short-lived signed URL for an uploaded file. Can be embedded directly in artifacts.",
                 })
-        # Someone else's chat file, or a connector record: the record's page in the app, which reads it with the
+        # A chat file, or a connector record: the record's page in the app, which reads it with the
         # viewer's own sign-in when opened. A connector record also carries its source link, unless the record hides it.
         source_url = None
         if record.origin != OriginTypes.UPLOAD:

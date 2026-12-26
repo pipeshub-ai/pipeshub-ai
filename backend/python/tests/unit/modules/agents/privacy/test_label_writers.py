@@ -298,10 +298,6 @@ class TestArtifactReadById:
         registry._access.authorize_version = AsyncMock(
             return_value=({"externalRecordId": "blob-1", "version": 1, "orgId": "org-1"}, 1),
         )
-        # The file's owner, who opens every version.
-        registry._access.opens_every_version = AsyncMock(return_value=True)
-        registry._urls = MagicMock()
-        registry._urls.get_download_url = AsyncMock(return_value="https://files.example/signed")
         return registry
 
     @staticmethod

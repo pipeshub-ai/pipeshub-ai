@@ -576,24 +576,10 @@ class TestVersionPinnedRetrieval:
         assert v1_content == b"v1-bytes"
         assert v2_content == b"v2-bytes-longer"
 
-    async def test_get_download_url_pins_storage_version(self) -> None:
-        service, _, _ = _make_service()
-        actor = Actor(org_id=ORG, user_id=USER)
-        created = await service.register(
-            actor=actor, name="report.pdf", artifact_type=ArtifactType.OTHER,
-            mime_type="application/pdf", content=b"v1-bytes", conversation_id="conv-1",
-        )
-        await service.add_version(actor=actor, artifact_id=created.artifact_id, content=b"v2-bytes-longer")
-
-        v1_url = await service.get_download_url(actor=actor, artifact_id=created.artifact_id, version=1)
-        latest_url = await service.get_download_url(actor=actor, artifact_id=created.artifact_id)
-
-        assert "version=0" in v1_url
-        assert "version=1" in latest_url
-
-    async def test_get_download_url_uses_record_stream_when_storage_cannot_sign(self) -> None:
+    @pytest.mark.parametrize("signs_urls", [False, True], ids=["local storage", "cloud storage"])
+    async def test_get_download_url_is_the_record_stream(self, *, signs_urls: bool) -> None:
         service, _, blob = _make_service()
-        blob.signs_urls = False
+        blob.signs_urls = signs_urls
         actor = Actor(org_id=ORG, user_id=USER)
         created = await service.register(
             actor=actor, name="report.pdf", artifact_type=ArtifactType.OTHER,

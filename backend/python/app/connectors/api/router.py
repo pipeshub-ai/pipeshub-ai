@@ -713,8 +713,6 @@ async def _stream_artifact_from_storage(
             storage_version, version,
         )
     of_version = version is not None and record.record_type == RecordType.ARTIFACT
-    # Which object holds this version is known only from its bytes: those are read whole before any is given.
-    unindexed = of_version and storage_version is None
 
     endpoints = await config_service.get_config(
         config_node_constants.ENDPOINTS.value
@@ -753,7 +751,8 @@ async def _stream_artifact_from_storage(
             record, mime_type=mime
         )
 
-    if not needs_conversion and not unindexed:
+    # A version of a chat file is known only from its bytes: those are read whole, and compared, before any is given.
+    if not needs_conversion and not of_version:
         # The file goes through in chunks: this process never holds it whole.
         try:
             return await relay_stored_file(
@@ -773,7 +772,8 @@ async def _stream_artifact_from_storage(
 
     try:
         buffer = await read(storage_version) if not of_version else await read_version(
-            version=version, index=storage_version, versions=getattr(record, "versions", None),
+            version=version, current_version=getattr(record, "version", None) or 1, index=storage_version,
+            versions=getattr(record, "versions", None),
             content_hash=getattr(record, "content_hash", None), read=read, history=history,
         )
     except VersionNotStoredError as e:
