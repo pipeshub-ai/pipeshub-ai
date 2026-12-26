@@ -8707,8 +8707,8 @@ class TestFixLegacyMimeTypes:
     @pytest.mark.asyncio
     async def test_updates_html_page_to_blocks(self):
         c = _mk_connector()
-        c.data_entities_processor.batch_upsert_records = AsyncMock()
-        page = MagicMock()
+        c.data_entities_processor.mark_records_as_blocks = AsyncMock(return_value={"r1"})
+        page = MagicMock(id="r1")
         page.record_type = RecordType.CONFLUENCE_PAGE
         page.mime_type = MimeTypes.HTML.value
         page.record_name = "Old Page"
@@ -8723,12 +8723,12 @@ class TestFixLegacyMimeTypes:
         assert page.mime_type == MimeTypes.BLOCKS.value
         assert page.preview_renderable is False
         assert other in ok
-        c.data_entities_processor.batch_upsert_records.assert_awaited_once_with(to_fix)
+        c.data_entities_processor.mark_records_as_blocks.assert_awaited_once_with(to_fix)
 
     @pytest.mark.asyncio
     async def test_no_fix_needed(self):
         c = _mk_connector()
-        c.data_entities_processor.batch_upsert_records = AsyncMock()
+        c.data_entities_processor.mark_records_as_blocks = AsyncMock()
         page = MagicMock()
         page.record_type = RecordType.CONFLUENCE_PAGE
         page.mime_type = MimeTypes.BLOCKS.value
@@ -8736,7 +8736,20 @@ class TestFixLegacyMimeTypes:
         to_fix, ok = await c._fix_legacy_mime_types([page])
         assert to_fix == []
         assert ok == [page]
-        c.data_entities_processor.batch_upsert_records.assert_not_awaited()
+        c.data_entities_processor.mark_records_as_blocks.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_page_not_written_is_neither_returned_nor_taken_for_blocks(self) -> None:
+        c = _mk_connector()
+        c.data_entities_processor.mark_records_as_blocks = AsyncMock(return_value=set())
+        page = MagicMock(id="r1", record_type=RecordType.CONFLUENCE_PAGE, mime_type=MimeTypes.HTML.value,
+                         external_record_id="p1")
+
+        to_fix, ok = await c._fix_legacy_mime_types([page])
+
+        assert (to_fix, ok) == ([], [])
+        assert page.mime_type == MimeTypes.HTML.value
+        assert c._saved_as_blocks([page], every_page=True) == {}
 
 
 class TestTransformSpacePermissionException:

@@ -690,6 +690,8 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/services/trash_purge.py", "purge_trashed_records"): "removes records already soft-deleted (that moved the generation)",
     # the indexing status of the record a run just indexed, written only while the record is live: no scope field
     ("app/modules/transformers/sink_orchestrator.py", "update_node_fields_if"): "the run's own status fields on a live record, no scope field",
+    # a re-index's type conversion of a page stored as text/html; test_reindex_guarded_writes pins the one call and its fields
+    ("app/connectors/core/base/data_processor/data_source_entities_processor.py", "update_nodes_if"): "a live record's mimeType and previewRenderable, no scope field",
     ("app/modules/transformers/swap_commit.py", "update_node_fields_if"): "a record's switch to its finished replacement copy, no scope field",
     # a push that finds its knowledge base being deleted removes the record it created a moment earlier in the same request;
     # that record was never indexed, so no point or stamp exists for it
