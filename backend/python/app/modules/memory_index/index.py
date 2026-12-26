@@ -4,7 +4,7 @@ Rules this keeps (MEM-V2 V1.3):
 
 - Every call names a partition key, and every filter pins ``metadata.orgId`` and the partition. The one exception is
   ``partitions_held``: the owner sweep's job is to find partitions nobody names any more.
-- Deletes are by filter only (the stores have no delete by id), so they take every span point of an item (OW-17).
+- Deletes are by filter only (the stores have no delete by id), so they take every span point of an item.
 - The collection goes through ``CollectionRegistry`` (manifest, dimension and embedder guard, payload indexes) and every
   point is tagged with the collection's epoch (``metadata.embedEpoch``): the epoch is the index's generation.
 """

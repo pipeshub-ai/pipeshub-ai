@@ -35,6 +35,8 @@ export const appliedFiltersSchema = new Schema(
     recordsExact: bucket,
     // No default: only a project chat's question says whether its sources were narrowed.
     narrowed: Boolean,
+    // No default: only a question limited by something not stored here says so.
+    limitedFurther: Boolean,
     // No default: a turn that picked no people keeps the stored shape it always had.
     people: {
       type: [
