@@ -88,8 +88,11 @@ async def bind_service_fleet(config_service: Any, logger: Any) -> Any:  # noqa: 
     parsing services): the same breaker state as the indexing service, so an outage seen by one is seen by all.
 
     Returns the client registry for the caller to ``aclose`` at shutdown."""
+    from app.config.boot_keys import refuse_published_key_on_new_store
     from app.services.llm_gateway.fleet_breaker import load_install_secret
 
+    # The next line writes the install's first secret when the store is new.
+    await refuse_published_key_on_new_store(logger)
     await load_install_secret(config_service)
     fleet, registry = await open_fleet_redis(logger, await fleet_redis_config(config_service))
     bind_fleet_redis(fleet)

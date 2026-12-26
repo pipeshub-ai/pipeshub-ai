@@ -7,6 +7,10 @@ import {
   EditionStampStore,
   enforceDataEdition,
 } from '../../../src/libs/config/data-edition';
+import {
+  refusePublishedKeyOnNewStore,
+  SecretKeyRingError,
+} from '../../../src/libs/encryptor/secret-key-ring';
 import { DATA_EDITION, opensDataEditionOf } from '../../../src/edition';
 
 // No build calls its edition this, so every build refuses it.
@@ -65,6 +69,21 @@ describe('data edition check', () => {
     const store = new MemoryStore();
     expect(await enforceDataEdition(store, quiet)).to.equal(DATA_EDITION);
     expect(store.value).to.equal(DATA_EDITION);
+  });
+
+  it('refuses a published SECRET_KEY on an empty store, before anything is written, and on no other', async () => {
+    const start = (store: MemoryStore, key: string) =>
+      enforceDataEdition(store, quiet, () => refusePublishedKeyOnNewStore({ SECRET_KEY: key }));
+    for (const key of ['my-secret', 'your_random_encryption_secret_key', 'changeme']) {
+      const store = new MemoryStore();
+      const refusal = await start(store, key).then(() => null, (e: unknown) => e);
+      expect(refusal, key).to.be.instanceOf(SecretKeyRingError);
+      expect((refusal as Error).message).to.contain('openssl rand -base64 32').and.not.contain(key);
+      expect(store.writes).to.equal(0);
+      expect(await start(new MemoryStore(null, ['/services/aiModels']), key)).to.equal(null);
+      expect(await start(new MemoryStore(DATA_EDITION), key)).to.equal(DATA_EDITION);
+    }
+    expect(await start(new MemoryStore(), 'short')).to.equal(DATA_EDITION);
   });
 
   it('leaves unstamped data that already holds settings unstamped, and starts on it', async () => {

@@ -47,11 +47,13 @@ export class DataEditionRefused extends Error {
  * Refuses (throws DataEditionRefused) data stamped by an edition this build does not open, and stamps an empty store with
  * this build's edition. Unstamped data that already holds keys predates stamps and may be another edition's, so it is left
  * unstamped (null) and starts as before; each edition stamps only data it knows to be its own. A read or listing that
- * fails rejects: an unreachable store is never taken for an unstamped or an empty one.
+ * fails rejects: an unreachable store is never taken for an unstamped or an empty one. `onNewStore` runs before the
+ * first write to an empty store, and refuses the start by throwing.
  */
 export async function enforceDataEdition(
   store: EditionStampStore,
   logger: InfoLogger,
+  onNewStore: () => void = () => undefined,
 ): Promise<string | null> {
   for (let attempt = 0; attempt < STAMP_ATTEMPTS; attempt += 1) {
     const stamped = await store.get<string>(DATA_EDITION_KEY);
@@ -66,6 +68,7 @@ export async function enforceDataEdition(
       logger.info('data_edition.unstamped', { edition: DATA_EDITION });
       return null;
     }
+    onNewStore();
     if (
       // secret-writes: not a configuration key (the edition stamp, plain text by the key registry, never a secret)
       await store.compareAndSet<string>(DATA_EDITION_KEY, null, DATA_EDITION)

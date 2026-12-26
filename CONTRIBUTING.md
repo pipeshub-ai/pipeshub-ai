@@ -117,7 +117,7 @@ Install Python 3.12, or use WSL2 and follow the Linux steps.
 
 ### Environment files
 
-Copy `backend/env.template` into both backend trees. Defaults are `DATA_STORE=neo4j`, `MESSAGE_BROKER=redis`, and `KV_STORE_TYPE=redis`.
+Copy `backend/env.template` into both backend trees. Defaults are `DATA_STORE=neo4j`, `MESSAGE_BROKER=redis`, and `KV_STORE_TYPE=redis`. Then set `SECRET_KEY` in both copies to one output of `openssl rand -base64 32`: a first start refuses the template's value.
 
 ```bash
 cp backend/env.template backend/nodejs/apps/.env
