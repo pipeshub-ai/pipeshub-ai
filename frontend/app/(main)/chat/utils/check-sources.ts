@@ -42,17 +42,30 @@ const atMost = (checks: Promise<unknown>): Promise<void> => {
 
 async function checkOne(id: string, nodeType: NodeType): Promise<void> {
   const asker = askerNow();
+  const since = Date.now();
   try {
-    await KnowledgeHubApi.getNodeChildren(nodeType, id, {
+    const { breadcrumbs } = await KnowledgeHubApi.getNodeChildren(nodeType, id, {
       onlyContainers: false,
       limit: 1,
       include: 'breadcrumbs',
       quiet: true,
     });
     if (askerNow() !== asker) return;
-    const { collectionMetaCache, setCollectionMetaCache } = useChatStore.getState();
-    const known = collectionMetaCache[id];
-    if (known?.unavailable) setCollectionMetaCache({ [id]: { ...known, unavailable: false } });
+    const known = useChatStore.getState().collectionMetaCache[id];
+    // Said also of one never refused here: a stored question may still mark it as one that can't be opened.
+    if (known?.unavailable === false) return;
+    // Refused, or read as deleted, after this check was made: that is the newer answer.
+    if (known?.unavailable && (known.refusedAt ?? 0) > since) return;
+    // The refusal took its name and place away; without a place here, the lookup of places asks for it.
+    const path = breadcrumbs ?? [];
+    const self = path[path.length - 1];
+    const found = self?.id === id;
+    if (!known && !found) return;
+    const { ancestorIds, ...rest } = known ?? { name: '', nodeType, connector: '' };
+    const place = ancestorIds?.length ? ancestorIds : found ? path.slice(0, -1).map((crumb) => crumb.id) : undefined;
+    const lifted = { ...rest, name: known?.name || (found ? self.name : ''), unavailable: false, ...(place && { ancestorIds: place }) };
+    // Set whole: `setCollectionMetaCache` would keep the empty place a refusal writes, which reads as placed.
+    useChatStore.setState((s) => ({ collectionMetaCache: { ...s.collectionMetaCache, [id]: lifted } }));
   } catch (error) {
     // Only a refusal says the source is closed; a check that failed leaves what was known.
     if (!isGoneError(error) || askerNow() !== asker) return;

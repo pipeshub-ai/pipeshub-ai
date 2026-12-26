@@ -122,7 +122,7 @@ export interface IAppliedFilterNode {
   picked?: boolean;
   /** In a copy of another person's question: a source its copier could not open, with no id. */
   redacted?: boolean;
-  /** Only when read back: the source was deleted since. */
+  /** Only when read back: its asker can't open it now, whether it is there or not. */
   deleted?: boolean;
 }
 

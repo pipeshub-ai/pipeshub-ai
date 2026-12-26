@@ -236,6 +236,16 @@ describe('ChatResponse hidden answer', () => {
     expect(streamMessageForSlot).not.toHaveBeenCalled();
   });
 
+  it("Ask again in a project's chat asks in no source when every source is shown without its id", async () => {
+    useChatStore.setState({ slots: { 'slot-1': { isStreaming: false, convId: 'conv-1', projectId: 'p-1' } } as never });
+    buildRequest.mockReturnValueOnce({ query: 'q', filters: { apps: [], kb: [] } } as never);
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, appliedFilters: { apps: [{ redacted: true, name: 'Restricted source' }], kb: [] } as never });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await waitFor(() => expect(streamMessageForSlot).toHaveBeenCalledTimes(1));
+    const [, , sent] = streamMessageForSlot.mock.calls[0]!;
+    expect(sent).toMatchObject({ filters: { apps: [], kb: [] }, noSources: true, appliedFilters: { apps: [], kb: [], narrowed: true } });
+  });
+
   describe("when the person can't open a source the question was asked in any more", () => {
     const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
     const askAgainIn = (apps: string[]) => {

@@ -2579,18 +2579,66 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(dana.rows[1])).to.include('R-step')
     })
 
-    it('marks a source the asker narrowed the question to as deleted once it is, for them only', async () => {
-      const kept = { id: 'kb-kept', name: 'Handbook' }
-      const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: 'kb-gone', name: 'Old handbook' }, kept] } }
-      const known = { ...newReadable(), deleted: new Set(['kb-gone']) }
+    describe('a source the asker narrowed the question to', () => {
       const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
-      const appsFor = async (who: string) => {
-        const { rows } = await readerView(reader(who), session, [q], { deps: world([q]).deps, member: true, perRecordView, known })
+      const kept = { id: 'kb-kept', name: 'Handbook' }
+      /** The question's sources as `who` reads them; the check asked about `picked` found `deleted` gone. */
+      const appsFor = async (
+        who: string,
+        picked: string,
+        over: { deleted?: string[]; unasked?: boolean; chat?: object; browsable?: string[]; recheckFails?: boolean; asks?: unknown[][] } = {},
+      ) => {
+        const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: picked, name: 'Old handbook' }, kept] } }
+        const w = world([q])
+        w.deps.readable = async (reader, ids, _timeout, _known, _config, placeholders) => {
+          over.asks?.push([reader.userId, [...ids], placeholders])
+          if (over.recheckFails === true) throw new Error('down')
+          const open = (over.browsable ?? []).filter(() => placeholders === true)
+          return { readable: new Set(open), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 }
+        }
+        const known = {
+          ...newReadable(),
+          ids: new Set([kept.id]),
+          asked: new Set(over.unasked === true ? [] : [`i:${picked}`, `i:${kept.id}`]),
+          deleted: new Set(over.deleted ?? []),
+        }
+        const { rows } = await readerView(reader(who), { ...session, ...over.chat }, [q], { deps: w.deps, member: true, perRecordView, known })
         return (rows[0] as unknown as typeof q).appliedFilters.apps
       }
+      // As the check answers them: an id of another organization is one that names nothing.
+      const CLOSED: Array<[string, string, string[]]> = [
+        ['an id nobody has', 'kb-invented', ['kb-invented']],
+        ['an id of another organization', 'kb-elsewhere', ['kb-elsewhere']],
+        ['one that is there and closed to them', 'kb-closed', []],
+        ['their own, deleted since', 'kb-gone', ['kb-gone']],
+      ]
 
-      expect(await appsFor(DANA)).to.deep.equal([{ id: 'kb-gone', name: 'Old handbook', deleted: true }, kept])
-      expect(await appsFor(CAROL)).to.deep.equal(q.appliedFilters.apps)
+      it('reads the same whether it is missing or not accessible, for its asker only', async () => {
+        const told = await Promise.all(
+          CLOSED.map(async ([, id, deleted]) => JSON.stringify(await appsFor(DANA, id, { deleted })).split(id).join('ID')),
+        )
+        expect(told[0]).to.equal(JSON.stringify([{ id: 'ID', name: 'Old handbook', deleted: true }, kept]))
+        for (const [n, [what]] of CLOSED.entries()) expect(told[n], what).to.equal(told[0])
+        for (const [what, id, deleted] of CLOSED)
+          expect(await appsFor(CAROL, id, { deleted }), what).to.deep.equal([{ id, name: 'Old handbook' }, kept])
+      })
+
+      it('is not marked when it is a placeholder folder they may browse, nor when that could not be asked', async () => {
+        const shown = [{ id: 'kb-folder', name: 'Old handbook' }, kept]
+        const asks: unknown[][] = []
+        expect(await appsFor(DANA, 'kb-folder', { browsable: ['kb-folder'], asks })).to.deep.equal(shown)
+        expect(asks).to.deep.equal([[DANA, ['kb-folder'], true]])
+        expect(await appsFor(DANA, 'kb-folder', { recheckFails: true })).to.deep.equal(shown)
+      })
+
+      it('is not marked in an agent\'s or a project\'s chat, nor when the check could not be made', async () => {
+        for (const [what, id, deleted] of CLOSED)
+          for (const over of [{ chat: { agentKey: 'agent-1' } }, { chat: { projectId: 'project-1' } }, { unasked: true }])
+            expect(await appsFor(DANA, id, { deleted, ...over }), `${what} ${JSON.stringify(over)}`).to.deep.equal([
+              { id, name: 'Old handbook' },
+              kept,
+            ])
+      })
     })
 
     it("tells a reader of another person's answer that its steps were left out, and never its asker", async () => {
