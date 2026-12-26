@@ -8,6 +8,8 @@ import sinon from 'sinon';
 import type { ConversationRepository, NewMessage } from '../../../src/libs/repositories/conversation';
 import { addMessageStream, forkConversation, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { registerUpstreams } from '../../../src/libs/http/upstream-call';
+import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend, FakeSSEResponse } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
@@ -27,7 +29,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   /** The records nobody here can open themself: only an agent's run read them. */
   const [CITED, READ, OWN] = ['rec-cited', 'rec-read', 'rec-own'];
 
-  afterEach(() => sinon.restore());
+  beforeEach(() => registerAppUpstreams(appConfig));
+  afterEach(() => {
+    sinon.restore();
+    registerUpstreams({});
+  });
 
   const question = (content: string): NewMessage => ({ messageType: 'user_query', content, createdAt: new Date(), updatedAt: new Date() });
 
