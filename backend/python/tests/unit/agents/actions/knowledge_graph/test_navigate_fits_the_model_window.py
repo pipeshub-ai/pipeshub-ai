@@ -858,7 +858,7 @@ async def test_a_related_item_there_was_no_room_for_is_neither_cited_nor_named()
     asked = {row.id for row in (*view.rows, *view.related)}
     graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, _org: [{"_key": i, "recordName": i} for i in ids])
     module = "app.agents.actions.knowledge_graph.knowledge_graph"
-    tool.state[RESULT_CAP_STATE] = 2_600
+    tool.state[RESULT_CAP_STATE] = 2_000
     with patch(f"{module}.GraphNavigator.navigate", AsyncMock(return_value=view)), \
             patch(f"{module}.navigation_nameable_ids", AsyncMock(return_value=(None, asked, asked))), \
             patch(f"{module}.keep_row_summaries_inside_connection", AsyncMock()), \
@@ -915,7 +915,7 @@ async def test_a_listing_fitted_to_the_wrap_up_turn_advises_no_call() -> None:
 
 async def test_a_listing_without_cursors_is_said_to_need_a_smaller_limit() -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
-    tool.state["config_service"].get_config = AsyncMock(return_value={})
+    tool.state["config_service"] = None
     _, text = await tool.navigate(node_id="space-1", limit=200)
     assert not _CURSOR.search(text) and NO_CURSOR_NOTE in text
 
@@ -926,7 +926,7 @@ async def test_a_listing_without_cursors_is_said_to_need_a_smaller_limit() -> No
 
 async def test_the_shortest_page_without_cursors_is_not_told_to_take_a_smaller_limit() -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
-    tool.state["config_service"].get_config = AsyncMock(return_value={})
+    tool.state["config_service"] = None
     _, text = await tool.navigate(node_id="space-1", limit=10)
     assert len(_ROW_ID.findall(text)) == 50 and NO_SHORTER_PAGE_NOTE in text and "smaller limit" not in text
 
@@ -941,7 +941,7 @@ async def test_the_shortest_page_without_cursors_is_not_told_to_take_a_smaller_l
 async def test_no_room_left_is_not_taken_for_room_unknown(room: int, signed: bool) -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
     if not signed:
-        tool.state["config_service"].get_config = AsyncMock(return_value={})
+        tool.state["config_service"] = None
     with result_batch(1, 32_000, call_tokens=100):
         assert running_result_cap(None) == batch_result_cap(1, 32_000)
         note_result_room(room)
