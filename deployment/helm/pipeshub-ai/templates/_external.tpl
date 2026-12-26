@@ -189,6 +189,11 @@ The app Deployment this release runs, under whatever name: an upgrade that also 
 {{- toJson (dict "items" ((lookup "apps/v1" .kind .root.Release.Namespace "").items | default list)) -}}
 {{- end -}}
 
+{{/* The release namespace's volume claims, as {"items": [...]}. */}}
+{{- define "pipeshub-ai.live.claims" -}}
+{{- toJson (dict "items" ((lookup "v1" "PersistentVolumeClaim" .Release.Namespace "").items | default list)) -}}
+{{- end -}}
+
 {{/* The release namespace's StatefulSets and Deployments, as {"items": [...]}. */}}
 {{- define "pipeshub-ai.live.workloads" -}}
 {{- $sets := (include "pipeshub-ai.live.objects" (dict "root" . "kind" "StatefulSet") | fromJson).items -}}
@@ -252,9 +257,14 @@ with, or by the subchart that made them (helm.sh/chart), whatever nameOverride o
 */}}
 {{- define "pipeshub-ai.external.storeWorkloads" -}}
 {{- $found := list -}}
-{{- range (include "pipeshub-ai.live.workloads" .root | fromJson).items -}}
+{{- $live := (include "pipeshub-ai.live.workloads" .root | fromJson).items | default list -}}
+{{- /* Redis alone can be a DaemonSet (redis.master.kind). Listed only for an external Redis: no other upgrade needs it. */ -}}
+{{- if and (eq .subchart "redis") ((.root.Values.redis).external).enabled -}}
+  {{- $live = concat $live ((include "pipeshub-ai.live.objects" (dict "root" .root "kind" "DaemonSet") | fromJson).items | default list) -}}
+{{- end -}}
+{{- range $live -}}
   {{- $labels := .metadata.labels | default dict -}}
-  {{- $fromSubchart := and $.subchart (hasPrefix (printf "%s-" $.subchart) (index $labels "helm.sh/chart" | default "")) -}}
+  {{- $fromSubchart := and $.subchart (regexMatch (printf "^%s-[0-9]" $.subchart) (index $labels "helm.sh/chart" | default "")) -}}
   {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.root.Release.Name) (or (has (index $labels "app.kubernetes.io/component" | default "") $.components) $fromSubchart) -}}
     {{- $found = append $found . -}}
   {{- end -}}
@@ -263,26 +273,35 @@ with, or by the subchart that made them (helm.sh/chart), whatever nameOverride o
 {{- end -}}
 
 {{/*
-Refuses, on an upgrade that turns a bundled store off, to delete its data, copied elsewhere or not: a claim this release
-renders (Helm deletes it unless it is annotated to stay) and a claim its StatefulSet deletes with itself. Takes what
-storeWorkloads takes, .name, and .claims for claims known by name even without a workload.
+Refuses, on an upgrade that turns a bundled store off, a StatefulSet of it that deletes its claims with itself. Takes
+what storeWorkloads takes and .name.
 */}}
 {{- define "pipeshub-ai.external.retentionCheck" -}}
 {{- $root := .root -}}
-{{- $claims := .claims | default list -}}
 {{- range (include "pipeshub-ai.external.storeWorkloads" . | fromJson).items -}}
   {{- if eq (dig "persistentVolumeClaimRetentionPolicy" "whenDeleted" "" .spec) "Delete" -}}
-    {{- $how := ternary (printf "%s.persistentVolumeClaimRetentionPolicy.whenDeleted=Retain, with the bundled %s still on" $.subchart $.name) (printf "kubectl -n %s patch statefulset %s -p '{\"spec\":{\"persistentVolumeClaimRetentionPolicy\":{\"whenDeleted\":\"Retain\"}}}'" $root.Release.Namespace .metadata.name) (ne $.subchart "") -}}
-    {{- fail (printf "Turning the bundled %s off deletes StatefulSet %s, which deletes its volume claims and their data. First set %s. Nothing was changed." $.name .metadata.name $how) -}}
-  {{- end -}}
-  {{- range dig "template" "spec" "volumes" list .spec -}}
-    {{- if .persistentVolumeClaim -}}{{- $claims = append $claims .persistentVolumeClaim.claimName -}}{{- end -}}
+    {{- fail (printf "Turning the bundled %s off deletes StatefulSet %s, which deletes its volume claims and their data. Nothing was changed. First run: kubectl -n %s patch statefulset %s -p '{\"spec\":{\"persistentVolumeClaimRetentionPolicy\":{\"whenDeleted\":\"Retain\"}}}'" $.name .metadata.name $root.Release.Namespace .metadata.name) -}}
   {{- end -}}
 {{- end -}}
-{{- range $claimName := uniq $claims -}}
-  {{- $claim := include "pipeshub-ai.live.mongodbClaim" (dict "root" $root "name" $claimName) | fromJson -}}
-  {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $root.Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
-    {{- fail (printf "Turning the bundled %s off would delete PVC %s and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" $.name $claimName $root.Release.Namespace $claimName) -}}
+{{- end -}}
+
+{{/*
+Refuses, on an upgrade, to delete a claim of a bundled store that is off: Helm deletes what a release rendered and no
+longer does, unless it is annotated to stay. The claims are read from the cluster, so one is found whatever mounts it
+(a StatefulSet, a Deployment, a CronJob or nothing). .stores lists, for each store that is off, the label and pattern
+its claims carry.
+*/}}
+{{- define "pipeshub-ai.external.claimCheck" -}}
+{{- $root := .root -}}
+{{- range (include "pipeshub-ai.live.claims" $root | fromJson).items -}}
+  {{- $claim := . -}}
+  {{- $annotations := .metadata.annotations | default dict -}}
+  {{- if and (eq (index $annotations "meta.helm.sh/release-name" | default "") $root.Release.Name) (ne (index $annotations "helm.sh/resource-policy" | default "") "keep") -}}
+    {{- range $.stores -}}
+      {{- if regexMatch .pattern (index ($claim.metadata.labels | default dict) .label | default "") -}}
+        {{- fail (printf "Turning the bundled %s off would delete PVC %s and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" .name $claim.metadata.name $root.Release.Namespace $claim.metadata.name) -}}
+      {{- end -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -347,6 +366,15 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
   The bundled store goes in this upgrade: its replacement's key must be in the Secret already, not only asked for.
   */ -}}
   {{- if and $root.Release.IsUpgrade (hasKey . "components") (include "pipeshub-ai.live.rootCA" $root | fromJson) -}}
+    {{- if hasKey . "ownKeys" -}}
+      {{- if (include "pipeshub-ai.external.storeWorkloads" (dict "root" $root "components" .ownComponents "subchart" .subchart) | fromJson).items -}}
+        {{- range .keys -}}
+          {{- if has (toString .) $.ownKeys -}}
+            {{- fail (printf "%s is the key the bundled store reads, so Secret %s holding it does not show the external password arrived. Name another key for %s, add its remote path to secretManagement.externalSecrets.extraRemoteRefs, upgrade with only that path, then switch. Nothing was changed." (toString .) $name $.setting) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
     {{- if (include "pipeshub-ai.external.storeWorkloads" (dict "root" $root "components" .components "subchart" .subchart) | fromJson).items -}}
       {{- $data := (include "pipeshub-ai.live.secret" (dict "root" $root "name" $name) | fromJson).data | default dict -}}
       {{- range .keys -}}
@@ -401,6 +429,23 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 {{- toJson $map -}}
 {{- end -}}
 
+{{/*
+"true" where the app gets .name from somewhere the chart cannot read: an extraEnv entry by reference, or, with no entry
+in extraEnv, an extraEnvFrom source that can carry the name.
+*/}}
+{{- define "pipeshub-ai.external.envUnknown" -}}
+{{- $name := .name -}}
+{{- $entry := dict -}}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" .root | fromJson).entries -}}
+  {{- if eq (toString .name) $name -}}{{- $entry = . -}}{{- end -}}
+{{- end -}}
+{{- if $entry -}}
+  {{- if hasKey $entry "valueFrom" }}true{{ end -}}
+{{- else if (include "pipeshub-ai.brokerRedisSources" (dict "root" .root "name" $name) | fromJson).sources -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "pipeshub-ai.external.validate" -}}
 {{- $broker := include "pipeshub-ai.brokerType" . -}}
 {{- include "pipeshub-ai.external.confirmationCheck" . -}}
@@ -435,7 +480,8 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- end -}}
 {{- end -}}
 {{- if eq (lower ($extra.VECTOR_DB_TYPE | default "")) "redis" -}}
-  {{- if ne ($extra.VECTOR_REDIS_MODE | default $mode) "standalone" -}}
+  {{- $unknown := include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "VECTOR_REDIS_MODE") -}}
+  {{- if and (not $unknown) (ne ($extra.VECTOR_REDIS_MODE | default $mode) "standalone") -}}
     {{- fail "VECTOR_DB_TYPE=redis needs a standalone Redis: set extraEnv VECTOR_REDIS_MODE=standalone with REDIS_VECTOR_HOST, or use another vector store." -}}
   {{- end -}}
 {{- end -}}
@@ -528,20 +574,34 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- end -}}
   {{- end -}}
 {{- end -}}
-{{- /* Run whether the data was moved or not: what is left behind is the way back. */ -}}
-{{- if .Release.IsUpgrade -}}
-  {{- if and (not .Values.mongodb.enabled) (include "pipeshub-ai.external.mongodb" .) -}}
-    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "MongoDB" "components" (list "mongodb" "arbiter") "subchart" "mongodb" "claims" (include "pipeshub-ai.standaloneMongoClaims" . | fromJson).names) -}}
+{{- /*
+Run whether the data was moved or not: what is left behind is the way back. A subchart turned off for the chart's own
+store goes too; that store's workloads carry the same component label, so only the chart label names the subchart's.
+
+These list the namespace. The rename check does so on every upgrade already, unless allowRename=true; then they run
+only where a store is external, so an upgrade that moves nothing needs no list permission.
+*/ -}}
+{{- $listed := or (not .Values.allowRename) (include "pipeshub-ai.external.mongodb" .) (include "pipeshub-ai.external.neo4j" .) (include "pipeshub-ai.external.qdrant" .) ((.Values.redis).external).enabled -}}
+{{- if and .Release.IsUpgrade $listed -}}
+  {{- $off := list -}}
+  {{- if not .Values.mongodb.enabled -}}
+    {{- $off = append $off (dict "name" "MongoDB" "label" "helm.sh/chart" "pattern" "^mongodb-[0-9]") -}}
+    {{- $components := ternary (list "mongodb" "arbiter") list (not (not (include "pipeshub-ai.external.mongodb" .))) -}}
+    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "MongoDB" "components" $components "subchart" "mongodb") -}}
   {{- end -}}
-  {{- if and ((.Values.redis).external).enabled (not .Values.redis.enabled) -}}
-    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "Redis" "components" (list "redis") "subchart" "redis") -}}
+  {{- if not .Values.redis.enabled -}}
+    {{- $off = append $off (dict "name" "Redis" "label" "helm.sh/chart" "pattern" "^redis-[0-9]") -}}
+    {{- $components := ternary (list "redis") list (not (not ((.Values.redis).external).enabled)) -}}
+    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "Redis" "components" $components "subchart" "redis") -}}
   {{- end -}}
-  {{- if include "pipeshub-ai.external.neo4j" . -}}
-    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "Neo4j" "components" (list "neo4j") "subchart" "") -}}
-    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "ArangoDB" "components" (list "arango") "subchart" "") -}}
+  {{- range $store := list (dict "name" "Neo4j" "component" "neo4j" "off" (not .Values.neo4j.enabled)) (dict "name" "ArangoDB" "component" "arango" "off" (not .Values.arango.enabled)) (dict "name" "Qdrant" "component" "qdrant" "off" (not (not (include "pipeshub-ai.external.qdrant" .)))) -}}
+    {{- if $store.off -}}
+      {{- $off = append $off (dict "name" $store.name "label" "app.kubernetes.io/component" "pattern" (printf "^%s$" $store.component)) -}}
+      {{- include "pipeshub-ai.external.retentionCheck" (dict "root" $ "name" $store.name "components" (list $store.component) "subchart" "") -}}
+    {{- end -}}
   {{- end -}}
-  {{- if include "pipeshub-ai.external.qdrant" . -}}
-    {{- include "pipeshub-ai.external.retentionCheck" (dict "root" . "name" "Qdrant" "components" (list "qdrant") "subchart" "") -}}
+  {{- if $off -}}
+    {{- include "pipeshub-ai.external.claimCheck" (dict "root" . "stores" $off) -}}
   {{- end -}}
 {{- end -}}
 {{- if and .Release.IsUpgrade (include "pipeshub-ai.external.mongodb" .) (not ((.Values.mongodb).external).dataMoved) -}}
@@ -562,15 +622,15 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "mongodb.external" "components" (list "mongodb") "subchart" "mongodb" "name" $m.existingSecret "keys" (list ($m.uriKey | default "mongodb-uri"))) -}}
 {{- end -}}
 {{- with include "pipeshub-ai.external.redisSecret" . -}}
-  {{- include "pipeshub-ai.external.secretCheck" (dict "root" $ "setting" "redis.external" "components" (list "redis") "subchart" "redis" "name" . "keys" (list ($.Values.redis.external.passwordKey | default "redis-password"))) -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" $ "setting" "redis.external" "components" (list "redis") "subchart" "redis" "ownComponents" (list "redis") "ownKeys" (list "redis-password" (dig "auth" "existingSecretPasswordKey" "" $.Values.redis)) "name" . "keys" (list ($.Values.redis.external.passwordKey | default "redis-password"))) -}}
 {{- end -}}
 {{- if include "pipeshub-ai.external.neo4j" . -}}
   {{- $n := .Values.neo4j.external -}}
-  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "neo4j.external" "components" (list "neo4j" "arango") "subchart" "" "name" $n.existingSecret "keys" (list ($n.passwordKey | default "neo4j-password"))) -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "neo4j.external" "components" (list "neo4j" "arango") "subchart" "" "ownComponents" (list "neo4j") "ownKeys" (list "neo4j-password") "name" $n.existingSecret "keys" (list ($n.passwordKey | default "neo4j-password"))) -}}
 {{- end -}}
 {{- if include "pipeshub-ai.external.qdrant" . -}}
   {{- $q := .Values.qdrant.external -}}
-  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "qdrant.external" "components" (list "qdrant") "subchart" "" "name" $q.existingSecret "keys" (list ($q.apiKeyKey | default "qdrant-api-key"))) -}}
+  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "qdrant.external" "components" (list "qdrant") "subchart" "" "ownComponents" (list "qdrant") "ownKeys" (list "qdrant-api-key") "name" $q.existingSecret "keys" (list ($q.apiKeyKey | default "qdrant-api-key"))) -}}
 {{- end -}}
 {{- if include "pipeshub-ai.external.kafka" . -}}
   {{- $k := .Values.kafka.external -}}
@@ -578,8 +638,23 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "kafka.external" "name" $k.existingSecret "keys" (list ($k.usernameKey | default "username") ($k.passwordKey | default "password"))) -}}
   {{- end -}}
 {{- end -}}
-{{- if and (or (include "pipeshub-ai.external.mongodb" .) (include "pipeshub-ai.external.neo4j" .) (include "pipeshub-ai.external.qdrant" .) ((.Values.redis).external).enabled) ((.Values.storeTls).ca).secretName -}}
-  {{- include "pipeshub-ai.external.secretCheck" (dict "root" . "setting" "storeTls.ca" "name" .Values.storeTls.ca.secretName "keys" (list (.Values.storeTls.ca.key | default "ca.crt"))) -}}
+{{- /* The stores moving out, each with the bundled workloads its move removes. */ -}}
+{{- $replaced := list -}}
+{{- if include "pipeshub-ai.external.mongodb" . -}}{{- $replaced = append $replaced (dict "components" (list "mongodb") "subchart" "mongodb") -}}{{- end -}}
+{{- if ((.Values.redis).external).enabled -}}{{- $replaced = append $replaced (dict "components" (list "redis") "subchart" "redis") -}}{{- end -}}
+{{- if include "pipeshub-ai.external.neo4j" . -}}{{- $replaced = append $replaced (dict "components" (list "neo4j" "arango") "subchart" "") -}}{{- end -}}
+{{- if include "pipeshub-ai.external.qdrant" . -}}{{- $replaced = append $replaced (dict "components" (list "qdrant") "subchart" "") -}}{{- end -}}
+{{- $ca := (.Values.storeTls | default dict).ca | default dict -}}
+{{- $caKey := $ca.key | default "ca.crt" -}}
+{{- if and $replaced $ca.secretName -}}
+  {{- range $replaced -}}
+    {{- include "pipeshub-ai.external.secretCheck" (dict "root" $ "setting" "storeTls.ca" "name" $ca.secretName "keys" (list $caKey) "components" .components "subchart" .subchart) -}}
+  {{- end -}}
+{{- else if and $replaced $ca.configMapName (include "pipeshub-ai.live.rootCA" . | fromJson) -}}
+  {{- $held := include "pipeshub-ai.live.configMap" (dict "root" . "name" $ca.configMapName) | fromJson -}}
+  {{- if not (or (get ($held.data | default dict) $caKey) (get ($held.binaryData | default dict) $caKey)) -}}
+    {{- fail (printf "ConfigMap %s with key %s, named for storeTls.ca, is not in namespace %s. Create it first; nothing was changed." $ca.configMapName $caKey .Release.Namespace) -}}
+  {{- end -}}
 {{- end -}}
 {{- end -}}
 

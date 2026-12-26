@@ -895,10 +895,12 @@ a digest, add `external-store-tls` (Qdrant, Neo4j) or `kafka-env-config` (Kafka)
 1.3.0 has either, and the chart refuses those (external Qdrant and Neo4j work there with TLS off, or for Neo4j a
 `neo4j+s://` URI).
 
-The Kafka login comes from a Secret as environment variables, which running pods do not reread. After changing the
-password in the same Secret, restart them (`kubectl -n <namespace> rollout restart deployment -l
-app.kubernetes.io/instance=<release>`) and check they connect before you revoke the old login; or create a new Secret
-and point `kafka.external.existingSecret` at it, which rolls them.
+The Kafka login comes from a Secret as environment variables, which running pods do not reread. To rotate without an
+interruption, create a second login, put it in the Secret, restart the app's Deployments
+(`kubectl -n <namespace> rollout restart deployment/<release fullname>`, and the same for parsing and any other worker
+Deployments), check they connect, then revoke the old one; a new Secret named in `kafka.external.existingSecret` rolls
+them by itself. Changing the password of the only login ends the old one at once, so expect failures until the restart.
+With External Secrets, wait until the Secret holds the new value before restarting.
 
 With External Secrets, an `existingSecret` that names the Secret this release creates must have each of its keys in
 `remoteRefs` or `extraRemoteRefs`.
@@ -927,8 +929,12 @@ with nothing writing while you take the final copy:
 3. Copy each store you are moving.
 4. Run the upgrade. It renders the replica counts of your values, so the new pods start writing at once. To check the
    external store before anything writes to it, add `--set replicaCount=0 --set parsing.replicas=0` (with `replicaRange`
-   the live 0 is kept), and upgrade again without them once you are satisfied. Then restore the replica counts you noted and resume the autoscaler: with `replicaRange` the upgrade
-   keeps the count the Deployment has, which is 0 here. Check the data in the app.
+   the live 0 is kept; with `podDisruptionBudget.minAvailable` set, also
+   `--set podDisruptionBudget.minAvailable=null`). Once you are satisfied, upgrade again with your replica counts set:
+   `--reuse-values` would keep the 0. Then resume the autoscaler. With `replicaRange` the upgrade keeps the count the
+   Deployment has, which is 0 here, so scale it back up yourself. Check the data in the app.
+   Render this upgrade with `--dry-run=server` before you stop the app, so that a refusal does not arrive during the
+   outage.
 
 What is written to the external store after the switch exists only there: `helm rollback` does not copy it back, so
 going back later means stopping the app again and copying it back first, or losing it.
@@ -947,13 +953,24 @@ confirms the move for all of them. A release whose Redis was external before thi
 one upgrade with this version, so going back in that first upgrade is not asked about. Going back to the default
 MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went with the subchart.
 
-Turning a bundled store off never deletes its data, moved or not: the upgrade is refused while a claim of this release
-is not annotated `helm.sh/resource-policy=keep` (a standalone Bitnami MongoDB or Redis), or while a StatefulSet of the
-store has `persistentVolumeClaimRetentionPolicy.whenDeleted=Delete`.
+An upgrade that turns a bundled store off, for an external one or for `mongodb.builtin` or `redis.builtin`, is
+refused while it would delete data: while a volume claim of that store belongs to the release and is not annotated
+`helm.sh/resource-policy=keep` (a standalone Bitnami MongoDB or Redis, or the MongoDB backup claim), or while a
+StatefulSet of the store has `persistentVolumeClaimRetentionPolicy.whenDeleted=Delete`. Other changes that drop a claim,
+such as turning a store's persistence or backup off while the store stays on, are not checked, and with
+`allowRename=true` neither is an upgrade that leaves every store in the cluster.
+
+`helm upgrade` reads the release's namespace, so its account needs `list` on Deployments, StatefulSets and
+PersistentVolumeClaims, and on DaemonSets with `redis.external.enabled`, besides `get` on what it upgrades. With
+`allowRename=true` and no external store, listing Deployments is enough. Without a permission the upgrade fails before
+it changes anything, with the cluster's message, for example `persistentvolumeclaims is forbidden: User "..." cannot list
+resource "persistentvolumeclaims" in API group "" in the namespace "..."`.
 
 With External Secrets, when the external store's password goes into the release's own Secret, switch in two upgrades:
 first add only its remote path and wait until the key is in the Secret, then switch. The second one is refused while the
-key is missing. Moving a release to an external Kafka, from the chart's Kafka or from Redis
+key is missing. Give Redis, Neo4j and Qdrant a key name of their own for this (`redis.external.passwordKey`,
+`neo4j.external.passwordKey`, `qdrant.external.apiKeyKey`, listed in `extraRemoteRefs`): the default name is the one the
+bundled store reads, and is refused while that store runs. Moving a release to an external Kafka, from the chart's Kafka or from Redis
 Streams, is refused, and so is turning an external Kafka off again: queued events are not moved. To change, install anew
 on empty stores (an uninstall keeps the Redis claims, and an external Redis is untouched, so empty those too). These
 Kafka refusals read the running release: Argo CD, `helm template` and other renders without cluster access are not

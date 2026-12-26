@@ -533,9 +533,9 @@ WARNING: External Redis: its password {{ $clear }}. Set redis.clientTls.enabled=
 {{- if and (include "pipeshub-ai.external.qdrant" .) (not (include "pipeshub-ai.external.qdrantTls" .)) }}
 {{- $set := dict }}
 {{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "QDRANT_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
-{{- if hasKey $set "valueFrom" }}
+{{- if include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "QDRANT_TLS_ENABLED") }}
 
-External Qdrant: whether TLS is used comes from QDRANT_TLS_ENABLED in extraEnv, which the chart cannot read.
+External Qdrant: whether TLS is used comes from QDRANT_TLS_ENABLED in extraEnv or extraEnvFrom, which the chart cannot read.
 Without it, the secret {{ $clear }}.
 {{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
 
@@ -545,9 +545,9 @@ WARNING: External Qdrant: its API key {{ $clear }} (qdrant.external.tls.enabled=
 {{- if and (include "pipeshub-ai.external.neo4j" .) (not (include "pipeshub-ai.external.neo4jTls" .)) (not (regexMatch "^(neo4j|bolt)\\+s" (toString .Values.neo4j.external.uri))) }}
 {{- $set := dict }}
 {{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "NEO4J_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
-{{- if hasKey $set "valueFrom" }}
+{{- if include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "NEO4J_TLS_ENABLED") }}
 
-External Neo4j: whether TLS is used comes from NEO4J_TLS_ENABLED in extraEnv, which the chart cannot read.
+External Neo4j: whether TLS is used comes from NEO4J_TLS_ENABLED in extraEnv or extraEnvFrom, which the chart cannot read.
 Without it, the secret {{ $clear }}.
 {{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
 

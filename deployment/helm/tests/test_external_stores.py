@@ -207,7 +207,7 @@ class ExternalStoreTest(unittest.TestCase):
 
 # `helm template` cannot look anything up: answer the chart's live reads from values instead.
 LIVE = {
-    "pipeshub-ai.live.objects": ('{{- if .root.Values.probeForbidList -}}{{- fail "cannot list workloads" -}}{{- end -}}{{- $kind := .kind -}}{{- $items := list -}}{{- range .root.Values.probeWorkloads | default list -}}'
+    "pipeshub-ai.live.objects": ('{{- if .root.Values.probeForbidList -}}{{- fail "cannot list workloads" -}}{{- end -}}{{- $kind := .kind -}}{{- if has $kind (.root.Values.probeForbidKinds | default list) -}}{{- fail (printf "cannot list %s" $kind) -}}{{- end -}}{{- $items := list -}}{{- range .root.Values.probeWorkloads | default list -}}'
                                  '{{- if eq .kind $kind -}}{{- $items = append $items . -}}{{- end -}}{{- end -}}'
                                  '{{- dict "items" $items | toJson -}}'),
     "pipeshub-ai.live.rootCA": '{{- if .Values.probeCluster }}{"kind":"ConfigMap"}{{- else }}{}{{- end }}',
@@ -216,6 +216,10 @@ LIVE = {
     "pipeshub-ai.live.configMap": '{{- index (.root.Values.probeConfigMaps | default dict) .name | default dict | toJson -}}',
     "pipeshub-ai.live.mongodbClaim": ('{{- if and .root.Values.probeClaim (eq (dig "metadata" "name" (include "pipeshub-ai.mongodbName" .root) '
                                       '.root.Values.probeClaim) .name) }}{{ .root.Values.probeClaim | toJson }}{{- else }}{}{{- end }}'),
+    # A probeClaim without labels or a name of its own is the standalone MongoDB subchart's.
+    "pipeshub-ai.live.claims": ('{{- if has "PersistentVolumeClaim" (.Values.probeForbidKinds | default list) -}}{{- fail "cannot list claims" -}}{{- end -}}{{- $items := .Values.probeClaims | default list -}}{{- with .Values.probeClaim -}}'
+                                '{{- $subchart := dict "metadata" (dict "name" (include "pipeshub-ai.mongodbName" $) "labels" (dict "helm.sh/chart" "mongodb-18.1.10")) -}}'
+                                '{{- $items = append $items (mergeOverwrite $subchart (deepCopy .)) -}}{{- end -}}{{- dict "items" $items | toJson -}}'),
     "pipeshub-ai.live.kafkaStatefulSet": '{{- if .Values.probeKafka }}{"metadata":{"name":"k"}}{{- else }}{}{{- end }}',
 }
 
@@ -275,27 +279,47 @@ def part(component: str) -> dict[str, str]:
     return {"app.kubernetes.io/name": "pipeshub-ai", "app.kubernetes.io/component": component}
 
 
-ARANGO = workload("Deployment", "ci-pipeshub-ai-arango", part("arango"), claim="ci-pipeshub-ai-arango")
-# (the values that move the store out, the confirmation, the live bundled workload, the claim that stays)
+ARANGO_ON = ("--set", "neo4j.enabled=false", "--set", "arango.enabled=true", "--set", "arango.auth.rootPassword=x")
+# (the values that move the store out, the confirmation, the bundled component, what renders it, the claim that stays)
 MOVES = {
-    "MongoDB": (MONGO, "mongodb.external.dataMoved",
-                workload("StatefulSet", "ci-mongodb", {"app.kubernetes.io/name": "mongodb"}, ("datadir",)), "datadir-ci-mongodb-0"),
-    "Redis": (REDIS, "redis.external.dataMoved",
-              workload("StatefulSet", "ci-redis-master", part("redis"), ("data",)), "data-ci-redis-master-0"),
-    "Neo4j": (NEO4J, "neo4j.external.dataMoved",
-              workload("StatefulSet", "ci-pipeshub-ai-neo4j", part("neo4j"), ("data", "logs")), "data-ci-pipeshub-ai-neo4j-0"),
-    "ArangoDB": (NEO4J, "neo4j.external.dataMoved", ARANGO, "ci-pipeshub-ai-arango"),
-    "Qdrant": (QDRANT, "qdrant.external.dataMoved",
-               workload("StatefulSet", "ci-pipeshub-ai-qdrant", part("qdrant"), ("storage",)), "storage-ci-pipeshub-ai-qdrant-0"),
+    "MongoDB": (MONGO, "mongodb.external.dataMoved", "mongodb", (), "datadir-ci-mongodb-0"),
+    "Redis": (REDIS, "redis.external.dataMoved", "master", (), "data-ci-redis-master-0"),
+    "Neo4j": (NEO4J, "neo4j.external.dataMoved", "neo4j", (), "data-ci-pipeshub-ai-neo4j-0"),
+    "ArangoDB": (NEO4J, "neo4j.external.dataMoved", "arango", ARANGO_ON, "ci-pipeshub-ai-arango"),
+    "Qdrant": (QDRANT, "qdrant.external.dataMoved", "qdrant", (), "storage-ci-pipeshub-ai-qdrant-0"),
+}
+
+
+def bundled_store(store: str) -> dict:
+    """The live workload of a bundled store, as the chart itself renders it, so its labels are never made up here."""
+    _, _, component, args, _ = MOVES[store]
+    return next(d for d in render(*args) if d["kind"] in ("StatefulSet", "Deployment")
+                and d["metadata"]["labels"].get("app.kubernetes.io/component") == component)
+
+
+def released(kind: str, name: str, chart: str, app: str, component: str, **more) -> dict:
+    return workload(kind, name, {"helm.sh/chart": chart, "app.kubernetes.io/name": app,
+                                 "app.kubernetes.io/component": component}, **more)
+
+
+# The store workloads and labels `helm template` of the v1.3.0 tag renders.
+RELEASE_1_3_0 = {
+    "MongoDB": released("StatefulSet", "ci-mongodb", "mongodb-18.1.10", "mongodb", "mongodb", templates=("datadir",)),
+    "Redis": released("StatefulSet", "ci-redis-master", "redis-24.0.0", "redis", "master", templates=("redis-data",)),
+    "Neo4j": released("StatefulSet", "ci-pipeshub-ai-neo4j", "pipeshub-ai-0.2.1", "pipeshub-ai", "neo4j", templates=("data",)),
+    "ArangoDB": released("Deployment", "ci-pipeshub-ai-arango", "pipeshub-ai-0.2.1", "pipeshub-ai", "arango",
+                         claim="ci-pipeshub-ai-arango"),
+    "Qdrant": released("StatefulSet", "ci-pipeshub-ai-qdrant", "pipeshub-ai-0.2.1", "pipeshub-ai", "qdrant",
+                       templates=("storage",)),
 }
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
 class MovingAStoreOutTest(SwitchingBase):
     def test_a_running_bundled_store_is_not_left_behind_unconfirmed(self) -> None:
-        for store, (values, confirm, running, claim) in MOVES.items():
+        for store, (values, confirm, _, _, claim) in MOVES.items():
             with self.subTest(store=store):
-                live = ["--set-json", "probeWorkloads=" + json.dumps([running])]
+                live = ["--set-json", "probeWorkloads=" + json.dumps([bundled_store(store)])]
                 refused = self.upgrade(*values, *live)
                 self.assertNotEqual(refused.returncode, 0)
                 if store in ("MongoDB", "ArangoDB"):
@@ -311,6 +335,12 @@ class MovingAStoreOutTest(SwitchingBase):
             other["metadata"]["labels"]["app.kubernetes.io/instance"] = "other"
             result = self.upgrade(*values, "--set-json", "probeWorkloads=" + json.dumps([other]))
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_release_from_1_3_0_is_recognised(self) -> None:
+        for store, running in RELEASE_1_3_0.items():
+            with self.subTest(store=store):
+                refused = self.upgrade(*MOVES[store][0], "--set-json", "probeWorkloads=" + json.dumps([running]))
+                self.assertIn(f"moves {store} away", refused.stderr)
 
     def test_the_workloads_the_chart_renders_are_recognised(self) -> None:
         bundled = {
@@ -411,7 +441,7 @@ class MovingBackTest(SwitchingBase):
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
 class RefusalConditionsTest(SwitchingBase):
     def test_every_claim_of_a_scaled_store_is_named_and_an_install_asks_nothing(self) -> None:
-        values, _, running, _ = MOVES["Redis"]
+        values, running = MOVES["Redis"][0], bundled_store("Redis")
         for replicas, claim in ((2, "data-ci-redis-master-1"), (0, "data-ci-redis-master-0")):
             scaled = json.loads(json.dumps(running))
             scaled["spec"]["replicas"] = replicas
@@ -827,38 +857,124 @@ class RefusalConditionsTest(SwitchingBase):
             with self.subTest(component):
                 refused = self.upgrade(*REDIS, *self._bundled(component, "redis-24.0.0"))
                 self.assertIn("moves Redis away", refused.stderr)
+        daemons = self.upgrade(*REDIS, *self._bundled("master", "redis-24.0.0", "DaemonSet"))
+        self.assertIn("moves Redis away", daemons.stderr)
+        another = self.upgrade(*REDIS, *self._bundled("broker", "redis-cluster-11.0.0"))
+        self.assertEqual(another.returncode, 0, another.stderr)
+
+    @staticmethod
+    def _claims(name: str, component: str, chart: str = "", owner: str = "ci", keep: bool = False) -> list[str]:
+        labels = {"app.kubernetes.io/component": component, **({"helm.sh/chart": chart} if chart else {})}
+        annotations = {"meta.helm.sh/release-name": owner, **({"helm.sh/resource-policy": "keep"} if keep else {})}
+        return ["--set-json", "probeClaims=" + json.dumps([{"metadata": {"name": name, "labels": labels, "annotations": annotations}}])]
 
     def test_no_claim_of_a_bundled_store_is_deleted_by_turning_it_off(self) -> None:
-        owned = ["--set", "probeClaim.metadata.name=data", "--set",
-                 "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
-        kept = ["--set", "probeClaim.metadata.annotations.helm\\.sh/resource-policy=keep"]
-        for store, args, component, chart in (("Redis", REDIS, "master", "redis-24.0.0"), ("Neo4j", NEO4J, "neo4j", ""),
-                                              ("Qdrant", QDRANT, "qdrant", "")):
-            moved = [*args, "--set", f"{store.lower()}.external.dataMoved=true"]
+        # Mounted by nothing: the claim itself says it is the store's.
+        for store, args, component, chart in (("MongoDB", MONGO, "mongodump", "mongodb-18.1.10"),
+                                              ("Redis", REDIS, "master", "redis-24.0.0"), ("Neo4j", NEO4J, "neo4j", ""),
+                                              ("ArangoDB", NEO4J, "arango", ""), ("Qdrant", QDRANT, "qdrant", "")):
+            moved = [*args, "--set", f"{'neo4j' if store == 'ArangoDB' else store.lower()}.external.dataMoved=true"]
             with self.subTest(store):
-                manifest = self.upgrade(*moved, *self._bundled(component, chart, "Deployment", claim="data"), *owned)
-                self.assertIn("annotate pvc data helm.sh/resource-policy=keep", manifest.stderr)
-                deleting = self.upgrade(*moved, *self._bundled(component, chart, policy="Delete"))
-                self.assertIn("whenDeleted", deleting.stderr)
-                for safe in ([*self._bundled(component, chart, "Deployment", claim="data"), *owned, *kept],
-                             self._bundled(component, chart, "Deployment", claim="data"),
-                             self._bundled(component, chart, policy="Retain")):
-                    done = self.upgrade(*moved, *safe)
+                refused = self.upgrade(*moved, *self._claims("data", component, chart))
+                self.assertIn(f"Turning the bundled {store} off would delete PVC data", refused.stderr)
+                for safe in ({"keep": True}, {"owner": "other"}):
+                    done = self.upgrade(*moved, *self._claims("data", component, chart, **safe))
                     self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_subchart_turned_off_for_the_builtin_store_keeps_its_claim_too(self) -> None:
+        for name, component, chart, args in (
+                ("MongoDB", "mongodb", "mongodb-18.1.10", ["mongodb.enabled=false", "mongodb.builtin.enabled=true"]),
+                ("Redis", "master", "redis-24.0.0", ["redis.enabled=false", "redis.builtin.enabled=true"])):
+            with self.subTest(name):
+                values = [a for value in args for a in ("--set", value)]
+                refused = self.upgrade(*values, *self._claims("data", component, chart))
+                self.assertIn(f"Turning the bundled {name} off would delete PVC data", refused.stderr)
+        # The builtin store's own component label does not make a claim the subchart's, and a subchart that runs keeps none back.
+        for args in (["--set", "mongodb.enabled=false", "--set", "mongodb.builtin.enabled=true", *self._claims("data", "mongodb")],
+                     self._claims("data", "mongodb", "mongodb-18.1.10"),
+                     [*REDIS, *self._claims("data", "master", "redis-cluster-11.0.0")]):
+            done = self.upgrade(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_private_ca_that_is_missing_stops_the_switch(self) -> None:
+        moved = [*REDIS, "--set", "redis.external.dataMoved=true", "--set", "probeCluster=true",
+                 *self._bundled("master", "redis-24.0.0")]
+        password = {"my-redis": {"data": {"redis-password": "eA=="}}}
+        config = [*moved, "--set", "storeTls.ca.configMapName=my-ca"]
+        for live in ({}, {"my-ca": {"data": {"other": "x"}}}):
+            refused = self.upgrade(*config, "--set-json", "probeSecrets=" + json.dumps(password),
+                                   "--set-json", "probeConfigMaps=" + json.dumps(live))
+            self.assertIn("ConfigMap my-ca with key ca.crt", refused.stderr)
+        for live in ({"data": {"ca.crt": "x"}}, {"binaryData": {"ca.crt": "eA=="}}):
+            done = self.upgrade(*config, "--set-json", "probeSecrets=" + json.dumps(password),
+                                "--set-json", "probeConfigMaps=" + json.dumps({"my-ca": live}))
+            self.assertEqual(done.returncode, 0, done.stderr)
+        # The CA in the Secret this release's ExternalSecret makes: asked for is not yet delivered.
+        eso = [*moved, *self.ESO, "--set", f"storeTls.ca.secretName={self.OWN}",
+               "--set", "secretManagement.externalSecrets.extraRemoteRefs.ca\\.crt=prod/ca"]
+        refused = self.upgrade(*eso, "--set-json", "probeSecrets=" + json.dumps({**password, self.OWN: {"data": {}}}))
+        self.assertIn("does not hold key ca.crt yet", refused.stderr)
+
+    def test_a_vector_mode_the_chart_cannot_read_is_not_refused(self) -> None:
+        cluster = [*REDIS, "--set", "redis.mode=cluster", "--set", "redis.external.clusterEndpoints=r:6379", "--set", "redis.external.host=",
+                   "--set", "extraEnv[0].name=VECTOR_DB_TYPE", "--set", "extraEnv[0].value=redis"]
+        self.assertIn("needs a standalone Redis", self.upgrade(*cluster).stderr)
+        for unknown in (["--set", "extraEnv[1].name=VECTOR_REDIS_MODE",
+                         "--set", "extraEnv[1].valueFrom.configMapKeyRef.name=c",
+                         "--set", "extraEnv[1].valueFrom.configMapKeyRef.key=k"],
+                        ["--set", "extraEnvFrom[0].configMapRef.name=c"]):
+            with self.subTest(unknown=unknown[1]):
+                done = self.upgrade(*cluster, *unknown)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_tls_an_env_source_may_turn_on_is_not_called_off(self) -> None:
+        for store, args, host in (("Neo4j", NEO4J, ["--set", "neo4j.external.uri=neo4j://n:7687"]), ("Qdrant", QDRANT, [])):
+            off = [*args, *host, "--set", f"{store.lower()}.external.tls.enabled=false"]
+            with self.subTest(store):
+                self.assertIn(f"WARNING: External {store}", self.notes(*off))
+                said = self.notes(*off, "--set", "extraEnvFrom[0].configMapRef.name=c")
+                self.assertNotIn(f"WARNING: External {store}", said)
+                self.assertIn(f"External {store}: whether TLS is used", said)
+
+    def test_an_upgrade_that_moves_nothing_lists_no_claims_of_its_own(self) -> None:
+        # With allowRename the rename check lists nothing, so an account may hold no right to these.
+        quiet = ["--set", "allowRename=true", "--set", "probeForbidKinds={PersistentVolumeClaim,StatefulSet,DaemonSet}"]
+        for args in ([], ["--set", "mongodb.architecture=standalone"],
+                     ["--set", "mongodb.enabled=false", "--set", "mongodb.builtin.enabled=true",
+                      "--set", "redis.enabled=false", "--set", "redis.builtin.enabled=true"]):
+            with self.subTest(args=args[1::2]):
+                done = self.upgrade(*args, *quiet)
+                self.assertEqual(done.returncode, 0, done.stderr)
+        for args in (MONGO, REDIS, NEO4J, QDRANT):
+            with self.subTest(args=args[-1:]):
+                self.assertIn("cannot list", self.upgrade(*args, *quiet).stderr)
+
+    def test_a_statefulset_that_deletes_its_claims_gets_a_command_that_works(self) -> None:
+        for args, component, chart in ((REDIS, "master", "redis-24.0.0"), (NEO4J, "neo4j", "")):
+            with self.subTest(component):
+                refused = self.upgrade(*args, "--set", f"{'redis' if chart else 'neo4j'}.external.dataMoved=true",
+                                       *self._bundled(component, chart, policy="Delete"))
+                self.assertIn("patch statefulset ci-cache", refused.stderr)
+                # No value is named: the subcharts keep theirs under master, replica or sentinel.
+                self.assertNotIn("persistentVolumeClaimRetentionPolicy.whenDeleted=", refused.stderr)
+
     def test_a_key_external_secrets_has_not_delivered_stops_the_switch(self) -> None:
-        eso = ["--set", "secretManagement.externalSecrets.enabled=true",
-               "--set", "secretManagement.externalSecrets.secretStoreRef.name=vault",
-               "--set", "secretManagement.externalSecrets.extraRemoteRefs.redis-password=prod/redis",
+        eso = [*self.ESO, "--set", "secretManagement.externalSecrets.remoteRefs.redisPassword=prod/bundled-redis",
+               "--set", "secretManagement.externalSecrets.extraRemoteRefs.external-redis-password=prod/redis",
+               "--set", "redis.external.passwordKey=external-redis-password",
                "--set", "redis.external.existingSecret=ci-pipeshub-ai-secrets", "--set", "redis.external.dataMoved=true"]
         running = self._bundled("master", "redis-24.0.0")
 
         def secret(**data: str) -> list[str]:
             return ["--set-json", "probeSecrets=" + json.dumps({"ci-pipeshub-ai-secrets": {"data": data}})]
 
-        refused = self.upgrade(*REDIS, *eso, *running, *secret(other="eA=="))
-        self.assertIn("does not hold key redis-password yet", refused.stderr)
-        for args in ([*running, *secret(**{"redis-password": "eA=="})], secret(other="eA==")):
+        # The bundled Redis's own password is in the Secret already, under the default key name.
+        own = secret(**{"redis-password": "eA=="})
+        shared = self.upgrade(*REDIS, *eso, *running, *own, "--set", "redis.external.passwordKey=redis-password")
+        self.assertIn("redis-password is the key the bundled store reads", shared.stderr)
+        refused = self.upgrade(*REDIS, *eso, *running, *own)
+        self.assertIn("does not hold key external-redis-password yet", refused.stderr)
+        for args in ([*running, *secret(**{"external-redis-password": "eA=="})], own):
             done = self.upgrade(*REDIS, *eso, *args)
             self.assertEqual(done.returncode, 0, done.stderr)
 
@@ -917,7 +1033,7 @@ class RefusalConditionsTest(SwitchingBase):
 
         move = [*MONGO, "--set", "mongodb.external.dataMoved=true"]
         refused = self.upgrade(*move, *running("Delete"))
-        self.assertIn("mongodb.persistentVolumeClaimRetentionPolicy.whenDeleted=Retain", refused.stderr)
+        self.assertIn("patch statefulset ci-mongodb", refused.stderr)
         for policy in ("Retain", None):
             with self.subTest(policy=policy):
                 done = self.upgrade(*move, *running(policy))
