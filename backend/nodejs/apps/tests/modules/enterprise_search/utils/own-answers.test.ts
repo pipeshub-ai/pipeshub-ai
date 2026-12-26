@@ -27,6 +27,7 @@ import { SharedCitationService } from '../../../../src/modules/agent-harness/app
 import type { RunConversationView } from '../../../../src/modules/agent-harness/ports/conversation-reader'
 import { type FrameSink, RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service'
 import { configureVisibility, resetVisibility, rowAuthorOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { withoutReadAsAgent } from '../../../../src/modules/agent-harness/domain/sources-read'
 import { formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
 import { historyForModel, messageActor, redactMessagesFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { parseSse, readJournal } from '../../../contracts/support/durable'
@@ -409,7 +410,8 @@ describe("the harness's checks of a person's own answers", () => {
               readable = ['rec-1']
               rows = [
                 ask(1, 'theirs?', over),
-                answer(2, FACT, { ...over, ...read, citations }),
+                // A copy of another person's answer never keeps that its run read as the agent.
+                answer(2, FACT, { ...over, ...read, ...(over['copied'] === true && 'sourcesRead' in read && { sourcesRead: withoutReadAsAgent(read['sourcesRead']) }), citations }),
                 ask(3, 'mine?', { authorUserId: DANA }),
                 answer(4, 'It is open.', { requestedBy: DANA, citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
               ]
