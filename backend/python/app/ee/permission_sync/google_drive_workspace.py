@@ -30,6 +30,9 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     PERMISSION_HIERARCHY,
 )
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+from app.connectors.sources.google.common.drive_file_fields import (
+    DRIVE_WORKSPACE_FILE_GET_FIELDS,
+)
 from app.connectors.sources.google.common.impersonation import (
     MAX_IMPERSONATION_CANDIDATES,
 )
@@ -38,6 +41,10 @@ from app.connectors.sources.google.drive.team.drive_access import (
     item_inherits_parent,
 )
 from app.connectors.sources.google.drive.utils import drive_full_sync_reconciler
+from app.connectors.sources.google.drive.utils.drive_pagination import (
+    DrivePageWalk,
+    iter_drive_pages,
+)
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
     is_permission_denied_403,
@@ -90,6 +97,13 @@ AUDIENCE_REWRITE_MAX_AGE_MS = 24 * 60 * 60 * 1000
 STAND_IN_CLEANUP_SYNC_POINT_KEY = "stand_in_grants_cleared"
 
 STAND_IN_CLEANED_DRIVES = "drives"
+
+# On the connector's checkpoint: the shared drives whose stored root items were compared with the drive once, and how
+# far the drive that was stopped partway got.
+ROOT_ITEMS_CHECK_SYNC_POINT_KEY = "root_items_checked"
+
+# Items placed again per run; the rest wait for the next run.
+ROOT_ITEMS_MAX_CHECKS = 2000
 
 # Descendants checked per run; the rest wait for the next run.
 LIMITED_SUBTREE_MAX_CHECKS = 2000
@@ -1556,6 +1570,118 @@ class GoogleDriveWorkspacePermissionsMixin:
                 CollectionNames.RECORDS.value, existing_record.id
             )
         )
+
+    async def _check_stored_root_items_once(self) -> None:
+        """Once per shared drive of this Workspace: a stored item without a folder counts as sitting at the drive's root
+        and may inherit from the drive. Each one that a synced Manager's full listing of the root does not have stops
+        inheriting, all of them first, and is then read as that Manager and stored where they see it.
+
+        Nothing is decided from a listing that failed or came back short. A drive is marked done only when every such
+        item was read; one stopped partway goes on after the last item read, and one with an item whose read failed is
+        compared again from the start next run. A drive without a synced Manager is not compared and stays unmarked."""
+        if not self._shared_drives_listed or await self._copies_no_source_access():
+            return
+        stored = await self.drive_delta_sync_point.read_sync_point(ROOT_ITEMS_CHECK_SYNC_POINT_KEY) or {}
+        done, after = set(json.loads(stored.get("drives") or "[]")), json.loads(stored.get("after") or "{}")
+        budget = ROOT_ITEMS_MAX_CHECKS
+        for drive_id in sorted((self._synced_drive_ids & self._listed_shared_drive_ids) - done):
+            if budget <= 0:
+                return
+            try:
+                managers = (await self._drive_members_by_role(drive_id))[0]
+                if not managers:
+                    continue
+                misplaced, source = await self._stored_root_items_not_at_the_root(drive_id, managers[0])
+                for record in misplaced:
+                    await self.data_entities_processor.stop_inheriting_permissions(record.id, self.connector_id)
+                left = [r for r in misplaced if r.id > after.get(drive_id, "")]
+                batch = left[:budget]
+                budget -= len(batch)
+                placed = [await self._place_as_manager(r, drive_id, managers[0], source) for r in batch]
+            except Exception as e:
+                self.logger.warning(
+                    f"The root items of shared drive {drive_id} could not be compared ({type(e).__name__}: {e}); "
+                    "they are compared next run"
+                )
+                continue
+            after.pop(drive_id, None)
+            if all(placed):
+                if len(batch) < len(left):
+                    after[drive_id] = batch[-1].id
+                else:
+                    done.add(drive_id)
+            await self.drive_delta_sync_point.update_sync_point(
+                ROOT_ITEMS_CHECK_SYNC_POINT_KEY,
+                {"drives": json.dumps(sorted(done)), "after": json.dumps(after, sort_keys=True)},
+            )
+
+    async def _stored_root_items_not_at_the_root(
+        self, drive_id: str, manager: str
+    ) -> tuple[list[Record], GoogleDriveDataSource]:
+        """The drive's stored records without a folder, stand-ins included, that its root does not have as the Manager
+        lists it, by id, and the Manager's source. A failed or short listing raises."""
+        source = self._manager_sources.get(manager)
+        if source is None:
+            user = next(u for u in self.synced_users if u.email and u.email.lower() == manager and u.is_active)
+            source = self._manager_sources[manager] = await self._build_user_drive_data_source(user)
+
+        async def root_page(**params: object) -> dict:
+            page = await source.files_list(**params)
+            if not isinstance(page, dict) or not isinstance(page.get("files"), list):
+                raise TypeError("a page of the root was not a list of files")  # not an empty root
+            return page
+
+        walk, at_root = DrivePageWalk(), {drive_id}
+        async for page in iter_drive_pages(
+            root_page,
+            {"q": f"'{drive_id}' in parents", "corpora": "drive", "driveId": drive_id, "supportsAllDrives": True,
+             "includeItemsFromAllDrives": True, "pageSize": 1000, "fields": "nextPageToken, incompleteSearch, files(id)"},
+            "files", self.logger, walk,
+        ):
+            at_root.update(f["id"] for f in page)
+        if walk.incomplete:
+            raise RuntimeError("the root was not listed in full")
+        group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
+        misplaced: list[Record] = []
+        page_after, page_size = None, drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
+        while group is not None and group.id:
+            records = await self.data_entities_processor.get_records_by_status(
+                self.connector_id, None, limit=page_size, record_group_id=group.id, after_key=page_after
+            )
+            misplaced += [
+                r for r in records if not r.parent_external_record_id and r.external_record_id not in at_root
+            ]
+            if len(records) < page_size:
+                break
+            page_after = records[-1].id
+        return sorted(misplaced, key=lambda r: r.id), source
+
+    async def _place_as_manager(
+        self, record: Record, drive_id: str, manager: str, source: GoogleDriveDataSource
+    ) -> bool:
+        """Read one item as the Manager and store it where they see it; whether that needs no other try. One the
+        Manager cannot open, or that left the drive, stays as it is, inheriting nothing."""
+        try:
+            metadata = await source.files_get(
+                fileId=record.external_record_id, supportsAllDrives=True, fields=DRIVE_WORKSPACE_FILE_GET_FIELDS
+            )
+            if metadata.get("driveId") != drive_id or not metadata.get("parents") or metadata.get("trashed"):
+                return True
+            update = await self._process_drive_item(
+                metadata, "", manager, drive_id, is_shared_drive=True, drive_data_source=source,
+                bypass_folder_filter=True, raise_on_failure=True,
+            )
+            if update is not None:
+                await self._handle_record_updates(update)
+        except HttpError as e:
+            if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                return True
+            self.logger.warning(f"Item {record.external_record_id} could not be placed ({_failure_summary(e)}); next run")
+            return False
+        except Exception as e:
+            self.logger.warning(f"Item {record.external_record_id} could not be placed ({_failure_summary(e)}); next run")
+            return False
+        return True
 
     async def _reads_as_drive_member(self, drive_id: str, user_email: str | None) -> bool:
         """Whether the reader is a member of the item's drive: by its member list, or, for another organization's drive,

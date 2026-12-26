@@ -1004,6 +1004,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Use users synced in Step 1
         await self._process_users_in_batches(self.synced_users)
         await self._clear_cut_out_grants_below_limited_folders()
+        await self._check_stored_root_items_once()
         await self._recheck_unvisited_undecided_removals()
         try:
             await self._recheck_parked_holders()

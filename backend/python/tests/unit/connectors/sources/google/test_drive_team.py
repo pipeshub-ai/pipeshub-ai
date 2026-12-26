@@ -2376,6 +2376,108 @@ class TestForeignSharedDrive:
         cut_out.files_get.assert_awaited_once()
         manager.files_get.assert_awaited_once()
 
+    ROOT_MARKER = "root_items_checked"
+
+    def _root_check(self, connector, ids: list[str], *, listed: object, get: object = None) -> tuple[dict, MagicMock]:
+        """Stored items of own-drive without a folder, and a Manager who lists its root and reads each item."""
+        state = self._store(connector)
+        connector._shared_drives_listed, connector._synced_drive_ids = True, {"own-drive"}
+        connector.synced_users = [self._user("manager@example.com")]
+        connector._drive_members_by_role = AsyncMock(return_value=(["manager@example.com"], []))
+        connector._process_drive_item = AsyncMock(side_effect=lambda metadata, *_a, **_k: metadata["id"])
+        connector._handle_record_updates = AsyncMock()
+        records = [MagicMock(id=f"rec-{i}", external_record_id=i, parent_external_record_id=None) for i in ids]
+        records.append(MagicMock(id="rec-in", external_record_id="in", parent_external_record_id="folder-F"))
+        dep = connector.data_entities_processor
+        dep.get_record_group_by_external_id = AsyncMock(return_value=MagicMock(id="group-1"))
+        dep.get_records_by_status = AsyncMock(return_value=records)
+        dep.stop_inheriting_permissions = AsyncMock()
+        source = MagicMock(
+            files_list=AsyncMock(side_effect=listed),
+            files_get=AsyncMock(side_effect=get or (
+                lambda fileId, **_: {"id": fileId, "driveId": "own-drive", "parents": ["folder-L"]}  # noqa: N803
+            )),
+        )
+        connector._manager_sources = {"manager@example.com": source}
+        return state, source
+
+    @staticmethod
+    def _stopped(connector) -> list[str]:
+        return [c.args[0] for c in connector.data_entities_processor.stop_inheriting_permissions.await_args_list]
+
+    @staticmethod
+    def _written(connector) -> list[str]:
+        return [c.args[0] for c in connector._handle_record_updates.await_args_list]
+
+    async def test_stored_root_items_the_root_does_not_have_stop_inheriting_and_are_placed_once(self, connector) -> None:
+        state, source = self._root_check(connector, ["b", "a", "kept"], listed=[
+            {"files": [{"id": "x"}], "nextPageToken": "2"}, {"files": [{"id": "kept"}]},
+        ])
+        order = MagicMock()
+        order.attach_mock(connector.data_entities_processor.stop_inheriting_permissions, "stop")
+        order.attach_mock(connector._handle_record_updates, "write")
+
+        await connector._check_stored_root_items_once()
+
+        assert self._stopped(connector) == ["rec-a", "rec-b"]
+        assert self._written(connector) == ["a", "b"]
+        assert [c[0] for c in order.mock_calls] == ["stop", "stop", "write", "write"]
+        assert json.loads(state[self.ROOT_MARKER]["drives"]) == ["own-drive"]
+        await connector._check_stored_root_items_once()
+        assert source.files_list.await_count == 2
+
+    @pytest.mark.parametrize("listed", [
+        [{"files": [{"id": "x"}], "nextPageToken": "2"}, RuntimeError("Google did not answer")],
+        [{"files": [{"id": "x"}], "incompleteSearch": True}],
+        [{"files": [], "nextPageToken": "2"}, {"files": [], "nextPageToken": "2"}],
+        [{}],
+    ], ids=["failed", "incomplete", "repeated-page", "no-list"])
+    async def test_a_root_not_listed_in_full_changes_nothing_and_is_listed_again(self, connector, listed) -> None:
+        state, _ = self._root_check(connector, ["a"], listed=listed)
+
+        await connector._check_stored_root_items_once()
+
+        assert self._stopped(connector) == [] and self._written(connector) == []
+        assert self.ROOT_MARKER not in state
+
+    async def test_a_root_check_stopped_partway_goes_on_after_the_last_item(self, connector, monkeypatch) -> None:
+        monkeypatch.setattr("app.ee.permission_sync.google_drive_workspace.ROOT_ITEMS_MAX_CHECKS", 2)
+        state, _ = self._root_check(connector, ["a", "b", "c"], listed=lambda **_: {"files": []})
+
+        await connector._check_stored_root_items_once()
+
+        assert self._stopped(connector) == ["rec-a", "rec-b", "rec-c"]
+        assert self._written(connector) == ["a", "b"]
+        assert json.loads(state[self.ROOT_MARKER]["drives"]) == []
+        await connector._check_stored_root_items_once()
+        assert self._written(connector) == ["a", "b", "c"]
+        assert json.loads(state[self.ROOT_MARKER]["drives"]) == ["own-drive"]
+
+    async def test_an_item_whose_read_fails_inherits_nothing_and_its_drive_is_compared_again(self, connector) -> None:
+        answers = [RuntimeError("Google did not answer"), {"id": "a", "driveId": "own-drive", "parents": ["folder-L"]}]
+        state, _ = self._root_check(connector, ["a"], listed=lambda **_: {"files": []}, get=answers)
+
+        await connector._check_stored_root_items_once()
+
+        assert self._stopped(connector) == ["rec-a"] and self._written(connector) == []
+        assert json.loads(state[self.ROOT_MARKER]["drives"]) == []
+        await connector._check_stored_root_items_once()
+        assert self._written(connector) == ["a"]
+        assert json.loads(state[self.ROOT_MARKER]["drives"]) == ["own-drive"]
+
+    @pytest.mark.parametrize("reason", ["no-manager", "source-access-not-copied"])
+    async def test_a_root_nobody_can_list_is_left_for_a_later_run(self, connector, reason) -> None:
+        state, source = self._root_check(connector, ["a"], listed=lambda **_: {"files": []})
+        if reason == "no-manager":
+            connector._drive_members_by_role = AsyncMock(return_value=([], ["content@example.com"]))
+        else:
+            connector._copies_no_source_access = AsyncMock(return_value=True)
+
+        await connector._check_stored_root_items_once()
+
+        source.files_list.assert_not_awaited()
+        assert self._stopped(connector) == [] and self.ROOT_MARKER not in state
+
     async def test_a_new_item_of_an_own_drive_with_a_hidden_folder_keeps_the_viewers_own_grant(self, connector) -> None:
         metadata = self._own_drive_viewer(connector, None, inherits=False)
 
