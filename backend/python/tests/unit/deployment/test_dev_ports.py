@@ -24,7 +24,7 @@ _Compose.add_multi_constructor("!", lambda *_: None)
 
 @pytest.mark.parametrize("path", HOT_RELOAD, ids=lambda p: p.name)
 def test_a_hot_reload_stack_is_published_to_this_computer(path: Path) -> None:
-    services = yaml.load(path.read_text(encoding="utf-8"), Loader=_Compose)["services"]  # noqa: S506 - a SafeLoader
+    services = yaml.load(path.read_text(encoding="utf-8"), Loader=_Compose)["services"]  # a SafeLoader
     published = {name: [str(p) for p in service.get("ports") or []] for name, service in services.items()}
     assert sum(map(len, published.values())) > 10
     assert {n: [p for p in ports if not p.startswith(LOOPBACK)] for n, ports in published.items()} == dict.fromkeys(published, [])
