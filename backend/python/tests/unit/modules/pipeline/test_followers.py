@@ -12,18 +12,15 @@ from app.modules.pipeline.followers import (
     OWED_GIVE_UP_MS,
     OWED_RETRY_CAP_MS,
     SWEEP_FAILURES_IN_A_ROW,
-    RepresentativePicker,
     RevisionState,
     SettleResult,
 )
-from app.modules.pipeline.models import FollowerJob
 from app.modules.pipeline.stages.classify import (
     RESOLUTION_SNAPSHOT_KEY,
     classification_output,
     read_resolution_snapshot,
     resolution_is_absent,
 )
-from app.services.graph_db.interface.graph_db_provider import OWED_SINCE_FIELD
 from tests.support.followers_world import REV, World
 
 V1 = SemanticMetadata(summary="s", categories=["c"], topics=["t"]).model_dump_json()
@@ -258,7 +255,7 @@ async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn(
     world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
     asked: list[tuple[str, str]] = []
 
-    async def redrive(vrid: str, rev: str, stage: str, representative: object, *, org_id: str) -> FollowerRedrive:
+    async def redrive(vrid: str, rev: str, stage: str, representative: object) -> FollowerRedrive:
         asked.append((rev, stage))
         if rev == "rev-bad":
             raise RuntimeError(stage)
@@ -281,7 +278,7 @@ def _failing_world(revs: list[str], *, bad: str) -> tuple[World, list[str]]:
     world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
     asked: list[str] = []
 
-    async def redrive(vrid: str, rev: str, stage: str, representative: object, *, org_id: str) -> FollowerRedrive:
+    async def redrive(vrid: str, rev: str, stage: str, representative: object) -> FollowerRedrive:
         asked.append(rev)
         if rev.startswith(bad):
             raise RuntimeError(rev)
@@ -328,7 +325,7 @@ async def test_a_failed_visit_whose_copies_cannot_be_deferred_ends_nothing(caplo
 async def test_a_store_outage_gives_no_copy_up_however_long_it_has_owed() -> None:
     world, _ = _failing_world(["old"], bad="none")
     now = world.clock.now_ms
-    world.graph.rows["copy-0"][OWED_SINCE_FIELD] = now - 2 * OWED_GIVE_UP_MS
+    _row(world, "copy-0")["owedSince"] = now - 2 * OWED_GIVE_UP_MS
 
     async def down(_key: str) -> None:
         raise ConnectionError("store down")
@@ -352,56 +349,3 @@ async def test_failures_in_a_row_end_the_pass_and_a_visit_between_them_does_not_
     with pytest.raises(RuntimeError, match="bad-0"):
         await world.sweep.run_org("org-1")
     assert len(asked) == 2 * len(half) + 1
-
-
-@pytest.mark.asyncio
-async def test_a_copy_no_stage_could_take_is_not_given_up_however_long_it_has_owed() -> None:
-    world = World(copies=1)
-    world.seed_state(ProgressStatus.SKIPPED, output=None, superseded=True)
-
-    async def busy(_copy_id: str) -> bool:
-        return False
-
-    world.sweep._picker = RepresentativePicker(None, busy)
-    now = world.clock.now_ms = int(_row(world)["classifyOwedDueAt"])
-    world.graph.rows["copy-000"][OWED_SINCE_FIELD] = now - 2 * OWED_GIVE_UP_MS
-    assert await world.sweep.run_org("org-1") == 1
-    assert not world.redriver.picks
-    row = _row(world)
-    assert (row["classifyOwed"], row["classifyOwedDueAt"], row["extractionStatus"]) == (True, now + OWED_RETRY_CAP_MS, "NOT_STARTED")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("state_org", ["org-2", None])
-@pytest.mark.parametrize("path", ["follower", "sweep", "inline"])
-async def test_a_stage_state_counts_only_for_its_own_organization(path: str, state_org: str | None) -> None:
-    """The copy ends as one whose revision has no state here: from no output and with no redrive."""
-    world = World(copies=1)
-    seeded = world.seed_state(ProgressStatus.COMPLETED, org_id=state_org)
-    asked: list[str | None] = []
-
-    async def seen(vrid: str, rev: str, *, org_id: str | None = None) -> bool:
-        asked.append(org_id)
-        return False
-
-    world.redriver.has_seen_revision = seen  # type: ignore[method-assign]
-    if path == "follower":
-        await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id="vr-1", rev=REV, stage="classify"))
-    elif path == "sweep":
-        world.clock.now_ms = int(_row(world)["classifyOwedDueAt"])
-        await world.sweep.run_org("org-1")
-    else:
-        await world.sweep.settle_copy("copy-000", "classify")
-    assert asked == ["org-1"]
-    assert not world.outputs and not world.redriver.picks
-    assert _row(world)["extractionStatus"] == "SKIPPED"
-    assert world.states.states[seeded.key] == seeded
-
-
-@pytest.mark.asyncio
-async def test_a_follower_job_of_a_state_leaves_a_state_of_another_organization_as_it_is() -> None:
-    world = World(copies=1)
-    seeded = world.seed_state(ProgressStatus.COMPLETED, org_id="org-2")
-    await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id="vr-1", rev=REV, stage="classify", row=True, attempt=1))
-    assert not world.outputs and world.owed() == ["copy-000"]
-    assert world.states.states[seeded.key] == seeded

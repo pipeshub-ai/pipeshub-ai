@@ -108,7 +108,7 @@ async def test_a_copy_a_legacy_pass_finalises_after_the_twins_follower_looked_is
     world.graph.rows["copy"]["classifyOwed"] = True
     world.graph.rows["copy"]["classifyOwedDueAt"] = 0
 
-    async def never_seen(vrid: str, rev: str, *, org_id: str | None = None) -> bool:
+    async def never_seen(vrid: str, rev: str) -> bool:
         return False
 
     world.redriver.has_seen_revision = never_seen  # type: ignore[method-assign]
@@ -189,7 +189,7 @@ async def test_a_copy_given_up_at_the_cap_while_its_twin_ends_is_given_the_class
     world.add_copy("copy")
     world.graph.rows["copy"].update(classifyOwed=True, classifyOwedDueAt=0, **{OWED_SINCE_FIELD: world.clock() - OWED_GIVE_UP_MS - 1})
 
-    async def never_seen(vrid: str, rev: str, *, org_id: str | None = None) -> bool:
+    async def never_seen(vrid: str, rev: str) -> bool:
         return False
 
     world.redriver.has_seen_revision = never_seen  # type: ignore[method-assign]

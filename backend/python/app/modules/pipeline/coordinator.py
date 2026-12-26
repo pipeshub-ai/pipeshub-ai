@@ -29,7 +29,6 @@ from app.modules.pipeline.models import (
     StageResult,
     StageState,
     StageStatePatch,
-    own_state,
 )
 from app.modules.pipeline.pause_store import PauseStore
 from app.modules.pipeline.policy import PipelinePolicy
@@ -229,7 +228,7 @@ class Coordinator:
         return job.job_id
 
     async def redrive_for_followers(
-        self, virtual_record_id: str, rev: str, stage: str, representative: Representative, *, org_id: str
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
     ) -> FollowerRedrive:
         """Re-run a stage for a revision whose state was superseded (or never made), bound to ONE owed copy.
 
@@ -238,12 +237,10 @@ class Coordinator:
         ``NOT_APPLICABLE``. One that does not apply to the representative's view is recorded SKIPPED (not
         superseded). Otherwise it claims from ``{NOT_STARTED, missing, SKIPPED with superseded}`` only: never
         from FAILED (its copies follow the revision's next outcome) and never from COMPLETED. BULK priority,
-        not forced, and a refused publish leaves the claim for the sweep. ``org_id`` is the copies' organization:
-        only its own states are read (``own_state``)."""
+        not forced, and a refused publish leaves the claim for the sweep."""
         if not self._registry.has(stage):
             return FollowerRedrive.NOT_APPLICABLE
-        found = await self._states.get_many(virtual_record_id, rev)
-        states = {name: s for name, s in found.items() if own_state(s, org_id) is not None}
+        states = await self._states.get_many(virtual_record_id, rev)
         origin = next((s for s in states.values() if not isinstance(s.status, ForeignStatus)), None)
         if origin is None:
             return FollowerRedrive.UNRECORDED
@@ -321,14 +318,12 @@ class Coordinator:
         """The runnable stages, in dependency order."""
         return self._registry.names()
 
-    async def has_seen_revision(self, virtual_record_id: str, rev: str, *, org_id: str | None = None) -> bool:
+    async def has_seen_revision(self, virtual_record_id: str, rev: str) -> bool:
         """Whether an external prerequisite was recorded for this revision, i.e. the
         indexer's hand-off reached the runtime and its successors are the runtime's
-        (or the sweeper's) to dispatch. With ``org_id``, recorded for that organization."""
+        (or the sweeper's) to dispatch."""
         states = await self._states.get_many(virtual_record_id, rev)
-        return any(
-            self._recorded(s) for s in states.values() if org_id is None or own_state(s, org_id) is not None
-        )
+        return any(self._recorded(s) for s in states.values())
 
     async def redrive_revision(
         self,
@@ -656,7 +651,7 @@ class Coordinator:
             StageState.from_job(job, ProgressStatus.QUEUED, self._clock_ms())
         ):
             return ProgressStatus.NOT_STARTED, 0
-        existing = own_state(await self._states.get(job.state_key), job.org_id)
+        existing = await self._states.get(job.state_key)
         allowed = _CLAIMABLE if only_from is None else _CLAIMABLE & only_from
         if existing is None or isinstance(existing.status, ForeignStatus) or existing.status not in allowed:
             return None

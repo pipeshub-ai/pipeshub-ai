@@ -18,7 +18,7 @@ LOG = logging.getLogger("legacy-group-cost")
 
 
 class _Redriver:
-    async def has_seen_revision(self, vrid: str, rev: str, *, org_id: str | None = None) -> bool:
+    async def has_seen_revision(self, vrid: str, rev: str) -> bool:
         return False
 
     async def redrive_for_followers(self, *args: object, **kwargs: object) -> None:

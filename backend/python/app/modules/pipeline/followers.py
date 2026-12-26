@@ -47,7 +47,6 @@ from app.modules.pipeline.models import (
     StageJob,
     StageState,
     StageStatePatch,
-    own_state,
 )
 from app.modules.pipeline.publisher import PublisherNotBoundError
 from app.modules.pipeline.stage import StageStateStore
@@ -401,7 +400,7 @@ class FollowerEnrichment:
         COMPLETED, as the follower does. Best effort: the copies stay as the legacy settle left them, which is what they were before the heal."""
         giver = None
         try:
-            state = own_state(await self._states.get(f"{vrid}:{rev}:classify"), org_id) if vrid and rev else None
+            state = await self._states.get(f"{vrid}:{rev}:classify") if vrid and rev else None
             if state is not None and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED:
                 giver = {"extractionStatus": ProgressStatus.COMPLETED.value, "contentRev": rev}
         except Exception:
@@ -807,10 +806,10 @@ class RepresentativePicker:
 
 class RevisionRedriver(Protocol):
     async def redrive_for_followers(
-        self, virtual_record_id: str, rev: str, stage: str, representative: Representative, *, org_id: str
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
     ) -> FollowerRedrive: ...
 
-    async def has_seen_revision(self, virtual_record_id: str, rev: str, *, org_id: str | None = None) -> bool: ...
+    async def has_seen_revision(self, virtual_record_id: str, rev: str) -> bool: ...
 
 
 class FollowerJobHandler:
@@ -854,7 +853,7 @@ class FollowerJobHandler:
             await self._handle(job)
 
     async def _handle(self, job: FollowerJob) -> None:
-        state = own_state(await self._states.get(job.state_key), job.org_id)
+        state = await self._states.get(job.state_key)
         revision = RevisionState(state=state, recorded=state is not None)
         after = job.after_key
         row_key: str | None = None
@@ -886,7 +885,7 @@ class FollowerJobHandler:
         )
         more = len(fetched) > self._page
         rows = fetched[: self._page]
-        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev, org_id=job.org_id):
+        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev):
             # Never recorded by the stage runtime: nothing to redrive, the copies take their twin's outcome.
             group = await self._enrichment.read_legacy_group(job.virtual_record_id) if rows else None
             finalised = self._enrichment.legacy_finalised()
@@ -935,12 +934,12 @@ class FollowerJobHandler:
         others settle from its result. Once per revision: the claim is a CAS."""
         if not rows:
             return
-        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev, org_id=job.org_id):
+        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev):
             return
         representative = await self._picker.pick(rows, job.rev)
         if representative is None:
             return
-        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative, org_id=job.org_id)
+        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative)
         if outcome is FollowerRedrive.NOT_APPLICABLE:
             # An unregistered stage: nothing is owed.
             revision = RevisionState(state=None, recorded=False)
@@ -1024,9 +1023,8 @@ class FollowerSweep:
         if not row or not row.get(OWED_FIELDS[stage][0]):
             return None
         vrid, rev = str(row.get("virtualRecordId") or ""), str(row.get("contentRev") or "")
-        org_id = org_of(row) or ""
-        state = own_state(await self._states.get(f"{vrid}:{rev}:{stage}"), org_id) if vrid and rev else None
-        legacy = state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id)
+        state = await self._states.get(f"{vrid}:{rev}:{stage}") if vrid and rev else None
+        legacy = state is None and not await self._redriver.has_seen_revision(vrid, rev)
         return await self._enrichment.settle_or_defer(
             row, stage, RevisionState(state=state, recorded=state is not None), legacy=legacy
         )
@@ -1034,9 +1032,9 @@ class FollowerSweep:
     async def _visit_group(
         self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]]
     ) -> None:
-        state = own_state(await self._states.get(f"{vrid}:{rev}:{stage}"), org_id) if vrid and rev else None
+        state = await self._states.get(f"{vrid}:{rev}:{stage}") if vrid and rev else None
         revision = RevisionState(state=state, recorded=state is not None)
-        if state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id):
+        if state is None and not await self._redriver.has_seen_revision(vrid, rev):
             # Never recorded by the stage runtime (legacy content, or a twin with no revision): each copy takes its
             # twin's outcome. A copy that cannot be settled now is deferred by ``settle_or_defer``.
             group = await self._enrichment.read_legacy_group(vrid)
@@ -1055,9 +1053,9 @@ class FollowerSweep:
                 covered = await self._redrive(org_id, stage, vrid, rev, members, state)
             if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
                 # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here. Where no stage took the copy
-                # (every candidate's lease is busy), the copy stays owed and is read again later; it is not given up for that.
+                # (every candidate's lease is busy), the copy stays owed and is read again later (``retry_due``), or is given up.
                 if result is SettleResult.REDRIVE and not covered:
-                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True, give_up=False)
+                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True)
                     continue
                 _ = await self._graph.set_owed_due_time(
                     copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)
@@ -1067,12 +1065,12 @@ class FollowerSweep:
         self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]], state: StageState | None
     ) -> bool:
         """Whether a stage is now responsible for the copies: False where no representative could be picked (or the revision was never seen)."""
-        if state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id):
+        if state is None and not await self._redriver.has_seen_revision(vrid, rev):
             return False
         representative = await self._picker.pick(members, rev)
         if representative is None:
             return False
-        outcome = await self._redriver.redrive_for_followers(vrid, rev, stage, representative, org_id=org_id)
+        outcome = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
         # Only these leave durable work that settles the copies: a stage job (CLAIMED), a SKIPPED state whose follower settles them, or
         # a stage that does not exist (NOT_APPLICABLE). REFUSED (another run owns the state, or it is not claimable) and UNRECORDED create none.
         return outcome in (FollowerRedrive.CLAIMED, FollowerRedrive.SKIPPED, FollowerRedrive.NOT_APPLICABLE)

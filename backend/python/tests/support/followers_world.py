@@ -202,7 +202,7 @@ class FakeRedriver:
         self.picks: list[Representative] = []
         self.claimed: set[tuple[str, str, str]] = set()
 
-    async def redrive_for_followers(self, vrid: str, rev: str, stage: str, representative: Representative, *, org_id: str) -> FollowerRedrive:
+    async def redrive_for_followers(self, vrid: str, rev: str, stage: str, representative: Representative) -> FollowerRedrive:
         self.picks.append(representative)
         key = (vrid, rev, stage)
         if key in self.claimed:
@@ -211,7 +211,7 @@ class FakeRedriver:
         self.world.model_calls += 1
         return FollowerRedrive.CLAIMED
 
-    async def has_seen_revision(self, vrid: str, rev: str, *, org_id: str | None = None) -> bool:
+    async def has_seen_revision(self, vrid: str, rev: str) -> bool:
         return True
 
 

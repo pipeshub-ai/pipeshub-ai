@@ -21,13 +21,9 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.config.constants.neo4j import collection_to_label
-from app.modules.pipeline.coordinator import (
-    Coordinator,
-    FollowerRedrive,
-    Representative,
-)
+from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.models import Priority, StageJob, StageState, StageStatePatch
-from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
+from app.modules.pipeline.policy import DEFAULT_POLICY
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.state import GraphStageStateStore
 from app.modules.pipeline.worker import StageJobHandler
@@ -429,41 +425,3 @@ async def test_a_forced_request_is_answered_once_and_an_ordinary_claim_does_not_
     for payload in (again, forced, again):
         state = await deliver(payload)
         assert (stage.runs, state.force_answered) == (2, (forced["forceId"], again["forceId"]))
-
-
-@pytest.mark.asyncio
-async def test_a_stage_state_counts_only_for_its_own_organization(provider: IGraphDBProvider) -> None:
-    """A stage run again for copies starts from their organization's states: here it has none at first, then its own."""
-    producer, registry = RecordingProducer(), StageRegistry()
-    registry.register_external("embed")
-    registry.register(ClassifyStage())
-    states, policies = GraphStageStateStore(provider), []
-
-    def policy_for(org_id: str) -> PipelinePolicy:
-        policies.append(org_id)
-        return DEFAULT_POLICY
-
-    coordinator = Coordinator(registry, states, RecordingHeadlines(), producer, policy_for=policy_for, logger=_logger)
-    vrid = str(uuid.uuid4())
-    document = _document(vrid, status=ProgressStatus.COMPLETED, org=OTHER_ORG)
-    document.update(id=f"{vrid}:rev-a:embed", stage="embed")
-    assert await provider.stage_state_create(document)
-    copy = Representative(record_id="copy-1", connector_id="conn-2")
-
-    assert not await coordinator.has_seen_revision(vrid, "rev-a", org_id=ORG)
-    outcome = await coordinator.redrive_for_followers(vrid, "rev-a", "classify", copy, org_id=ORG)
-    assert (outcome, producer.jobs(), policies) == (FollowerRedrive.UNRECORDED, [], [])
-    assert await states.get(f"{vrid}:rev-a:classify") is None
-
-    assert await coordinator.has_seen_revision(vrid, "rev-a", org_id=OTHER_ORG)
-    assert await coordinator.redrive_for_followers(vrid, "rev-a", "classify", copy, org_id=OTHER_ORG) is FollowerRedrive.CLAIMED
-    assert (policies, [job["orgId"] for job in producer.jobs()]) == ([OTHER_ORG], [OTHER_ORG])
-
-    # The classify state is the other organization's: a claim for this one leaves it as it is.
-    claimed = await states.get(f"{vrid}:rev-a:classify")
-    assert claimed is not None
-    view = claimed.to_job().view.model_copy(update={"org_id": ORG})
-    assert await provider.stage_state_compare_and_set(claimed.key, "QUEUED", "SKIPPED", {"updatedAtMs": 3})
-    before = await states.get(claimed.key)
-    assert await coordinator.redrive(view, "classify", priority=Priority.BULK, force=False) is None
-    assert await states.get(claimed.key) == before

@@ -543,12 +543,6 @@ class StageStateSummary(BaseModel):
         )
 
 
-def own_state(state: StageState | None, org_id: str | None) -> StageState | None:
-    """``state`` when it is ``org_id``'s, else None: a state counts only for the organization it was written for, and one that names
-    no organization counts for none. A key is ``vrid:rev:stage``, so the caller checks what it read."""
-    return state if state is not None and org_id and state.org_id == org_id else None
-
-
 class StageStatePatch(BaseModel):
     """Fields a CAS transition also writes. Only explicitly set fields are written,
     so ``StageStatePatch(reason=None)`` clears ``reason`` and leaves the rest alone."""

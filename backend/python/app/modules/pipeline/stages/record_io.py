@@ -12,7 +12,6 @@ from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.core.org_context import org_of
 from app.models.blocks import BlocksContainer
 from app.models.entities import Record
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
@@ -40,13 +39,10 @@ SectionUpdate = Callable[[StoredMetadata | None], StoredMetadata | None]
 NAMED_ENTITIES_SECTION = "named_entities"
 
 
-def _is_current(document: dict[str, Any] | None, job: StageJob) -> bool:
-    """Whether a stage may work for this record: it is of the job's organization, on its revision and not in the trash. A record in the trash is headed
+def _is_current(document: dict[str, Any] | None, rev: str) -> bool:
+    """Whether a stage may work for this record: it is on the job's revision and not in the trash. A record in the trash is headed
     for the purge; one that is restored is indexed again, which claims its stages again."""
-    return (
-        document is not None and org_of(document) == job.org_id and document.get("contentRev") == job.rev
-        and is_live_record(document)
-    )
+    return document is not None and document.get("contentRev") == rev and is_live_record(document)
 
 
 class StoredRecordMissing(LookupError):
@@ -117,7 +113,7 @@ class RecordStageIO:
             document = await self._graph.get_document(
                 record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if _is_current(document, job):
+            if _is_current(document, job.rev):
                 self._documents[record_id] = document
                 current.append(record_id)
         return current
@@ -157,7 +153,7 @@ class RecordStageIO:
     async def _on_revision(self, job: StageJob, record_id: str) -> bool:
         # Checked under the lease before every write, so a delete that starts mid-run stops the rest.
         await self._not_being_deleted(job)
-        return _is_current(await self._graph.get_document(record_id, CollectionNames.RECORDS.value), job)
+        return _is_current(await self._graph.get_document(record_id, CollectionNames.RECORDS.value), job.rev)
 
     def _holding(
         self, job: StageJob, record_id: str, also: Callable[[], Awaitable[bool]] | None = None

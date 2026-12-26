@@ -227,7 +227,7 @@ async def test_a_stage_run_again_for_copies_waits_for_the_orgs_mode(
     )
     world.states.put(StageState.from_job(job, ProgressStatus.COMPLETED, world.clock()))
     assert await world.coordinator.redrive_for_followers(
-        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1")
     ) is outcome
     state = world.state("classify")
     assert state is not None and state.status is status
@@ -252,38 +252,8 @@ async def test_a_skip_another_dispatch_wrote_first_is_not_reported_as_this_calls
 
     world.states.get_many = read_then_dispatched  # type: ignore[method-assign]
     outcome = await world.coordinator.redrive_for_followers(
-        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1")
     )
     assert outcome is FollowerRedrive.REFUSED
     state = world.state("classify")
     assert state is not None and not state.followers_due
-
-
-def _state_of(world: _World, stage: str, status: ProgressStatus, org_id: str | None, **fields: object) -> StageState:
-    job = StageJob.for_view(_view(), stage=stage, stage_version=1, priority=Priority.BULK, trigger="t", force=False)
-    state = StageState.from_job(job, status, world.clock()).model_copy(update={"org_id": org_id, **fields})
-    world.states.put(state)
-    return state
-
-
-@pytest.mark.parametrize("state_org", ["org-2", None])
-async def test_a_stage_run_again_for_copies_starts_only_from_a_state_of_their_organization(state_org: str | None) -> None:
-    world = _World("cloud")
-    embed = _state_of(world, "embed", ProgressStatus.COMPLETED, state_org)
-    assert not await world.coordinator.has_seen_revision(VRID, REV, org_id=ORG)
-    assert await world.coordinator.redrive_for_followers(
-        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
-    ) is FollowerRedrive.UNRECORDED
-    assert world.producer.sent == [] and list(world.states.states.values()) == [embed]
-
-
-@pytest.mark.parametrize("mode", ["cloud", "cpu"])
-async def test_a_stage_state_of_another_organization_is_not_claimed(mode: str) -> None:
-    world = _World(mode)
-    _state_of(world, "embed", ProgressStatus.COMPLETED, ORG)
-    classify = _state_of(world, "classify", ProgressStatus.SKIPPED, "org-2", superseded=True)
-    assert await world.coordinator.has_seen_revision(VRID, REV, org_id=ORG)
-    assert await world.coordinator.redrive_for_followers(
-        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
-    ) is FollowerRedrive.REFUSED
-    assert world.producer.sent == [] and world.state("classify") == classify
