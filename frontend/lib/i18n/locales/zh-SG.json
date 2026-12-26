@@ -373,7 +373,19 @@
       "credentialsNewPairPartialError": "请同时输入访问密钥 ID 和私密访问密钥，或在上方选择 IAM 角色。",
       "credentialsKeptOnlyForSameBucket": "已保存的密钥对仅对保存时的存储桶和区域有效。请重新输入密钥，或选择 IAM 角色。",
       "regionPlaceholder": "例如 us-east-1",
-      "reloadFailed": "保存后无法读取已保存的设置。请先重新加载页面，再次保存。"
+      "reloadFailed": "保存后无法读取已保存的设置。请先重新加载页面，再次保存。",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "使用账户密钥",
+      "azureUseIdentity": "使用此服务器的托管身份或工作负载身份（无需密钥）",
+      "azureIdentityHint": "PipesHub 使用其所在服务器的身份登录。请在存储账户上为该身份分配 Storage Blob Data Contributor 角色。保存后将删除之前保存的密钥。",
+      "azureUploadNote": "向 Azure Blob Storage 上传集合文件，需要能发送 Azure blob 类型请求头的 PipesHub 版本。没有该改动时上传会失败。",
+      "gcsUseKey": "使用服务账号密钥",
+      "gcsUseIdentity": "使用此服务器的应用默认凭据（无需密钥）",
+      "gcsIdentityHint": "PipesHub 使用其所在服务器的服务账号登录。请在存储桶上为其授予 Storage Object Admin 角色，并在该服务账号自身上授予 Service Account Token Creator 角色，以便签名下载链接。保存后将删除之前保存的密钥。",
+      "gcsKeyLabel": "服务账号密钥文件（JSON）*",
+      "gcsKeyStored": "已保存密钥。仅在需要替换时选择文件。",
+      "gcsKeyUnreadable": "无法读取该文件。请重新选择。",
+      "gcsKeyEmpty": "该文件为空。请选择您的服务账号密钥文件。"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1253,10 +1265,11 @@
     "agentSidebarLabel": "智能体",
     "agentNameLoading": "正在加载…",
     "sharedAgentChat": "共享的智能体聊天",
-    "sharedAgentChatNotice": "你分享此聊天的对象可以阅读聊天内容，但除非你也与他们共享该智能体，否则无法打开该智能体。",
-    "sharedChatNotice": "只有能打开回答所用全部来源的人，才能看到该回答。",
+    "sharedAgentChatNotice": "你分享此聊天的对象可以阅读聊天内容，但除非你也与他们共享该智能体，否则无法打开该智能体。如果智能体读取了只有你能打开的文件，该回答会对他们保持隐藏。",
+    "sharedChatNotice": "只有能打开助手为回答所读取的全部内容的人，才能看到该回答，包括回答中未显示的文件。如果助手读取了只有你能打开的文件，该回答会对他们保持隐藏。",
     "moreAgents": "更多智能体",
     "agentHeaderMenuAria": "智能体选项",
+    "composerFilterToolsNote": "筛选条件不会限制你已连接的应用和 MCP 服务器。回答仍可能使用它们返回的内容。",
     "agentMenuNewChat": "新建聊天",
     "agentMenuAllChats": "所有聊天",
     "newAgent": "新建智能体",
@@ -2048,6 +2061,7 @@
       "downloadFile": "下载 {{name}}"
     },
     "deleteChatArtifactsNote": "助手在此聊天中创建的文件也将被删除。",
+    "deleteChatSkillsNote": "助手在此聊天中保存或更改的技能也可能被删除，对共享了这些技能的人同样如此。",
     "sourcesSettingUp": "仍在设置中：{{sources}}。回答可能尚未包含这些来源中的全部内容。",
     "noResultsFor": "未找到“{{query}}”的结果",
     "matchedByName": "按名称匹配",
@@ -2470,11 +2484,11 @@
         "removeUserOAuthAppsOne": "此用户创建了 1 个 OAuth 应用。它将转移给您，通过它连接的用户将保持连接。",
         "removeUserOAuthAppsMany": "此用户创建了 {{count}} 个 OAuth 应用。它们将转移给您，通过它们连接的用户将保持连接。",
         "removeUserThisOrg": "此组织",
-        "removeUserErases": "此人的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
-        "removeUserSharedChats": "此人与他人共享的聊天不会被清除，而是转给一位管理员，共享对象仍可保留。",
+        "removeUserErases": "此人已连接的账户、计划任务和记忆会立即删除，且无法撤销。此人的聊天和上传的文件可能会保留。",
+        "removeUserSharedChats": "与他人共享的聊天不会被清除。",
         "removeUserTeams": "如果此人是某个团队唯一的有效拥有者，将由一位管理员成为该团队的拥有者。",
-        "removeUserDeleteData": "同时删除其数据",
-        "removeUserDeleteDataHint": "仅该用户可访问的知识库、智能体、模板、技能和项目将在账户被彻底清除时删除，而不是转给你。与他人共享的内容仍会转给管理员。",
+        "removeUserDeleteData": "不将其私人内容转给管理员",
+        "removeUserDeleteDataHint": "仅此人可访问的合集、智能体、模板、技能和项目会留在被移除的账户中。只有当服务器设置为删除被移除人员的数据时，它们才会在之后被删除。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
         "cancelButton": "取消",
         "removeSuccess": "用户已成功移除",
@@ -2622,7 +2636,7 @@
         "cancelPartialError_other": "取消 {{count}} 个邀请失败",
         "andMore_other": "等另外 {{count}} 人",
         "removeConfirmTitle_other": "移除 {{count}} 位用户？",
-        "removeConfirmErases": "所选人员的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
+        "removeConfirmErases": "所选人员已连接的账户、计划任务和记忆会立即删除，且无法撤销。他们的聊天和上传的文件可能会保留。",
         "cancelConfirmTitle_other": "取消 {{count}} 个邀请？",
         "cancelConfirmMessage": "所选人员将无法再通过收到的邀请加入。"
       },
@@ -3288,6 +3302,7 @@
       "loadError": "无法加载代理登录"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "保存后将删除为此模型保存的 API 密钥或密钥文件。",
       "title": "AI 模型",
       "subtitle": "配置和管理来自不同提供商的 AI 模型",
       "searchPlaceholder": "搜索…",
@@ -7370,7 +7385,9 @@
         "container": "容器",
         "mountName": "挂载名称",
         "baseUrl": "基础 URL",
-        "accessKeyPair": "访问密钥对（已保存）"
+        "accessKeyPair": "访问密钥对（已保存）",
+        "serverIdentity": "服务器身份（无密钥）",
+        "serviceAccountKey": "服务账号密钥"
       },
       "switchDialog": {
         "title": "更改文件的存储位置？",
@@ -8691,6 +8708,7 @@
     },
     "team": "团队",
     "teamsNoRoles": "团队没有角色",
+    "teamRolesNote": "团队所有者和可编辑团队的人也可以编辑此合集。其他团队成员可以查看。",
     "invite": "邀请加入 Pipeshub",
     "searchPlaceholderTeams": "邮箱、团队或姓名（用逗号分隔）",
     "searchPlaceholderUsers": "邮箱或姓名（用逗号分隔）",
@@ -12296,7 +12314,9 @@
         "localNote": "保存在本服务器，无需设置",
         "s3Note": "您 AWS 账户中的存储桶",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "您 Azure 账户中的容器"
+        "azureBlobNote": "您 Azure 账户中的容器",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "您的 Google Cloud 项目中的存储桶"
       },
       "app": {
         "question": "我先读取哪个应用？",

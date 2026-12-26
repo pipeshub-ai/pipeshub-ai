@@ -218,7 +218,8 @@
       "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 2
     },
     {
       "children_records": null,

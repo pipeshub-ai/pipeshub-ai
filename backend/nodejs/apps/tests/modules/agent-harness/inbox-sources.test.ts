@@ -62,6 +62,19 @@ describe('G2 the Inbox sources (ADR-INBOX-01)', () => {
     expect((await source.waiting({ ...ANA, isAdmin: true }, 1)).map((item) => item.id)).to.deep.equal(['m:mine']);
   });
 
+  it('memory reviews are asked for a limited token as one, and for everybody else as before', async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const source = new MemoryReviewSource({
+      listOwn: async (as: Record<string, unknown>) => {
+        asked.push(as);
+        return [];
+      },
+    } as never);
+    await source.waiting({ ...ANA, withoutRuns: true }, 10);
+    await source.waiting(ANA, 10);
+    expect(asked.map((as) => as['knowledgeLimited'])).to.deep.equal([true, undefined]);
+  });
+
   it('IBX-S3: a count pushed after a notice is written reaches the person, and a failure to count is swallowed', async () => {
     let failing = false;
     const notices = {

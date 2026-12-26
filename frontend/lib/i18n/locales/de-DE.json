@@ -356,7 +356,19 @@
       "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
       "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
       "regionPlaceholder": "z. B. us-east-1",
-      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Kontoschlüssel verwenden",
+      "azureUseIdentity": "Verwaltete Identität oder Workload-Identität dieses Servers verwenden (ohne Schlüssel)",
+      "azureIdentityHint": "PipesHub meldet sich mit der Identität des Servers an, auf dem es läuft. Weisen Sie dieser Identität für das Speicherkonto die Rolle Storage Blob Data Contributor zu. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "azureUploadNote": "Uploads in Sammlungen auf Azure Blob Storage benötigen eine PipesHub-Version, die den Blob-Typ-Header von Azure sendet. Ohne diese Änderung schlagen sie fehl.",
+      "gcsUseKey": "Dienstkontoschlüssel verwenden",
+      "gcsUseIdentity": "Standardanmeldedaten dieses Servers verwenden (ohne Schlüssel)",
+      "gcsIdentityHint": "PipesHub meldet sich mit dem Dienstkonto des Servers an, auf dem es läuft. Weisen Sie ihm die Rolle Storage Object Admin für den Bucket und die Rolle Service Account Token Creator für sich selbst zu, damit es Download-Links signieren kann. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "gcsKeyLabel": "Schlüsseldatei des Dienstkontos (JSON)*",
+      "gcsKeyStored": "Ein Schlüssel ist gespeichert. Wählen Sie nur dann eine Datei, wenn Sie ihn ersetzen möchten.",
+      "gcsKeyUnreadable": "Diese Datei konnte nicht gelesen werden. Wählen Sie sie erneut aus.",
+      "gcsKeyEmpty": "Diese Datei ist leer. Wählen Sie die Schlüsseldatei Ihres Dienstkontos aus."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1234,10 +1246,11 @@
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Wird geladen…",
     "sharedAgentChat": "Geteilter Agent-Chat",
-    "sharedAgentChatNotice": "Personen, mit denen du diesen Chat teilst, können ihn lesen, aber den Agenten nicht öffnen, solange du den Agenten nicht auch mit ihnen teilst.",
-    "sharedChatNotice": "Personen sehen eine Antwort nur, wenn sie alle dafür verwendeten Quellen öffnen können.",
+    "sharedAgentChatNotice": "Personen, mit denen du diesen Chat teilst, können ihn lesen, aber den Agenten nicht öffnen, solange du den Agenten nicht auch mit ihnen teilst. Eine Antwort bleibt für sie ausgeblendet, wenn der Agent Dateien gelesen hat, die nur du öffnen kannst.",
+    "sharedChatNotice": "Personen sehen eine Antwort nur, wenn sie alles öffnen können, was der Assistent dafür gelesen hat, auch Dateien, die die Antwort nicht zeigt. Hat er Dateien gelesen, die nur du öffnen kannst, bleibt die Antwort für sie ausgeblendet.",
     "moreAgents": "Weitere Agenten",
     "agentHeaderMenuAria": "Agentenoptionen",
+    "composerFilterToolsNote": "Filter schränken deine verbundenen Apps und MCP-Server nicht ein. Antworten können weiterhin verwenden, was sie liefern.",
     "agentMenuNewChat": "Neuer Chat",
     "agentMenuAllChats": "Alle Chats",
     "newAgent": "Neuer Agent",
@@ -2033,6 +2046,7 @@
       "downloadFile": "{{name}} herunterladen"
     },
     "deleteChatArtifactsNote": "Dateien, die der Assistent in diesem Chat erstellt hat, werden ebenfalls gelöscht.",
+    "deleteChatSkillsNote": "Skills, die der Assistent in diesem Chat gespeichert oder geändert hat, können ebenfalls gelöscht werden, auch für die Personen, mit denen sie geteilt sind.",
     "sourcesSettingUp": "Wird noch eingerichtet: {{sources}}. Antworten enthalten eventuell noch nicht alles aus diesen Quellen.",
     "noResultsFor": "Keine Ergebnisse für „{{query}}“",
     "matchedByName": "Nach Name gefunden",
@@ -2466,11 +2480,11 @@
         "removeUserOAuthAppsOne": "Diese Person hat 1 OAuth-App erstellt. Sie geht auf Sie über, damit alle, die darüber verbunden sind, verbunden bleiben.",
         "removeUserOAuthAppsMany": "Diese Person hat {{count}} OAuth-Apps erstellt. Sie gehen auf Sie über, damit alle, die darüber verbunden sind, verbunden bleiben.",
         "removeUserThisOrg": "dieser Organisation",
-        "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
-        "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserErases": "Die verbundenen Konten, Zeitpläne und Erinnerungen dieser Person werden sofort gelöscht. Das lässt sich nicht rückgängig machen. Ihre Chats und hochgeladenen Dateien bleiben möglicherweise erhalten.",
+        "removeUserSharedChats": "Chats, die mit anderen geteilt wurden, werden nicht gelöscht.",
         "removeUserTeams": "Ist die Person die einzige aktive Eigentümerin eines Teams, wird ein Admin Eigentümer.",
-        "removeUserDeleteData": "Auch ihre Daten löschen",
-        "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
+        "removeUserDeleteData": "Private Elemente dieser Person nicht an einen Admin übertragen",
+        "removeUserDeleteDataHint": "Sammlungen, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, bleiben beim entfernten Konto. Sie werden später nur gelöscht, wenn Ihr Server so eingerichtet ist, dass er die Daten entfernter Personen löscht. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
         "cancelButton": "Abbrechen",
         "removeSuccess": "Benutzer erfolgreich entfernt",
@@ -2634,7 +2648,7 @@
         "andMore_other": "und {{count}} weitere",
         "removeConfirmTitle_one": "{{count}} Benutzer entfernen?",
         "removeConfirmTitle_other": "{{count}} Benutzer entfernen?",
-        "removeConfirmErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen der ausgewählten Personen werden gelöscht. Das lässt sich nicht rückgängig machen.",
+        "removeConfirmErases": "Die verbundenen Konten, Zeitpläne und Erinnerungen der ausgewählten Personen werden sofort gelöscht. Das lässt sich nicht rückgängig machen. Ihre Chats und hochgeladenen Dateien bleiben möglicherweise erhalten.",
         "cancelConfirmTitle_one": "{{count}} Einladung zurückziehen?",
         "cancelConfirmTitle_other": "{{count}} Einladungen zurückziehen?",
         "cancelConfirmMessage": "Die ausgewählten Personen können mit der erhaltenen Einladung nicht mehr beitreten."
@@ -3211,6 +3225,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Beim Speichern werden für dieses Modell gespeicherte API-Schlüssel oder Schlüsseldateien entfernt.",
       "title": "KI-Modelle",
       "subtitle": "KI-Modelle verschiedener Anbieter konfigurieren und verwalten",
       "searchPlaceholder": "Suchen...",
@@ -7400,7 +7415,9 @@
         "container": "Container",
         "mountName": "Mount-Name",
         "baseUrl": "Basis-URL",
-        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)",
+        "serverIdentity": "Serveridentität (ohne Schlüssel)",
+        "serviceAccountKey": "Dienstkontoschlüssel"
       },
       "switchDialog": {
         "title": "Speicherort für Dateien ändern?",
@@ -8750,6 +8767,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "Teams haben keine Rollen",
+    "teamRolesNote": "Wer Inhaber des Teams ist oder es bearbeiten kann, kann auch diese Sammlung bearbeiten. Andere Teammitglieder können sie ansehen.",
     "invite": "Zu PipesHub einladen",
     "searchPlaceholderTeams": "E-Mails, Teams oder Namen (durch Kommas getrennt)",
     "searchPlaceholderUsers": "E-Mails oder Namen (durch Kommas getrennt)",
@@ -12412,7 +12430,9 @@
         "localNote": "Auf diesem Server. Nichts einzurichten",
         "s3Note": "Ein Bucket in Ihrem AWS-Konto",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Ein Bucket in Ihrem Google-Cloud-Projekt"
       },
       "app": {
         "question": "Welche App soll ich zuerst lesen?",

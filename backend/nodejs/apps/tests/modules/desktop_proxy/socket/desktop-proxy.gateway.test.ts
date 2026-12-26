@@ -116,7 +116,7 @@ describe('DesktopProxySocketGateway session checks', () => {
       expect(error.message).to.equal('Authentication token expired')
       expect(warn.calledOnce).to.be.true
       expect(warn.firstCall.args[0]).to.equal('socket.auth.rejected')
-      expect(warn.firstCall.args[1]).to.include({ error_class: 'auth_expired', error: expired })
+      expect(warn.firstCall.args[1]).to.include({ outcome: 'failure', error_class: 'auth_expired', error: expired })
     })
 
     // A user revoked before a database outage must not get in during it.

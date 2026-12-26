@@ -46,8 +46,10 @@ from harness_core.tools.base import Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import TAG_PROVIDER_CONNECTOR, TAG_PROVIDER_PLATFORM
 
 TRACKER = "Release tracker: launch blockers and signoffs."
-# The engine's instructions as SR-17 froze them: D-DISC-2 adds task facts, never a word to these.
-ENGINE_INSTRUCTIONS_SHA256 = "d54fa4efe2fe53fb2198feb3c52defdc326674bc79b6bab6270bfc29232d7960"
+# The engine's instructions as SR-17 froze them: D-DISC-2 adds task facts, never a word to these. Re-pinned when the
+# disagreement rule replaced "not a superseded or older version", and again for its versions sentence
+# (test_engine_instructions.py says why).
+ENGINE_INSTRUCTIONS_SHA256 = "b1a81d1a0a38fd74f126a8f100771d01aefdf456be489719fc9c6ee1d97eecb0"
 
 
 class _Tool(Tool):

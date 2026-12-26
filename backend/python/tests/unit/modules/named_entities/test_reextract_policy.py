@@ -38,7 +38,7 @@ def test_only_unread_text_queues_a_reextraction(extraction: NamedEntityExtractio
 def _ctx() -> SimpleNamespace:
     record = SimpleNamespace(
         block_containers=SimpleNamespace(blocks=[SimpleNamespace(index=0, id="b0", type="text", data="Acme")]),
-        org_id="o1", record_name="r", record_type="FILE", source_updated_at=None, source_created_at=None,
+        org_id="o1", id="rec-1", record_name="r", record_type="FILE", source_updated_at=None, source_created_at=None,
     )
     return SimpleNamespace(record=record)
 

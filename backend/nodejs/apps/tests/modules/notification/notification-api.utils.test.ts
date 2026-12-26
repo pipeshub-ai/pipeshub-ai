@@ -32,6 +32,17 @@ describe('notification/notification-api.utils', () => {
     expect(buildTokenScopeFilter({ isOAuth: true })).to.deep.equal(hidden);
   });
 
+  it('buildTokenScopeFilter leaves notices of runs and workflows out for a token limited to certain knowledge', () => {
+    const limit = { apps: [], recordGroups: ['kb-1'], records: [] };
+    const nothing = { apps: [], recordGroups: [], records: [] };
+    const token = { isOAuth: true, oauthScopes: ['conversation:read'] };
+    for (const limited of [{ knowledgeLimit: limit }, { knowledgeLimit: nothing }, { oauthAppKnowledgeLimit: limit }]) {
+      expect(buildTokenScopeFilter({ ...token, ...limited })).to.deep.equal({ withoutRuns: true });
+      expect(buildTokenScopeFilter({ isOAuth: true, ...limited })).to.deep.equal({ hideChatNotices: true, withoutRuns: true });
+    }
+    expect(buildTokenScopeFilter({ ...token, knowledgeLimit: null })).to.deep.equal({});
+  });
+
   it('resolveNotificationAuthContext returns string ids for a valid user', () => {
     const userId = new mongoose.Types.ObjectId().toString();
     const orgId = new mongoose.Types.ObjectId().toString();

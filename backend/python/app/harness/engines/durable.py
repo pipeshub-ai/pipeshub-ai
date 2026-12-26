@@ -49,8 +49,7 @@ from app.harness.assembly.loop import model_name
 from app.harness.assembly.model import admitted, helper_model_scope, metered
 from app.harness.assembly.teardown import close_environment
 from app.harness.assembly.tool_environment import build_tool_environment
-from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import CitationJournal
+from app.harness.citations import CitationJournal, citations_event
 from app.harness.classification import (
     ModelGuard,
     classification_guarded,
@@ -190,6 +189,7 @@ from harness_core.gateway.asking import asks_person
 from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
+from harness_core.journal.children import workspace_of_run
 from harness_core.journal.types import (
     AGENT_READS,
     KNOWLEDGE_EXPORTS,
@@ -313,7 +313,9 @@ class DurableEngineServices:
     clock: Clock
     placeholder_key: bytes = field(repr=False)
     # Skills a run pins, resolved and seeded by the controller; ``None``: the run gets none.
-    skill_bundles_for: Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str], SkillBundleBuilder] | None = None
+    skill_bundles_for: (
+        Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str, str], SkillBundleBuilder] | None
+    ) = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     # P9: spans of sandbox acquires and tool calls (``HARNESS_OTEL``; none by default).
     tracer: HarnessTracer = NOOP_TRACER
@@ -918,7 +920,7 @@ class PipesHubEngineAssembler:
 
         def citations_for(invocation_id: str) -> NewEvent | None:
             delta = citations.delta(invocation_id)
-            return NewEvent(CITATIONS_EVENT, delta, critical=False) if delta is not None else None
+            return citations_event(delta, log=log) if delta is not None else None
 
         binding = attempt_binding(claim)
         cited = JournalCitationSink(env.context.tool_state, citations_for)
@@ -1214,7 +1216,8 @@ class PipesHubEngineAssembler:
             from harness_core.skills.memory import InMemorySkillContentSource
 
             return StoredSkillBundleBuilder(source=InMemorySkillContentSource(), objects=objects, workspaces=workspaces)
-        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id)
+        workspace_id = workspace_of_run(claim.spec, claim.session_id)
+        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id, workspace_id)
 
 
 def granted_capabilities(catalog: Any) -> Callable[[], Awaitable[Mapping[str, JsonValue]]]:  # noqa: ANN401 - Catalog

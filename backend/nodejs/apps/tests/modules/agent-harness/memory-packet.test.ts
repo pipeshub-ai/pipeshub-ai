@@ -250,6 +250,15 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     });
   }
 
+  it('its log line says who asked, the pre-run packet by default or the recall tool (memory v2 B2), and no words', async () => {
+    const mine = said('m1', 'old-chat', 'mine to see');
+    await service().serve(ORG, 'run-1', [mine]);
+    await service().serve(ORG, 'run-1', [mine], 'tool');
+    const served = logger.info.getCalls().filter((call) => call.args[0] === 'memory.packet_served');
+    expect(served.map((call) => (call.args[1] as { via: string }).via)).to.deep.equal(['push', 'tool']);
+    assertNotLogged(logger, 'mine to see');
+  });
+
   it('a run that is not there is not found', async () => {
     let error: unknown;
     try {

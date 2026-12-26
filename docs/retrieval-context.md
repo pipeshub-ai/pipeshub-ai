@@ -66,6 +66,17 @@ own tool-result cap equal to that size, so it is never cut in the middle.
   (`start_block` > 0). A first read ignores it: models that send it on every
   call would otherwise turn one read into several.
 - 5,000 blocks per record bounds the walk; it is a safety limit, not a size.
+- Each record the read showed joins `tool_records` as the record itself, as a
+  search's records do; a record named unread for room is not added, nor one the
+  final cut took whole unless an image of it was returned. A record
+  reached through a listing was otherwise held there only as the listing's row.
+  Grounding reads each held record's name in the stored shape (`as_blob_record`),
+  so a record that was only read counts as found, as citations already did. It
+  also reads the entries the citation journal trimmed to stubs (`citation_stubs`),
+  so a resumed attempt finds what the first one found: a trimmed block keeps the
+  words it is matched on, up to 256 KiB for one journal entry, and past that only
+  its record's name. A record shown under two names (renamed between the listing
+  and the read) counts under each.
 
 `FETCH_SIZE_BY_CHARS=false` turns this off: each result then stays under the
 shared 64,000-character cap (58,000 for the records) and the server's default

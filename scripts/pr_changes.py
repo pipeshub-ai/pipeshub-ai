@@ -61,6 +61,9 @@ NODE_APP = (
     "backend/nodejs/apps/tsconfig*.json",
     "backend/nodejs/apps/.mocharc.yaml",
     "backend/nodejs/apps/.c8rc.json",
+    # The route inventory check (scripts/route-inventory/generate.ts --check) and the file it keeps current.
+    "backend/nodejs/apps/scripts/route-inventory/**",
+    "integration-tests/helper/node_routes.json",
 )
 
 PYTHON_APP = (

@@ -72,6 +72,8 @@ export interface MemoryViewer {
   userId: string;
   /** Their bearer credential: the label check is made with it. */
   authorization: string | undefined;
+  /** Their token is limited to certain knowledge: a memory whose sources are not all known is not found for it. */
+  knowledgeLimited?: true;
   requestId?: string;
 }
 
@@ -1679,6 +1681,7 @@ export class MemoryService {
     entries: readonly MemoryEntry[],
   ): Promise<Set<string>> {
     const visible = await this.passing(viewer, entries);
+    if (viewer.knowledgeLimited) return visible;
     for (const entry of entries) {
       if (entry.label?.complete !== true && entry.status !== 'accepted') {
         visible.add(entry.memoryId);

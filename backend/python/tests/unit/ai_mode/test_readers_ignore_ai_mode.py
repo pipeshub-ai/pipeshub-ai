@@ -63,6 +63,7 @@ READERS = {
     "modules/transformers/entity_vectorstore.py",
     "modules/transformers/vectorstore.py",
     "services/extraction/client.py",
+    "services/vector_db/manifest_repair.py",
     "utils/llm.py",
 }
 # Walks over the whole document's values, each checked: the walk skips anything that is not a list of entries.

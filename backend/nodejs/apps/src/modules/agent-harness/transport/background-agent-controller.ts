@@ -14,6 +14,7 @@ import {
 } from '../binders/tokens';
 import { transportError } from './errors';
 import { inboxViewer } from './inbox-routes';
+import { knowledgeLimited } from './request-identity';
 import { viewerScope } from './stream-controller';
 
 /**
@@ -137,7 +138,15 @@ export class BackgroundAgentController {
       const revocation = await this.service<ConversationGrantService<unknown>>(
         AGENT_HARNESS_CONVERSATION_GRANTS,
       ).revoke(viewerScope(req, this.kind), String(req.params['grantId']));
-      res.status(200).json(revocation);
+      // The destination is what a run asked for, so a token that can't open the run is not told it.
+      res.status(200).json(
+        knowledgeLimited(req)
+          ? {
+              ...revocation,
+              revoked: { ...revocation.revoked, destination: null },
+            }
+          : revocation,
+      );
     } catch (error) {
       next(transportError(error));
     }

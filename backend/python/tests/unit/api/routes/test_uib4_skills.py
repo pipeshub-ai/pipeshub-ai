@@ -55,13 +55,13 @@ class _Container:
         return logging.getLogger("test")
 
 
-def _client(graph: FakeGraphProvider, user_id: str) -> TestClient:
+def _client(graph: FakeGraphProvider, user_id: str, **claims: Any) -> TestClient:  # noqa: ANN401
     app = FastAPI()
     app.container = _Container(graph)  # type: ignore[attr-defined]
 
     @app.middleware("http")
     async def _session(request: Request, call_next: Any) -> Any:  # noqa: ANN401
-        request.state.user = {"userId": user_id, "orgId": ORG, "email": f"{user_id}@example.com"}
+        request.state.user = {"userId": user_id, "orgId": ORG, "email": f"{user_id}@example.com", **claims}
         with bound_like_auth(request.state.user):
             return await call_next(request)
 
@@ -239,6 +239,25 @@ async def test_the_pending_list_shows_a_member_only_their_own_proposals_and_who_
     assert mine[0]["proposed_by"] == f"key-{OWNER}"
     others = [] if LEARNERS_ALONE else [("cand-2", False)]
     assert sorted((c["candidate_id"], c["mine"]) for c in every) == [("cand-1", True), *others]
+
+
+@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize("groups", [["kb-1"], []])
+async def test_a_token_limited_to_certain_knowledge_neither_sees_nor_decides_a_proposal(
+    admin: bool, groups: list[str],
+) -> None:
+    graph = _UsersGraph()
+    await _queue(graph)
+    limited = _client(graph, OWNER, knowledgeLimit={"apps": [], "recordGroups": groups, "records": []})
+
+    with _admin(admin):
+        listed = limited.get("/api/v1/skills/candidates/pending")
+        decided = [limited.post(f"/api/v1/skills/candidates/cand-1/{action}") for action in ("approve", "reject")]
+        missing = limited.post("/api/v1/skills/candidates/no-such/approve")
+
+    assert (listed.status_code, listed.json()) == (200, {"candidates": []})
+    assert [(r.status_code, r.json()) for r in decided] == [(404, missing.json())] * 2
+    assert await _pending(graph) == ["cand-1"]
 
 
 # ---- approve with edits, one version ------------------------------------------------------------------------------

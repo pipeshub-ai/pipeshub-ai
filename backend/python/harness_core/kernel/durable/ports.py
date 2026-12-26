@@ -283,6 +283,10 @@ class RunEnding:
     truncated_by: CutShort | None = None
     # With ``truncated_by`` ``budget``: which shared budget ran out (opaque here); None: the run's own.
     budget_scope: str | None = None
+    # A run a limit cut saved a file while it was wrapping up: what it holds may be incomplete.
+    saved_while_ending: tuple[str, ...] = ()
+    # An earlier turn's text that ``answer`` or the last text now says: it is shown there only.
+    answer_holds: str | None = None
 
 
 class RunPresenter(Protocol):
@@ -441,7 +445,12 @@ class WrapUpPort(Protocol):
     @property
     def held(self) -> bool: ...
 
-    async def hold(self) -> bool: ...
+    @property
+    def next_size(self) -> WrapUpSize:
+        """How large the next call that draws on the reserve may be."""
+        ...
+
+    async def hold(self, calls: int = 1) -> bool: ...
 
     def arm(self) -> bool: ...
 
