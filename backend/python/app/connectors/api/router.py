@@ -707,6 +707,8 @@ async def _stream_artifact_from_storage(
             "Version-pinned stream: resolved storage_version=%s for registry version=%s",
             storage_version, version,
         )
+    # Which object holds this version is known only from its bytes: those are read whole before any is given.
+    unindexed = version is not None and storage_version is None and record.record_type == RecordType.ARTIFACT
 
     endpoints = await config_service.get_config(
         config_node_constants.ENDPOINTS.value
@@ -716,9 +718,20 @@ async def _stream_artifact_from_storage(
     )
 
     buffer_url = f"{storage_url}/api/v1/document/internal/{external_id}/buffer"
-    if storage_version is not None:
-        buffer_url = f"{buffer_url}?version={storage_version}"
-    logger.debug("Version-pinned stream: final buffer_url=%s", buffer_url)
+
+    async def read(index: int | None) -> bytes:
+        response = await make_api_call(
+            route=buffer_url if index is None else f"{buffer_url}?version={index}", token=storage_token,
+        )
+        data = response["data"]
+        if isinstance(data, dict):
+            data = data.get("data")
+        return (bytes(data) if isinstance(data, list) else data) or b""
+
+    async def history() -> list[dict]:
+        from app.modules.transformers.blob_storage import BlobStorage
+
+        return await BlobStorage(logger, config_service).get_document_version_history(org_id, external_id)
 
     jwt_payload = {
         "orgId": org_id,
@@ -734,11 +747,12 @@ async def _stream_artifact_from_storage(
             record, mime_type=mime
         )
 
-    if not needs_conversion:
+    if not needs_conversion and not unindexed:
         # The file goes through in chunks: this process never holds it whole.
         try:
             return await relay_stored_file(
-                buffer_url, storage_token, media_type=mime,
+                buffer_url if storage_version is None else f"{buffer_url}?version={storage_version}", storage_token,
+                media_type=mime,
                 headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
             )
         except Exception as e:
@@ -746,8 +760,20 @@ async def _stream_artifact_from_storage(
             _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
             raise err from e
 
+    from app.services.artifact_registry.versioning import (
+        VersionNotStoredError,
+        read_without_index,
+    )
+
     try:
-        response = await make_api_call(route=buffer_url, token=storage_token)
+        buffer = await read(storage_version) if not unindexed else await read_without_index(
+            version=version, versions=getattr(record, "versions", None),
+            content_hash=getattr(record, "content_hash", None), read=read, history=history,
+        )
+    except VersionNotStoredError as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This version of the file"),
+        ) from e
     except Exception as e:
         # make_api_call raises ApiCallError carrying the storage service's own
         # status; without this it falls through to a blanket 500.
@@ -755,15 +781,15 @@ async def _stream_artifact_from_storage(
         _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
         raise err from e
 
-    if isinstance(response["data"], dict):
-        data = response["data"].get("data")
-        buffer = bytes(data) if isinstance(data, list) else data
-    else:
-        buffer = response["data"]
+    if not needs_conversion:
+        cap = _relay_cap(record)
+        if cap is not None and len(buffer) > cap:
+            raise _relay_failure(ResponseTooLargeError(cap))
+        return Response(content=buffer, media_type=mime, headers=untrusted_content_headers(mime))
 
     try:
         return await convert_buffer_to_pdf_stream(
-            buffer or b"", record_name, file_extension
+            buffer, record_name, file_extension
         )
     except HTTPException:
         raise
@@ -2588,14 +2614,18 @@ async def _authorize_record_read(
     version = served_version(granted, version)
     if record.record_type == RecordType.ARTIFACT and granted:
         # A converted file is saved under the record's name: the one the reader is told.
-        record.record_name = (granted.get("record") or {}).get("recordName") or record.record_name
+        stored_name = record.record_name
+        record.record_name = (granted.get("record") or {}).get("recordName") or stored_name
         # And as the type of the version served: the record's own is the newest one's.
         if version != (getattr(record, "version", None) or 1):
             entry = next((
                 e for e in deserialize_artifact_versions(getattr(record, "versions", None))
                 if e.get("registryVersion") == version
             ), {})
-            record.mime_type = entry.get("mimeType") or record.mime_type
+            # An entry from before types were kept: by the stored name's ending, which no version changes.
+            record.mime_type = (
+                entry.get("mimeType") or mimetypes.guess_type(stored_name or "")[0] or "application/octet-stream"
+            )
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
     if isinstance(record, ArtifactRecord):

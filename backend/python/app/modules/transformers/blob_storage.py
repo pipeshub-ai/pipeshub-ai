@@ -4168,7 +4168,8 @@ class BlobStorage(Transformer):
         depends on.
 
         Returns dict with ``documentId``, ``fileName`` and, on cloud storage,
-        ``signedUrl``.
+        ``signedUrl``; on local storage, which keeps the first version under an
+        index of its own at once, that index as ``storageVersion``.
         """
         import os as _os
 
@@ -4206,7 +4207,11 @@ class BlobStorage(Transformer):
                     if not document_id:
                         raise Exception("No document ID in local upload response")
 
-                return {"documentId": document_id, "fileName": file_name}
+                stored = response_data.get("versionHistory") or []
+                return {
+                    "documentId": document_id, "fileName": file_name,
+                    "storageVersion": stored[-1].get("version") if stored else None,
+                }
         else:
             placeholder_data = {
                 "documentName": doc_name_no_ext,
