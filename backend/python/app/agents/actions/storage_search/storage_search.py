@@ -274,6 +274,27 @@ _XARGS_VALUE_FLAGS: frozenset[str] = frozenset({
 })
 
 
+# The only options an xargs stage may carry, each token on its own: an option this list does not know could take the next
+# token as its value, and the program after that would start unchecked (`--process-slot-var grep sh`, `-0I cat sh`).
+_XARGS_OPTION_RE = re.compile(
+    r"-[0rtx]+|--null|--no-run-if-empty|--verbose|--exit"
+    r"|-[ILnPsdE].*|-[ile][^-]*"
+    r"|--(?:max-args|max-lines|max-procs|max-chars|replace|delimiter|eof)=.*",
+    re.DOTALL,
+)
+
+
+def _xargs_option_error(parts: list[str], index: int) -> str | None:
+    """Refuse an option of the xargs at ``parts[index]`` that is not on the list, before its sub-command is looked for."""
+    sub_index = _find_xargs_sub_binary(parts, index)
+    i = index + 1
+    while i < (len(parts) if sub_index is None else sub_index):
+        if _XARGS_OPTION_RE.fullmatch(parts[i]) is None:
+            return f"Error: the xargs option '{parts[i]}' is not allowed."
+        i += 2 if parts[i] in _XARGS_VALUE_FLAGS else 1
+    return None
+
+
 def _find_xargs_sub_binary(parts: list[str], index: int) -> int | None:
     """Return the index in *parts* of the token that xargs at ``parts[index]``
     will actually invoke.
@@ -317,6 +338,9 @@ def _validate_xargs_subcommand(parts: list[str], xargs_index: int) -> str | None
     """
     index = xargs_index
     while True:
+        option_err = _xargs_option_error(parts, index)
+        if option_err:
+            return option_err
         sub_index = _find_xargs_sub_binary(parts, index)
         if sub_index is None:
             return None

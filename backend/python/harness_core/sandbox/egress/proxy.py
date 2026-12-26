@@ -305,6 +305,11 @@ class EgressProxy:
         routes = (
             (granted[1],) if granted is not None else credential_routes(request, target, binding, self._foreign_to(binding))
         )
+        if not secure and target.port == HTTPS_PORT and destination.upstream is None and any(
+            route.injection in (CredentialInjection.BASIC, CredentialInjection.SUBSTITUTE) for route in routes
+        ):
+            # A repository or registry configured as https: a plain request to its port would carry the credential unsealed.
+            raise EgressRefused(R.SCHEME_NOT_ALLOWED, "a credential for this port is sent over https only", host=target.host)
         credentials = [(route, await self._token(route, binding)) for route in routes]
         substitutions = [
             (route.placeholder, token) for route, token in credentials if route.injection is CredentialInjection.SUBSTITUTE
