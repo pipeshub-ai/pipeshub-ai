@@ -130,3 +130,20 @@ test('a mounted folder is asked about again when another server starts the same 
     await manager.shutdown();
   }
 });
+
+test('a root another connector watches is refused before the question, and the mounted folder stays approved', async () => {
+  const { userData, folder, asked, open } = setup(true);
+  const docs = folder('docs');
+  const taken = folder('taken');
+  const roots = open();
+  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  try {
+    await start(manager, docs);
+    await start(manager, taken, 'c-2');
+    await assert.rejects(start(manager, taken), /already synced by connector/);
+    assert.equal(asked.length, 2, 'no question about a folder that cannot be mounted');
+    assert.equal(manager.getServedRootPath('c-1', (r) => roots.has(r)), docs);
+  } finally {
+    await manager.shutdown();
+  }
+});

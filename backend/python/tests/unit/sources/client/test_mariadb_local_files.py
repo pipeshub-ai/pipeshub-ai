@@ -56,7 +56,7 @@ async def _greeted(connect: object) -> int:
     server = _Server()
     try:
         kwargs = await _client(server.port)._connect_kwargs()
-        with pytest.raises(Exception):
+        with pytest.raises(mariadb.Error):
             await connect(kwargs)
     finally:
         server.close()

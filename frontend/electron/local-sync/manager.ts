@@ -381,6 +381,8 @@ export class LocalSyncManager {
     }
 
     const normalizedRootPath = normalizeSyncRootPath(rootPath);
+    // Before the question too: a yes to a folder that cannot be mounted would replace the yes to the one that is.
+    this.assertRootPathAvailable(normalizedRootPath, connectorId);
     // The path comes from the server: this computer's person has the last word on it.
     if (!(await this.approveRoot({ connectorId, connectorName, rootPath: normalizedRootPath, apiBaseUrl }))) {
       throw new Error(
