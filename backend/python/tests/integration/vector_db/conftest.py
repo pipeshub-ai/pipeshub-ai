@@ -30,6 +30,7 @@ import pytest
 
 from app.services.vector_db.models import HealthStatus
 from tests.support import it_backends
+from tests.support.exact_at_cap import deselect_exact_at_cap
 
 # The writers read the epoch of their collection; a test that stands in a mock for the configuration service gets a fixed token.
 from tests.support.mock_config_epoch import (
@@ -134,3 +135,7 @@ async def qdrant_service():
     await _connect_or_skip(svc, "Qdrant", host, port)
     yield svc
     await svc.disconnect()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    deselect_exact_at_cap(config, items)

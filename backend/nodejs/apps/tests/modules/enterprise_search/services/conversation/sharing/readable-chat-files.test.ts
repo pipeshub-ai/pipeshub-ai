@@ -6,7 +6,7 @@ import { DefaultConversationGuards } from '../../../../../../src/modules/enterpr
 import { CHATS_PER_FILE_MAX, readableChatFiles } from '../../../../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files'
 import { READABLE_CHAT_FILES_MAX } from '../../../../../../src/modules/enterprise_search/validators/es_validators'
 import { setConversationRepository, type ConversationRepository } from '../../../../../../src/libs/repositories/conversation'
-import { chatsHolding, type FileRow } from '../../../../../../src/libs/repositories/conversation/chat-files'
+import { chatsHolding, whoPutFiles, type FileRow } from '../../../../../../src/libs/repositories/conversation/chat-files'
 import type { ChatFileRef } from '../../../../../../src/libs/repositories/conversation/types'
 import { setProjectRepository, type ProjectRepository } from '../../../../../../src/libs/repositories/project'
 
@@ -26,7 +26,7 @@ interface Chat {
   files: string[]
   /** What later messages attach or cite. */
   rows?: Array<Omit<FileRow, 'sessionId'>>
-  metadata?: { handedOver: Array<{ from: string; seq: number }> }
+  metadata?: { handedOver: Array<{ from: string; seq: number; filled?: unknown }> }
   [field: string]: unknown
 }
 
@@ -201,6 +201,23 @@ describe('files a person may open through a chat', () => {
     expect(await ask({ recordId: 'file-2' })).to.deep.equal([])
     expect(await ask({ recordId: 'ann-1', owner: ANN })).to.deep.equal(['ann-1'])
     expect(await ask({ recordId: 'file-1', owner: ANN }), 'what the earlier owner sent is not hers').to.deep.equal([])
+  })
+
+  it('a hand-over filled in later opens no file of its owner, before and after the chat is handed over again', async () => {
+    const chat = handedOver(sharedChat(), ANN)
+    chats = [{ ...chat, metadata: { handedOver: [{ from: BOB, seq: 2, filled: true }] } }]
+    expect(await ask()).to.deep.equal([])
+    expect(await ask({ recordId: 'made-1', conversationId: chat._id })).to.deep.equal([])
+    chats = [{ ...handedOver(chats[0]!, EVE, 4), rows: [{ recordId: 'ann-1', seq: 3 }] }]
+    expect(await ask()).to.deep.equal([])
+    expect(await ask({ recordId: 'ann-1', owner: ANN })).to.deep.equal(['ann-1'])
+  })
+
+  it('who a file is noted as put by goes by the same hand-overs, so a later edit opens none either', () => {
+    const question = { seq: 1, attachments: [{ recordId: 'file-1' }] }
+    const put = (mark: object) => whoPutFiles(question, { ownerId: ANN, handedOver: [{ from: BOB, seq: 2, ...mark }] }).map((f) => f.userId)
+    expect(put({})).to.deep.equal([BOB])
+    expect(put({ filled: true })).to.deep.equal([ANN])
   })
 
   it('a message that names its sender speaks for them, whoever has the chat', async () => {

@@ -46,6 +46,8 @@ Every value in the key-value store (Redis, etcd or Postgres) that is either encr
 
    It prints `APPLIED` only when every write went through and exits 0. It is safe to re-run after an interruption: values already on the new key are counted as `alreadyRotated`. Keys listed as `conflicts` were not rewritten (the value changed, or the store did not apply the write) and `writeErrors` hit a store error; run it again until both are empty.
 4. Set `SECRET_KEY` to the new value in every service's environment in every region. Before you start any service, record the id and stored secret (`clientSecretEncrypted`, column `client_secret_encrypted` on Postgres) of every OAuth app; a rollback needs this record (see "If it goes wrong") and it cannot be made once the services have run on the new key. Then start all services together and note the time they first start on the new key. Node and Python services must share the same value.
+
+   With the Helm chart, pass `--set secretKey=<new> --set secretKeyPrevious=<old>`: the chart refuses to replace the key its Secret holds unless the held one is named. Clear `secretKeyPrevious` once step 5 passes. A rollback is the same with the two swapped.
 5. Verify: sign in, open the AI model settings and confirm models load, check storage settings, run a chat. Then do the follow-up for data outside the store (above).
 
 ## If it goes wrong

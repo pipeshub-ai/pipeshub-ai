@@ -64,6 +64,7 @@ import { fixedRollout, HARNESS_ENABLED, KILL_SWITCH } from './rollout';
 import { grantingAccess, agentDefinition } from './agent-definition';
 import { testModelAccess } from './model-access';
 import { readmissionBy } from './next-runs';
+import { sourcesAsStored } from './source-views';
 
 export interface CollaboratorBackend extends ContractBackend {
   admissionStore: RunAdmissionStore & NextRunQueue & NextRunEraser;
@@ -286,8 +287,10 @@ export function describeCollaboratorTurnsContract(
           ready,
         );
 
+      let restoreViews: (() => void) | undefined;
       beforeEach(function () {
         if (backend.messages === undefined) this.skip();
+        restoreViews = sourcesAsStored();
         configureVisibility({
           labelRule: async () => true,
           readable: async (_who, ids) => ({
@@ -299,7 +302,11 @@ export function describeCollaboratorTurnsContract(
           }),
         });
       });
-      afterEach(() => resetVisibility());
+      afterEach(() => {
+        restoreViews?.();
+        restoreViews = undefined;
+        resetVisibility();
+      });
 
       it('its own words and open sources are what the run, its stream and the new rows hold', async () => {
         const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);

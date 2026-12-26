@@ -46,6 +46,12 @@ export interface SessionRepositoryServiceOptions {
     sessionId: string,
     actorId: string,
   ) => Promise<SessionPullRequest | null>;
+  /** `owner/name` of the repository `actorId`'s runs cloned, from the same journals; absent or null: not known. */
+  clonedRepository?: (
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+  ) => Promise<string | null>;
   logger?: HarnessLogger;
 }
 
@@ -127,10 +133,17 @@ export class SessionRepositoryService {
       if (sameRepository(stored, repository)) {
         return this.viewOf(scope, stored, cloned);
       }
-      throw this.locked(stored);
+      throw this.locked(stored.url);
     }
     await this.assertEngine(caller, scope.sessionId);
     await this.assertUsable(caller, repository);
+    // Back with an owner whose choice a hand-over cleared: their workspace still holds the repository they cloned.
+    const held = cloned ? await this.heldRepository(scope) : null;
+    if (
+      held !== null &&
+      held.toLowerCase() !== githubRepository(repository.url)?.toLowerCase()
+    )
+      throw this.locked(held);
     await this.persist(
       caller.orgId,
       caller.actorId,
@@ -148,7 +161,7 @@ export class SessionRepositoryService {
       this.cloned(scope),
     ]);
     if (stored === null) return;
-    if (cloned) throw this.locked(stored);
+    if (cloned) throw this.locked(stored.url);
     await this.persist(
       scope.orgId,
       scope.actorId,
@@ -304,10 +317,29 @@ export class SessionRepositoryService {
     }
   }
 
-  private locked(stored: SessionRepository): HarnessConflictError {
+  private async heldRepository(
+    scope: SessionExecutionScope,
+  ): Promise<string | null> {
+    try {
+      return (
+        (await this.options.clonedRepository?.(
+          scope.orgId,
+          scope.sessionId,
+          scope.actorId,
+        )) ?? null
+      );
+    } catch {
+      throw new HarnessUnavailableError(
+        "The chat's repository could not be read",
+      );
+    }
+  }
+
+  /** `repository`: its URL, or its `owner/name`. */
+  private locked(repository: string): HarnessConflictError {
     return refused(
       'REPOSITORY_LOCKED',
-      `This chat already works on ${githubRepository(stored.url) ?? stored.url}`,
+      `This chat already works on ${githubRepository(repository) ?? repository}`,
     );
   }
 

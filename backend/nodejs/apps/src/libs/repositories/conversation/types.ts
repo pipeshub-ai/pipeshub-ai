@@ -350,6 +350,7 @@ export interface SessionDetailDto {
   projectVisibility?: 'private' | 'project';
   metadata?: Map<string, unknown> | Record<string, unknown>;
   agentKey?: string;
+  isTemporary?: boolean;
   /** The session's change counter as read before the rows: a change that lands meanwhile moves it past this value. */
   rev: number;
 }
@@ -910,6 +911,22 @@ export class SessionExistsError extends Error {
   constructor(readonly id: string) {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
+  }
+}
+
+/**
+ * `currentPartVersions` on a store that reads the text and the conversation state apart (MongoDB): some rows kept
+ * changing across every try, so no version of theirs could be paired with a state. Not an outage: `settled` are the
+ * rows that held still, each paired with its state; `unsettledIds` the ones left out. A reader that must not serve a
+ * row it could not pin (the serve gate) lets it propagate; one that omits and counts such a row may use both.
+ */
+export class PartVersionsUnsettledError extends Error {
+  constructor(
+    readonly settled: PartVersionDto[],
+    readonly unsettledIds: string[],
+  ) {
+    super('Message revisions kept moving while their conversations were read');
+    this.name = 'PartVersionsUnsettledError';
   }
 }
 

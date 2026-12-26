@@ -20,6 +20,7 @@ const FILTER_ITEM = [
   'extension',
   'mimeType',
   'mentioned',
+  'picked',
   'redacted',
 ] as const;
 const FILTER_KEYS = [
