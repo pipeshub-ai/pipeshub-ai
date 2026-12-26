@@ -18,6 +18,7 @@ A single step that runs past ``INDEXING_SLOW_STEP_SECONDS`` logs an
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -372,6 +373,17 @@ def note(**facts: object) -> bool:
     False, and nothing noted, outside a record or after it ended."""
     timeline = _current.get()
     return timeline is not None and timeline.note(**facts)
+
+
+@contextlib.contextmanager
+def cancel_noted() -> Iterator[None]:
+    """For the broker calls of a hand-back: cancelled in one, the delivery was not handed back, so ``index.end`` says
+    ``cancelled`` and ``message.consumed`` says ``retry``."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        note(reason="cancelled")
+        raise
 
 
 def begin_record(

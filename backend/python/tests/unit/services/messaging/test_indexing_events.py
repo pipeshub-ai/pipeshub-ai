@@ -1,6 +1,7 @@
 """What the indexing consumers and the PostgreSQL queue announce: ``indexing.stage.completed`` per stage of a
 record's delivery, ``message.consumed`` for the delivery itself and ``message.published`` from the queue's producer."""
 
+import asyncio
 import json
 import logging
 import time
@@ -164,6 +165,21 @@ class TestIndexingConsumers:
 
         with captured_events("message.consumed") as events:
             await _run(broker, _handler(concurrency.RecordLeaseHeld("busy")), setup=setup)
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
+
+    @BROKERS
+    @pytest.mark.parametrize("step", ["count", "publish"])
+    async def test_a_hand_back_cancelled_before_the_broker_took_it_stays_a_retry(self, broker: str, step: str) -> None:
+        """The handler's own ``except CancelledError`` does not cover a cancellation inside the hand-back."""
+        def setup(c) -> None:
+            if step == "publish":
+                c._requeue_message = AsyncMock(side_effect=asyncio.CancelledError)
+
+        counted = AsyncMock(side_effect=asyncio.CancelledError) if step == "count" else AsyncMock(return_value=(1, False))
+        with captured_events("message.consumed") as events, patch.object(concurrency, "record_delivery", counted):
+            with pytest.raises(asyncio.CancelledError):
+                await _run(broker, _handler(concurrency.RequeueWithoutAttempt("parse slot wait ran out")), setup=setup)
 
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
