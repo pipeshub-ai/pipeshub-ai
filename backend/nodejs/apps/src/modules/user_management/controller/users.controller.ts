@@ -3186,12 +3186,7 @@ export class UserController {
       if (stayRemoved.has(userId)) continue;
       if (hasGroups) {
         await groups.addMemberToGroups(orgId, groupIds, userId);
-        auditMemberships(
-          'group.member.add',
-          [userId],
-          groupIds,
-          foundGroups,
-        );
+        auditMemberships('group.member.add', [userId], groupIds, foundGroups);
       }
       await groups.addToEveryone(orgId, userId);
     }
