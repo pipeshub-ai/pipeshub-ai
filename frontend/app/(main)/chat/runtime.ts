@@ -239,6 +239,7 @@ type ComposerPicks = Pick<
   | 'agentToolCatalogFullNames'
   | 'agentKnowledgeScope'
   | 'agentKnowledgeDefaults'
+  | 'settings'
 >;
 
 /**
@@ -267,6 +268,7 @@ function picksLeftBehind(
     agentToolCatalogFullNames: asked.agentToolCatalogFullNames,
     agentKnowledgeScope: asked.agentKnowledgeScope,
     agentKnowledgeDefaults: asked.agentKnowledgeDefaults,
+    settings: { ...now.settings, filters: asked.settings.filters },
   };
 }
 

@@ -32,6 +32,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 const { useChatStore, ASSISTANT_CTX } = await import('../store');
 const { buildExternalStoreConfig } = await import('../runtime');
 const { temporaryChatStarted } = await import('../utils/delete-temporary-chat');
+const { filtersToRestore, restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 
 const MODEL = { modelKey: 'model-1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' };
 const initialSettings = useChatStore.getState().settings;
@@ -229,6 +230,31 @@ describe('sending before the model list has loaded', () => {
       useChatStore.getState().setProjectScope(null);
       useChatStore.setState({ universalAgentToolCatalogFullNames: [] });
     }
+  });
+
+  it.each([
+    ['the picked sources', {}, { apps: [{ id: 'a', name: 'A', nodeType: 'app', connector: '' }], kb: [] }, { filters: { apps: ['a'] } }],
+    [
+      'that a project chat was limited to sources it could not list',
+      { projectId: 'p1' },
+      { apps: [], kb: [], narrowed: true },
+      { filters: { apps: [], kb: [] }, noSources: true, appliedFilters: { narrowed: true } },
+    ],
+  ])('keeps %s when the chat is left while the send waits', async (_, chat, asked, sent) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, chat);
+    useChatStore.setState({ activeSlotId: slotId });
+    restoreAppliedFilters(filtersToRestore([asked], false), false);
+
+    const sending = send(slotId);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    useChatStore.setState((state) => ({ activeSlotId: null, settings: { ...state.settings, filters: { apps: [], kb: [] } } }));
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject(sent);
   });
 
   it.each([
