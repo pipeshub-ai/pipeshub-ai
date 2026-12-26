@@ -12325,6 +12325,8 @@
     "unsupportedMediaType": "Questo tipo di file o contenuto non è supportato.",
     "notImplemented": "Il server non lo supporta ancora.",
     "uploadFailed": "Il caricamento non è andato a buon fine. Riprova e, se continua a non riuscire, contatta l'amministratore.",
+    "appSessionRenewed": "La sessione è stata rinnovata, quindi non è stato inviato nulla. Riprova.",
+    "appSessionSignInAgain": "Non è stato possibile farlo con la sessione attuale. Esci, accedi di nuovo e riprova.",
     "stream": {
       "sessionExpired": "La sessione è scaduta. Accedi di nuovo per continuare.",
       "forbidden": "Non hai accesso a questo contenuto. Se ti serve, chiedi a un amministratore dell'area di lavoro.",
