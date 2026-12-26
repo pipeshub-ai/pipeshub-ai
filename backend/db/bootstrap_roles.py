@@ -161,7 +161,9 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
                 revoke = [f"REVOKE {name} OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY {{}}"
                           for name, now, was in zip(("INHERIT", "SET"), options, before[grantor], strict=True) if now and not was]
             for statement in revoke:
-                conn.execute(sql.SQL(statement).format(sql.SQL(grantor)))     # regrole's text is already quoted
+                # fixed statements; the grantor is the catalog's own text of a role, already quoted as an identifier
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+                conn.execute(sql.SQL(statement).format(sql.SQL(grantor)))
 
 
 def main(argv: list[str]) -> int:
