@@ -2,7 +2,9 @@
 
 import asyncio
 import hashlib
+import time
 import uuid
+from collections import Counter
 from io import BytesIO
 from logging import Logger
 from typing import Dict, List, Optional, Set, Tuple, Union
@@ -31,6 +33,7 @@ from app.connectors.sources.web.address_guard import create_guarded_session
 from app.connectors.sources.web.fetch_strategy import (
     FetchResponse,
     fetch_url_with_fallback,
+    refusal_reason,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.address_policy import public_only_for_scope
@@ -38,6 +41,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import WARNING_REPEAT_S
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -85,6 +89,8 @@ DEFAULT_MAX_ARTICLES_PER_FEED = 50
 MAX_FETCH_SIZE_MB = 10
 # Feeds named in a notification; the rest are counted.
 MAX_FEEDS_NAMED = 5
+# Sites whose article pages could not be read, named in a notification; the rest are counted.
+MAX_SITES_NAMED = 5
 # Pages of a paged feed read per sync, the first included.
 MAX_FEED_PAGES = 10
 
@@ -203,6 +209,10 @@ class RSSConnector(BaseConnector):
 
         # Tracking state
         self.processed_urls: Set[str] = set()
+        # (site, reason) -> new articles this sync saved without their page's text.
+        self._unread_pages: Counter[tuple[str, str]] = Counter()
+        # (site, reason) -> when the owner was last told (time.monotonic).
+        self._unread_told: dict[tuple[str, str], float] = {}
         self.batch_size: int = 50
 
     async def init(self) -> bool:
@@ -392,6 +402,7 @@ class RSSConnector(BaseConnector):
         # The instance outlives a sync (scheduled syncs reuse it), so a set left
         # from the last run would skip every entry and no change would be indexed.
         self.processed_urls.clear()
+        self._unread_pages.clear()
 
         if self.scope == ConnectorScope.TEAM.value:
             await self.data_entities_processor.ensure_team_app_edge(
@@ -439,6 +450,7 @@ class RSSConnector(BaseConnector):
 
         if failed_feeds:
             await self._notify_failed_feeds(failed_feeds)
+        await self._notify_unread_pages()
         if failed_feeds and len(failed_feeds) == len(self.feed_urls):
             raise RuntimeError(f"None of the {len(self.feed_urls)} feed(s) could be read")
 
@@ -496,6 +508,43 @@ class RSSConnector(BaseConnector):
         except Exception as e:
             self.logger.warning(f"⚠️ Could not send the failed-feeds notification: {e}")
 
+    async def _notify_unread_pages(self) -> None:
+        """Tell the connector's owner which sites' article pages could not be read, so that
+        only the feed's text was saved; never fails the sync.
+
+        The count changes with every sync, so the platform's suppression of a repeated
+        text would not hold back an hourly notice: a site is reported once a day per reason.
+        """
+        now = time.monotonic()
+        unread = Counter({
+            key: count for key, count in self._unread_pages.items()
+            if key not in self._unread_told or now - self._unread_told[key] >= WARNING_REPEAT_S
+        })
+        if not unread:
+            return
+        named = unread.most_common(MAX_SITES_NAMED)
+        more = len(unread) - len(named)
+        message = (
+            f"{self.display_name}: the pages of {sum(unread.values())} new article(s) could not be read, "
+            "so only the text in the feed was saved: "
+            + "; ".join(f"{site} ({count} page(s): {reason})" for (site, reason), count in named)
+            + (f"; and {more} more" if more > 0 else "")
+            + ". Check that the site lets PipesHub open its articles"
+            + (", or turn off Fetch Full Content" if self.fetch_full_content else "")
+            + ". Each sync tries the pages again while the articles are in the feed."
+        )
+        try:
+            await self.notify(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title=self._notification_title("some articles were saved without their full text"),
+                message=message,
+            )
+        except Exception as e:
+            self.logger.warning(f"⚠️ Could not send the unread-articles notification: {e}")
+            return
+        self._unread_told.update({key: now for key, _ in named})
+
     async def _process_feed(self, feed_url: str, app_users: List[AppUser]) -> int:
         """
         Process a single RSS/Atom feed: parse entries, crawl articles, create records.
@@ -530,14 +579,20 @@ class RSSConnector(BaseConnector):
         # Process entries in batches
         records_batch: List[Tuple[FileRecord, List[Permission]]] = []
         retitled: list[FileRecord] = []
+        # Counted for the owner's notice only once their batch is saved.
+        unread_in_batch: list[tuple[str, str]] = []
         processed_count = 0
 
         for entry in feed.entries[: self.max_articles_per_feed]:
             try:
-                result = await self._process_entry(entry, feed_url)
+                page_problems: list[str] = []
+                result = await self._process_entry(entry, feed_url, page_problems=page_problems)
                 if result:
                     records_batch.append(result)
                     processed_count += 1
+                    if page_problems:
+                        site = urlparse(self._article_link(entry)).hostname or "unknown site"
+                        unread_in_batch.append((site, page_problems[0]))
                     if await self._only_metadata_changed(result[0]):
                         retitled.append(result[0])
             except Exception as e:
@@ -553,6 +608,8 @@ class RSSConnector(BaseConnector):
                 await self.data_entities_processor.on_new_records(records_batch)
                 self.logger.debug(f"  📦 Flushed batch of {len(records_batch)} records")
                 records_batch = []
+                self._unread_pages.update(unread_in_batch)
+                unread_in_batch = []
 
         # Flush remaining records
         if records_batch:
@@ -560,6 +617,7 @@ class RSSConnector(BaseConnector):
             self.logger.debug(
                 f"  📦 Flushed final batch of {len(records_batch)} records"
             )
+            self._unread_pages.update(unread_in_batch)
 
         # on_new_records rewrites an existing record only when its revision (the
         # text's hash) changes, so a new title or link on unchanged text is saved here.
@@ -700,7 +758,7 @@ class RSSConnector(BaseConnector):
         return True
 
     async def _process_entry(
-        self, entry: Dict, feed_url: str
+        self, entry: Dict, feed_url: str, *, page_problems: list[str] | None = None
     ) -> Optional[Tuple[FileRecord, List[Permission]]]:
         """
         Process a single feed entry: extract metadata, optionally crawl full content,
@@ -709,6 +767,7 @@ class RSSConnector(BaseConnector):
         Args:
             entry: A parsed feed entry from feedparser
             feed_url: The parent feed URL (used as external_record_group_id)
+            page_problems: Gets the reason when the article's page could not be read
 
         Returns:
             Tuple of (FileRecord, permissions) or None on failure
@@ -739,7 +798,7 @@ class RSSConnector(BaseConnector):
             # A synced article whose page does not load this time keeps its stored
             # text; only a new one falls back to the feed's summary.
             content_text = await self._resolve_entry_text(
-                entry, article_url, raise_on_error=stored is not None
+                entry, article_url, raise_on_error=stored is not None, problems=page_problems
             )
         except HTTPException as e:
             self.logger.warning(
@@ -823,7 +882,9 @@ class RSSConnector(BaseConnector):
                 return guid, legacy
         return external_id, stored
 
-    async def _fetch_article_content(self, url: str, *, raise_on_error: bool = False) -> str:
+    async def _fetch_article_content(
+        self, url: str, *, raise_on_error: bool = False, problems: list[str] | None = None
+    ) -> str:
         """
         Fetch the full article page and extract clean text content.
 
@@ -832,10 +893,15 @@ class RSSConnector(BaseConnector):
             raise_on_error: Surface the source's status instead of returning "".
                 Sync treats a failed crawl as "no extra content"; streaming must
                 not report a blocked page as an empty document.
+            problems: Gets a failure's reason, in words for the connector's owner.
 
         Returns:
             Cleaned text content or empty string on failure
         """
+        def note(reason: str) -> None:
+            if problems is not None:
+                problems.append(reason)
+
         try:
             result = await fetch_url_with_fallback(
                 operator_hosts=self._operator_hosts,
@@ -844,6 +910,7 @@ class RSSConnector(BaseConnector):
             if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:
                 status = result.status_code if result else "no response"
                 self.logger.debug(f"⚠️ HTTP {status} for article: {redact_url(url)}")
+                note((refusal_reason(result) or f"HTTP {status}") if result else "no response")
                 if raise_on_error:
                     raise self._source_fetch_error(result)
                 return ""
@@ -859,6 +926,7 @@ class RSSConnector(BaseConnector):
                 self.logger.debug(
                     f"⚠️ Non-HTML content type for {redact_url(url)}: {content_type}"
                 )
+                note("not a web page")
                 if raise_on_error:
                     # Same reason as an empty extraction below: no summary under the article's revision.
                     raise self._source_fetch_error(None)
@@ -866,6 +934,8 @@ class RSSConnector(BaseConnector):
 
             # Extraction is CPU-bound and slow on a large page; it would stall every other sync.
             text = await asyncio.to_thread(self._extract_text_content, result.content_bytes)
+            if not text:
+                note("no readable text on the page")
             if not text and raise_on_error:
                 # Falling back to the summary here would re-index a synced article as its
                 # summary, and back again once the page reads normally. Retryable, as
@@ -877,11 +947,13 @@ class RSSConnector(BaseConnector):
             raise
         except asyncio.TimeoutError as e:
             self.logger.debug(f"⚠️ Timeout fetching article: {redact_url(url)}")
+            note("timed out")
             if raise_on_error:
                 raise to_stream_error(e, connector=self.display_name) from e
             return ""
         except Exception as e:
             self.logger.debug(f"⚠️ Error fetching article {redact_url(url)}: {redact_urls_in_text(str(e))[:200]}")
+            note("the request failed")
             if raise_on_error:
                 raise to_stream_error(e, connector=self.display_name) from e
             return ""
@@ -944,7 +1016,8 @@ class RSSConnector(BaseConnector):
             return ""
 
     async def _resolve_entry_text(
-        self, entry: dict, article_url: str, *, raise_on_error: bool = False, crawl: bool = True
+        self, entry: dict, article_url: str, *, raise_on_error: bool = False, crawl: bool = True,
+        problems: list[str] | None = None,
     ) -> str:
         """Resolve a feed entry's content as plain text.
 
@@ -952,13 +1025,16 @@ class RSSConnector(BaseConnector):
         identical content. Crawls the article page only when fetch_full_content is
         enabled, or as a last resort when the feed carries no usable content.
         With *raise_on_error* a crawl that fails raises instead of falling back
-        to the feed's text; *crawl* False never opens the article page.
+        to the feed's text; *crawl* False never opens the article page. The reason
+        a crawl failed is appended to *problems*.
         """
         content_text = ""
 
         # 1. Full-content crawl only when explicitly enabled
         if self.fetch_full_content and crawl and article_url:
-            content_text = await self._fetch_article_content(article_url, raise_on_error=raise_on_error)
+            content_text = await self._fetch_article_content(
+                article_url, raise_on_error=raise_on_error, problems=problems
+            )
 
         # 2. Feed-provided content (no crawl): entry.content, then summary
         if not content_text:
@@ -979,7 +1055,9 @@ class RSSConnector(BaseConnector):
 
         # 3. Last-resort crawl only if the feed carried nothing and we didn't already
         if not content_text and not self.fetch_full_content and article_url and crawl:
-            content_text = await self._fetch_article_content(article_url, raise_on_error=raise_on_error)
+            content_text = await self._fetch_article_content(
+                article_url, raise_on_error=raise_on_error, problems=problems
+            )
 
         # 4. Final fallback → title
         if not content_text:
