@@ -1000,6 +1000,27 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    ProjectAccessTaken:
+      type: object
+      description: A user's own access to one project file collection.
+      additionalProperties: false
+      required:
+        - id
+        - role
+        - listed
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        role:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{1,32}$'
+          description: The role of the user's grant; null for none.
+        listed:
+          type: boolean
+          description: Whether the user was a member of the collection.
     LicenseView:
       type: object
       nullable: true
@@ -4707,8 +4728,8 @@ components:
           type: object
           required: [number, url, state]
           description: >-
-            The pull request the conversation's engine opened, as its run journaled `open_pull_request`'s result
-            (the latest of the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
+            The pull request the conversation's engine opened for the caller, as their run journaled
+            `open_pull_request`'s result (the latest among the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
             when it was opened. Absent until one was opened.
           properties:
             number: { type: integer, example: 7 }
@@ -16573,7 +16594,6 @@ components:
         the text the model wrote between its steps.
       required:
         - redacted
-        - reason
       properties:
         redacted:
           type: boolean
@@ -16586,7 +16606,8 @@ components:
             `no_access`: the source is not the viewer's to read (shared chats and
             searches). `no_longer_accessible`: the viewer's own saved search holds
             a hit on a record they can no longer read. `access_check_unavailable`:
-            access could not be confirmed; try again.
+            access could not be confirmed; try again. Left out of a source stored
+            that way: a copied question's.
         name:
           type: string
           description: A neutral label (`Restricted source`).
@@ -42274,12 +42295,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connectors service refused the server's own token when the user's access to project files was to
+            end. The user was not deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The deletion could not be recorded, so the user was not deleted. Safe to retry:
             "We couldn't delete this user just now. They are still a member; please try
             again in a moment." If the write timed out it may still have been saved, in
             which case the user's existing sessions have ended and they sign in again.
+
+            Also when the user's access to project files could not be ended: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." The user was not deleted.
           content:
             application/json:
               schema:
@@ -43024,7 +43056,8 @@ paths:
         '502':
           description: |
             The email settings could not be read (`smtpConfigCheck`): the configuration service failed or
-            refused the server's own token.
+            refused the server's own token. Also when the connectors service refused that token as a removed
+            account was to be restored; no account was restored then.
           content:
             application/json:
               schema:
@@ -43032,6 +43065,9 @@ paths:
         '503':
           description: |
             The configuration service is unavailable while the email settings are read (`smtpConfigCheck`, with `Retry-After`).
+
+            The access of a removed account to project files could not be checked: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." No account was restored.
 
             On a MongoDB without a replica set, where admin-role changes take turns: "Another administrator change
             for this organisation is in progress. Try again in a moment." No account was restored, created or
@@ -52765,6 +52801,7 @@ paths:
             Forbidden. Possible reasons:
 
             - OAuth token lacks the `kb:write` scope
+            - The caller is a connected app with a knowledge limit: such an app cannot add a source
             - Connector service denied the request
           content:
             application/json:
@@ -52810,6 +52847,7 @@ paths:
         **Overview:**
 
         Returns knowledge bases where the user has at least READER permission. Results include the user's role for each KB.
+        A connected app with a knowledge limit gets only the knowledge bases its limit names whole, and the totals count only those.
 
         **Filtering:**
 
@@ -62093,7 +62131,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The question already has the most branches allowed (a concurrent duplicate request).
+          description: |
+            The question already has the most branches allowed (a concurrent duplicate
+            request), or more than 5,000 messages come before it: too long to copy.
           content:
             application/json:
               schema:
@@ -62379,6 +62419,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -64278,6 +64329,7 @@ paths:
             Caller can see the project but has only viewer access; this action needs editor
             (`HTTP_FORBIDDEN`). Nothing is created. Also returned when the token is an OAuth
             access token without the `project:write` scope. Also when the OAuth token lacks `kb:write`, needed to create the knowledge base and grant the members on it.
+            Also when the project has no knowledge base yet and the caller is a connected app with a knowledge limit: such an app cannot add one.
           content:
             application/json:
               schema:
@@ -68792,6 +68844,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           $ref: '#/components/responses/SetupRequired'
         '503':
@@ -71186,6 +71249,8 @@ paths:
             Connector type not found in the registry, or `connectorId` matches no
             instance the caller can see (another user's personal connector, or
             another user's team connector for a member).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector of `connectorId` whole.
           content:
             application/json:
               schema:
@@ -71289,7 +71354,8 @@ paths:
         Returns instances created by users, filtered by scope and permissions.
         Team-scope connectors are visible to all org users. Personal connectors
         are only visible to their creators, not even to admins. Knowledge bases
-        (instances of type `KB`) are not listed here.
+        (instances of type `KB`) are not listed here. A connected app with a knowledge
+        limit gets only the instances its limit names, and the totals count only those.
 
         **Instance States:**
 
@@ -71570,7 +71636,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |-
-            Team scope needs an admin, or a missing scope.
+            Team scope needs an admin, or a missing scope, or the caller is a connected app with a knowledge limit: such an app cannot add a source.
 
             Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `connectorType`, `instanceName`, `scope`, `authType` and `config` holding only `sync` and `filters`, even with an empty value; `config.auth` may be sent only when empty (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
@@ -71608,7 +71674,8 @@ paths:
         Returns only instances where `isActive: true`: the team
         instances of the organization and the caller's own personal ones.
         Knowledge bases (instances of type `KB`), which are always
-        active, are included. The list is not paginated and takes no query
+        active, are included. A connected app with a knowledge limit gets only
+        the instances its limit names. The list is not paginated and takes no query
         parameters; any that are sent are ignored.
       operationId: listActiveConnectors
       security:
@@ -71661,7 +71728,8 @@ paths:
       description: |
         Get all inactive (disabled) connector instances: the team instances of
         the organization and the caller's own personal ones where
-        `isActive` is `false`. The list is not paginated
+        `isActive` is `false`. A connected app with a knowledge limit gets only
+        the instances its limit names. The list is not paginated
         and takes no query parameters; any that are sent are ignored.
       operationId: listInactiveConnectors
       security:
@@ -71729,7 +71797,8 @@ paths:
 
         The page and `totalCount` cover only the configured
         instances, newest first (by creation time, ties broken by ID), so
-        walking the pages returns each matching instance once.
+        walking the pages returns each matching instance once. For a connected
+        app with a knowledge limit they cover only the instances its limit names.
       operationId: listConfiguredConnectors
       security:
         - bearerAuth: []
@@ -71862,6 +71931,8 @@ paths:
         Returns instances where both `isAgentActive` and
         `isConfigured` are `true`.
         These are available to AI agents for querying and actions.
+        A connected app with a knowledge limit gets only the instances its limit
+        names, and the totals count only those.
       operationId: listActiveAgentConnectors
       security:
         - bearerAuth: []
@@ -72036,7 +72107,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -72137,6 +72208,8 @@ paths:
             The connector doesn't exist (or was already deleted), or the caller is
             neither its creator nor an admin. The two answers are the same, so the
             route doesn't reveal connectors the caller can't delete.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72222,6 +72295,8 @@ paths:
           description: |
             The connector is gone (its removal finished), or the caller is neither its
             creator nor an admin. The two answers are the same.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72301,7 +72376,8 @@ paths:
             No connector instance or knowledge base has this ID, or the caller
             cannot open it (not the creator, and not an admin of a team
             instance; another user's personal instance is not found for admins
-            either; a knowledge base the caller has no role on).
+            either; a knowledge base the caller has no role on), or the caller is a
+            connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -72384,7 +72460,8 @@ paths:
         '404':
           description: |
             Connector not found, or one the caller cannot open (another user's
-            personal connector, admins included)
+            personal connector, admins included), or the caller is a connected app
+            whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -72508,6 +72585,8 @@ paths:
           description: |
             The caller is not an org admin, or the person or the record is unknown or
             not of this connector.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72710,7 +72789,8 @@ paths:
       description: |
         The caller's organization's active team connectors in per-user mode, each with whether
         the caller has connected their own account. Only ids, names and types are returned. Any
-        member of the organization may call it.
+        member of the organization may call it. A connected app with a knowledge limit gets only
+        the connectors its limit names.
       operationId: listMyPerUserConnectors
       security:
         - bearerAuth: []
@@ -72789,6 +72869,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72840,6 +72922,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72884,6 +72968,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72936,6 +73022,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72973,7 +73061,7 @@ paths:
                     items:
                       $ref: '#/components/schemas/ConnectorUserConnection'
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -73014,7 +73102,7 @@ paths:
                   removed:
                     type: boolean
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -73093,7 +73181,7 @@ paths:
                     type: integer
                     description: How many people match `q` (everyone without it)
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -73188,6 +73276,8 @@ paths:
         '404':
           description: |-
             Not an admin, or no per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -73237,6 +73327,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74421,8 +74513,9 @@ paths:
         '404':
           description: |
             No connector instance with this ID is visible to the caller: it does
-            not exist, it is another user's team or personal connector, or it is
-            a knowledge base on which the caller holds no role.
+            not exist, it is another user's team or personal connector, it is
+            a knowledge base on which the caller holds no role, or the caller is a
+            connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -74643,6 +74736,8 @@ paths:
           description: |
             Connector instance not found or not accessible. A team connector of
             another user is answered `404` to a member, as if it did not exist.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74753,6 +74848,8 @@ paths:
           description: |
             Connector not found, or not visible to the caller (another user's
             personal connector, or another user's team connector for a member)
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74854,7 +74951,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector not found, or not visible to the caller
+          description: Connector not found, or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -74944,7 +75041,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75080,6 +75177,8 @@ paths:
             For the connector: also when it is not visible to the caller (another user's
             personal connector, or another user's team connector for a member).
             Also the answer for an ID of the wrong shape: this route does not check it.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -75206,7 +75305,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75313,7 +75412,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75414,7 +75513,8 @@ paths:
                   - success
         '400':
           description: 'Invalid body, or the connector cannot be turned on yet: OAuth sign-in is not complete,
-            it is not configured, its connection test failed, or its source could not be reached'
+            it is not configured, its connection test failed, its source could not be reached, or it was turned off
+            because its source stopped accepting its sign-in and no one has signed in again since'
           content:
             application/json:
               schema:
@@ -75433,7 +75533,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -75562,7 +75662,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75782,7 +75882,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75884,7 +75984,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -76110,7 +76210,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Unknown connector or filter
+          description: Unknown connector or filter, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -83035,7 +83135,7 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: The token lacks the required scope
+          description: The token lacks the required scope, or it is limited to some connections and the repository would be a new one or is outside its limit. Such a token cannot add a source.
         '409':
           description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
@@ -83122,7 +83222,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
   /local-repos/{repoKey}/manifest:
@@ -83211,7 +83311,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -83295,7 +83395,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -83388,7 +83488,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -95158,7 +95258,8 @@ paths:
         '404':
           description: |
             Connector instance not found, or not visible to the caller: a team-scoped connector
-            for a member who cannot see it, or someone else's personal connector (for admins too).
+            for a member who cannot see it, or someone else's personal connector (for admins too),
+            or the caller is a connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -95281,7 +95382,8 @@ paths:
             Either the connector has no scheduled or paused job under the type given in
             `connector` (the controller's own `success: false` body with
             `data: null`), or the connector instance does not exist or is not visible
-            to the caller (standard error envelope).
+            to the caller, or the caller is a connected app whose knowledge limit does not name it whole
+            (standard error envelope).
           content:
             application/json:
               schema:
@@ -95388,7 +95490,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller. A connector without a job is not a 404; see the description.
+          description: Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole. A connector without a job is not a 404; see the description.
           content:
             application/json:
               schema:
@@ -95411,7 +95513,8 @@ paths:
         Retrieve the status of all scheduled crawling jobs across the organization,
         including org-wide connectors and other members' personal connectors.
         Only an organization admin may call this; a member is refused with 403.
-        The listing takes no parameters: query parameters are ignored, and nothing filters or pages it.
+        A connected app with a knowledge limit gets only the jobs of the connectors its limit names.
+        The listing takes no parameters: query parameters are ignored, and it is not paged.
       operationId: getAllCrawlingJobStatus
       security:
         - bearerAuth: []
@@ -95595,7 +95698,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            Connector instance not found or not visible to the caller, or the connector has no
+            Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole, or the connector has no
             schedule to pause under the type given in `connector` ("No active job found to pause").
           content:
             application/json:
@@ -95698,7 +95801,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller
+          description: Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -95729,7 +95832,8 @@ paths:
         Retrieve statistics for the crawling job queue including active, waiting, and completed job counts.
         Counts cover only the caller's organization.
         Any member of the organization can call this, not only admins, and gets the counts for
-        the whole organization. Query parameters are ignored.
+        the whole organization. A connected app with a knowledge limit gets the counts of the
+        connectors its limit names. Query parameters are ignored.
       operationId: getQueueStats
       security:
         - bearerAuth: []
@@ -95918,6 +96022,142 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/project-access/end:
+    post:
+      tags:
+        - Entity
+      summary: End a user's own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made before a user is removed and
+        before a removed user is restored, and repeated until it answers 200. Takes the
+        user's own grants and memberships on the hidden file collections of projects,
+        except the collections in `keep` and what was given from `givenBefore` on, whoever
+        created them; all of it or, on a failure, none. Access through a team or
+        the organization, and every other collection, stays. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body, and a user
+        that org does not have answers `closed: 0`.
+      operationId: endProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - keep
+                - restore
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                keep:
+                  type: array
+                  description: The file collections of the projects that stay the user's.
+                  items:
+                    type: string
+                restore:
+                  type: boolean
+                  description: |
+                    True before a removed user is restored: the collections not in `keep` are then also
+                    left out of what the restore gives back. False before a removal, which can run again
+                    after the projects have passed to somebody else.
+                givenBefore:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: |
+                    Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
+                    Sent before a restore, which another request may have made meanwhile.
+      responses:
+        '200':
+          description: Nothing of the user's own access is left outside `keep`
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - closed
+                  - taken
+                properties:
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: How many collections were closed to the user by this call.
+                  taken:
+                    type: array
+                    description: What this call took, for `/entity/internal/project-access/give-back`.
+                    items:
+                      $ref: '#/components/schemas/ProjectAccessTaken'
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `keep`, no `restore`, or anything else
+        '503':
+          description: The access could not be ended yet; call again
+  /entity/internal/project-access/give-back:
+    post:
+      tags:
+        - Entity
+      summary: Give a user back their own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made when a user was not removed after
+        `/entity/internal/project-access/end` took their access. What the user was given
+        since stays as it is. The service JWT must include `principal:erase`; the org is
+        taken from that token, and a user or a collection that org does not have gets
+        nothing.
+      operationId: giveBackProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - taken
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                taken:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ProjectAccessTaken'
+      responses:
+        '200':
+          description: The user has it again
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - given
+                properties:
+                  given:
+                    type: integer
+                    minimum: 0
+                    description: How many collections the user was given back.
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `taken`, or anything else
+        '503':
+          description: The access could not be given back yet; call again
   /entity/internal/memory/chat-nodes:
     get:
       tags:
@@ -101042,6 +101282,68 @@ paths:
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
         '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+
+  /agent-harness/internal/runs/{runId}/memories/packet:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Gate the passages of the run's pre-run memory packet
+      operationId: internalAgentHarnessMemoryPacket
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (memory v2 B1). Served only while this
+        Node names `memory_packet` on its claims (`HARNESS_MEMORY_PACKET`); otherwise the route is not mounted and
+        the internal listener answers 404. Of the content keys
+        the worker's memory index found for the run's request, answers those the serve gate allows on its
+        `packet` path now: the run's person's own live words, read from the conversation store and checked
+        against the content key. A key refused, erased or unknown is left out, unnamed. No keys: whether the
+        run may be given memory at all, and the partition's change sequence. Memory off for the run is
+        `off`; anything that could not be read is `incomplete`, never an empty serve.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, contentKeys]
+              properties:
+                attemptId: { type: string, maxLength: 256 }
+                fence: { type: integer, minimum: 0 }
+                contentKeys:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '200':
+          description: The gate's answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: { type: string, enum: [checked, off, incomplete] }
+                  seq: { type: integer, minimum: 0, description: "The partition's change sequence (checked only)" }
+                  parts:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [contentKey, text, speaker, saidAt, origin]
+                      properties:
+                        contentKey: { type: string }
+                        text: { type: string }
+                        speaker: { type: string, enum: [user, assistant] }
+                        saidAt: { type: integer, description: When it was said, epoch milliseconds }
+                        origin: { type: string, enum: [typed, unknown] }
+        '400': { description: Invalid request }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: "Run not found, or this Node does not serve the memory packet (no route)" }
+        '409': { description: The attempt is not the run's current attempt }
 
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forgettable:
     get:
@@ -107159,7 +107461,8 @@ paths:
         '403':
           description: |
             The caller is not an organization admin, the OAuth token is missing
-            the `connector:sync` scope, or vector-store rebuild is unavailable
+            the `connector:sync` scope, the caller is a connected app with a
+            knowledge limit, or vector-store rebuild is unavailable
             or disabled on this deployment
           content:
             application/json:
@@ -107235,7 +107538,8 @@ paths:
         '403':
           description: |
             The caller is not an organization admin, the OAuth token is missing
-            the `connector:sync` scope, or vector-store rebuild is unavailable
+            the `connector:sync` scope, the caller is a connected app with a
+            knowledge limit, or vector-store rebuild is unavailable
             or disabled on this deployment
           content:
             application/json:

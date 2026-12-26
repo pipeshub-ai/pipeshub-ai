@@ -315,20 +315,12 @@ def test_processes_sharing_a_sink_setting_write_files_of_their_own(tmp_path) -> 
 
 async def test_a_call_made_through_the_loop_bridge_is_named_after_its_caller() -> None:  # QA-N0a-5
     from app.utils.loop_bridge import run_on_loop
+    from tests.support.loop_topology import worker_loop
 
-    owner = asyncio.new_event_loop()
-    import threading
-
-    thread = threading.Thread(target=owner.run_forever, daemon=True)
-    thread.start()
     provider = _provider()
-    try:
+    with worker_loop() as owner:
         await run_on_loop(owner, provider.client.run("RETURN 1", {}))
         (row,) = gcm.snapshot()["statements"]
-    finally:
-        owner.call_soon_threadsafe(owner.stop)
-        thread.join(5)
-        owner.close()
     assert row["statement"] != "run" and "test_graph_call_metrics" in row["statement"], row["statement"]
 
 
