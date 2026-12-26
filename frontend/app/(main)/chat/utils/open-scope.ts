@@ -122,7 +122,9 @@ export function openTurnScope(
     sayNothingOpen('question');
     return null;
   }
-  const next: AppliedFilters = { ...open };
+  // The picks say it themselves.
+  const { narrowed: _narrowed, ...rest } = open;
+  const next: AppliedFilters = rest;
   for (const key of SELECTION_KEYS) {
     const ids = picks[key];
     if (!ids?.length) continue;

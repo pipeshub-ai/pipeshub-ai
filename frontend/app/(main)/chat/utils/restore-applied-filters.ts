@@ -1,7 +1,7 @@
 import { useChatStore } from '@/chat/store';
 import { isHiddenSource } from '@/chat/project-types';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
-import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { BELOW_APP_KEYS, bucketFor, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { isToolApprovalResumeQuery } from '@/chat/tool-approval';
 
@@ -130,9 +130,9 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
   };
 }
 
-/** The question says that its sources were narrowed, and lists none of them. */
+/** The question says whether its sources were narrowed, and lists none of them: what it was limited to is not known. */
 export const lostPicks = (applied: AppliedFilters | null | undefined): boolean =>
-  applied?.narrowed === true && !BUCKETS.some((bucket) => (applied[bucket] ?? []).some(isSelected));
+  applied?.narrowed !== undefined && !BUCKETS.some((bucket) => (applied[bucket] ?? []).some(isSelected));
 
 /** Stands for picks that a question could not list: a source nobody can open, so nothing is asked until others are chosen. */
 const CLOSED_PICK: AppliedFilterNode = {
@@ -142,6 +142,10 @@ const CLOSED_PICK: AppliedFilterNode = {
   connector: '',
   deleted: true,
 };
+
+/** A selection without that stand-in, which is never sent nor stored. */
+export const withoutClosedPick = (filters: ChatKnowledgeFilters): ChatKnowledgeFilters =>
+  openSources(filters, (id) => id === CLOSED_PICK.id);
 
 /** The question holds only sources named with @, which scoped that question and say nothing about the chat's own. */
 const namesOnly = (applied: AppliedFilters): boolean => {
@@ -153,8 +157,8 @@ const namesOnly = (applied: AppliedFilters): boolean => {
  * The stored filters a reopened chat goes on with, from those of its questions, oldest first: the latest question's.
  * In a project chat an older one that only names sources does not say what the chat was on, so the latest question
  * before it that does decides, also when that one had every source off.
- * In any other chat, one asked while no pick could be opened (`lostPicks`) leaves the chat on the picks of the question
- * before it. Without any there, or when that one was asked in a project the chat has left, on none that can be opened.
+ * In any other chat, one asked while no pick could be opened, or in a project the chat has left (`lostPicks`), leaves it
+ * on a source nobody can open. An older question's picks don't say: some may have been taken off since.
  */
 export function filtersToRestore(
   asked: ReadonlyArray<AppliedFilters | null | undefined>,
@@ -162,11 +166,7 @@ export function filtersToRestore(
 ): AppliedFilters | null | undefined {
   const latest = asked.at(-1);
   const unclear = (applied: AppliedFilters) => applied.narrowed === undefined && namesOnly(applied);
-  if (!inProject && lostPicks(latest)) {
-    const before = [...asked].reverse().find((applied) => !lostPicks(applied));
-    const picked = before != null && before.narrowed === undefined && BUCKETS.some((bucket) => (before[bucket] ?? []).some(isSelected));
-    return picked ? before : { apps: [CLOSED_PICK], kb: [] };
-  }
+  if (!inProject && lostPicks(latest)) return { apps: [CLOSED_PICK], kb: [] };
   if (!inProject || !latest || !unclear(latest)) return latest;
   return [...asked].reverse().find((applied) => applied != null && !unclear(applied)) ?? latest;
 }

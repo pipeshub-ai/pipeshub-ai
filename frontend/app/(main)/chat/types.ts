@@ -426,7 +426,7 @@ export interface AppliedFilters {
   recordsExact?: AppliedFilterNode[];
   /**
    * In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. In any
-   * other chat `true` with no picked source: the chat was limited to sources that could not be opened then (`lostPicks`).
+   * other chat `true` with no picked source: the chat was limited, to nothing it can name (`lostPicks`).
    */
   narrowed?: boolean;
   /**

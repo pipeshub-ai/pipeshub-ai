@@ -139,8 +139,8 @@ describe('a chat continued by the MCP chat tool', () => {
         const { body } = await inProject([{ appliedFilters }]);
         isOff(body, project);
         isOff((await inProject([{ appliedFilters: storedScopeOf(body) }])).body, project);
-        // The chat left its project since.
-        isOff((await turn([{ appliedFilters: storedScopeOf(body) }])).body);
+        // The chat left its project since: it can't be asked in nothing for ever, so that is said.
+        expect((await turn([{ appliedFilters: storedScopeOf(body) }])).error).to.include({ statusCode: 422 });
       }
     });
 
@@ -172,11 +172,9 @@ describe('a chat continued by the MCP chat tool', () => {
       ]) {
         const { body } = await inProject(rows);
         expect(sources(asked(body, project)), JSON.stringify(rows)).to.deep.equal({ apps: [], kb: [A, B] });
-        const left = (await turn([{ appliedFilters: storedScopeOf(body) }])).body;
-        for (const kept of [body, left]) {
-          const run = asked(kept);
-          expect([run.durable, sources(run), run.strictScope]).to.deep.equal([null, { apps: [], kb: [] }, true]);
-        }
+        const run = asked(body);
+        expect([run.durable, sources(run), run.strictScope]).to.deep.equal([null, { apps: [], kb: [] }, true]);
+        expect((await turn([{ appliedFilters: storedScopeOf(body) }])).error, 'the chat left it').to.include({ statusCode: 422 });
       }
     });
 
@@ -208,7 +206,7 @@ describe('a chat continued by the MCP chat tool', () => {
       /** Stores no lists: asked of the web in a project, or with nothing picked outside one. */
       const silent = {};
       const dated = { appliedFilters: { createdAfter: '2026-01-01' } };
-      const NOTHING = 'nothing', PROJECT_OWN = "the project's own", EVERYTHING = 'everything';
+      const NOTHING = 'nothing', REFUSED = 'refused', PROJECT_OWN = "the project's own", EVERYTHING = 'everything';
       type Outcome = string | string[];
 
       const outcome = (body: Record<string, unknown>): Outcome => {
@@ -224,12 +222,13 @@ describe('a chat continued by the MCP chat tool', () => {
       const cases: [string, object[], Outcome, Outcome][] = [
         ['picked', [picks(A)], [A], [A]],
         ['picked in a project', [inside.picks(A)], [A], [A]],
-        ['every project source off', [inside.off], NOTHING, NOTHING],
+        ['every project source off', [inside.off], NOTHING, REFUSED],
         ['a project nobody narrowed', [inside.own], PROJECT_OWN, [A, B]],
+        ['asked while no pick could be opened, here with a name', [lists([node(B, true)], { narrowed: true }), picks(A)], NOTHING, REFUSED],
         ['nothing stored', [silent], PROJECT_OWN, EVERYTHING],
         // A question without lists.
-        ['off, then without lists', [silent, inside.off], NOTHING, NOTHING],
-        ['off, then without lists many times', [silent, dated, silent, inside.off], NOTHING, NOTHING],
+        ['off, then without lists', [silent, inside.off], NOTHING, REFUSED],
+        ['off, then without lists many times', [silent, dated, silent, inside.off], NOTHING, REFUSED],
         ['picked in a project, then without lists', [silent, inside.picks(A)], [A], [A]],
         ['picked in a project, then dates only', [dated, inside.picks(A)], [A], [A]],
         ['nobody narrowed, then without lists', [silent, inside.own], PROJECT_OWN, [A, B]],
@@ -244,26 +243,28 @@ describe('a chat continued by the MCP chat tool', () => {
         ['picked, then another, then the first again', [names(A), names(B), picks(A)], [A], EVERYTHING],
         ['picked, named twice', [names(A), names(A), picks(A)], [A], [A]],
         ['picked, then none, then names it', [names(A), silent, picks(A)], [A], EVERYTHING],
-        ['off, then names one', [names(B), inside.off], NOTHING, NOTHING],
-        ['off, then names one and says it is not picked', [namesOnly(B), silent, inside.off], NOTHING, NOTHING],
+        ['off, then names one', [names(B), inside.off], NOTHING, REFUSED],
+        ['off, then names one and says it is not picked', [namesOnly(B), silent, inside.off], NOTHING, REFUSED],
         // A newer question that says decides alone.
         ['off, then picked', [picks(B), inside.off], [B], [B]],
-        ['picked, then off', [inside.off, picks(A)], NOTHING, NOTHING],
+        ['picked, then off', [inside.off, picks(A)], NOTHING, REFUSED],
         ['picked, then nobody narrowed', [silent, inside.own, inside.picks(A)], PROJECT_OWN, [A, B]],
       ];
       for (const [title, rows, within, outside] of cases) {
         it(title, async () => {
           expect(outcome((await inProject(rows)).body), 'in the project').to.deep.equal(within);
-          expect(outcome((await turn(rows)).body), 'outside a project').to.deep.equal(outside);
+          const { body, error } = await turn(rows);
+          if (error) expect(error).to.include({ statusCode: 422 });
+          expect(error ? REFUSED : outcome(body), 'outside a project').to.deep.equal(outside);
         });
       }
 
       it('is found behind more questions than one read holds, and the next follow-up keeps the same', async () => {
         const web = Array.from({ length: 70 }, () => silent);
-        const { body, asked: reads } = await turn([...web, inside.off]);
+        const { body, asked: reads } = await inProject([...web, inside.off]);
         expect(reads).to.have.length(2);
         expect(outcome(body)).to.equal(NOTHING);
-        expect(outcome((await turn([{ appliedFilters: storedScopeOf(body) }, ...web, inside.off])).body)).to.equal(NOTHING);
+        expect(outcome((await inProject([{ appliedFilters: storedScopeOf(body) }, ...web, inside.off])).body)).to.equal(NOTHING);
       });
 
       it("decides an agent's chat as one outside a project", async () => {
@@ -284,9 +285,9 @@ describe('a chat continued by the MCP chat tool', () => {
       expect(await next({ filters: { apps: [], kb: [] }, noSources: true })).to.deep.include(none);
       expect(await next({ filters: { apps: [], kb: [] } })).to.deep.include(whole);
       expect(await next({ filters: { apps: [], kb: [B] } })).to.deep.include({ apps: [], kb: [B] });
-      // Once the chat has left the project, none is still none.
-      const left = (await turn([{ appliedFilters: storedScopeOf({ noSources: true }, true) }])).body;
-      expect(asked(left).strictScope).to.equal(true);
+      // Once the chat has left the project, none is not everything.
+      const left = await turn([{ appliedFilters: storedScopeOf({ noSources: true }, true) }]);
+      expect(left.error).to.include({ statusCode: 422 });
     });
 
     it('a source stored without its id: left out beside one that is open, and refused alone', async () => {
