@@ -212,11 +212,18 @@ def _require_node() -> None:
         pytest.skip(reason)
 
 
+# Finding each pattern's simplest matches is most of the work: in parts, the test workers share it, and each part has
+# the whole time limit. Every pattern is in exactly one part.
+_PARTS = 8
+
+
 @pytest.mark.timeout(300)
-def test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod() -> None:
+@pytest.mark.parametrize("part", range(_PARTS))
+def test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod(part: int) -> None:
     _require_node()
-    patterns = _patterns()
-    assert len(patterns) > 60, "the walk found almost no patterns: it is broken"
+    every = _patterns()
+    assert len(every) > 60, "the walk found almost no patterns: it is broken"
+    patterns = {p: every[p] for p in sorted(every)[part::_PARTS]}
     jobs: list[tuple[str, list[str]]] = []
     for pattern in patterns:
         probes = _BMP if _engine_defined(pattern) else PROBES

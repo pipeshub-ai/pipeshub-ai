@@ -48,7 +48,10 @@ from typing import TYPE_CHECKING, Any
 from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.rewrite_lease import (
     REWRITE_LEASE_KEY,
     LeaseLost,
@@ -234,6 +237,8 @@ class ScopeBackfill:
         it never runs beside another back-fill or a rewrite. `ConnectorBusy` while another holds it. A killed pass leaves the lease to run out."""
         if not scope_fields_enabled():
             raise ScopeFieldsOff("the scope fields are off in this build; a back-fill needs them on")
+        if not graph_serves_scope_fields(self._graph):
+            raise ScopeFieldsOff("this graph store does not serve the scope fields; a back-fill needs them")
         if current_scope_generation() < 0:  # UNAVAILABLE_GENERATION: before any read, write or checkpoint
             raise ScopeGenerationUnavailable("the scope generation could not be read; fix the configuration store and run again")
         if not org_id:

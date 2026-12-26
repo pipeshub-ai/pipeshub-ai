@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import {
   scheduledTurnOf,
   scheduledTurnOrigin,
@@ -20,6 +21,7 @@ import {
   extractModelInfo,
   storedScopeOf,
 } from './utils';
+import { givenWithPicks, viewerOf } from './viewer-redaction';
 
 export type { FirstTurnInput } from '../services/conversation/turn/turn-extension';
 
@@ -98,16 +100,30 @@ export async function createPlainFirstTurn(
     { authorUserId, ...sentRunId(body) },
     body.reasoningEffort,
   );
-  const { conversation, userRow } = await openConversation(
-    sessionFields(input, authorUserId, orgId),
-    userMessage,
-  );
+  const session = sessionFields(input, authorUserId, orgId);
+  const [{ conversation, userRow }, sourcesGiven] = await Promise.all([
+    openConversation(session, userMessage),
+    // Said, not left out: an answer with none is from before it was kept, or can't say what it was given.
+    givenWithPicks(
+      input.deps.appConfig,
+      viewerOf(authorUserId, orgId),
+      userMessage.appliedFilters,
+      { recordIds: [], complete: true },
+      // A project's own sources are no more its asker's pick than an agent's are.
+      {
+        agentChat:
+          input.target.kind === 'agent' || session.projectId !== undefined,
+        sent: searchedScopeOf(body as Record<string, unknown>),
+      },
+    ),
+  ]);
   return {
     conversation,
     userRow,
     run: {
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
+      sourcesGiven,
       ...sentRunId(body),
     },
   };
