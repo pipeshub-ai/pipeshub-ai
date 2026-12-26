@@ -8,6 +8,7 @@
  */
 import type { CountedAnswers } from '../../../../src/modules/agent-harness/ports/collaborator-turns';
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import {
@@ -55,7 +56,8 @@ import {
   resetVisibility,
 } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
-import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { getConversationRepository, type NewMessage } from '../../../../src/libs/repositories/conversation';
+import { createCompareBranch, replaceTurnWithBranch } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
 import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
 import {
@@ -946,7 +948,10 @@ export function describeCollaboratorTurnsContract(
         };
         const givenToBob = async (sessionId: string): Promise<unknown> => {
           clock.set(clock.now() + 10);
-          return visibleOf(await send(bob, { sessionId }));
+          const asked = await send(bob, { sessionId });
+          const given = await visibleOf(asked);
+          await end(asked.run);
+          return given;
         };
         /** A chat whose first turn, made with `tool`, is answered. */
         const chat = async (tool?: string): Promise<{ sessionId: string; first: string }> => {
@@ -1017,6 +1022,75 @@ export function describeCollaboratorTurnsContract(
           expect(await backend.admissionStore.labelledRunIds!(userId(), sessionId, bob, 9), 'another org').to.deep.equal([]);
           othersTurns = { visible: 1, judged: 3, timeoutMs: 5_000 };
           expect(await givenToBob(sessionId)).to.equal(undefined);
+        });
+
+        describe('in a chat with an answer no run of its own made', () => {
+          const row = (over: object): NewMessage =>
+            ({ messageType: 'bot_response', content: 'An answer.', contentFormat: 'MARKDOWN', ...over }) as unknown as NewMessage;
+          const add = (sessionId: string, message: NewMessage) =>
+            as(() => getConversationRepository().appendMessages(sessionId, orgId, [message]));
+          const holdsOther = (sessionId: string, org = orgId) => backend.admissionStore.holdsOtherAnswers!(org, sessionId);
+
+          for (const [what, message] of [
+            ['a fork (copied, no run)', row({ copied: true })],
+            ["a fork's question", row({ messageType: 'user_query', copied: true })],
+            ["a stand-in for another person's turn", row({ messageType: 'user_query', foreignTurn: true })],
+            ["an old fork: unmarked, naming the source chat's run", row({ runId: 'run-of-the-source' })],
+            ['an answer from before durable runs', row({})],
+          ] as const) {
+            it(`S2-1j: none passes: ${what}`, async () => {
+              const { sessionId, first } = await chat();
+              expect(await holdsOther(sessionId)).to.equal(false);
+              expect(await givenToBob(sessionId), 'before').to.deep.equal([first]);
+              await add(sessionId, message);
+              expect(await holdsOther(sessionId)).to.equal(true);
+              expect(await givenToBob(sessionId)).to.equal(undefined);
+            });
+          }
+
+          it('S2-1k: none passes once the answer of a Compare branch was chosen', async () => {
+            const { sessionId, first } = await chat();
+            clock.set(clock.now() + 10);
+            await answer(await send(alice, { sessionId }), null);
+            expect(await givenToBob(sessionId), 'before').to.deep.equal([first]);
+            await as(async () => {
+              const repo = getConversationRepository();
+              const actor = { userId: alice, orgId };
+              const parent = (await repo.findOwned({ kind: 'chat' }, sessionId, actor))!;
+              const rows = await repo.listMessages(sessionId, { orgId });
+              // Bob's last question goes first: a choice never replaces what someone else wrote.
+              const mine = rows.filter(({ dto }) => dto.seq <= rows[3]!.dto.seq);
+              await repo.deleteMessages(rows.slice(4).map(({ dto }) => dto._id), orgId, undefined, sessionId);
+              const { conversation: branch } = await createCompareBranch(parent, mine[2]!.dto, alice, orgId);
+              await repo.appendMessages(branch._id, orgId, [
+                row({ messageType: 'user_query', content: 'asked in the branch' }),
+                row({ runId: 'run-of-the-branch', label: labelOf('r1') }),
+              ]);
+              expect(await replaceTurnWithBranch(parent, branch, 2)).to.equal(2);
+            });
+            expect(await givenToBob(sessionId)).to.equal(undefined);
+          });
+
+          it('S2-1l: an answer in another chat or of another org, and a question or an error that names no run, change nothing', async () => {
+            const { sessionId, first } = await chat();
+            const other = await chat();
+            await add(other.sessionId, row({ copied: true }));
+            await add(sessionId, row({ messageType: 'error' }));
+            await add(sessionId, row({ messageType: 'user_query' }));
+            expect(await holdsOther(sessionId)).to.equal(false);
+            expect(await holdsOther(other.sessionId, userId()), 'asked for another org').to.equal(false);
+            expect(await givenToBob(sessionId)).to.deep.equal([first]);
+          });
+
+          it('S2-1m: none passes when it cannot be read', async () => {
+            const { sessionId } = await chat();
+            const read = sinon.stub(backend.admissionStore, 'holdsOtherAnswers').rejects(new Error('no answer'));
+            try {
+              expect(await givenToBob(sessionId)).to.equal(undefined);
+            } finally {
+              read.restore();
+            }
+          });
         });
 
         it('S2-1i: none passes when the answers are not read in time, and the read stops', async () => {

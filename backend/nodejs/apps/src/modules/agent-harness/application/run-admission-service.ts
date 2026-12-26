@@ -1189,7 +1189,10 @@ export class RunAdmissionService {
       .sort();
   }
 
-  /** The newest turns of others whose stored answers, and those of every turn before them, allow them (`CountedAnswers`). */
+  /**
+   * The newest turns of others whose stored answers, and those of every turn before them, allow them (`CountedAnswers`);
+   * none in a chat that holds answers its own runs did not make.
+   */
   private async countedTurns(
     request: SubmitDurableRun,
     sessionId: string,
@@ -1201,9 +1204,12 @@ export class RunAdmissionService {
       (await this.store.labelledTurns?.(orgId, sessionId, actorId)) ?? [];
     if (newest.length === 0 || this.countedAnswers === undefined)
       return newest;
-    const runIds =
-      (await this.store.labelledRunIds?.(orgId, sessionId, actorId, judged)) ??
-      [];
+    const [others, runIds = []] = await Promise.all([
+      this.store.holdsOtherAnswers?.(orgId, sessionId),
+      this.store.labelledRunIds?.(orgId, sessionId, actorId, judged),
+    ]);
+    // In a chat with a copied answer, or one no run of its own made, none is given: what those were made with is not known.
+    if (others !== false) return [];
     // What came before the oldest of so many is not known.
     if (runIds.length === 0 || runIds.length >= judged) return [];
     const counted = await this.countedAnswers({

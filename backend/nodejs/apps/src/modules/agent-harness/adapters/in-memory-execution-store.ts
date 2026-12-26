@@ -1821,6 +1821,11 @@ export class InMemoryExecutionStore
       .map((run) => run.runId);
   }
 
+  /** It keeps no messages: a chat here has only the answers of its own runs. */
+  async holdsOtherAnswers(): Promise<boolean> {
+    return false;
+  }
+
   /** What `labelledTurns` lists, newest first. */
   private othersLabelled(
     orgId: string,
