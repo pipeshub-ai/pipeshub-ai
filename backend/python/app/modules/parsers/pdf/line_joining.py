@@ -18,8 +18,10 @@ if TYPE_CHECKING:
     from docling.datamodel.pipeline_options import ThreadedPdfPipelineOptions
 
 
-# A citation or footnote mark after a word ("TION[1, 2]", "TION(1)") says nothing about the word being a code.
-_CITATION = re.compile(r"\[[\d,\s–-]*\]|\(\d{1,3}\)")
+# Citations and footnote marks ("TION[1, 2]", "TION(2020)", or "TION[1," cut by the line end): their digits say nothing about
+# the word being a code. In round brackets only after a word: "FORM-" / "(123)" is a code.
+_NUMBERS = r"\d{1,4}[a-z]?(?:[,;\s–-]+\d{1,4}[a-z]?)*[,;\s]*"
+_CITATION = re.compile(rf"\[{_NUMBERS}(?:\]|$)|(?<=\w)\({_NUMBERS}(?:\)|$)")
 
 
 def _hyphen_belongs_to_a_code(line: str, following: str) -> bool:
@@ -28,13 +30,14 @@ def _hyphen_belongs_to_a_code(line: str, following: str) -> bool:
 
     A word in capitals with a bare footnote digit ("COMMUNI-" / "CATION5") looks like a code and keeps its hyphen, as printed:
     a stray hyphen in a word reads better than a part number that does not exist."""
-    before, after = line.split(), _CITATION.sub("", following).split(maxsplit=1)
+    # A placeholder, so that the word after a citation does not move up to the hyphen.
+    before, after = (_CITATION.sub("*", text).split() for text in (line, following))
     if not line.endswith("-") or not before or not after or len(before[-1]) < 2:
         return False
     head, tail = before[-1], after[0]
     if not head[-2].isalnum() or (head[-2].islower() and tail[0].islower()):
         return False
-    return re.search(r"\d", _CITATION.sub("", head) + tail) is not None
+    return any(char.isdecimal() for char in head + tail)
 
 
 class CodeKeepingPageAssembleModel(PageAssembleModel):
