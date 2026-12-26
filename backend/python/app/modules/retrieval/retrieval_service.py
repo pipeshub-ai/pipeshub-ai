@@ -80,8 +80,11 @@ from app.modules.retrieval.lexical_search import (
 )
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
+    found_records,
+    is_refusal,
     is_storage_outage,
     join_flags,
+    join_published,
     merge_chunk_responses,
 )
 from app.modules.retrieval.people_filter import (
@@ -248,6 +251,15 @@ class _PublicationScope:
 
     published: PublishedMap
     caller_own: dict[str, str] | None
+
+
+@dataclass(frozen=True)
+class _BesideOwn:
+    """The scope of the search that adds what is published to a reader's own answer: the records of that answer
+    (vrid -> recordId), checked again as their own, and the published ones, in one ranking."""
+
+    own: dict[str, str]
+    published: PublishedMap
 
 
 # Applied when a caller passes no limit at all. Matches `search_with_filters`'s
@@ -1344,6 +1356,8 @@ class RetrievalService:
         time_range: dict[str, int] | None,
         caller_user_id: str | None,
         people_self_user_id: str | None,
+        published_apart: PublishedMap | None = None,
+        beside_own: _BesideOwn | None = None,
     ) -> Scope:
         """``allowed_scope``, shared through ``flights`` only under people: an unfiltered or container
         search computes its own, inline."""
@@ -1352,7 +1366,9 @@ class RetrievalService:
             "caller_user_id": caller_user_id, "people_self_user_id": people_self_user_id,
         }
         if flights is None or not is_record_level(filter_groups):
-            return await self.allowed_scope(user_id, org_id, filter_groups, **kwargs)
+            return await self.allowed_scope(
+                user_id, org_id, filter_groups, **kwargs, published_apart=published_apart, beside_own=beside_own,
+            )
         key = scope_key(
             org_id=org_id, user_id=user_id, caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
             filter_groups=filter_groups, time_range=time_range, virtual_record_ids=virtual_record_ids_from_tool,
@@ -1371,8 +1387,14 @@ class RetrievalService:
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
         people_self_user_id: str | None = None,
+        published_apart: PublishedMap | None = None,
+        beside_own: _BesideOwn | None = None,
     ) -> Scope:
         """The scope ``search_with_filters`` searches in, for these inputs (see ``allowed_scope.Scope``).
+
+        ``published_apart`` receives what is published to a reader searching as themselves, and the scope is then their
+        own access alone, by its containers as without publications. ``beside_own``: the scope is exactly the records
+        it names (``_BesideOwn``). Without either, the scope is both together, which lists every record the reader can read.
 
         Computed without the notes a search makes: the search notes ``trace_path`` and ``early_notices`` itself, so a
         scope shared by several searches is never noted by its computation.
@@ -1441,11 +1463,26 @@ class RetrievalService:
         # written for it: a filtered search never shares an entry with an unfiltered one.
         remembered = fallback_on and not record_level and narrow_access_memo.is_narrow(memo_key)
         try:
-            publication_scope = await self._publication_scope(
-                user_id, org_id, caller_user_id, filters, time_range,
-                record_level=record_level,
+            publication_scope = _PublicationScope(beside_own.published, None) if beside_own is not None else (
+                await self._publication_scope(
+                    user_id, org_id, caller_user_id, filters, time_range,
+                    record_level=record_level,
+                )
             )
-            if publication_scope is not None:
+            if published_apart is not None and publication_scope is not None and publication_scope.caller_own is None:
+                published_apart.update(publication_scope.published)
+                publication_scope = None
+            if beside_own is not None:
+                remembered = False
+                containers = None
+                accessible_virtual_id_to_record_id = {
+                    **{key: disclosed[0] for key, disclosed in beside_own.published.items()}, **beside_own.own,
+                }
+                published_via = {
+                    key: disclosed[1] for key, disclosed in beside_own.published.items() if key not in beside_own.own
+                }
+                user = await self._get_user_cached(user_id, org_id)
+            elif publication_scope is not None:
                 # The exact record-id path: the publication union (or the caller's bound) is built up
                 # front, so the narrow-access memo, which only picks a route for own access, has no say.
                 remembered = False
@@ -1854,9 +1891,13 @@ class RetrievalService:
         several sources, one call each), so no such plan is made and the search fetches only what was asked for.
 
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
-        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
-        started = time.monotonic()
-        sink = _ChunkSink()
+        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter.
+
+        For a reader searching as themselves, their own access keeps its container filter, whatever its size. What is
+        published to them is found by a second search over the records of that answer and the published ones together
+        (``_BesideOwn``). It says at which places the published passages belong; the own answer keeps its order, and
+        ``limit`` counts matches. No second search when nothing is published to them, or the first one was refused.
+        shortcut: one search after the other, as the second needs the first one's records."""
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
@@ -1864,6 +1905,28 @@ class RetrievalService:
                 # Only when set, so a search without them makes the calls it always made.
                 **({"evidence_for": evidence_for} if evidence_for else {}), **({"exact": True} if exact else {}),
                 **({} if hosted_rerank else {"hosted_rerank": False})}
+        published: PublishedMap = {}
+        own = await self._search_in_chunks(args, {**opts, "_published_apart": published})
+        if not published or is_refusal(own):
+            return own
+        beside = _BesideOwn(found_records(own), published)
+        try:
+            joint = await self._search_in_chunks(args, {**opts, "_beside_own": beside})
+        except _STORE_FAILURES as exc:
+            if own.get("status") != Status.SUCCESS.value:
+                raise
+            log_failure(self.logger, "search.published_failed", exc, include_error_text=False)
+            joint = None
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        if (evidence := own.get("evidencePlan")) is not None:
+            size = max(size, evidence.search_limit)
+        return join_published(own, joint, size)
+
+    async def _search_in_chunks(self, args: tuple[Any, ...], opts: dict[str, Any]) -> dict[str, Any]:
+        """One search, run once per chunk of an edition's narrowing (``search_with_filters``)."""
+        started = time.monotonic()
+        sink = _ChunkSink()
+        limit = args[4]
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1954,6 +2017,8 @@ class RetrievalService:
         hosted_rerank: bool = True,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
+        _published_apart: PublishedMap | None = None,
+        _beside_own: _BesideOwn | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
 
@@ -1994,6 +2059,7 @@ class RetrievalService:
                 user_id, org_id, filter_groups, scope_flights,
                 virtual_record_ids_from_tool=virtual_record_ids_from_tool, time_range=time_range,
                 caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
+                published_apart=_published_apart, beside_own=_beside_own,
             )
             if scope.trace_path is not None:
                 search_trace.note_path(scope.trace_path[0], memo=scope.trace_path[1])
@@ -2107,12 +2173,13 @@ class RetrievalService:
             # the places a capped source gives up (SEARCH_SOURCE_DIVERSITY).
             # Not under a publication scope: the deeper read checks own access only, and would neither
             # admit what a publication discloses nor hold a delegated search to its caller's access.
+            # Beside a reader's own answer it is right: it keeps that answer's variety, and the published hits come from the plain read.
             diversity = (
                 active_source_diversity(
                     scope_ids=requested_scope_ids(filters),
                     scope_virtual_ids=scope_virtual_ids,
                 )
-                if knowledge_search and publication_scope is None and not caller_checked
+                if knowledge_search and (publication_scope is None or _beside_own is not None) and not caller_checked
                 else None
             )
             enumerated_map: dict[str, str] | None = None
@@ -2237,6 +2304,9 @@ class RetrievalService:
                     published_via = await self._published_hits(
                         search_results, enumerated, published_via, scopes, org_id,
                     )
+                    if _beside_own is not None and published_via:
+                        # Read before the reader's own search: one withdrawn since then discloses nothing.
+                        published_via = await self._still_published(published_via, user_id, org_id)
                     accessible_virtual_id_to_record_id.update(
                         {vrid: enumerated[vrid] for vrid in published_via}
                     )
@@ -4110,6 +4180,14 @@ class RetrievalService:
         admitted = {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
         search_trace.note_access_check(hits, admitted, via="publication")
         return admitted
+
+    async def _still_published(
+        self, published_via: dict[str, Publication], user_id: str, org_id: str,
+    ) -> dict[str, Publication]:
+        """The hits whose publication is live and meant for the reader now. Raises when that cannot be read."""
+        principal = await self.publications.principal(user_id, org_id) if await self.publications.enabled() else None
+        live = {p.id for p in await self.publications.admitting(principal)} if principal is not None else set()
+        return {vrid: publication for vrid, publication in published_via.items() if publication.id in live}
 
     async def _within_caller_access(
         self, permitted: dict[str, str], caller_user_id: str | None, org_id: str, *, record_exact: bool = False,

@@ -8,9 +8,11 @@ carries its incomplete flags, so the readable chunks still answer; when no chunk
 """
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.degraded_notice import (
     STORAGE_INCOMPLETE_FLAG,
     STORAGE_INCOMPLETE_MESSAGE,
@@ -150,7 +152,101 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
             out[flag] = earlier[flag]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
-        out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
+        out["accessNotices"] = [n for i, n in enumerate(notices) if n not in notices[:i]]
     if lost_to_storage(final) or lost_to_storage(earlier):
         return said_incomplete(out)
     return out
+
+
+#: What an answer says when one of its two searches (the reader's own access, what is published beside it) failed.
+PUBLISHED_SEARCH_INCOMPLETE = "Some sources could not be searched, so these results may be incomplete."
+
+
+def found_records(answer: dict[str, Any]) -> dict[str, str]:
+    """The records an answer's passages come from, virtual record id -> record id."""
+    metas = [hit.get("metadata") or {} for hit in answer.get("searchResults") or [] if isinstance(hit, dict)]
+    return {m["virtualRecordId"]: m["recordId"] for m in metas if m.get("virtualRecordId") and m.get("recordId")}
+
+
+def _beside_a_failed(answer: dict[str, Any], failed: dict[str, Any] | None) -> dict[str, Any]:
+    """``answer``, said to be incomplete: the other search (None: it raised) failed. Noted for the turn's final answer too."""
+    degraded_notice.note("published_search")
+    if is_storage_outage(failed):
+        return join_flags(answer, failed)
+    return {**answer, "searchIncomplete": answer.get("searchIncomplete") or PUBLISHED_SEARCH_INCOMPLETE, "searchDegraded": True}
+
+
+def is_refusal(answer: dict[str, Any]) -> bool:
+    """The request itself was refused (too many records for an exact scan, a filter too broad): not an outage, so nothing
+    else found may stand in for it."""
+    return bool(answer.get("exactRefused")) or answer.get("status") == Status.INVALID_FILTER.value
+
+
+def _sections(answer: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """The passages of an answer in its order, those of one matched section (a table, a thread) together."""
+    sections: dict[Any, list[dict[str, Any]]] = {}
+    for hit in answer.get("searchResults") or []:
+        meta, group = hit.get("metadata") or {}, hit.get("block_group_index")
+        sections.setdefault(id(hit) if group is None else (meta.get("virtualRecordId"), group), []).append(hit)
+    return list(sections.values())
+
+
+def _matches(section: list[dict[str, Any]]) -> int:
+    """How many places of the limit a section takes: its matched passages, not the neighbours it brought along."""
+    return max(1, sum(hit.get("distanceFromMatch") == 0 for hit in section))
+
+
+def _placed(own: dict[str, Any], joint: dict[str, Any], published: set[str], limit: int) -> dict[str, Any]:
+    """``own`` with the ``published`` passages of ``joint`` at the places ``joint`` ranks them. The own passages keep their
+    order and fill the other places; the limit cuts the last of them. ``joint`` never reorders them: it ranks them among
+    fewer passages than their own search did. A placed section's score lies between those of the own sections around it,
+    as later steps sort by score and the two searches' scores do not compare."""
+    rest, page, used, place = iter(_sections(own)), [], 0, 0
+
+    def fill(until: int) -> None:
+        nonlocal used
+        while used < until and (section := next(rest, None)) is not None:
+            page.append((section, section[0].get("score") or 0.0))
+            used += _matches(section)
+
+    for section in _sections(joint):
+        if (section[0].get("metadata") or {}).get("virtualRecordId") in published:
+            fill(place)
+            page.append((section, None))
+            used += _matches(section)
+        place += _matches(section)
+    fill(limit)
+    hits: list[dict[str, Any]] = []
+    for at, (section, score) in enumerate(page):
+        above = next((s for _, s in reversed(page[:at]) if s is not None), None)
+        below = next((s for _, s in page[at + 1:] if s is not None), None)
+        if score is None and (above is not None or below is not None):
+            between = math.nextafter(below, math.inf) if above is None else math.nextafter(above, -math.inf) if below is None else (above + below) / 2
+            hits.extend({**hit, "score": between} for hit in section)
+        else:
+            hits.extend(section)
+    order = list(dict.fromkeys((hit.get("metadata") or {}).get("recordId") for hit in hits))
+    records = {r.get("_key"): r for r in [*(joint.get("records") or []), *(own.get("records") or [])]}
+    out = {**own, "searchResults": hits, "records": [records[key] for key in order if key in records],
+           "virtual_to_record_map": {**(joint.get("virtual_to_record_map") or {}), **(own.get("virtual_to_record_map") or {})}}
+    omitted = {**(joint.get("omittedPassages") or {}), **(own.get("omittedPassages") or {})}
+    if omitted:
+        out["omittedPassages"] = {key: n for key, n in omitted.items() if key in order}
+    return out
+
+
+def join_published(own: dict[str, Any], joint: dict[str, Any] | None, limit: int) -> dict[str, Any]:
+    """The answer to a reader's search from ``own``, over their own access, and ``joint``, over the records ``own`` found
+    and what is published to them (None: it raised): ``own`` with the published passages ``joint`` found placed in it
+    (``_placed``). When one of them failed, the other's passages stand and the answer says it may be incomplete; with
+    none, the failure is the answer."""
+    own_failed = not (_is_success(own) or _is_nothing_found(own))
+    if not (_is_success(joint) or _is_nothing_found(joint)):
+        return _beside_a_failed(own, joint) if joint is None or _is_success(own) else own if own_failed else joint
+    published = found_records(joint).keys() - found_records(own).keys()
+    if not published:
+        # Its notices are those of a search that found nothing; its flags say what it could not search.
+        return own if own_failed else join_flags(own, {k: v for k, v in joint.items() if k != "accessNotices"})
+    if own_failed:
+        return _beside_a_failed(joint, own)
+    return join_flags(_placed(own, joint, published, limit), joint) if _is_success(own) else join_flags(joint, own)

@@ -76,11 +76,15 @@ class RecordReadGate:
 
     async def decide_many(self, record_ids: Sequence[str]) -> dict[str, ReadDecision]:
         """``decide`` of every id at once; a failed check raises for all of them."""
-        return {rid: grant.decision for rid, grant in (await self.decide_grants(record_ids)).items()}
+        grants = await self.decide_grants(record_ids)
+        if undecided := [rid for rid in dict.fromkeys(record_ids) if rid not in grants]:
+            grants |= await self.decide_grants(undecided)  # none of them is the reader's own, so this raises again
+        return {rid: grant.decision for rid, grant in grants.items()}
 
     async def decide_grants(self, record_ids: Sequence[str]) -> dict[str, ReadGrant]:
         """``decide_many`` with the publication behind each published decision (the caller's, for a
-        service-account agent): a record served through a publication carries it into the record map (H4)."""
+        service-account agent): a record served through a publication carries it into the record map (H4).
+        Where the publications cannot be read, the ids only they could open are left out; asked alone, they raise."""
         ids = list(dict.fromkeys(record_ids))
         if not ids:
             return {}

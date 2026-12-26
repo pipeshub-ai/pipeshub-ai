@@ -246,14 +246,15 @@ async def test_rs7_flag_off_reads_no_publication_and_searches_as_today(world: Wo
 
 
 @pytest.mark.usefixtures("container_filter_on")
-async def test_rs8_a_publication_takes_the_record_id_path(world: World, mock_graph_provider: Any) -> None:  # noqa: ANN401
+async def test_rs8_a_publication_leaves_own_access_on_the_container_path(world: World, mock_graph_provider: Any) -> None:  # noqa: ANN401
+    """What is published is found by a second search over record ids, for its audience alone."""
     world.own["alice"] = {"v-own": "r-own"}
-    # The container filter is always on since main #4255: only a publication sends a search down the record-id path.
     await world.publish(Audience(user_ids=frozenset({"alice"})))
-    await world.search("alice")
-    mock_graph_provider.get_accessible_containers.assert_not_awaited()
-    await world.search("bob")
+    filtered, returned, _ = await world.search("alice")
     mock_graph_provider.get_accessible_containers.assert_awaited()
+    assert set(KB_RECORDS) <= filtered and set(KB_RECORDS) <= set(returned)
+    filtered, returned, _ = await world.search("bob")
+    assert not set(KB_RECORDS) & (filtered | set(returned))
 
 
 async def test_rs9_a_publication_of_a_deleted_container_grants_nothing(world: World) -> None:
