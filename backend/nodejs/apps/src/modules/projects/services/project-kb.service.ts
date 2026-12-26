@@ -664,14 +664,20 @@ export class ProjectKnowledgeBaseService {
           closed(ids);
         });
         // Not as a grant: one taken away since the list was read stays away.
-        await this.setTeamLevel(
+        const lowered = await this.setTeamLevel(
           appConfig,
           stored.orgId,
           linked,
           lowerTeams,
           'READER',
+          this.REVOKE_TIMEOUT_MS,
         );
-        lowerTeams.forEach((id) => given.set(id, 'READER'));
+        // One it did not find to lower holds nothing now: if the project names it, it is due.
+        lowerTeams.forEach((id) => given.delete(id));
+        for (const id of lowered) {
+          given.set(id, 'READER');
+          reduced.add(id);
+        }
         await each(
           lower.map(([id]) => id).filter((id) => !wasOwner(id)),
           (ids) => setRole(ids, 'READER'),
@@ -778,8 +784,16 @@ export class ProjectKnowledgeBaseService {
     const lowerTeams = [...raisedTeams, ...(stored ? teamIds : [])].filter(
       (id) => (stored ? teamsNow?.get(id) === 'READER' : true),
     );
+    let lowered: string[] = [];
     try {
-      await this.setTeamLevel(appConfig, orgId, kbId, lowerTeams, 'READER');
+      lowered = await this.setTeamLevel(
+        appConfig,
+        orgId,
+        kbId,
+        lowerTeams,
+        'READER',
+        this.REVOKE_TIMEOUT_MS,
+      );
     } catch {
       this.notTakenBack(projectId, kbId);
     }
@@ -790,6 +804,7 @@ export class ProjectKnowledgeBaseService {
       kbId,
       people,
       requests[0]?.teamIds ?? [],
+      lowered,
     );
   }
 
@@ -822,6 +837,8 @@ export class ProjectKnowledgeBaseService {
    * none. Each alone, so that one who is refused holds up no other. The project is read again after the grants, and who it
    * gives less by then is taken off again; it ends with taking away, never with a grant that nobody compared. Noted first,
    * as every grant, so that one the project doesn't give later is taken away. Doesn't throw.
+   *
+   * `loweredTeams` still read the files: of them only those that may edit by now get anything.
    */
   private static async giveToThoseNamedMeanwhile(
     appConfig: AppConfig,
@@ -829,8 +846,11 @@ export class ProjectKnowledgeBaseService {
     projectId: string,
     kbId: string,
     userIds: string[],
-    teamIds: string[],
+    closedTeams: string[],
+    loweredTeams: string[],
   ): Promise<void> {
+    const reads = new Set(loweredTeams);
+    const teamIds = [...closedTeams, ...loweredTeams];
     const namedNow = async (): Promise<Map<string, KbRole>> => {
       const stored = await getProjectRepository().getLive(projectId);
       if (!stored || stored.linkedKnowledgeBaseId !== kbId) return new Map();
@@ -860,9 +880,10 @@ export class ProjectKnowledgeBaseService {
         const named = await namedNow();
         for (const id of due) {
           const role = named.get(id);
-          if (!role) continue;
+          if (!role || (role === 'READER' && reads.has(id))) continue;
           // Before it is sent: one whose answer is lost may stand.
           given.set(id, role);
+          reads.delete(id);
           try {
             if (isTeam(id)) {
               await this.grantTeam(
@@ -988,7 +1009,7 @@ export class ProjectKnowledgeBaseService {
 
   /** Collections, with the teams that may change them, whose grants were seen to name a level since this server started. */
   private static readonly levelledTeams = new Set<string>();
-  /** The project page waits for it, so it is short. */
+  /** For opening a project: the page waits for it, so it is short. Lowering in a save waits as long as any other removal. */
   private static readonly TEAM_LEVEL_TIMEOUT_MS = 3_000;
   /** The most the connectors service takes in one request (`ProjectFilesTeamLevelRequest`). */
   private static readonly TEAMS_A_REQUEST = 500;
@@ -1075,6 +1096,7 @@ export class ProjectKnowledgeBaseService {
     kbId: string,
     teamIds: string[],
     role: TeamLevel,
+    timeoutMs = this.TEAM_LEVEL_TIMEOUT_MS,
   ): Promise<string[]> {
     const token = new AuthTokenService(
       appConfig.jwtSecret,
@@ -1092,7 +1114,7 @@ export class ProjectKnowledgeBaseService {
         HttpMethod.POST,
         { authorization: `Bearer ${token}` },
         { teamIds: teamIds.slice(i, i + this.TEAMS_A_REQUEST), role },
-        { timeoutMs: this.TEAM_LEVEL_TIMEOUT_MS, retries: 1 },
+        { timeoutMs, retries: 1 },
       );
       if (response.statusCode !== 200) {
         throw handleBackendError(

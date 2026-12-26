@@ -1961,6 +1961,75 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(grants.has('t')).to.equal(false);
     });
 
+    it('gives a team that is named again its access when a removal under way took it before it was lowered', async () => {
+      stored = project(team('t', 'viewer'));
+      grants = new Map([['t', 'WRITER']]);
+      after = { uri: permissionsUrl(KB), run: () => { grants.delete('t'); } };
+      await sync('members');
+      expect(grants.get('t')).to.equal('READER');
+    });
+
+    for (const gives of ['all', 'nothing'] as const) {
+      it(`raises a team it lowered again when a save makes it an editor meanwhile (gives ${gives})`, async () => {
+        stored = project(team('t', 'viewer'), team('other', 'editor'));
+        grants = new Map([['t', 'WRITER'], ['other', 'READER']]);
+        after = { uri: levelUrl, run: () => { stored = project(team('t', 'editor'), team('other', 'editor')); } };
+        await sync(gives);
+        expect(Object.fromEntries(grants)).to.deep.equal({ t: 'WRITER', other: gives === 'all' ? 'WRITER' : 'READER' });
+      });
+    }
+
+    it('waits as long to lower a team as for any other removal, and not longer than a page may to open one', async () => {
+      stored = project(team('t', 'viewer'));
+      grants = new Map([['t', 'WRITER']]);
+      await sync('members');
+      stored = project(team('t', 'editor'));
+      grants = new Map([['t', null]]);
+      await open();
+      expect(exec.getCalls().filter((c) => c.args[0] === levelUrl).map((c) => [c.args[3].role, c.args[4].timeoutMs]))
+        .to.deep.equal([['READER', ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS], ['WRITER', 3_000]]);
+    });
+
+    describe('when a sync that raised a team cannot finish', () => {
+      /** `t` reads the files, a save makes it an editor; after the raise the project says `then` and the list can't be read. */
+      const failing = async (then: any[], next?: () => void) => {
+        stored = project(team('t', 'editor'));
+        grants = new Map([['t', 'READER']]);
+        const raised = () => {
+          stored = project(...then);
+          exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+          if (next) after = { uri: levelUrl, run: next };
+        };
+        after = { uri: permissionsUrl(KB), run: () => { after = { uri: permissionsUrl(KB), run: raised }; } };
+        await expectRejection(sync('members'), ServiceUnavailableError);
+        const [lowering] = exec.getCalls().filter((c) => c.args[0] === levelUrl);
+        expect(lowering!.args[3]).to.deep.equal({ teamIds: ['t'], role: 'READER' });
+        expect(lowering!.args[4].timeoutMs).to.equal(ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS);
+        // In the organization of the project, with the service's own right.
+        const claims = claimsOf(lowering!.args[2] as Record<string, string>);
+        expect([claims['orgId'], claims['scopes']]).to.deep.equal([ORG_ID, ['project-files:level']]);
+      };
+
+      it('lowers it again in the project\'s own organization, and gives nothing it has', async () => {
+        await failing([team('t', 'viewer')]);
+        expect(grants.get('t')).to.equal('READER');
+        expect(exec.lastCall.args[0]).to.equal(levelUrl);
+      });
+
+      it('raises it once more when a save made it an editor while it was lowered', async () => {
+        await failing([team('t', 'viewer')], () => { stored = project(team('t', 'editor')); });
+        expect(grants.get('t')).to.equal('WRITER');
+      });
+
+      it('leaves it reading when that is taken back too', async () => {
+        await failing([team('t', 'viewer')], () => {
+          stored = project(team('t', 'editor'));
+          after = { uri: permissionsUrl(KB), run: () => { stored = project(team('t', 'viewer')); } };
+        });
+        expect(grants.get('t')).to.equal('READER');
+      });
+    });
+
     it('lowers also when nothing is to be given, and never raises then', async () => {
       stored = { ...project(team('views', 'viewer'), team('old-view', 'viewer'), team('old-edit', 'editor')), visibility: 'org' };
       grants = new Map([['views', 'WRITER'], ['old-view', null], ['old-edit', null], [ALL, null]]);
