@@ -288,8 +288,7 @@ export function useAgentBuilderReconstruction(): {
             const kbName = knowledgeItem.name || knowledgeItem.displayName || t('agentBuilder.nodeCollectionFallbackName');
             const kbDisplayName = knowledgeItem.displayName || knowledgeItem.name || kbName;
             // connectorId is a KB's own id under the per-KB-app model; recordGroups
-            // is only read here as a backward-compat fallback for agents saved
-            // before that model (never written back out — see filters below).
+            // names it only for agents saved before that model.
             const kbId = connectorId || kbIdsInRecordGroups[0] || recordGroups[0] || knowledgeItem._key || '';
 
             const matchingKB = knowledgeBases.find((kb) => kb.id === kbId);
@@ -314,9 +313,11 @@ export function useAgentBuilderReconstruction(): {
                   kbId: finalKbId,
                   kbName: finalKbName,
                   connectorInstanceId: kbConnectorId,
+                  // As stored, so that a save keeps the limit; the KB's own id is not part of one.
                   filters: {
+                    ...filtersParsed,
+                    recordGroups: connectorId ? recordGroups.filter((id) => id !== finalKbId) : [],
                     records,
-                    ...(Array.isArray(filtersParsed.nodes) ? { nodes: filtersParsed.nodes } : {}),
                   },
                   selectedRecords: records,
                   similarity: 0.8,

@@ -75,6 +75,7 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
     ...overrides,
   };
   doc.save = sinon.stub().resolvesThis();
+  doc.$inc = sinon.stub();
   return doc;
 }
 
@@ -635,12 +636,13 @@ describe('ProjectService', () => {
       const project = makeProjectDoc({ aclVersion: 2 });
       sinon.stub(Project, 'findOne').resolves(project);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'private' });
-      expect(bumps.project.called).to.equal(false);
+      expect(project.$inc.called).to.equal(false);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'org' });
-      expect(bumps.project.callCount).to.equal(1);
-      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
+      expect(project.$inc.args).to.deep.equal([['aclVersion']]);
+      expect(project.$inc.firstCall.calledBefore(project.save.secondCall), 'in the same save').to.equal(true);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { name: 'x' });
-      expect(bumps.project.callCount).to.equal(1);
+      expect(project.$inc.callCount).to.equal(1);
+      expect(bumps.project.called, 'no second write').to.equal(false);
     });
 
     it('throws BadRequestError when clearing the name to blank', async () => {

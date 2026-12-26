@@ -1902,16 +1902,18 @@ class TestCheckToolsetInstanceInUse:
 
 
 class TestCheckConnectorInUse:
+    @pytest.fixture(autouse=True)
+    def _in_one_organization(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
     @pytest.mark.asyncio
     async def test_in_use(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=[
             ["agentKnowledge/k1"],
             [{"agentId": "a1", "agentName": "Agent1"}],
         ])
-        with patch("app.services.graph_db.arango.arango_http_provider.dedupe_agents_by_id",
-                    return_value=["Agent1"]):
-            result = await connected_provider.check_connector_in_use("conn1")
-        assert "Agent1" in result
+        result = await connected_provider.check_connector_in_use("conn1")
+        assert [a["name"] for a in result] == ["Agent1"]
 
     @pytest.mark.asyncio
     async def test_not_in_use(self, connected_provider):

@@ -12,6 +12,7 @@ import {
   BadGatewayError,
   BadRequestError,
   ForbiddenError,
+  NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { BaseError, withCause } from '../../../libs/errors/base.error';
@@ -26,7 +27,6 @@ import {
   UpdateProjectInput,
 } from '../services/project.service';
 import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
-import { Logger } from '../../../libs/services/logger.service';
 import { assertExpected } from '../../../libs/repositories/project/expected';
 import type { ProjectPatch } from '../../../libs/repositories/project/types';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
@@ -101,8 +101,6 @@ async function shownProject(
   const [shown] = await shownProjects(appConfig, req, orgId, [project]);
   return projectWithRole(shown ?? project, role, req.user?.userId as string);
 }
-
-const logger = Logger.getInstance({ service: 'ProjectController' });
 
 type ProjectRouteHandler = (
   req: AuthenticatedUserRequest,
@@ -288,6 +286,29 @@ export const getProjectById =
     }
   };
 
+/**
+ * The save to private failed after the organization's access to the files was taken away. It is not given back here:
+ * another save may have made the project private meanwhile, and a grant that lands after that one would open its files.
+ */
+function closedToOrg(error: unknown): unknown {
+  // Deleted meanwhile, or the caller owns it no more: nothing here is theirs to share again.
+  if (error instanceof NotFoundError || error instanceof ForbiddenError) {
+    return error;
+  }
+  const files =
+    "Your organization can't open the project's files for now. To open them again, limit the project to the people it's shared with, then share it with your organization again.";
+  if (error instanceof BaseError && error.statusCode < 500) {
+    error.message = `${error.message} ${files}`;
+    return error;
+  }
+  return withCause(
+    markClientSafe(
+      new ServiceUnavailableError(`The sharing was not saved. ${files}`),
+    ),
+    error,
+  );
+}
+
 export const updateProject =
   (
     appConfig: AppConfig,
@@ -353,24 +374,7 @@ export const updateProject =
           expected,
         );
       } catch (error) {
-        if (revoked) {
-          try {
-            await ProjectKnowledgeBaseService.restoreOrgVisibility(
-              appConfig,
-              headers,
-              projectId,
-            );
-          } catch (restoreError) {
-            // Closed to the org until its sharing is saved again, unless taking the grant back failed too.
-            logger.error('Could not give the org its project files back', {
-              projectId,
-              error:
-                restoreError instanceof Error
-                  ? restoreError.message
-                  : String(restoreError),
-            });
-          }
-        }
+        if (revoked) throw closedToOrg(error);
         throw error;
       }
       // Again now that it is stored, also when it was private before: another

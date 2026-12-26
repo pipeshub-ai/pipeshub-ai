@@ -303,6 +303,14 @@ describe('setProjectScope', () => {
     expect(useChatStore.getState().projectKnowledgeScope).toEqual(restored);
   });
 
+  it("keeps a reopened conversation's scope of records picked alone, with nothing under them", () => {
+    const restored = { apps: [], kb: [], recordsExact: ['folder-1'] };
+    useChatStore.getState().restoreProjectKnowledgeScope('p1', restored);
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectScope(makeScope());
+    expect(useChatStore.getState().projectKnowledgeScope).toEqual(restored);
+  });
+
   it('treats a reopened scope equal to the whole project as no narrowing', () => {
     useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: ['kb-1'] });
     useChatStore.getState().setProjectScope(makeScope());
@@ -708,6 +716,21 @@ describe("a project with a source the person can't open", () => {
     open([HIDDEN]);
     expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
     expect(useChatStore.getState().projectKnowledgeScope?.records).toEqual([HIDDEN]);
+  });
+
+  it('what was left on stays on when the project is read again while its access cannot be checked', () => {
+    open([]);
+    takeOff('kb-1');
+    for (let read = 0; read < 3; read += 1) open(['hidden-aaaa', 'hidden-bbbb'], { apps: [], kb: [] });
+    open([]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
+
+  it('a source the project dropped leaves the selection, also beside one that cannot be opened', () => {
+    open([HIDDEN], { apps: ['app-1', 'app-2'], kb: ['kb-1'] });
+    takeOff('kb-1');
+    open([HIDDEN]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
   });
 
   it('a folder taken off stays off when a source opens, instead of the whole project coming back', () => {
