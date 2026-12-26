@@ -300,8 +300,7 @@ export function rowWithoutRecords(
   if (removed && typeof row.content === 'string' && row.content !== '')
     out.content = '';
   // A failure keeps its own words, not the answers its run gave before it.
-  const failedAfter =
-    row.messageType === 'error' && (reads || cites || names);
+  const failedAfter = row.messageType === 'error' && (reads || cites || names);
   // What it thought may quote what it read, which it cannot say.
   const unread =
     row.messageType === 'bot_response' && row.sourcesRead === undefined;
