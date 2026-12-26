@@ -156,7 +156,7 @@ class TestIndexingConsumers:
 
     @BROKERS
     async def test_a_hand_back_the_broker_did_not_take_stays_a_retry(self, broker: str) -> None:
-        def setup(c) -> None:  # noqa: ANN001
+        def setup(c) -> None:
             c._requeue_message = AsyncMock(side_effect=ConnectionError("broker down"))
             if broker == "kafka":
                 c._scheduler = object()  # fair scheduling: the message is re-buffered here, not raised
