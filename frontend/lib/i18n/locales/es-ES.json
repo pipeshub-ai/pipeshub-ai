@@ -130,6 +130,7 @@
       "quarantined": "Esta ejecución falló repetidamente y se detuvo. Envía tu mensaje de nuevo para volver a intentarlo.",
       "capabilityLost": "Una herramienta o conexión que necesita este agente ya no está disponible. Inténtalo de nuevo; si sigue ocurriendo, consulta a tu administrador.",
       "modelNoLongerConfigured": "El modelo de IA que usaba esta conversación ya no está configurado. Vuelve a enviar tu mensaje para continuar con un modelo actual o pide a tu administrador que revise los modelos de IA.",
+      "historyChanged": "Una respuesta anterior de este chat ya no está disponible para ti, así que esta tarea se detuvo. Vuelve a enviar tu mensaje para ejecutarla sin esa respuesta.",
       "engineUnavailable": "El motor de código de este agente no puede ejecutarse ahora en esta instalación. No se hizo nada. Consulta a tu administrador.",
       "mcpUnavailable": "No se puede conectar con los servidores MCP en este momento. Vuelve a intentarlo en un minuto; si sigue ocurriendo, consulta a tu administrador.",
       "mcpToolWithdrawn_one": "{{servers}} ya no ofrece una herramienta que usaba esta tarea, así que la tarea se detuvo. Envía tu mensaje de nuevo para continuar sin ella o pide a tu administrador que revise las herramientas de la aplicación.",
@@ -6094,7 +6095,8 @@
         "turnedOff": "Correo desactivado",
         "turnedOn": "Correo activado",
         "deleted": "Configuración SMTP eliminada",
-        "actionFailed": "No se pudo actualizar la configuración SMTP. Inténtalo de nuevo."
+        "actionFailed": "No se pudo actualizar la configuración SMTP. Inténtalo de nuevo.",
+        "needsOtherSignIn": "Primero añade otra forma de iniciar sesión"
       },
       "fields": {
         "host": "Host SMTP *",
@@ -12337,6 +12339,8 @@
     "unsupportedMediaType": "Este tipo de archivo o contenido no es compatible.",
     "notImplemented": "El servidor aún no admite esta acción.",
     "uploadFailed": "La subida no se completó. Inténtalo de nuevo y, si sigue fallando, contacta con tu administrador.",
+    "appSessionRenewed": "Tu sesión se ha renovado, por lo que no se ha enviado. Vuelve a intentarlo.",
+    "appSessionSignInAgain": "No se ha podido hacer con tu sesión actual. Cierra sesión, vuelve a iniciarla e inténtalo de nuevo.",
     "stream": {
       "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
       "forbidden": "No tienes acceso a esto. Pídeselo a un administrador del espacio de trabajo si lo necesitas.",

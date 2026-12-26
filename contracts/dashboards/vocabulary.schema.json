@@ -228,7 +228,8 @@
         "mentions",
         "inside",
         "text",
-        "amount"
+        "amount",
+        "content_state"
       ]
     },
     "Alias": {

@@ -226,10 +226,11 @@ from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
 )
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -963,6 +964,7 @@ def _stored_view(row: StoredRow) -> SimpleNamespace:
     return SimpleNamespace(
         external_revision_id=row.revision, mime_type=row.mime, record_name=row.name, indexing_status=row.status,
         is_placeholder=row.placeholder, is_deleted=row.trashed, delete_source=delete_source,
+        reason=row.reason,
     )
 
 
@@ -2183,13 +2185,17 @@ class DataSourceEntitiesProcessor:
             return False
         known_limited.add(connector_id)
         if not full_sync:
-            ensure_written(
-                await graph.update_node(
-                    connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
-                ),
-                f"the full sync owed by limited connector {connector_id}",
-            )
+            await self.owe_full_sync(connector_id)
         return full_sync
+
+    async def owe_full_sync(self, connector_id: str) -> None:
+        """Make the connector's next sync a full one, also when a full one is running now. A failed write raises."""
+        ensure_written(
+            await self.data_store_provider.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+            ),
+            f"the full sync owed by connector {connector_id}",
+        )
 
     async def lift_access_limit(self, connector_id: str, permission_model: PermissionModel) -> bool:
         """After the full sync ``apply_licence_gate`` allowed ran to the end: clear the limit and put
@@ -2979,7 +2985,9 @@ class DataSourceEntitiesProcessor:
         )
 
     @classmethod
-    def _keeps_stored_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> bool:
+    def _keeps_stored_indexing(
+        cls, record: Record, existing_record: Record, *, reindex_restored: bool, content_changed: bool = False,
+    ) -> bool:
         """Whether a connector save leaves the stored indexing state as it is.
 
         It does when the content indexing saw is unchanged and the stored status
@@ -3002,6 +3010,9 @@ class DataSourceEntitiesProcessor:
         stored = existing_record.indexing_status
         if stored == ProgressStatus.QUEUED.value:
             return record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        if stored == ProgressStatus.AUTO_INDEX_OFF.value and existing_record.reason == INDEXING_STOPPED:
+            # stopped by hand: a sync of the same content does not start it again. The caller can know of a change the revision does not show.
+            return not content_changed
         return stored in INDEXING_OUTCOME_STATUSES or stored in INDEXING_PENDING_STATUSES
 
     @staticmethod
@@ -3064,7 +3075,9 @@ class DataSourceEntitiesProcessor:
         keeps = False
         status = record.indexing_status
         if record.origin != OriginTypes.UPLOAD:
-            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored) or (
+            keeps = cls._keeps_stored_indexing(
+                record, existing_record, reindex_restored=reindex_restored, content_changed=content_changed,
+            ) or (
                 # A write that publishes no event changes no state: a re-queue with no event behind it strands the record.
                 not publishes_event and not content_changed and not reindex_restored
                 and record.indexing_status in _SYNC_DEFAULT_STATUSES
@@ -3439,7 +3452,7 @@ class DataSourceEntitiesProcessor:
             Person(email=email.lower(), org_id=self.org_id), raise_on_error=True
         )
         if person_id:
-            self.logger.debug("Created person for external email: %s", email)
+            self.logger.debug("Created person %s for an external address", person_id)
             return (person_id, CollectionNames.PEOPLE.value)
 
         return None
@@ -4168,6 +4181,9 @@ class DataSourceEntitiesProcessor:
                     # would erase them. They come from this row, the one whose status
                     # decides the skip.
                     self._preserve_indexing_state(record, existing_record)
+                elif keeps_stored_indexing and not reindex_restored:
+                    # The kept status and its reason belong together: an upsert of None would erase it.
+                    record.reason = existing_record.reason
                 record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
@@ -6786,7 +6802,7 @@ class DataSourceEntitiesProcessor:
                             if resolved:
                                 from_id, from_collection = resolved
                             else:
-                                self.logger.warning(f"Could not resolve principal for email {permission.email} for RecordGroup permission.")
+                                self.logger.warning(f"Could not resolve a principal for a permission of record group {record_group.id}.")
 
                         elif permission.entity_type == EntityType.GROUP:
                             user_group = None
@@ -7253,7 +7269,7 @@ class DataSourceEntitiesProcessor:
         await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
         if already:
             return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
-        self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
+        self.logger.info(f"Connector {connector_id}: user {authenticated_by} linked to source user {source_user.id}")
         return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
 
     @staticmethod
@@ -7370,10 +7386,7 @@ class DataSourceEntitiesProcessor:
                 for email in emails:
                     resolved = await self._resolve_principal(email, tx_store, create_if_missing=False)
                     if not resolved:
-                        self.logger.debug(
-                            "No principal for external email %s; skipping app membership",
-                            email,
-                        )
+                        self.logger.debug("No principal for an external address; skipping app membership")
                         continue
 
                     principal_id, principal_collection = resolved
@@ -7560,7 +7573,7 @@ class DataSourceEntitiesProcessor:
                 )
 
             if not resolved:
-                self.logger.warning(f"Could not resolve principal for email {member.email} for UserGroup permission.")
+                self.logger.warning(f"Could not resolve a principal for a member of user group {user_group.id}.")
                 continue
 
             permission = Permission(
@@ -7653,7 +7666,7 @@ class DataSourceEntitiesProcessor:
                                 continue
 
                         if not user:
-                            self.logger.warning(f"Could not find user with email {member.email} for AppRole permission.")
+                            self.logger.warning(f"Could not find a user for a member of app role {role.id}.")
                             continue
 
                         permission = Permission(
@@ -8197,7 +8210,7 @@ class DataSourceEntitiesProcessor:
             if not members:
                 self.logger.warning(
                     f"Cannot remove member from group {external_group_id}: "
-                    f"User with email {user_email} not found in database"
+                    "no user has the member's address"
                 )
                 return False
 
@@ -8226,13 +8239,13 @@ class DataSourceEntitiesProcessor:
             person = getattr(user, "user_id", None)
             await notify_principals_changed(self.org_id or None, user_ids=[person] if person else [])
             self.logger.debug(
-                f"Successfully removed user {user_email} from group {user_group.name} "
+                f"Successfully removed user {person} from group {user_group.name} "
                 f"(external_id: {external_group_id})"
             )
             return True
 
         self.logger.warning(
-            f"No permission edge found between user {user_email} "
+            f"No permission edge found between user {getattr(user, 'id', None)} "
             f"and group {user_group.name} (external_id: {external_group_id})"
         )
         return False
@@ -8263,7 +8276,7 @@ class DataSourceEntitiesProcessor:
                     if not user:
                         self.logger.warning(
                             f"Cannot add member to group {external_group_id}: "
-                            f"User with email {user_email} not found in database"
+                            "no user has the member's address"
                         )
                         return False
                     if not await self._holds_address(connector_id, user_email, source_user_id, user.id):
@@ -8291,7 +8304,7 @@ class DataSourceEntitiesProcessor:
                     collection=CollectionNames.PERMISSION.value
                 )
                 if existing_edge:
-                    self.logger.debug(f"Permission edge already exists between {user_email} and group {user_group.name}")
+                    self.logger.debug(f"Permission edge already exists between user {getattr(user, 'id', None)} and group {user_group.name}")
                     return False
 
                 # 4. Create the permission object (external_id is not used when storing in arango).
@@ -8320,7 +8333,7 @@ class DataSourceEntitiesProcessor:
                     people.append(user.user_id)
 
                 self.logger.debug(
-                    f"Successfully added user {user_email} to group {user_group.name} "
+                    f"Successfully added user {getattr(user, 'id', None)} to group {user_group.name} "
                     f"(external_id: {external_group_id}) with permission {permission_type}"
                 )
                 return True
@@ -8329,7 +8342,7 @@ class DataSourceEntitiesProcessor:
             if self._must_propagate(e, None):
                 raise
             self.logger.error(
-                f"Failed to add user {user_email} to group {external_group_id}: {str(e)}",
+                f"Failed to add a user to group {external_group_id}: {error_text(e)}",
                 exc_info=True
             )
             return False
@@ -8658,7 +8671,7 @@ class DataSourceEntitiesProcessor:
         user = await tx_store.get_user_by_email(user_email, org_id=self.org_id)
         if not user:
             self.logger.warning(
-                f"User {user_email} not found in users collection, "
+                f"User of group {group_id} not found in users collection, "
                 f"cannot migrate permissions. Skipping."
             )
             return False
@@ -8735,13 +8748,13 @@ class DataSourceEntitiesProcessor:
                         new_permission_edges.append(edge_data)
                         migrated_count += 1
                         self.logger.debug(
-                            f"Upgraded permission for user {user_email} to {target_node_id} "
+                            f"Upgraded permission for user {user.id} to {target_node_id} "
                             f"(from {existing_role} to {permission_type.value})"
                         )
                     else:
                         skipped_count += 1
                         self.logger.debug(
-                            f"User {user_email} already has permission to {target_node_id} "
+                            f"User {user.id} already has permission to {target_node_id} "
                             f"(existing: {existing_role}, group: {permission_type.value}), skipping"
                         )
                 else:
@@ -8765,7 +8778,7 @@ class DataSourceEntitiesProcessor:
             except Exception as e:
                 self.logger.warning(
                     f"Failed to process permission edge {edge.get('_key', 'unknown')} "
-                    f"for user {user_email}: {e}",
+                    f"for user {user.id}: {error_text(e)}",
                     exc_info=True
                 )
                 failed_count += 1
@@ -8780,7 +8793,7 @@ class DataSourceEntitiesProcessor:
 
         if migrated_count > 0 or skipped_count > 0:
             self.logger.debug(
-                f"Permission migration complete for user {user_email}: "
+                f"Permission migration complete for user {user.id}: "
                 f"migrated {migrated_count}, skipped {skipped_count} duplicates"
             )
         return failed_count == 0
@@ -8823,7 +8836,7 @@ class DataSourceEntitiesProcessor:
                 return
 
             self.logger.debug(
-                f"Migrating group '{group.name}' ({group.id}) to user '{user_email}'"
+                f"Migrating group '{group.name}' ({group.id}) to its user"
             )
 
             # Migrate permissions (using the same transaction)
@@ -9279,7 +9292,7 @@ class DataSourceEntitiesProcessor:
             holders = [(user.id, CollectionNames.USERS.value)] if user else []
             holders += [(k, ACCOUNTS) for k in (await graph.holding(tx_store, user_email) if graph else [])]
             if not holders:
-                self.logger.warning(f"User with email {user_email} not found in database")
+                self.logger.warning(f"No user to remove from record {record_id}: nobody has the address")
                 return
 
             # Not delete_edge: ArangoDB's answers False when the delete fails, which
@@ -9293,9 +9306,9 @@ class DataSourceEntitiesProcessor:
 
         if deleted:
             await self._access_changed([connector_id])
-            self.logger.debug(f"Deleted permission from record {record_id} for user {user_email}")
+            self.logger.debug(f"Deleted permission from record {record_id} for user {getattr(user, 'id', None)}")
         else:
-            self.logger.warning(f"No permission on record {record_id} to delete for user {user_email}")
+            self.logger.warning(f"No permission on record {record_id} to delete for user {getattr(user, 'id', None)}")
 
     async def remove_user_grants_from_records(
         self, record_ids: list[str], user_emails: set[str], connector_id: str, *, batch: int = 500

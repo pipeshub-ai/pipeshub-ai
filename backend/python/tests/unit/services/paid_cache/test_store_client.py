@@ -21,7 +21,7 @@ from app.services.paid_cache.store import (
     PaidResultStoreError,
 )
 from tests.support.fake_paid_result_storage import SIGNATURE, FakePaidResultStorage
-from tests.support.platform_event_capture import event_calls
+from tests.support.platform_event_capture import captured_events, event_calls, facts
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -83,6 +83,41 @@ async def test_a_missing_file_is_none_whether_storage_says_404_or_403(storage: F
     for status in (404, 403):
         storage.missing_status = status
         assert await store.get("org-1", "rec-1", PATH) is None
+
+
+async def test_a_miss_and_a_lost_race_are_announced_as_expected_answers(storage: FakePaidResultStorage) -> None:
+    store = _store(storage)
+    storage.capabilities = ("bump",)
+    # The pooled session is opened inside the block: it announces only when somebody listens as it is opened.
+    with captured_events("http.client.request.completed") as events:
+        assert await store.get("org-1", "rec-1", PATH) is None
+        assert await store.get_versioned("org-1", "rec-1", PATH) is None
+        signed = await store.presign("org-1", "rec-1", [(PATH, "bump", "v1")])
+        assert await store.bump_to(signed[(PATH, "bump")], b"x") == (store_module.GONE, None)
+        assert await store.put("org-1", "rec-1", PATH, b"first") is True
+        assert await store.put("org-1", "rec-1", PATH, b"second") is False
+
+    transfers = [r for r in facts(events, "http.client.request.completed") if r["method"] != "POST"]
+    assert [(r["method"], r["status_class"], r["expected"]) for r in transfers] == [
+        ("GET", "4xx", True), ("GET", "4xx", True), ("PUT", "4xx", True), ("PUT", "2xx", False), ("PUT", "4xx", True),
+    ]
+
+
+async def test_a_refusal_the_cache_cannot_use_is_not_announced_as_expected(storage: FakePaidResultStorage) -> None:
+    import aiohttp
+
+    store = _store(storage)
+    with captured_events("http.client.request.completed") as events:
+        storage.missing_status = 403  # for the refresh marker only a 404 is absence
+        with pytest.raises(aiohttp.ClientError):
+            await store.refresh_marker_ms("org-1", "rec-1")
+        storage.presign_status = 400
+        with pytest.raises(aiohttp.ClientError):
+            await store.get("org-1", "rec-1", PATH)
+
+    refused = [r for r in facts(events, "http.client.request.completed") if r["status_class"] == "4xx"]
+    assert {r["method"] for r in refused} == {"GET", "POST"}
+    assert not any(r["expected"] for r in refused)
 
 
 async def test_an_org_sees_only_its_own_files(storage: FakePaidResultStorage) -> None:

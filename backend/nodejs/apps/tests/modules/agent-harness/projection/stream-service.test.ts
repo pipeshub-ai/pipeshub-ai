@@ -1291,6 +1291,24 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.not.include('::artifact_unavailable');
     });
 
+    for (const [name, open, card, marker] of [
+      ['a version closed to the viewer is hidden while an earlier one is open', [1], { unavailable: true }, '::artifact_unavailable'],
+      ['an open version is shown without the name its closed first one was given', [2], { version: 2, fileName: 'Untitled file' }, '::artifact[Untitled file](record:art-q3)'],
+    ] as const) {
+      it(name, async () => {
+        const world = new World('agent_artifact_marker_answer');
+        world.artifacts.grantVersions('Bearer viewer', 'art-q3', open);
+        const sink = new Sink();
+        const handle = world.service.open(shared(world), sink);
+        await world.runWorker();
+        await handle.done;
+        expect(cards(sink)).to.have.length(1);
+        expect(cards(sink)[0]).to.include(card);
+        expect(sink.body).to.include(marker);
+        expect(sink.body).to.not.include('q3-revenue.csv');
+      });
+    }
+
     it('fails closed: a failed check hides the artifact and is logged', async () => {
       const world = new World('agent_artifact_marker_answer');
       world.artifacts.grant('Bearer viewer', 'art-q3');

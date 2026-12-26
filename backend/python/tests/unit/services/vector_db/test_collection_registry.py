@@ -1,6 +1,7 @@
 """Unit tests for app.services.vector_db.collection_registry.CollectionRegistry."""
 
 import asyncio
+import logging
 from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -30,6 +31,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
 )
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import failure_line
 
 
 def _make_config_service(*, down: bool = False):
@@ -1266,3 +1268,173 @@ class TestDropMovesTheEpochTwice:
         assert state["n"] == 4  # the first, then three attempts at the second
         assert len(confirmed) == 1  # the drop did happen: its reset is confirmed, so its old token is retired
         vdb.create_collection.assert_not_awaited()  # not created over a cleanup that is reported failed; the next writer creates it
+
+
+class TestAKeptEntryIsRebuiltWithItsModel:
+    """An entry the manifest cannot read but that names its model is kept, and strict readers refuse while it is there.
+    The registry rebuilds it, with that model and the collection's width, on its next listing (a strict caller's
+    included), so it never blocks deletes, rebuilds and model changes for good, and nobody has to edit the store."""
+
+    MODEL = "BAAI/bge-m3"
+    DAMAGED = {"name": "records", "embedding_model": "BAAI/bge-m3"}  # no dimension: this release cannot read it
+
+    async def _world(self, *, exists: bool = True):  # noqa: ANN202
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(self.DAMAGED))
+        vdb = _make_vdb(exists=exists, dimension=1024)
+        return _make_registry(vector_db_service=vdb, config_service=config), config
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("strict", [False, True], ids=["periodic-listing", "strict-reader"])
+    async def test_a_listing_rebuilds_it(self, strict) -> None:
+        registry, _config = await self._world()
+
+        managed = await registry.list_managed_collections(fresh=True, strict=strict)
+
+        assert [(m.name, m.collection_type, m.embedding_model, m.embedding_dimension) for m in managed] == [
+            ("records", "records", self.MODEL, 1024)
+        ]
+        assert await registry._manifest_store.list(fresh=True, strict=True) == managed
+        assert registry._manifest_store.kept() == {}
+
+    @pytest.mark.asyncio
+    async def test_without_its_collection_a_strict_reader_still_refuses(self) -> None:
+        registry, config = await self._world(exists=False)
+
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == self.DAMAGED
+
+    @pytest.mark.asyncio
+    async def test_a_value_written_since_the_read_is_not_replaced(self) -> None:
+        registry, config = await self._world()
+        writer = {"name": "records", "collection_type": "records", "embedding_dimension": 768,
+                  "strategy_name": "single", "embedding_model": self.MODEL}
+        width = registry._existing_dimension
+
+        async def writer_lands_first(name):  # noqa: ANN202
+            await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(writer))  # after the listing read the value
+            return await width(name)
+
+        registry._existing_dimension = writer_lands_first
+        await registry.list_managed_collections(fresh=True)
+
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == writer
+
+
+class TestAKeptEntryRebuildLeavesTheRestAlone:
+    """What a rebuild of a kept entry must not do: hide other unreadable content from a strict reader, change the
+    strategy the entry names, or probe the vector store on every listing."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_a_strict_reader_still_refuses_on_other_unreadable_content_and_both_values_stay(self) -> None:
+        config = _make_config_service()
+        damaged = {"name": "records", "embedding_model": self.MODEL}
+        junk = {"name": "other", "junk": 1}  # unreadable and names no model
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(damaged))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "other", dict(junk))
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)  # an org erase must not skip "other"
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "other") == junk
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == damaged
+
+    @pytest.mark.asyncio
+    async def test_the_strategy_the_entry_names_is_kept(self) -> None:
+        config = _make_config_service()
+        await config.set_config(
+            MANIFEST_ENTRY_PREFIX + "records",
+            {"name": "records", "embedding_model": self.MODEL, "strategy_name": "per_connector_type"},
+        )
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+
+        managed = await registry.list_managed_collections(fresh=True)
+
+        assert [(m.name, m.strategy_name) for m in managed] == [("records", "per_connector_type")]
+
+    @pytest.mark.asyncio
+    async def test_a_kept_entry_that_cannot_be_rebuilt_is_probed_once_per_retry_period(self) -> None:
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        # A readable entry too, so the listing is not empty and adoption (which probes on its own) does not run.
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "entities", {
+            "name": "entities", "collection_type": "entities", "embedding_dimension": 1024, "strategy_name": "single",
+        })
+        vdb = _make_vdb(exists=False)  # the kept entry's collection is gone: nothing to rebuild it from
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
+
+        for _ in range(4):
+            await registry.list_managed_collections(fresh=True)
+        assert vdb.get_collection_info.await_count == 1
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)  # a strict caller always tries
+        assert vdb.get_collection_info.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_periodic_rebuild_leaves_other_unreadable_content_for_strict_readers(self) -> None:
+        config = _make_config_service()
+        junk = {"name": "other_records", "junk": 1}  # unreadable and names no model
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "other_records", dict(junk))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "entities", {
+            "name": "entities", "collection_type": "entities", "embedding_dimension": 1024, "strategy_name": "single",
+        })
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+
+        await registry.list_managed_collections(fresh=True)  # the rebuild of "records" runs here
+
+        assert (await registry._manifest_store.get("records", fresh=True)).embedding_model == self.MODEL
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "other_records") == junk
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)
+
+    @pytest.mark.asyncio
+    async def test_a_type_the_entry_names_but_this_release_does_not_know_is_not_rebuilt(self) -> None:
+        config = _make_config_service()
+        stored = {"name": "archive_records", "collection_type": "future_type", "embedding_model": self.MODEL}
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "archive_records", dict(stored))
+        registry = _make_registry(
+            vector_db_service=_make_vdb(exists=True, dimension=1024, name="archive_records"), config_service=config
+        )
+
+        await registry.list_managed_collections(fresh=True)
+
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "archive_records") == stored
+        assert registry._manifest_store.kept()["archive_records"].collection_type == ""
+
+
+class TestAKeptEntryRebuildFailureAndRetry:
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_rebuild_is_one_text_free_failure_line_and_the_listing_goes_on(self, caplog) -> None:
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        vdb = _make_vdb(exists=True, dimension=1024)
+        vdb.get_collection_info.side_effect = ConnectionError("vector store at 10.0.0.9 refused SENTINEL-7")
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
+        registry._logger = logging.getLogger("test.registry.kept_rebuild")
+
+        with caplog.at_level(logging.DEBUG, logger="test.registry.kept_rebuild"):
+            await registry.list_managed_collections(fresh=True)
+
+        failure_line(
+            caplog.records, "vector.manifest.entry_rebuild_failed", "unavailable", logging.WARNING, "SENTINEL-7", "10.0.0.9"
+        )
+
+    @pytest.mark.asyncio
+    async def test_after_a_rebuild_a_new_damaged_value_is_rebuilt_without_waiting(self) -> None:
+        config = _make_config_service()
+        key = MANIFEST_ENTRY_PREFIX + "records"
+        await config.set_config(key, {"name": "records", "embedding_model": self.MODEL})
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+        await registry.list_managed_collections(fresh=True)
+        assert (await registry._manifest_store.get("records", fresh=True)).embedding_dimension == 1024
+
+        await config.set_config(key, {"name": "records", "embedding_model": self.MODEL, "damaged": True})
+        await registry.list_managed_collections(fresh=True)  # within the retry period, but nothing failed before
+
+        assert (await registry._manifest_store.get("records", fresh=True)).embedding_dimension == 1024
