@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import AccessLimit
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.postgres.base import _doc, _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
@@ -126,7 +127,7 @@ _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, jsonb
 _ADMITTED_SQL = _TARGETS_SQL.replace("access_targets */", "access_admitted */").replace("__GROUPS__", """,
     ARRAY(SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = t.coll AND e.from_id = t.id AND e.to_coll = 'recordGroups') AS groups""")
 _TARGETS_SQL = _TARGETS_SQL.replace("__GROUPS__", "")
-_HIER_TYPES = ["PARENT_CHILD", "ATTACHMENT"]
+_HIER_TYPES = list(CONTAINMENT_RELATIONS)
 _CHUNK = 10_000
 
 

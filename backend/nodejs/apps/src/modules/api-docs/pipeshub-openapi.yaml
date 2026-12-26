@@ -28567,8 +28567,12 @@ components:
           type: string
     ConnectorFilterValue:
       type: object
-      description: A saved filter. Sync parses only entries that carry `operator` and `type`; one without
-        `type` is saved but skipped when the connector syncs.
+      description: A saved filter. A save or a create is refused with 400 when a submitted row cannot be read by the connector's sync.
+        For GitHub, GitHub Teams, Box and SharePoint Online, whose sync reads every saved filter strictly, that is any submitted sync or
+        indexing row without `operator` and `type`, a null row, an empty operator over values, an operator its type does not take, or a
+        date that is not a `{start, end}` range; for the other connectors only a pinned revisions or include paths row is checked. A row identical to
+        the stored one is left as it is instead of refused, and rows that are not part of the request are not checked. A connector that does not
+        read strictly skips, when it syncs, an entry that lacks `operator` or `type`; one that does read strictly stops the sync.
       required:
         - operator
         - value
@@ -36457,6 +36461,10 @@ paths:
         is returned to it without `message`, `redirectLink`, `dedupeKey` and the `payload` fields that name the
         chat, and without `title` where that is the chat's own title. The routes that mark
         one read or unread, or archive or unarchive it, answer with it in the same form.
+
+        A token limited to certain knowledge gets no notifications of agent runs, workflows and files made in chats or
+        runs (types starting with `AGENT_` or `ARTIFACT_`), they aren't in its counts, and the other notification routes
+        treat them as not found for it.
       operationId: listInAppNotifications
       security:
         - bearerAuth: []
@@ -43315,6 +43323,7 @@ paths:
             No invitation was sent: every address already belongs to an active account
             (`All provided emails already have active accounts`), or one of them belongs to a removed account
             that is being permanently deleted (`This account is being permanently deleted; try again later.`).
+            An address that got no seat is listed in `refused` instead and does not cause this answer.
           content:
             application/json:
               schema:
@@ -43472,7 +43481,7 @@ paths:
                             `member` has signed in; `invited` has an invitation that is still pending.
                             The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
                             for it. `erasing` was removed and is being permanently deleted: an invitation that
-                            includes it is refused with `409`.
+                            includes it is refused with `409`, or lists it in `refused` when the license has no seat left for it.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:
@@ -52610,7 +52619,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52675,7 +52684,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52805,7 +52814,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52871,6 +52880,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:read` or `connector:read` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
           content:
             application/json:
@@ -52950,6 +52960,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:write` or `connector:write` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
             - the artifact may not be shared on; when the service names why, `error.code` carries it
           content:
@@ -53030,6 +53041,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:write` or `connector:write` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
           content:
             application/json:
@@ -64746,7 +64758,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`).
+          description: |
+            The project cannot take files now (`HTTP_CONFLICT`). It is archived: its owner has to
+            unarchive it first. Or its owner's account was just restored and the project's files are
+            not back with them yet: try again shortly. If that keeps failing, the restore stopped
+            part way, and an administrator finishes it by inviting the owner again.
           content:
             application/json:
               schema:
@@ -85741,6 +85757,7 @@ paths:
         Skill candidates surfaced by the learning loop, awaiting review before promotion into the catalog. UI-B4: a
         member sees the candidates learned from their own runs; an org admin sees every candidate of the org. Each names
         the agent and run it was learned from.
+        A token limited to certain knowledge gets none, and approving or rejecting one answers it 404.
       operationId: getPendingSkillCandidates
       security:
         - bearerAuth: []
@@ -97058,7 +97075,7 @@ paths:
                   run: { $ref: '#/components/schemas/AgentHarnessRun' }
                   effectivePolicy: { $ref: '#/components/schemas/AgentHarnessEffectivePolicy' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /conversations/{sessionId}/runs/{runId}/resolved:
@@ -97084,7 +97101,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessResolvedRun' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Run not found in the authorized scope }
 
   /conversations/{sessionId}/runs/{runId}/stream:
@@ -97113,7 +97130,7 @@ paths:
             text/event-stream:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /conversations/{sessionId}/runs/{runId}/cancel:
@@ -97180,7 +97197,7 @@ paths:
       responses:
         '200': { description: Idempotent control receipt }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: Revision conflict (only with expectedRevision) or invalid run transition }
 
@@ -97275,7 +97292,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -97346,7 +97363,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -97378,7 +97395,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRunTimeline' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /conversations/{sessionId}/runs/{runId}/brief:
@@ -97403,7 +97420,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBrief' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Background agents are not available on this deployment }
 
@@ -97429,7 +97446,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBriefHistory' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -97455,7 +97472,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRequestJobs' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such run in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -97516,7 +97533,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessConversationGrants' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such session, or the caller is not its owner" }
 
   /conversations/{sessionId}/grants/{grantId}:
@@ -97526,7 +97543,8 @@ paths:
       description: >-
         ADR-GRANT-01 D8 (UI-B1 G5): the owner revokes a grant. It answers no ask from now on, on every open run of
         the conversation and every later one; the next call to that tool and destination asks again. Journaled as
-        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited.
+        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited. For a token
+        limited to certain knowledge the answer's `destination` is null.
       operationId: revokeChatHarnessConversationGrant
       security:
         - bearerAuth: []
@@ -97576,7 +97594,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /conversations/{sessionId}/usage:
@@ -97618,7 +97636,7 @@ paths:
                       usdMicros: { type: integer, minimum: 0, description: Micro-USD committed }
                       tokens: { type: integer, minimum: 0 }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: The conversation was not found for the caller }
         '410': { description: The conversation was erased }
 
@@ -97705,7 +97723,7 @@ paths:
                 snapshot: { $ref: '#/components/schemas/AgentHarnessActivityView' }
                 command: { $ref: '#/components/schemas/AgentHarnessActivityCommand' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /conversations/{sessionId}/runs/{runId}/commands/{commandId}/log:
@@ -97730,7 +97748,7 @@ paths:
             text/plain:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or command log was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /conversations/{sessionId}/runs/{runId}/steps/{toolCallId}:
@@ -97761,7 +97779,7 @@ paths:
                   step: { $ref: '#/components/schemas/AgentHarnessActivityStepDetail' }
         '400': { description: The tool call id is malformed }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or step was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /conversations/{sessionId}/runs/{runId}/followups:
@@ -97791,7 +97809,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /conversations/{sessionId}/runs/{runId}/memories:
@@ -97818,7 +97836,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /conversations/{sessionId}/runs/{runId}/interactions/authority:
@@ -97843,7 +97861,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessDecisionAuthority' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /conversations/{sessionId}/workspace/versions:
@@ -97869,7 +97887,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceVersions' }
         '400': { description: Invalid paging }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /conversations/{sessionId}/workspace/diff:
@@ -97898,7 +97916,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceDiff' }
         '400': { description: Invalid scope }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
 
@@ -97931,7 +97949,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No such revision (AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND) or folder (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
     post:
       tags: [Conversations]
       summary: Add the person's files to the session workspace as one version
@@ -98032,7 +98050,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '422': { description: "The path is not canonical or traverses (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /conversations/{sessionId}/workspace/archive:
     get:
@@ -98063,7 +98081,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /conversations/{sessionId}/sandbox:
     get:
@@ -98088,7 +98106,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionSandbox' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /conversations/{sessionId}/sandbox/kept:
@@ -98244,7 +98262,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
     put:
       tags: [Conversations]
@@ -98276,7 +98294,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
@@ -98295,7 +98313,7 @@ paths:
       responses:
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "The workspace holds the clone (AGENT_HARNESS_REPOSITORY_LOCKED)" }
 
@@ -98444,7 +98462,7 @@ paths:
                   run: { $ref: '#/components/schemas/AgentHarnessRun' }
                   effectivePolicy: { $ref: '#/components/schemas/AgentHarnessEffectivePolicy' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/resolved:
@@ -98471,7 +98489,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessResolvedRun' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Run not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/stream:
@@ -98501,7 +98519,7 @@ paths:
             text/event-stream:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/cancel:
@@ -98570,7 +98588,7 @@ paths:
       responses:
         '200': { description: Idempotent control receipt }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: Revision conflict (only with expectedRevision) or invalid run transition }
 
@@ -98666,7 +98684,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -98738,7 +98756,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -98766,7 +98784,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBrief' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Background agents are not available on this deployment }
 
@@ -98793,7 +98811,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBriefHistory' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -98820,7 +98838,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRequestJobs' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such run in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -98883,7 +98901,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessConversationGrants' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such session, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/grants/{grantId}:
@@ -98893,7 +98911,8 @@ paths:
       description: >-
         ADR-GRANT-01 D8 (UI-B1 G5): the owner revokes a grant. It answers no ask from now on, on every open run of
         the conversation and every later one; the next call to that tool and destination asks again. Journaled as
-        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited.
+        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited. For a token
+        limited to certain knowledge the answer's `destination` is null.
       operationId: revokeAgentHarnessConversationGrant
       security:
         - bearerAuth: []
@@ -98941,7 +98960,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRunTimeline' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/cost:
@@ -98976,7 +98995,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/usage:
@@ -99019,7 +99038,7 @@ paths:
                       usdMicros: { type: integer, minimum: 0, description: Micro-USD committed }
                       tokens: { type: integer, minimum: 0 }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: The conversation was not found for the caller }
         '410': { description: The conversation was erased }
 
@@ -99108,7 +99127,7 @@ paths:
                 snapshot: { $ref: '#/components/schemas/AgentHarnessActivityView' }
                 command: { $ref: '#/components/schemas/AgentHarnessActivityCommand' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/commands/{commandId}/log:
@@ -99134,7 +99153,7 @@ paths:
             text/plain:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or command log was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/steps/{toolCallId}:
@@ -99166,7 +99185,7 @@ paths:
                   step: { $ref: '#/components/schemas/AgentHarnessActivityStepDetail' }
         '400': { description: The tool call id is malformed }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or step was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/followups:
@@ -99197,7 +99216,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/memories:
@@ -99225,7 +99244,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/interactions/authority:
@@ -99251,7 +99270,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessDecisionAuthority' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/workspace/versions:
@@ -99278,7 +99297,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceVersions' }
         '400': { description: Invalid paging }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/workspace/diff:
@@ -99308,7 +99327,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceDiff' }
         '400': { description: Invalid scope }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
 
@@ -99342,7 +99361,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No such revision (AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND) or folder (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
     post:
       tags: [Agent Conversations]
       summary: Add the person's files to the session workspace as one version
@@ -99445,7 +99464,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '422': { description: "The path is not canonical or traverses (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /agents/{agentKey}/conversations/{sessionId}/workspace/archive:
     get:
@@ -99477,7 +99496,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /agents/{agentKey}/conversations/{sessionId}/sandbox:
     get:
@@ -99503,7 +99522,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionSandbox' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/sandbox/kept:
@@ -99665,7 +99684,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
     put:
       tags: [Agent Conversations]
@@ -99698,7 +99717,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
@@ -99718,7 +99737,7 @@ paths:
       responses:
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "The workspace holds the clone (AGENT_HARNESS_REPOSITORY_LOCKED)" }
 
@@ -101011,7 +101030,7 @@ paths:
                   nextCursor: { type: string, nullable: true }
         '400': { description: "A state, kind, limit or cursor the route does not know" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '503': { description: Agent runs are not available on this deployment }
   /agent-harness/admin/dependencies:
     get:
@@ -101152,7 +101171,8 @@ paths:
         newest first: finished and unfinished runs they did not watch end, workflow runs, shares, mentions,
         connector news. Asks are on the first page only; `cursor` continues the notices. A source that could not
         answer is named in `partial` and nothing of it is guessed. The person is the token's; nothing in the
-        request can name another.
+        request can name another. A token limited to certain knowledge gets no approvals, questions or notices of
+        agent runs and workflows, in the list or in the counts.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101191,6 +101211,7 @@ paths:
       description: |
         G2: unread notices, asks waiting on the caller, and the badge (asks always; notices unless the caller paused
         them). The same body is pushed as the `inboxCount` event on the notification socket whenever it changes.
+        For a token limited to certain knowledge, approvals, questions and notices of agent runs and workflows, and working jobs, are not counted.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101630,6 +101651,7 @@ paths:
         appears only if the caller may still read every record it was derived from (checked
         now, with the caller's own credential); the caller's own pending and proposed memories
         of unknown provenance are listed too (`labelComplete: false`) so they can be reviewed.
+        For a token limited to certain knowledge, a memory of unknown provenance is not listed and not found.
       security:
         - bearerAuth: []
         - oauth2: [user:read]
@@ -101892,6 +101914,10 @@ paths:
                   type: array
                   maxItems: 50
                   items: { type: string, minLength: 1, maxLength: 128 }
+                via:
+                  type: string
+                  enum: [push, tool]
+                  description: "Who asks: the pre-run packet (push, the default) or the run's `recall_memories` tool (memory v2 B2). Logged only; the gate is the same."
       responses:
         '200':
           description: The gate's answer
