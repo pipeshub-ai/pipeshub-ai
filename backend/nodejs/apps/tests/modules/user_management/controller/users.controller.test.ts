@@ -2912,6 +2912,11 @@ describe('UserController', () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
       stubSteps();
+      // The steps after the removal open units of their own.
+      sinon.stub(mongoose, 'startSession').resolves({
+        withTransaction: (work: () => Promise<unknown>) => work(),
+        endSession: async () => undefined,
+      } as any);
       const failure = new Error('write conflict');
       const record = sinon.stub(MongoActivityRepository.prototype, 'record').resolves();
       record.onFirstCall().rejects(failure);
@@ -2940,6 +2945,7 @@ describe('UserController', () => {
         if (saved === undefined) delete process.env.PIPESHUB_HARDENED;
         else process.env.PIPESHUB_HARDENED = saved;
       }
+      expect(next.calledOnce, 'the second delete goes through').to.be.true;
       expect(record.callCount, 'never outside it').to.equal(2);
       for (const { args } of record.getCalls()) {
         expect(args[0]).to.deep.include({ userId: String(mockUser._id), activityType: userActivitiesType.ACCOUNT_DELETED });

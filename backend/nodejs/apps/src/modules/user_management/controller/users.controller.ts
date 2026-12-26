@@ -2059,7 +2059,7 @@ export class UserController {
   }
 
   /** Ends the sessions and links from before the removal, also if the account later comes back. */
-  private async recordRemoval(
+  protected async recordRemoval(
     { orgId, _id: userId, email }: UserDto,
     ip: string | undefined,
     tx?: Tx,
