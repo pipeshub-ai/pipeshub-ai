@@ -359,8 +359,7 @@ class PaidResultCache:
         """
         scope = self._scope_of(key)
         if not (enabled() and PAID_RESULT_ROUTES.available):
-            await self._stop_if_orphan(key, "call")
-            return _plain(await compute())
+            return await self._unstored(key, compute, scope)
         path = key.relative_path()
         if not writes_enabled():
             return await self._read_only(key, path, compute, scope, validate)
@@ -408,8 +407,14 @@ class PaidResultCache:
                 self._count(key, "hit")
                 return value
         self._count(key, "miss")
+        return await self._unstored(key, compute, scope)
+
+    async def _unstored(self, key: CacheKey, compute: Callable[[], Awaitable[Any]], scope: RunScope | None) -> Any:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
         await self._stop_if_orphan(key, "call")
-        return _plain(await compute())
+        value = _plain(await compute())
+        if scope is not None:
+            scope.unstored += 1
+        return value
 
     async def purge_record(self, org_id: str, record_id: str, *, before_ms: int | None = None) -> None:
         """Removes every stored result of the record (a refresh; the record goes on). Raises on a storage failure.
@@ -747,7 +752,9 @@ class PaidResultCache:
         await self._stop_if_orphan(key, "store")
         if not keep:
             self._count(key, "not_cached")
-        elif held is not None and not await held.still_owned():
+            return
+        stored = False
+        if held is not None and not await held.still_owned():
             # The lease was lost while the call ran: another payer may hold the key now, so this result is
             # handed back to the caller (counted once) and not stored.
             self._count(key, "lock_lost")
@@ -765,12 +772,14 @@ class PaidResultCache:
         else:
             try:
                 async with asyncio.timeout(lock_limits.WRITE_DEADLINE_S):
-                    await self._store_result(key, path, value, scope, overwrite=overwrite)
+                    stored = await self._store_result(key, path, value, scope, overwrite=overwrite)
             except TimeoutError:
                 self._count(key, "deadline_exceeded")
                 self.logger.warning(
                     "Paid-result write for %s did not finish within %s s; abandoned", key.kind, lock_limits.WRITE_DEADLINE_S,
                 )
+        if not stored and scope is not None:
+            scope.unstored += 1
 
     async def _lookup(
         self, key: CacheKey, path: str, validate: Callable[[Any], object] | None = None, *, report: bool = True,
@@ -861,7 +870,8 @@ class PaidResultCache:
 
     async def _store_result(
         self, key: CacheKey, path: str, value: Any, scope: RunScope | None, *, overwrite: bool = False,  # noqa: ANN401
-    ) -> None:
+    ) -> bool:
+        """Whether the result is stored."""
         try:
             await self._note(scope, key, path, stored=True)
             if overwrite:
@@ -874,6 +884,8 @@ class PaidResultCache:
             self._count(key, "stored")
         except Exception as exc:
             self._storage_error(key, "write", exc)
+            return False
+        return True
 
     @contextlib.asynccontextmanager
     async def manifest_lock(self, org_id: str, record_id: str, path: str) -> AsyncIterator[None]:
