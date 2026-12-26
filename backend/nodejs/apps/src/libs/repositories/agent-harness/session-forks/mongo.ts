@@ -180,6 +180,7 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     fields: fields,
     ...(earlier !== undefined && { earlier }),
     label: parseTurnLabel(message['label']),
+    ...(message['copied'] === true ? { copied: true } : {}),
   };
 }
 

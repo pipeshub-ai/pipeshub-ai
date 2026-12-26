@@ -1,4 +1,4 @@
-"""D-180: with stored results present, a user's Force reindex makes every paid call again; a plain reindex makes none."""
+"""With stored results present, a user's Force reindex makes every paid call again; a plain reindex makes none."""
 from __future__ import annotations
 
 import pytest
