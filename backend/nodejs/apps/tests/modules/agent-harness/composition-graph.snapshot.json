@@ -4524,6 +4524,7 @@
   },
   "AgentHarnessRunAdmissionService": {
    "class": "RunAdmissionService",
+   "askedAgain": "undefined",
    "clock": {
     "class": "Object",
     "now": "function"
@@ -15640,6 +15641,7 @@
   },
   "AgentHarnessRunAdmissionService": {
    "class": "RunAdmissionService",
+   "askedAgain": "undefined",
    "clock": {
     "class": "Object",
     "now": "function"
@@ -16570,6 +16572,7 @@
     "class": "SessionRepositoryService",
     "options": {
      "class": "Object",
+     "clonedRepository": "function",
      "engines": {
       "class": "CodingEngineService",
       "eligibility": "EngineEligibility",
@@ -16590,6 +16593,7 @@
      "logger": "fake:logger",
      "preferences": "fake:codingEnginePreferences",
      "pullRequests": "function",
+     "sessions": "fake:sessions",
      "toolsets": "fake:repositoryToolsets",
      "transaction": "fake:controlPlane",
      "workspaces": {
@@ -18584,6 +18588,7 @@
     "runs": {
      "class": "MongoSessionRunLookup"
     },
+    "sources": "fake:forks.sources",
     "store": "fake:forks.store",
     "transaction": "function",
     "workspaces": {
@@ -19441,6 +19446,7 @@
    "class": "SessionRepositoryService",
    "options": {
     "class": "Object",
+    "clonedRepository": "function",
     "engines": {
      "class": "CodingEngineService",
      "eligibility": {
@@ -19618,6 +19624,7 @@
     "logger": "fake:logger",
     "preferences": "fake:codingEnginePreferences",
     "pullRequests": "function",
+    "sessions": "fake:sessions",
     "toolsets": "fake:repositoryToolsets",
     "transaction": "fake:controlPlane",
     "workspaces": {
