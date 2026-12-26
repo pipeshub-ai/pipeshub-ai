@@ -90,15 +90,37 @@ export const chosenFiltersOf = (
  * caller sends only `filters`; the ids the turn ran with are stored, so the UI reopens the chat with the
  * same narrowing. A turn with neither (or with `filters: {}`) stores none, which reads back as "the
  * agent's own knowledge". Storing empty lists instead would read back as "every source switched off".
+ *
+ * A question in a project also says whether its sources were narrowed (`narrowed`), as the UI's does: empty lists
+ * are the whole project there, or none of its sources with `noSources`, and the lists alone can't tell a follow-up.
  */
-export const storedScopeOf = (body: {
+export const storedScopeOf = (
+  body: ScopeBody & { noSources?: unknown },
+  inProject = false,
+): IAppliedFilters | undefined => {
+  const scope = scopeSentWith(body);
+  if (!inProject || scope?.narrowed !== undefined) return scope;
+  if (body.noSources === true)
+    return { apps: [], kb: [], ...scope, narrowed: true };
+  // The page's own lists are stored as sent: on a row of an older page, empty ones mean every source turned off.
+  if (body.appliedFilters || !scope || !SCOPE_KEYS.some((key) => scope[key]))
+    return scope;
+  return {
+    ...scope,
+    narrowed: SCOPE_KEYS.some((key) => (scope[key]?.length ?? 0) > 0),
+  };
+};
+
+interface ScopeBody {
   appliedFilters?: IAppliedFilters;
   filters?: unknown;
   createdAfter?: string;
   createdBefore?: string;
   modifiedAfter?: string;
   modifiedBefore?: string;
-}): IAppliedFilters | undefined => {
+}
+
+const scopeSentWith = (body: ScopeBody): IAppliedFilters | undefined => {
   // The date bounds stored are the ones the turn ran with (its own fields), whatever the chips said: a replay
   // must not show a bound the search never held to, nor lose one it did.
   const dates = turnDatesOf(body);

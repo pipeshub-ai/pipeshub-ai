@@ -14292,7 +14292,8 @@ components:
           type: boolean
           description: |
             True when a node named with @ (`mentioned`) was also part of the chat's own selection, so a reopened chat
-            goes on with it. Never used for retrieval. Absent otherwise and on older messages.
+            goes on with it, and `false` when it was named for that question alone. The MCP server's chat tool asks its
+            follow-ups with the picked ones. Absent on nodes that were not named and on older messages.
         deleted:
           type: boolean
           readOnly: true
@@ -14301,7 +14302,8 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Rich filter state selected by the user, used for display and persistence only.
+        Rich filter state selected by the user, for display and persistence. Of a request only
+        `narrowed` reaches a search, beside `noSources`.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
         On a saved user message it is what the request sent as `appliedFilters`. When the
@@ -14353,7 +14355,10 @@ components:
           description: |
             Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
-            named with @ only (`mentioned` without `picked`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
+            named with @ only (`mentioned` without `picked`), when `true`. A follow-up of the MCP server's chat tool
+            does the same. Sent as `true` beside `noSources`, no source is searched even once the chat has left its
+            project. When the request sent no `appliedFilters`, the server sets it from `filters`
+            and `noSources`. Absent on older messages and in other chats.
         people:
           type: array
           maxItems: 5
@@ -14551,8 +14556,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -15053,8 +15061,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -15334,8 +15345,12 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            the question was stored with `appliedFilters.narrowed` `true`: it
+            comes from a project the chat has left since, and no source is
+            searched.
         createdAfter:
           $ref: '#/components/schemas/TurnDateBound'
         createdBefore:
@@ -15553,8 +15568,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -15849,8 +15867,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
