@@ -1753,9 +1753,9 @@ export class MongoConversationRepository implements ConversationRepository {
     patch: TurnSessionPatch,
     tx?: Tx,
   ): Promise<boolean> {
-    const $set: Record<string, unknown> = {
-      lastActivityAt: patch.lastActivityAt,
-    };
+    const $set: Record<string, unknown> = {};
+    if (patch.lastActivityAt !== undefined)
+      $set.lastActivityAt = patch.lastActivityAt;
     if (patch.title !== undefined) $set.title = patch.title;
     if (patch.status !== undefined) $set.status = patch.status;
     if (patch.failReason !== undefined) $set.failReason = patch.failReason;
@@ -2530,6 +2530,18 @@ export class MongoConversationRepository implements ConversationRepository {
       },
       { $set: { status: r.previousStatus } },
     ).lean();
+  }
+
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const held = await ChatSession.updateOne(
+      { _id: r.sessionId, orgId: ambientOrg(), activeRunId: r.runId },
+      { $set: { lastActivityAt: Date.now() } },
+      { ...opts(tx), timestamps: false },
+    );
+    return held.matchedCount === 1;
   }
 
   async touchRun(id: string, runId?: string): Promise<void> {
@@ -3799,7 +3811,13 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     const result = await ChatSession.updateOne(
       { _id: id, orgId },
-      Object.keys($set).length > 0 ? { $set } : {},
+      {
+        ...(Object.keys($set).length > 0 && { $set }),
+        // Pinned to the harness, the chat is its turn's: no run that took it before is its last any more.
+        ...(patch.harnessVersion !== undefined && {
+          $unset: { activeRunId: 1 },
+        }),
+      },
       opts(tx),
     );
     return result.matchedCount === 1;

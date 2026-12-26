@@ -5,12 +5,20 @@
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
-import type { ConversationRepository, NewMessage } from '../../../src/libs/repositories/conversation';
-import { addMessageStream, forkConversation, getConversationById, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
+import mongoose from 'mongoose';
+import { DeadlockDetected } from '../../../src/libs/db/errors';
+import { activeUnit } from '../../../src/libs/db/uow';
+import { docStore } from '../../../src/libs/repositories/store-select';
+import * as searchUtils from '../../../src/modules/enterprise_search/utils/utils';
+import * as visibility from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { resetActiveRunsForTests, stopAllRuns } from '../../../src/modules/enterprise_search/utils/active-runs';
+import { getConversationRepository, type ConversationRepository, type NewMessage } from '../../../src/libs/repositories/conversation';
+import { historyForModel, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { addMessage, addMessageStream, addMessageStreamToAgentConversation, addMessageToAgentConversation, forkConversation, getConversationById, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
-import { FakeAIBackend, FakeSSEResponse } from '../../modules/enterprise_search/controller/chat-test-harness';
+import { FakeAIBackend, FakeSSEResponse, streamCalled } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { inOrg } from '../pg-store-harness';
@@ -337,6 +345,419 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(answersOf(all, 'avocet')).to.deep.equal([]);
     expect(answersOf(all, 'plover')).to.have.length(1);
   });
+
+  describe('a question asked again with an edit is saved with its new answer, or neither is', () => {
+    const FILE = { recordId: OWN, recordName: 'f.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
+    const [OLD, NEW, OTHER] = ['the last answered', 'the new answer', "the other run's answer"];
+    /** As the AI service sends it: with all its run read, here nothing. Without that, others are not shown a new answer. */
+    const answer = (words: string) => ({ runId: 'r', result: { answer: words, citations: [], confidence: 'High', sourcesRead: { recordIds: [], complete: true } } });
+
+    /** What a turn that went through a question card stores between its question and its answer. */
+    const CARD = [
+      { messageType: 'bot_response', content: 'Which one do you enjoy?' },
+      { messageType: 'tool_call', content: 'the card', tools: [{ toolName: 'ask_user_question', toolCallId: 'ask_1' }] },
+      { messageType: 'user_query', content: 'User selections:\n1. "What do you enjoy?" → Pop' },
+    ].map((row) => ({ ...row, createdAt: new Date(), updatedAt: new Date() }) as unknown as NewMessage);
+
+    /** A chat of `ann`'s that `bob` reads; its last question was asked with `files`, and its answer lists nothing of what its run read, as older ones do. */
+    const chatWith = async (files: object[], last: { card?: true; failed?: true } = {}) => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const chat = await inOrg(
+        org,
+        async () => {
+          const opened = await repo.openSession(
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+            question('start'),
+          );
+          await repo.setSharing({ kind: 'chat' }, opened._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }] });
+          const [asked, answered] = plainTurn('the last', last.failed && { messageType: 'error' }, { attachments: files });
+          const rows = await repo.appendMessages(opened._id, org, [asked!, ...(last.card ? CARD : []), answered!]);
+          return { chatId: opened._id, lastAnswer: rows.at(-1)!._id };
+        },
+        ann,
+      );
+      const rows = () => inOrg(org, async () => (await repo.listMessages(chat.chatId, { orgId: org, withSenders: true })).map((row) => row.dto), ann);
+      const turnOf = async () => {
+        const all = await rows();
+        const at = all.map((row) => row.messageType).lastIndexOf('user_query');
+        return { files: (all[at]!.attachments ?? []).map((f) => f.recordId), rows: all.slice(at).map((row) => row.content) };
+      };
+      return { org, bob, ann, ...chat, rows, turnOf, status: async () => (await inOrg(org, () => repo.findById(chat.chatId), ann))!.status };
+    };
+    type Chat = Awaited<ReturnType<typeof chatWith>>;
+
+    /** A request of `ann`'s, as far as its stream being open; `finish` sends its end and waits for the response. */
+    const ask = async (chat: Chat, how: 'follow-up' | 'regenerate', body: object) => {
+      (globalThis.fetch as unknown as { restore?: () => void }).restore?.();
+      accessCheckBreakers.reset();
+      const ai = new FakeAIBackend();
+      ai.install();
+      ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [OWN], accessibleUrls: [], unmatchedUrls: [] } }));
+      const deps = turnDeps({ appConfig });
+      const handler = how === 'follow-up' ? addMessageStream(appConfig, deps) : regenerateAnswers(appConfig, deps);
+      const res = new FakeSSEResponse();
+      let refused: unknown;
+      const done = inOrg(
+        chat.org,
+        () =>
+          behindGuard(realGuards(), how === 'follow-up' ? 'send' : 'regenerate', handler as never)(
+            {
+              headers: { authorization: 'Bearer token' },
+              params: { conversationId: chat.chatId, ...(how === 'regenerate' && { messageId: chat.lastAnswer }) },
+              body,
+              query: {},
+              user: { userId: chat.ann, orgId: chat.org, email: 'ann@example.com' },
+              context: { requestId: 'req-3' },
+            } as never,
+            res as never,
+            ((failed: unknown) => (refused = failed)) as never,
+          ),
+        chat.ann,
+      ) as unknown as Promise<unknown>;
+      while (ai.streamCalls.length === 0 && refused === undefined && !res.writableEnded) await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(refused, 'refused').to.equal(undefined);
+      expect(ai.streamCalls, res.body).to.have.length(1);
+      await streamCalled(ai, 1);
+      return {
+        res,
+        send: (type: string, payload: Record<string, unknown>) => ai.send(type, payload),
+        finish: async (type: string, payload: Record<string, unknown>) => {
+          ai.send(type, payload);
+          ai.finish();
+          await res.ended;
+          await done;
+        },
+      };
+    };
+
+    /** The chat shows no life of its run any more, so the next request takes it, as it does from a process that died. */
+    const silent = (chat: Chat) => inOrg(chat.org, () => repo.patchTurnSession(chat.chatId, chat.org, { lastActivityAt: Date.now() - 60 * 60_000 }), chat.ann);
+
+    /** What `bob` reads on the page and what a model is told for him, of the records only the `open` ones being his. */
+    const readBy = async (chat: Chat, open: string[]) => {
+      (globalThis.fetch as unknown as { restore?: () => void }).restore?.();
+      const page = (await shownTo(chat.org, chat.bob, chat.chatId, open)).map((row) => row.content);
+      accessCheckBreakers.reset();
+      const access = new FakeAIBackend();
+      access.install();
+      access.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
+      const stored = await chat.rows();
+      const told = await inOrg(chat.org, () => historyForModel(appConfig, viewerOf(chat.bob, chat.org), chat.ann, stored as never), chat.bob);
+      sinon.restore();
+      return { page, model: told.map((row) => (row as unknown as { content: string }).content) };
+    };
+
+    const EDITS = [
+      ['attaches a file', [], [FILE]],
+      ['takes its file off', [FILE], []],
+    ] as const;
+
+    for (const [what, before, after] of EDITS) {
+      const edit = { query: 'the edited question', attachments: [...after] };
+
+      it(`an edit that ${what}: the question and the answer change together`, async () => {
+        const chat = await chatWith([...before]);
+        await (await ask(chat, 'regenerate', edit)).finish('RUN_FINISHED', answer(NEW));
+        expect(await chat.turnOf()).to.deep.equal({ files: after.map((f) => f.recordId), rows: ['the edited question', NEW] });
+        const read = await readBy(chat, []);
+        for (const [where, all] of Object.entries(read)) expect(all.includes(NEW), where).to.equal(after.length === 0);
+        for (const all of Object.values(await readBy(chat, [OWN]))) expect(all).to.include(NEW);
+      });
+
+      it(`an edit that ${what}, whose answer cannot be stored, changes nothing`, async () => {
+        const chat = await chatWith([...before]);
+        const run = await ask(chat, 'regenerate', edit);
+        // The last write of the unit fails once; what records the failure after it goes through.
+        const patch = sinon.stub(getConversationRepository(), 'patchTurnSession').callThrough();
+        patch.onFirstCall().rejects(new Error('the store went away'));
+        await run.finish('RUN_FINISHED', answer(NEW));
+        expect(patch.callCount).to.be.greaterThan(1);
+        expect(await chat.turnOf()).to.deep.equal({ files: before.map((f) => f.recordId), rows: ['the last asked', OLD] });
+        expect(await chat.status()).to.equal('Failed');
+        expect(await readBy(chat, [])).to.satisfy((read: { page: string[]; model: string[] }) => [read.page, read.model].every((all) => all.includes(OLD) === (before.length === 0)));
+      });
+
+      for (const other of ['regenerate', 'follow-up'] as const)
+        for (const [ends, type, payload] of [
+          ['answer', 'RUN_FINISHED', answer(NEW)],
+          ['failure', 'RUN_ERROR', { runId: 'r', message: 'The model is down.', code: 'llm_error' }],
+        ] as const)
+          it(`an edit that ${what}, overtaken by a ${other}, writes neither the question nor its ${ends}`, async () => {
+            const chat = await chatWith([...before]);
+            const first = await ask(chat, 'regenerate', edit);
+            await silent(chat);
+            await (await ask(chat, other, other === 'follow-up' ? { query: 'the next question' } : {})).finish('RUN_FINISHED', answer(OTHER));
+            const [rows, status] = [await chat.rows(), await chat.status()];
+            expect(rows.map((row) => row.content)).to.include(OTHER);
+            expect(status).to.equal('Complete');
+
+            await first.finish(type, payload);
+            expect(await chat.rows()).to.deep.equal(rows);
+            expect(await chat.status()).to.equal('Complete');
+            // The question the older answer is judged by names its file still.
+            const files = rows.find((row) => row.content === 'the last asked')!.attachments ?? [];
+            expect(files.map((f) => f.recordId)).to.deep.equal(before.map((f) => f.recordId));
+            const judged = other === 'regenerate' ? OTHER : OLD;
+            for (const [where, all] of Object.entries(await readBy(chat, []))) expect(all.includes(judged), where).to.equal(before.length === 0);
+            for (const all of Object.values(await readBy(chat, [OWN]))) expect(all).to.include(judged);
+          });
+    }
+
+    /** `turn` once more: the first run of the unit that saves the answer ends in a collision, just before it would commit. */
+    const collidingOnce = () => {
+      const patch = sinon.stub(getConversationRepository(), 'patchTurnSession').callThrough();
+      const collision = docStore() === 'postgres' ? new DeadlockDetected() : new mongoose.mongo.MongoServerError({ message: 'write conflict' });
+      if (collision instanceof mongoose.mongo.MongoServerError) collision.addErrorLabel('TransientTransactionError');
+      patch.onFirstCall().rejects(collision);
+      return patch;
+    };
+    const shape = async (chat: Chat) =>
+      (await chat.rows()).map((row) => ({
+        type: row.messageType,
+        content: row.content,
+        files: (row.attachments ?? []).map((f) => f.recordId),
+        putBy: ((row as { filesPutBy?: Array<{ recordId: string; userId: string }> }).filesPutBy ?? []).map((f) => [f.recordId, f.userId]),
+      }));
+    const titleOf = async (chat: Chat) => (await inOrg(chat.org, () => repo.findById(chat.chatId), chat.ann))!.title;
+
+    for (const card of [undefined, true] as const) {
+      const what = card ? 'a card turn asked again with an edit' : 'an edit';
+      const edit = { query: 'the edited question', attachments: [FILE] };
+
+      it(`${what}, whose unit is run a second time after a collision, is stored as if it had run once`, async () => {
+        const [once, twice] = [await chatWith([], { card }), await chatWith([], { card })];
+        await (await ask(once, 'regenerate', edit)).finish('RUN_FINISHED', answer(NEW));
+        const run = await ask(twice, 'regenerate', edit);
+        const patch = collidingOnce();
+        await run.finish('RUN_FINISHED', answer(NEW));
+        expect(patch.callCount, 'it ran twice').to.equal(2);
+        patch.restore();
+        const as = async (chat: Chat) => (await shape(chat)).map((row) => ({ ...row, putBy: row.putBy.map(([file, by]) => [file, by === chat.ann ? 'ann' : by]) }));
+        expect(await as(twice)).to.deep.equal(await as(once));
+        expect(await titleOf(twice)).to.equal(await titleOf(once));
+        expect(await twice.status()).to.equal('Complete');
+      });
+    }
+
+    it('a card turn asked again: its card goes and the question changes with the answer', async () => {
+      const chat = await chatWith([], { card: true });
+      await (await ask(chat, 'regenerate', { query: 'the edited question' })).finish('RUN_FINISHED', answer(NEW));
+      expect((await chat.rows()).map((row) => row.content)).to.deep.equal(['start', 'the edited question', NEW]);
+    });
+
+    it('a card turn asked again, whose answer cannot be stored, keeps its question, its card and its answer', async () => {
+      const chat = await chatWith([], { card: true });
+      const before = await shape(chat);
+      const run = await ask(chat, 'regenerate', { query: 'the edited question' });
+      const patch = sinon.stub(getConversationRepository(), 'patchTurnSession').callThrough();
+      patch.onFirstCall().rejects(new Error('the store went away'));
+      await run.finish('RUN_FINISHED', answer(NEW));
+      expect(patch.callCount).to.be.greaterThan(1);
+      expect(await shape(chat)).to.deep.equal(before);
+    });
+
+    for (const card of [undefined, true] as const)
+      for (const [ends, failed] of [['answer', undefined], ['partial answer', true]] as const)
+        it(`${card ? 'a card turn' : 'a question'} asked again, overtaken by a follow-up, changes nothing with its ${ends}`, async () => {
+          const chat = await chatWith([], { card, failed });
+          const first = await ask(chat, 'regenerate', { query: 'the edited question' });
+          first.send('TEXT_MESSAGE_CONTENT', { runId: 'r', messageId: 'm1', delta: 'Two ' });
+          await silent(chat);
+          await (await ask(chat, 'follow-up', { query: 'the next question' })).finish('RUN_FINISHED', answer(OTHER));
+          const [rows, status] = [await chat.rows(), await chat.status()];
+          if (failed) {
+            // The server ends the run: a partial answer is what it has.
+            try {
+              expect(await stopAllRuns(20_000)).to.equal(1);
+            } finally {
+              resetActiveRunsForTests();
+            }
+          } else await first.finish('RUN_FINISHED', answer(NEW));
+          expect(await chat.rows()).to.deep.equal(rows);
+          expect(await chat.status()).to.equal(status);
+        });
+
+    it('a partial answer of a run that has the chat is stored with the edited question', async () => {
+      const chat = await chatWith([], { failed: true });
+      const run = await ask(chat, 'regenerate', { query: 'the edited question' });
+      run.send('TEXT_MESSAGE_CONTENT', { runId: 'r', messageId: 'm1', delta: 'Two ' });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      try {
+        expect(await stopAllRuns(20_000)).to.equal(1);
+      } finally {
+        resetActiveRunsForTests();
+      }
+      expect((await chat.rows()).map((row) => row.content)).to.deep.equal(['start', 'the edited question', 'Two ']);
+    });
+
+    it('stores what later checks need of the new answer once its unit has committed, with no unit inside it', async () => {
+      const chat = await chatWith([]);
+      const run = await ask(chat, 'regenerate', {});
+      const inUnit: boolean[] = [];
+      const make = visibility.rememberAnswerClosures;
+      sinon.stub(visibility, 'rememberAnswerClosures').callsFake((org, rows) => {
+        inUnit.push(activeUnit() !== undefined);
+        return make(org, rows);
+      });
+      await run.finish('RUN_FINISHED', answer(NEW));
+      expect(inUnit.length).to.be.greaterThan(0);
+      if (docStore() === 'postgres') expect(inUnit).to.not.include(true);
+    });
+  });
+
+  for (const agentKey of [undefined, 'ag'])
+    describe(`a follow-up that is not streamed, in ${agentKey ? "an agent's chat" : 'a chat'}`, () => {
+      const path = agentKey ? `/api/v1/agent/${agentKey}/chat` : '/api/v1/chat';
+      const open = async () => {
+        const org = fx.newId(), ann = fx.newId();
+        const chatId = await inOrg(
+          org,
+          async () => {
+            const chat = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(agentKey ? { sessionType: 'agent', agentKey, conversationSource: 'agent_chat' } : { sessionType: 'chat' }) } as never,
+              question('start'),
+            );
+            await repo.appendMessages(chat._id, org, plainTurn('the last'));
+            return chat._id;
+          },
+          ann,
+        );
+        const chat = () => inOrg(org, () => repo.findById(chatId), ann);
+        const contents = async () => (await inOrg(org, () => repo.listMessages(chatId, { orgId: org }), ann)).map((row) => row.dto.content);
+        return { org, ann, chatId, chat, contents };
+      };
+      type Chat = Awaited<ReturnType<typeof open>>;
+
+      const send = (chat: Chat, streamed: boolean, query: string, set: (ai: FakeAIBackend) => void = () => undefined) => {
+        (globalThis.fetch as unknown as { restore?: () => void }).restore?.();
+        accessCheckBreakers.reset();
+        const ai = new FakeAIBackend();
+        ai.install();
+        ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] } }));
+        set(ai);
+        const deps = turnDeps({ appConfig });
+        const make = streamed ? (agentKey ? addMessageStreamToAgentConversation : addMessageStream) : agentKey ? addMessageToAgentConversation : addMessage;
+        const res = new FakeSSEResponse();
+        const out: { failed?: unknown } = {};
+        const done = inOrg(
+          chat.org,
+          () =>
+            behindGuard(realGuards(), 'send', make(appConfig, deps) as never, agentKey ? 'agent' : 'chat')(
+              {
+                headers: { authorization: 'Bearer token' },
+                params: { conversationId: chat.chatId, ...(agentKey && { agentKey }) },
+                body: { query },
+                query: {},
+                user: { userId: chat.ann, orgId: chat.org, email: 'ann@example.com' },
+                context: { requestId: 'req-4' },
+              } as never,
+              res as never,
+              ((failed: unknown) => (out.failed = failed)) as never,
+            ),
+          chat.ann,
+        ) as unknown as Promise<unknown>;
+        return { ai, res, out, done };
+      };
+      const until = async (what: () => boolean) => {
+        while (!what()) await new Promise((resolve) => setTimeout(resolve, 5));
+      };
+      const streaming = async (chat: Chat, query: string) => {
+        const run = send(chat, true, query);
+        await until(() => run.ai.streamCalls.length > 0 || run.res.writableEnded);
+        expect(run.ai.streamCalls, run.res.body).to.have.length(1);
+        await streamCalled(run.ai, 1);
+        return {
+          ...run,
+          finish: async (words: string) => {
+            run.ai.send('RUN_FINISHED', { runId: 'r', result: { answer: words, citations: [], confidence: 'High' } });
+            run.ai.finish();
+            await run.res.ended;
+            await run.done;
+          },
+        };
+      };
+      const plain = async (chat: Chat, query: string, words: string) => {
+        const run = send(chat, false, query, (ai) => ai.reply(new RegExp(`${path}$`), 200, { answer: words, citations: [], confidence: 'High' }));
+        await run.done;
+        expect(run.out.failed, 'refused').to.equal(undefined);
+        expect(run.res.statusCode).to.equal(200);
+      };
+      const refused = async (chat: Chat) => {
+        // A chat that is busy is waited for; no longer than this here.
+        const reserve = searchUtils.reserveRun;
+        const short = sinon.stub(searchUtils, 'reserveRun').callsFake((scope, id, actor) => reserve(scope, id, actor, 0));
+        const run = send(chat, true, 'refused asked');
+        await run.done;
+        short.restore();
+        expect(run.ai.streamCalls).to.have.length(0);
+        expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1);
+      };
+
+      it('is answered beside a streamed one and leaves it the chat: its answer is stored, and nothing else starts meanwhile', async () => {
+        const chat = await open();
+        const a = await streaming(chat, 'A asked');
+        const running = (await chat.chat())!;
+        await plain(chat, 'N asked', 'N answered');
+        const beside = (await chat.chat())!;
+        expect(beside.status).to.equal('Inprogress');
+        expect(Number(beside.lastActivityAt), 'no sign of life of the other run').to.equal(Number(running.lastActivityAt));
+        await refused(chat);
+        await a.finish('A answered');
+        expect((await chat.contents()).slice(-4)).to.deep.equal(['A asked', 'N asked', 'N answered', 'A answered']);
+        expect((await chat.chat())!.status).to.equal('Complete');
+      });
+
+      it('leaves the streamed one the chat when it fails', async () => {
+        const chat = await open();
+        const a = await streaming(chat, 'A asked');
+        const n = send(chat, false, 'N asked', (ai) => ai.reply(new RegExp(`${path}$`), 500, { detail: 'down' }));
+        await n.done;
+        expect(n.out.failed).to.not.equal(undefined);
+        const beside = (await chat.chat())!;
+        expect(beside.status).to.equal('Inprogress');
+        expect(beside.failReason ?? null).to.equal(null);
+        await a.finish('A answered');
+        expect(await chat.contents()).to.include('A answered');
+        expect((await chat.chat())!.status).to.equal('Complete');
+      });
+
+      it('settles a chat whose last run is over, and one a dead run left', async () => {
+        const chat = await open();
+        await (await streaming(chat, 'A asked')).finish('A answered');
+        await plain(chat, 'N asked', 'N answered');
+        expect((await chat.chat())!.status).to.equal('Complete');
+        await streaming(chat, 'B asked');
+        await inOrg(chat.org, () => repo.patchTurnSession(chat.chatId, chat.org, { lastActivityAt: Date.now() - 60 * 60_000 }), chat.ann);
+        await plain(chat, 'M asked', 'M answered');
+        expect((await chat.chat())!.status).to.equal('Complete');
+        await (await streaming(chat, 'C asked')).finish('C answered');
+        expect((await chat.contents()).at(-1)).to.equal('C answered');
+      });
+
+      it('holds a free chat while it is answered', async () => {
+        const chat = await open();
+        const n = send(chat, false, 'N asked', (ai) => ai.stall(new RegExp(`${path}$`)));
+        await until(() => n.ai.calls.some((call) => call.url.endsWith(path)));
+        expect((await chat.chat())!.status).to.equal('Inprogress');
+        await refused(chat);
+        n.res.disconnect();
+        await n.done;
+        expect((await chat.chat())!.status).to.not.equal('Inprogress');
+      });
+
+      for (const streamed of [true, false])
+        it(`asks nothing when the chat is gone since the request was let in (${streamed ? 'streamed' : 'not streamed'})`, async () => {
+          const chat = await open();
+          const before = await chat.contents();
+          sinon.stub(getConversationRepository(), 'reserveRun').resolves(null);
+          const run = send(chat, streamed, 'never asked');
+          await run.done;
+          expect(run.ai.calls.filter((call) => /\/chat(\/stream)?$/.test(call.url))).to.deep.equal([]);
+          expect(await chat.contents()).to.deep.equal(before);
+          if (streamed) expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1);
+          else expect((run.out.failed as { statusCode?: number }).statusCode).to.equal(404);
+        });
+    });
 
   it("a follow-up in the owner's private copy of the chat leaves out what the page leaves out", async () => {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();

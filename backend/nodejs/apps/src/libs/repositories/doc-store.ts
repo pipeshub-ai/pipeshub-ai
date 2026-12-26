@@ -9,11 +9,11 @@ import {
   type SchemaRequirements,
 } from '../db';
 import { MongoUnitOfWork } from './mongo';
-import { PgUnitOfWork } from './pg';
+import { PgUnitOfWork, kernelTx } from './pg';
 import { MixedUnitOfWork } from './mixed';
 import { shadowEnabled } from './shadow';
 import { docStore, fallbackList } from './store-select';
-import type { UnitOfWork } from './uow';
+import type { Tx, UnitOfWork } from './uow';
 
 export function createUnitOfWork(rsAvailable: boolean): UnitOfWork {
   if (docStore() !== 'postgres') return new MongoUnitOfWork(rsAvailable);
@@ -26,6 +26,17 @@ export function createUnitOfWork(rsAvailable: boolean): UnitOfWork {
 /** Whether units of work are atomic (PostgreSQL always; Mongo on a replica set): the check-then-write races are closed in the store, not compensated. */
 export function unitsAreAtomic(rsAvailable: boolean): boolean {
   return docStore() === 'postgres' || rsAvailable;
+}
+
+/**
+ * Work that opens a unit of its own: on PostgreSQL it cannot start inside `tx`, so it runs once that has committed.
+ */
+export async function afterUnit(
+  tx: Tx | null | undefined,
+  work: () => Promise<void>,
+): Promise<void> {
+  if (tx?.store === 'postgres') kernelTx(tx).afterCommit(work);
+  else await work();
 }
 
 /** The newest revisions of each schema branch this code needs. */

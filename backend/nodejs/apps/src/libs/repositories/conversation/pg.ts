@@ -712,7 +712,7 @@ const authorshipParams = (
     v != null ? (oidOf(String(v)) ?? null) : null,
   ) as [string | null, string | null, string | null];
 
-/** Takes `k` change stamps from the session's `rev` under its row lock; the first of them. */
+/** Takes `n` change stamps from the session's `rev` under its row lock; the first of them. */
 async function takeChangeRevs(
   k: PgKernelTx,
   sessionId: string,
@@ -2266,7 +2266,7 @@ export class PgConversationRepository
       // that holds no run matches nothing.
       const r = await k.query(
         `/* pipeshub:conversation.patch_turn_session */ UPDATE conversation.chat_sessions s SET
-            last_activity_at = $3,
+            last_activity_at = COALESCE($3::timestamptz, s.last_activity_at),
             title = COALESCE($4, s.title),
             status = COALESCE($5, s.status),
             fail_reason = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, s.fail_reason) END,
@@ -2283,7 +2283,9 @@ export class PgConversationRepository
         [
           k.orgId,
           oid,
-          new Date(patch.lastActivityAt),
+          patch.lastActivityAt === undefined
+            ? null
+            : new Date(patch.lastActivityAt),
           patch.title ?? null,
           patch.status ?? null,
           patch.clearFailReason === true,
@@ -2895,6 +2897,20 @@ export class PgConversationRepository
     );
   }
 
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    return inUnit(tx, { write: true }, async (k) => {
+      const held = await k.query(
+        `/* pipeshub:conversation.hold_run */ UPDATE conversation.chat_sessions SET last_activity_at = $4
+          WHERE org_id = $1 AND id = $2::text AND active_run_id = $3`,
+        [k.orgId, r.sessionId, r.runId, new Date()],
+      );
+      return (held.rowCount ?? 0) === 1;
+    });
+  }
+
   async touchRun(id: string, runId?: string): Promise<void> {
     const oid = oidOf(id);
     if (!oid) return;
@@ -3382,7 +3398,6 @@ export class PgConversationRepository
       // Read and held first, so the revision the write leaves says whether this write changed the text.
       const held = await k.query<{
         content_rev: number | null;
-        change_rev: number | null;
         seq: number;
         attachments: unknown;
         files_put_by: unknown;
@@ -3393,7 +3408,7 @@ export class PgConversationRepository
         owner_id: string;
         handed_over: unknown;
       }>(
-        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.change_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
             m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
             s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
           FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
@@ -3402,11 +3417,6 @@ export class PgConversationRepository
       );
       const before = held.rows[0];
       if (!before) return null;
-      if (
-        writer?.atChangeRev !== undefined &&
-        before.change_rev !== writer.atChangeRev
-      )
-        return null;
       const { becomes, filesPutBy } = questionAfterEdit(
         {
           seq: before.seq,
@@ -4434,6 +4444,7 @@ export class PgConversationRepository
             erasure_requested_at = COALESCE($5::bigint, s.erasure_requested_at),
             status = COALESCE($6, s.status),
             last_activity_at = COALESCE($7::timestamptz, s.last_activity_at),
+            active_run_id = CASE WHEN $3::text IS NULL THEN s.active_run_id END, -- bound: a harness run takes the chat
             updated_at = $8
           WHERE s.org_id = $1 AND s.id = $2::text`,
         [
@@ -4810,7 +4821,7 @@ export class PgConversationRepository
                 m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
                 m.harness->'sourceRemoved' AS source_removed, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
-              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
+              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) ORDER BY m.session_id, m.seq FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
           );
           for (const r of rows) {

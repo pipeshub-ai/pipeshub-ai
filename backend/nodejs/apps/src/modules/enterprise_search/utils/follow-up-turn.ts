@@ -97,7 +97,7 @@ export function turnCallerOf(
 const idOf = (value: StoredId): string | undefined =>
   isValidId(String(value)) ? String(value) : undefined;
 
-/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, as one write. */
+/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, unless another run has it, as one write. */
 export async function appendPlainFollowUp(
   input: FollowUpAppendInput,
 ): Promise<AppendedTurn> {
@@ -145,10 +145,16 @@ export async function appendPlainFollowUp(
       conversation.orgId,
       [userMessage],
       tx,
+      input.gate,
     );
     if (
       !stored ||
-      !(await patchTurnSession(conversation, sessionPatch, {}, tx))
+      !(await patchTurnSession(
+        conversation,
+        sessionPatch,
+        input.gate.beside ? { beside: true } : {},
+        tx,
+      ))
     ) {
       throw new NotFoundError('Conversation not found');
     }
@@ -158,6 +164,8 @@ export async function appendPlainFollowUp(
     conversation,
     userRow,
     run: {
+      ...(input.gate.hold && { hold: input.gate.hold }),
+      ...(input.gate.beside && { beside: true }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
       ...sentRunId(body),

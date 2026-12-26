@@ -365,7 +365,8 @@ export interface RowWriteOptions {
 
 /** A turn's terminal write to its session: only the fields present are written. */
 export interface TurnSessionPatch {
-  lastActivityAt: number;
+  /** Left out by a turn answered beside another run, whose sign of life it is. */
+  lastActivityAt?: number;
   /** The edited first question moves the title with it. */
   title?: string;
   status?: string;
@@ -560,11 +561,9 @@ export interface QuestionFiles {
   putBy: string | readonly FilePutBy[];
 }
 
-/** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
+/** Whose words an edit gives a question, and what they ask it with. */
 export interface QuestionWriter {
   userId: string;
-  /** Write only while the question still has this change stamp: put back an edit, never what came after it. */
-  atChangeRev?: number;
   appliedFilters?: NewMessage['appliedFilters'];
   referenceData?: NewMessage['referenceData'];
   /**
@@ -1531,6 +1530,15 @@ export interface ConversationRepository {
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
   /**
+   * Whether no run has taken the chat since this reservation did, and holds it to the end of the unit: a run that takes
+   * it waits, so what the unit writes beside this is written by the run that has the chat. Not so on a standalone
+   * MongoDB, which has no transactions.
+   */
+  holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /**
    * Sessions of every org still in progress whose last activity is between the two times (epoch ms), oldest first. Left
    * out: a durable session, which waits on a person for as long as they take and is closed by its own engine, and a
    * session whose run holds a lease, which has its own expiry.
@@ -1607,8 +1615,7 @@ export interface ConversationRepository {
    * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
-   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is. Null too when
-   * the question was written since `writer.atChangeRev`.
+   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
    */
   updateUserQueryContent(
     messageId: string,

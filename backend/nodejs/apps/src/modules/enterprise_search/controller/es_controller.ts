@@ -22,7 +22,9 @@ import {
   searchDegradedMeta,
   handleRegenerationStreamData,
   handleRegenerationSuccess,
+  updateMessageById,
   updateUserQueryContent,
+  buildAIFailureResponseMessage,
   editedTitles,
   isOwnersTurn,
   retireMessagesById,
@@ -101,7 +103,6 @@ import {
   AiSearchResponse,
   IAgentConversation,
   IAIResponse,
-  FilePutBy,
   IChatAttachmentRef,
   IChatSessionDocument,
   IMessage,
@@ -265,7 +266,6 @@ import {
   userFacingChatError,
 } from '../utils/chat-error-messages';
 import {
-  compareAskerOf,
   copyArtifactsForFork,
   copySessionUpToMessage,
   redactMarkedCitationRows,
@@ -274,7 +274,6 @@ import {
   resolveForkOrigin,
   resolveForks,
   resolveForkProjectId,
-  saidByOf,
 } from '../utils/fork-conversation';
 import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
 import { questionAskedAgain } from '../utils/question-asked-again';
@@ -313,8 +312,9 @@ import {
 import {
   inShortTransaction,
   sentRunId,
+  TurnRewrite,
   TurnRun,
-  turnWrite,
+  stampTurnRow,
 } from '../services/conversation/turn/turn-run';
 import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
@@ -336,7 +336,10 @@ import { regenerateQuery } from '../utils/chat-command';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { keepsTypedOnly } from '../../agent-harness/domain/commands';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
 import { envFlag } from '../../../libs/utils/env-flags';
 import {
   assertNotTemporary,
@@ -2612,6 +2615,8 @@ interface CardTurnQuestion<Id = string> {
   question: IMessage & { _id: Id };
   /** Rows between that question and the turn's last answer: the card, its answers, earlier replies. */
   intermediateIds: Id[];
+  /** Those of them that are `tool_call` rows. */
+  toolRowIds: Id[];
   /** Whether the turn's answers each follow a stored question card. Text alone does not make a card turn. */
   hasCard: boolean;
 }
@@ -2637,6 +2642,7 @@ export function findQuestionBehindCard<Id = string>(
   older: Array<IMessage & { _id: Id }>,
 ): CardTurnQuestion<Id> | null {
   const intermediateIds: Id[] = [];
+  const toolRowIds: Id[] = [];
   let hasCard = false;
   for (const [i, row] of older.entries()) {
     if (row.messageType === 'user_query') {
@@ -2649,9 +2655,10 @@ export function findQuestionBehindCard<Id = string>(
         continue;
       }
       if (isToolApprovalAnswer(row.content)) return null;
-      return { question: row, intermediateIds, hasCard };
+      return { question: row, intermediateIds, toolRowIds, hasCard };
     }
     intermediateIds.push(row._id);
+    if (row.messageType === 'tool_call') toolRowIds.push(row._id);
   }
   return null;
 }
@@ -2837,12 +2844,10 @@ async function regenerateAnswersInternal(
     ended?: () => void;
     /** Set once streaming: what a stopped answer is saved through. */
     answer?: TurnAnswerHooks;
-    /** Set once the request is accepted: saves an edited question with the answer shown for it. */
-    saveEditedQuestion?: () => Promise<void>;
-    /** Removes the rows a card turn asked again replaced, once its new answer is saved. */
-    dropReplacedTurn?: () => Promise<boolean>;
-    /** Puts back the question an edit rewrote, when the answer for it could not be saved. */
-    restoreOriginalQuestion?: () => Promise<void>;
+    /** Set once the request is accepted: what the new answer's own unit writes beside it (`rewriteTurn`). */
+    rewriteTurn?: TurnRewrite;
+    /** Takes an edited title off the chat in memory: the edit was not saved. */
+    undoTitle?: () => void;
   } = {};
   const endResponse = (): void => {
     res.end();
@@ -2908,27 +2913,18 @@ async function regenerateAnswersInternal(
         const { text, parts } =
           live.answer?.redactStopped?.(streamed.text, streamed.parts) ??
           streamed;
-        // A partial answer was shown for the edited question, so the question is saved with it.
-        if (text) {
-          await live.saveEditedQuestion?.().catch((err: unknown) => {
-            logger.error('Failed to save the edited question on disconnect', {
-              requestId,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
-        }
         await savePartialConversation(existingConversation, text, null, {
           replaceMessageId: messageId,
           run,
           parts,
+          // A partial answer was shown for the edited question, so the question is saved with it, or neither is.
+          ...(text && { rewrite: live.rewriteTurn }),
         });
-        await live.dropReplacedTurn?.();
       }
       streamRun.end(ending);
     } catch (err: unknown) {
       streamRun.end({ kind: 'failed', error: err });
-      // Without its answer, the edited question goes back to what the reader had.
-      await live.restoreOriginalQuestion?.();
+      live.undoTitle?.();
     }
     await gate.settle(
       kept ? 'failed' : existingConversation ? 'stopped' : 'unstarted',
@@ -3201,6 +3197,10 @@ async function regenerateAnswersInternal(
         conversationId,
         { orgId: String(orgId ?? ''), userId: String(userId ?? '') },
       );
+      // The chat was deleted or got another owner since the request was let in.
+      if (!reservation) {
+        throw new NotFoundError('Conversation not found or unauthorized');
+      }
       gate = reservedGate(reservation);
     }
 
@@ -3306,6 +3306,7 @@ async function regenerateAnswersInternal(
     existingConversation = validationResult.conversation;
     let turnRun: TurnRun = {
       lease: gate.lease,
+      ...(gate.hold && { hold: gate.hold }),
       requestedBy: String(userId),
       inReplyTo: userQuery._id,
       ...sentRunId(req.body),
@@ -3450,53 +3451,52 @@ async function regenerateAnswersInternal(
       }
     }
     // The rows a card turn asked again leaves behind: its card, the card's answers, earlier replies.
-    // They go only after the new answer is saved, so a failed save loses nothing but the old answer.
+    // They go with the new answer's save, so a failed one loses nothing.
     const replacedTurnIds =
       turnQuery !== null && cardEdit ? cardEdit.intermediateIds : [];
     const originalTitle = existingConversation.title;
-    /** The question as the edit left it, and the card's answers as they were replaced: only that is put back. */
-    let editedRow: MessageDto | null = null;
-    let filesBeforeEdit: FilePutBy[] = [];
-    let answersRow: MessageDto | null = null;
-    /** Set once the new answer stands for the turn, so the rows it replaced may go. */
-    let turnAnswered = false;
-    // The new words are whoever asks now's, with the picks this turn asks with; a question put back is whose it was.
+    // The new words are whoever asks now's, with the picks this turn asks with.
     const asksNow: QuestionWriter = {
       userId: String(userId),
       appliedFilters: (asked ?? shownQuestion).appliedFilters,
       saidBy: String(userId),
     };
-    const askedBefore = (row: TurnRow, edited: MessageDto): QuestionWriter => ({
-      atChangeRev: edited.changeRev,
-      userId:
-        compareAskerOf(row, String(existingConversation?.userId)) ??
-        String(userId),
-      appliedFilters: row.appliedFilters,
-      referenceData: row.referenceData,
-      // Named even where the row itself named nobody: the chat may get another owner before the words are put back, and
-      // they would read as the new owner's. Null for an older copy, which doesn't say whose words it holds.
-      saidBy:
-        row.metadata?.partAuthorId ??
-        saidByOf(row, String(existingConversation?.userId)) ??
-        null,
-    });
-    const saveEditedQuestion = async (): Promise<void> => {
-      if (!existingConversation) return;
-      if (!editedQuery) {
-        turnAnswered = true;
-        return;
-      }
-      if (editedAttachments) {
-        filesBeforeEdit = await getConversationRepository().whoPutQuestionFiles(
-          String(existingConversation.orgId),
-          String(existingConversation._id),
-          shownQuestion._id,
+    const atomic = unitsAreAtomic(rsAvailable);
+    const replacedCards = new Set(cardEdit?.toolRowIds.map(String));
+    const retireReplaced = async (
+      tx: Tx | null,
+      which: (id: string) => boolean = () => true,
+    ): Promise<void> => {
+      const ids = replacedTurnIds.map(String).filter(which);
+      if (!existingConversation || ids.length === 0) return;
+      await retireMessagesById(
+        ids,
+        {
+          sessionId: existingConversation._id,
+          orgId: existingConversation.orgId,
+        },
+        tx,
+        turnRun.requestedBy,
+      );
+    };
+    const changeQuestion = async (tx: Tx | null): Promise<void> => {
+      if (!existingConversation || !messageId) return;
+      const { _id, orgId: chatOrgId } = existingConversation;
+      if (editedQuery && !atomic) {
+        // A standalone MongoDB writes these one by one, so the old answer goes before its question changes.
+        await updateMessageById(
+          messageId,
+          chatOrgId,
+          stampTurnRow(
+            buildAIFailureResponseMessage(CHAT_ERROR_MESSAGES.saveFailed),
+            turnRun,
+          ),
+          tx,
         );
       }
-      const { _id, orgId: chatOrgId } = existingConversation;
-      // Only a run that still holds the chat writes its question, as its answer.
-      editedRow = await turnWrite(turnRun, session, (tx) =>
-        updateUserQueryContent(
+      if (!atomic) await retireReplaced(tx);
+      if (editedQuery) {
+        const edited = await updateUserQueryContent(
           shownQuestion._id,
           editedQuery,
           _id,
@@ -3507,94 +3507,52 @@ async function regenerateAnswersInternal(
             putBy: String(userId),
           },
           asksNow,
-        ),
-      );
-      if (!editedRow) {
-        throw new InternalServerError('Failed to save the edited question');
-      }
-      // Only now: a failed save keeps the old card rows, as the question kept its old text.
-      turnAnswered = true;
-      if (editedTitle !== undefined) {
-        existingConversation.title = editedTitle;
-        editedTitles.set(existingConversation, editedTitle);
-      }
-    };
-    // A save that failed after the question was rewritten leaves the question as the reader had it,
-    // not edited and without an answer.
-    const restoreOriginalQuestion = async (): Promise<void> => {
-      turnAnswered = false;
-      if (answersRow && existingConversation) {
-        const replaced = answersRow;
-        answersRow = null;
-        try {
-          await updateUserQueryContent(
-            userQuery._id,
-            userQuery.content,
-            existingConversation._id,
-            existingConversation.orgId,
-            session,
-            undefined,
-            askedBefore(userQuery, replaced),
-          );
-        } catch (err: unknown) {
-          logger.error('Failed to put the original answers back', {
-            requestId,
-            error: err instanceof Error ? err.message : String(err),
-          });
+        );
+        if (!edited) {
+          throw new InternalServerError('Failed to save the edited question');
+        }
+        if (editedTitle !== undefined) {
+          existingConversation.title = editedTitle;
+          editedTitles.set(existingConversation, editedTitle);
         }
       }
-      if (!editedRow || !existingConversation) return;
-      const edited = editedRow;
-      editedRow = null;
+      if (atomic) await retireReplaced(tx, (id) => !replacedCards.has(id));
+      // The answers the new reply is for replace the saved ones, so a reload shows the card as answered now.
+      if (
+        replacementAnswers &&
+        !(await updateUserQueryContent(
+          userQuery._id,
+          replacementAnswers,
+          _id,
+          chatOrgId,
+          tx,
+          undefined,
+          asksNow,
+        ))
+      ) {
+        throw new InternalServerError('Failed to save the replacement answers');
+      }
+    };
+    /**
+     * What a turn asked again changes beside its answer: the edited question or the card's changed answers, and the rows
+     * they replace. Written in the answer's own unit, both or neither: every answer is judged by the files and sources
+     * its question names, so none may stand beside a question that lacks what it used.
+     */
+    const rewriteTurn: TurnRewrite = {
+      before: changeQuestion,
+      // Where the unit is atomic, the rows go in the order a redaction of the chat takes them (`redactRecordText`): the
+      // question and the answers by their place, then the cards. Otherwise each could wait for the other.
+      after: async (tx) => {
+        if (atomic) await retireReplaced(tx, (id) => replacedCards.has(id));
+      },
+    };
+    const undoTitle = (): void => {
+      if (!existingConversation) return;
       existingConversation.title = originalTitle;
       editedTitles.delete(existingConversation);
-      try {
-        await updateUserQueryContent(
-          shownQuestion._id,
-          shownQuestion.content,
-          existingConversation._id,
-          existingConversation.orgId,
-          session,
-          editedAttachments && {
-            attachments: shownQuestion.attachments ?? [],
-            putBy: filesBeforeEdit,
-          },
-          askedBefore(shownQuestion, edited),
-        );
-      } catch (err: unknown) {
-        logger.error('Failed to put the original question back', {
-          requestId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
     };
-    // The rows the new answer replaced go once it is saved, and never fail it. They stay as
-    // removed markers, so a reader that already holds them learns they are gone.
-    const dropReplacedTurn = async (): Promise<boolean> => {
-      if (!turnAnswered || !existingConversation) return false;
-      if (replacedTurnIds.length === 0) return false;
-      try {
-        await retireMessagesById(
-          replacedTurnIds,
-          {
-            sessionId: existingConversation._id,
-            orgId: existingConversation.orgId,
-          },
-          session,
-          turnRun.requestedBy,
-        );
-        return true;
-      } catch (err: unknown) {
-        logger.warn('Failed to drop the rows an edited turn replaced', {
-          requestId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return false;
-      }
-    };
-    live.saveEditedQuestion = saveEditedQuestion;
-    live.dropReplacedTurn = dropReplacedTurn;
-    live.restoreOriginalQuestion = restoreOriginalQuestion;
+    live.rewriteTurn = rewriteTurn;
+    live.undoTitle = undoTitle;
 
     // For the assistant (non-agent-key) path, detect universal agent mode from chatMode
     // so the regenerate request is routed to the correct backend endpoint and carries tools.
@@ -3848,27 +3806,6 @@ async function regenerateAnswersInternal(
             (Boolean(answered.answer?.trim()) ||
               Boolean(askUserQuestionPayload) ||
               answered.status === 'waiting_input');
-          if (answeredEdit) await saveEditedQuestion();
-          // The answers the new reply is for replace the saved ones, so a reload shows the card as answered now.
-          if (answeredEdit && replacementAnswers) {
-            const { _id, orgId: chatOrgId } = existingConversation;
-            answersRow = await turnWrite(turnRun, session, (tx) =>
-              updateUserQueryContent(
-                userQuery._id,
-                replacementAnswers,
-                _id,
-                chatOrgId,
-                tx,
-                undefined,
-                asksNow,
-              ),
-            );
-            if (!answersRow) {
-              throw new InternalServerError(
-                'Failed to save the replacement answers',
-              );
-            }
-          }
           const { conversation: responseConversation, savedCitations } =
             await handleRegenerationSuccess(
               completeData,
@@ -3885,16 +3822,8 @@ async function regenerateAnswersInternal(
               () => {
                 saved = true;
               },
+              answeredEdit ? rewriteTurn : undefined,
             );
-          if (await dropReplacedTurn()) {
-            const shown = responseConversation as {
-              messages?: Array<{ _id?: unknown }>;
-            };
-            const gone = new Set(replacedTurnIds.map(String));
-            shown.messages = shown.messages?.filter(
-              (row) => !gone.has(String(row._id)),
-            );
-          }
           outcome = outcomeForStatus(
             (responseConversation as { status?: string }).status,
           );
@@ -3971,7 +3900,6 @@ async function regenerateAnswersInternal(
           outcome = outcomeForStatus(
             existingConversation?.status as string | undefined,
           );
-          await dropReplacedTurn();
           lastFrame = () =>
             sendErrorFrame(
               CHAT_ERROR_MESSAGES.savedNotShown,
@@ -3983,8 +3911,6 @@ async function regenerateAnswersInternal(
         } else if (dbError instanceof LeaseLostError) {
           streamRun.end(stoppedEnding());
           outcome = 'stopped';
-          // The answer went nowhere, so its question goes back, unless whoever holds the chat now wrote it since.
-          await restoreOriginalQuestion();
           lastFrame = () => {
             res.write(STOPPED_FRAME);
             return Promise.resolve();
@@ -3993,7 +3919,7 @@ async function regenerateAnswersInternal(
           streamRun.end({ kind: 'failed', error: dbError });
           const dbMessage =
             dbError instanceof Error ? dbError.message : String(dbError);
-          await restoreOriginalQuestion();
+          undoTitle();
 
           const errorMessage =
             causeCode(dbError) === 'ECONNREFUSED'
