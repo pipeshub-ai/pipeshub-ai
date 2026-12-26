@@ -85,7 +85,7 @@ export function describeRegeneratedHistoryContract(
         workerId: run.workerId as string,
         attemptId: run.attemptId as string,
         fence: run.fence,
-        events,
+        events: events as never,
         legacyEvents: [],
         transition: transition as never,
         outbox: [],
