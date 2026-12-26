@@ -67,13 +67,12 @@ class TestCreate:
         assert f"Personal sources ({source} name)" in response.json()["detail"]
         assert not graph.calls_to("begin_transaction")
 
-    def test_someone_elses_source_is_not_named(self, client) -> None:
+    def test_someone_elses_source_is_answered_as_one_that_does_not_exist(self, client) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
             "name": "Helpdesk", "isServiceAccount": True, "knowledge": _knowledge("drive-bob"),
         })
         assert response.status_code == 400
-        assert "Personal sources (one that someone else owns)" in response.json()["detail"]
-        assert "drive-bob" not in response.json()["detail"]
+        assert response.json()["detail"] == "Invalid request: Knowledge source(s) not found: drive-bob."
 
     def test_a_collection_is_refused_without_a_binding(self, client) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
@@ -110,8 +109,7 @@ class TestCreate:
             "name": "Helpdesk", "isServiceAccount": True, "knowledge": _knowledge("drive-team", source),
         })
         assert response.status_code == 400
-        assert "1 knowledge source(s) of this agent were not found in your organization" in response.json()["detail"]
-        assert source not in response.json()["detail"]
+        assert response.json()["detail"] == f"Invalid request: Knowledge source(s) not found: {source}."
         assert not graph.calls_to("begin_transaction")
 
 

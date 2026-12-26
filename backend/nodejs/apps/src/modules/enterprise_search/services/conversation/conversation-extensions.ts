@@ -98,6 +98,12 @@ export interface ConversationViewExtension {
   runReads(rows: readonly object[], orgId: string): Promise<unknown[]>;
   /** The words of a message someone added to their run, as another reader is given them. Left out, as written. */
   addedText(text: string): string;
+  /**
+   * A row as an answer to `viewerId` carries it, once every check that needs its writer is made: whether it names who
+   * wrote or asked for it (`authorUserId`, `requestedBy`). Left out, only to that person; who sent a collaborator's
+   * turn (`senderId`) stays, which the page shows.
+   */
+  viewWriter<T extends object>(row: T, viewerId: string): T;
 }
 
 /** What a conversation list adds to, or takes from, its rows. */
@@ -425,6 +431,22 @@ const idText = (value: unknown): string | undefined => {
   return text === '' || text === '[object Object]' ? undefined : text;
 };
 
+/** `row` without those of `fields` that name someone other than `viewerId`. */
+const withoutPeople = <T extends object>(
+  row: T,
+  fields: readonly string[],
+  viewerId: string,
+): T => {
+  const others = fields.filter((field) => {
+    const id = idText((row as Record<string, unknown>)[field]);
+    return id !== undefined && id !== viewerId;
+  });
+  if (others.length === 0) return row;
+  return Object.fromEntries(
+    Object.entries(row).filter(([field]) => !others.includes(field)),
+  ) as T;
+};
+
 /**
  * A chat's own copy of why its runs failed, as one viewer may see it. Only the owner's own runs copy their reason onto
  * the chat (`failReason`, `conversationErrors`: `failsOnConversation`, and the harness's writer alike), so those go to
@@ -450,7 +472,9 @@ export const ownersRunFailures = <T extends object>(
   const hidesReason =
     !ownsChat && ('failReason' in fields || 'conversationErrors' in fields);
   const hidesAsker = !ranIt && 'failedRunBy' in fields;
-  if (!hidesReason && !hidesAsker) return conversation;
+  const errors = fields.conversationErrors;
+  const namesAskers = !hidesReason && Array.isArray(errors);
+  if (!hidesReason && !hidesAsker && !namesAskers) return conversation;
   // A copy without them, the rest in the order it has.
   const shown: Record<string, unknown> = { ...fields };
   if (hidesReason) {
@@ -458,6 +482,10 @@ export const ownersRunFailures = <T extends object>(
     delete shown['conversationErrors'];
   }
   if (hidesAsker) delete shown['failedRunBy'];
+  if (namesAskers)
+    shown['conversationErrors'] = errors.map((entry: object) =>
+      withoutPeople(entry, ['requestedBy'], viewerId),
+    );
   return shown as T;
 };
 
@@ -489,6 +517,8 @@ const defaults = (): ConversationExtensions => ({
     viewSources: (rows) => Promise.resolve(rows),
     rowShownTo: () => Promise.resolve(true),
     viewOthersRow: (view) => view,
+    viewWriter: (row, viewerId) =>
+      withoutPeople(row, ['authorUserId', 'requestedBy'], viewerId),
     runReads: (rows) =>
       Promise.resolve(
         rows.map((row) => (row as { sourcesRead?: unknown }).sourcesRead),
@@ -595,3 +625,10 @@ export const viewMessages = <T extends object>(
       conversationExtensions().views.viewMessage(m, viewerId, ownerId),
     ),
   );
+
+/** An answer's rows, each naming its writer to `viewerId` only as the edition lets it (`viewWriter`). */
+export const viewWriters = <T extends object>(
+  rows: readonly T[],
+  viewerId: string,
+): T[] =>
+  rows.map((row) => conversationExtensions().views.viewWriter(row, viewerId));

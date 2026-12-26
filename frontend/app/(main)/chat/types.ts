@@ -14,6 +14,7 @@ import type {
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
 import type { ChatStreamErrorInfo } from './stream-error';
+import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -406,6 +407,8 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /** Named with @ and also part of the chat's own selection, which a reopened chat goes on with. */
+  picked?: boolean;
   /**
    * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
    * An empty name without this flag means the check could not answer.
@@ -441,8 +444,9 @@ export interface AppliedPeopleClause {
   labels: string[];
 }
 
-/** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
-export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKnowledgeFilters {
+/** Shallow copy for stream/search payloads (keeps a stable object shape for callers), of what can be searched. */
+export function buildAssistantApiFilters(selection: ChatKnowledgeFilters): ChatKnowledgeFilters {
+  const filters = openSources(selection);
   return {
     apps: [...(filters.apps ?? [])],
     kb: [...(filters.kb ?? [])],
@@ -2273,6 +2277,13 @@ export interface ChatSlot {
   isTemporaryChat: boolean;
   /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
   temporaryChatDeleted?: boolean;
+  /** The first question of a chat waits for what it needs (the model list) before it is sent. */
+  sendPending?: boolean;
+  /**
+   * A temporary chat opened by its address, not started here: marked as one, and deleted only by its close button.
+   * Leaving it deletes nothing, because it may still be open in the tab that started it.
+   */
+  openedTemporaryChat?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */
@@ -2579,7 +2590,8 @@ export interface UnindexedMatch {
 }
 
 export interface SearchResponse {
-  searchId: string;
+  /** Absent when nothing was saved: `saveHistory: false`, or a name-only answer storage left incomplete. */
+  searchId?: string;
   searchResponse: {
     searchResults: SearchResultItem[];
     /** The search store answered with less than its full search (e.g. it was busy). */
