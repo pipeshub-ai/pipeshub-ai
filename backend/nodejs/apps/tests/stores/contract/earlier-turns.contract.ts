@@ -62,20 +62,24 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   ];
 
   /** The earlier owner's answers of their own runs, by what each used. */
-  const plainTurns = async (org: string): Promise<NewMessage[]> => {
+  const plainTurns = (): NewMessage[] => [
+    ...plainTurn('lark', { sourcesRead: { recordIds: [READ], complete: true } }),
+    ...plainTurn('martin'),
+    ...plainTurn('oriole', { sourcesRead: { recordIds: [], complete: false } }),
+  ];
+
+  /** Those the check of what an answer names holds back; every later answer of someone else then goes with them. */
+  const namingTurns = async (org: string): Promise<NewMessage[]> => {
     const [, citing] = await turn(org, 'kestrel', CITED, true);
     return [
       ...plainTurn('kestrel', { citations: (citing as { citations?: unknown }).citations, sourcesRead: { recordIds: [CITED], complete: true } }),
-      ...plainTurn('lark', { sourcesRead: { recordIds: [READ], complete: true } }),
-      ...plainTurn('martin'),
       ...plainTurn('nuthatch', {}, { attachments: [{ recordId: READ, recordName: 'f.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' }] }),
-      ...plainTurn('oriole', { sourcesRead: { recordIds: [], complete: false } }),
     ];
   };
 
   /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
-  const handedOver = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
-    const [first, ...rest] = [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...(await plainTurns(org))];
+  const handedOver = async (org: string, bob: string, ann: string, theirs?: NewMessage[]): Promise<{ chatId: string; lastAnswer: string }> => {
+    const [first, ...rest] = theirs ?? [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...plainTurns()];
     const chat = await repo.openSession(
       { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
       first!,
@@ -197,9 +201,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
   for (const how of ASKS)
     describe(`by a ${how}`, () => {
-      const ask = async () => {
+      const ask = async (theirs?: (org: string) => Promise<NewMessage[]>) => {
         const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
-        const chat = await inOrg(org, () => handedOver(org, bob, ann), ann);
+        const chat = await inOrg(org, async () => handedOver(org, bob, ann, await theirs?.(org)), ann);
         return told(how, org, ann, chat);
       };
 
@@ -212,15 +216,18 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       });
 
       for (const [name, used] of [
-        ['kestrel', 'cites a source'],
         ['lark', 'read a source and does not cite it'],
         ['martin', 'names no source'],
-        ['nuthatch', 'was asked with a file'],
         ['oriole', 'does not say all it read'],
       ] as const)
         it(`leaves out an earlier owner's answer of their own run that ${used}`, async () => {
           expect(answersOf(await ask(), name)).to.deep.equal([]);
         });
+
+      it("leaves out an earlier owner's answer of their own run that cites a source, or was asked with a file", async () => {
+        const all = await ask(namingTurns);
+        expect(['kestrel', 'nuthatch'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
+      });
 
       it("leaves out a copied answer that names or notes somebody else, or is noted as nobody's", async () => {
         const all = await ask();
