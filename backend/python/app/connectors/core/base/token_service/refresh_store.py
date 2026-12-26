@@ -2,16 +2,71 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import asyncio
+import contextlib
+import logging
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.configuration_service import (
     NO_CHANGE,
     ConfigurationService,
     update_config_changed,
 )
+from app.core.org_context import spawn_in_request
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection, Coroutine, Iterable
+
+    from app.utils.credential_refresh_log import Attempt
+
+T = TypeVar("T")
+
+# How long stop() waits for the refreshes it cancelled. A token request usually ends within a second; the process is killed
+# 40 s after its SIGTERM (``DRAIN_WAIT_S`` in ``process_monitor.sh``), and two services stop one after the other.
+STOP_WAIT_SECONDS = 10.0
+
+
+async def finish_before_cancel(work: Coroutine[Any, Any, T], attempt: Attempt | None = None) -> T:
+    """Run work that must not be cut in half. A caller cancelled meanwhile is cancelled only once the work has ended, and
+    ``attempt`` then carries how it ended, for the refresh's end line.
+
+    Its main use is a token exchange together with the save of what it returned: a provider that rotates refresh tokens has
+    spent the old one when it answers, so stopping between the two loses the sign-in. The caller keeps its locks until then,
+    so nobody else spends the old token either."""
+    task = spawn_in_request(work)
+    try:
+        result = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({task})
+        if not task.cancelled():
+            error = task.exception()
+            if attempt is not None:
+                attempt.exchange_ended, attempt.error = True, error
+        raise
+    if attempt is not None:
+        attempt.exchange_ended = True
+    return result
+
+
+async def cancel_and_wait(
+    tasks: Iterable[asyncio.Task], logger: logging.Logger, *, already_cancelled: Collection[asyncio.Task] = (),
+) -> None:
+    """Cancel a stopping service's tasks and give one that is exchanging a token ``STOP_WAIT_SECONDS`` to save it: what is
+    still running when the event loop closes is cut off where it stands. ``already_cancelled`` are only waited for: a second
+    cancel could interrupt one that is releasing its lock."""
+    current = asyncio.current_task()
+    cancelled = [task for task in tasks if task is not current and task not in already_cancelled]
+    for task in cancelled:
+        task.cancel()
+    running = {task for task in (*cancelled, *already_cancelled) if task is not current and not task.done()}
+    if not running:
+        return
+    _, unfinished = await asyncio.wait(running, timeout=STOP_WAIT_SECONDS)
+    if unfinished:
+        log_event(logger, "credential_refresh.stop_timeout", level=logging.WARNING, count=len(unfinished))
 
 
 def stored_refresh_token(record: dict[str, Any]) -> str | None:

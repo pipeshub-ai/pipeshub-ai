@@ -230,6 +230,7 @@ from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -963,6 +964,7 @@ def _stored_view(row: StoredRow) -> SimpleNamespace:
     return SimpleNamespace(
         external_revision_id=row.revision, mime_type=row.mime, record_name=row.name, indexing_status=row.status,
         is_placeholder=row.placeholder, is_deleted=row.trashed, delete_source=delete_source,
+        reason=row.reason,
     )
 
 
@@ -2979,7 +2981,9 @@ class DataSourceEntitiesProcessor:
         )
 
     @classmethod
-    def _keeps_stored_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> bool:
+    def _keeps_stored_indexing(
+        cls, record: Record, existing_record: Record, *, reindex_restored: bool, content_changed: bool = False,
+    ) -> bool:
         """Whether a connector save leaves the stored indexing state as it is.
 
         It does when the content indexing saw is unchanged and the stored status
@@ -3002,6 +3006,9 @@ class DataSourceEntitiesProcessor:
         stored = existing_record.indexing_status
         if stored == ProgressStatus.QUEUED.value:
             return record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        if stored == ProgressStatus.AUTO_INDEX_OFF.value and existing_record.reason == INDEXING_STOPPED:
+            # stopped by hand: a sync of the same content does not start it again. The caller can know of a change the revision does not show.
+            return not content_changed
         return stored in INDEXING_OUTCOME_STATUSES or stored in INDEXING_PENDING_STATUSES
 
     @staticmethod
@@ -3064,7 +3071,9 @@ class DataSourceEntitiesProcessor:
         keeps = False
         status = record.indexing_status
         if record.origin != OriginTypes.UPLOAD:
-            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored) or (
+            keeps = cls._keeps_stored_indexing(
+                record, existing_record, reindex_restored=reindex_restored, content_changed=content_changed,
+            ) or (
                 # A write that publishes no event changes no state: a re-queue with no event behind it strands the record.
                 not publishes_event and not content_changed and not reindex_restored
                 and record.indexing_status in _SYNC_DEFAULT_STATUSES
@@ -4168,6 +4177,9 @@ class DataSourceEntitiesProcessor:
                     # would erase them. They come from this row, the one whose status
                     # decides the skip.
                     self._preserve_indexing_state(record, existing_record)
+                elif keeps_stored_indexing and not reindex_restored:
+                    # The kept status and its reason belong together: an upsert of None would erase it.
+                    record.reason = existing_record.reason
                 record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
