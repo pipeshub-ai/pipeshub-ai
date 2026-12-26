@@ -467,6 +467,17 @@ def test_the_recorded_debt_is_written_on_a_row_that_still_runs() -> None:
     assert asyncio.run(owe()) is True and g.row.get("pendingResync") is True
 
 
+def test_a_manual_connectors_live_run_owes_nothing_for_a_filter_save() -> None:
+    """A filter save sets pendingFullSync alone, which starts no MANUAL connector at boot: recording a catch-up would start it at the run's end.
+    A full sync a restart cut short has both flags, and keeps them."""
+    from app.connectors.core.factory.connector_factory import ConnectorFactory
+
+    for flags, owed in (({"pendingFullSync": True}, None), ({"pendingFullSync": True, "pendingResync": True}, True)):
+        owe, g = _owe_job([{"id": "c1", "status": "IDLE"}, _row(id="c1", **flags)])
+        with patch.object(ConnectorFactory, "is_manual_sync_strategy", return_value=True):
+            assert asyncio.run(owe()) is True and g.row.get("pendingResync") is owed
+
+
 # --- phase B when the graph cannot record the debt ---------------------------------------------------------------------------------
 def test_a_failure_while_recording_the_debt_is_decided_again_and_never_published_behind_the_live_run() -> None:
     seen = _decide({"status": "SYNCING"}, leased=True, owe=RuntimeError("graph down"))

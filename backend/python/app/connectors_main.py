@@ -1085,6 +1085,8 @@ async def _resume_connector(
                 return True  # deleted since: nothing is owed
             if app.get("status") not in ("SYNCING", "FULL_SYNCING"):
                 return False
+            if not resumes_interrupted_full_sync(app) and await ConnectorFactory.is_manual_sync_strategy(b.config_service, connector_id):
+                return True  # MANUAL: nothing to catch up, as for the publish (``_publish_startup_resync``); a filter save alone starts nothing
             return await owe_catch_up_on_live_run(b.graph_provider, connector_id, app)
 
     async def _queue_failed() -> None:
