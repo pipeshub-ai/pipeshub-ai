@@ -22,6 +22,7 @@ from app.agents.agent_loop.tool_loader import _record_for_approvals
 from app.agents.constants.toolset_constants import (
     get_toolset_config_path,
     get_toolset_personal_owner_path,
+    get_toolset_user_instance_path,
 )
 from app.api.routes.agent import _resolve_toolset_configs
 from app.modules.agents.readiness import _toolset_readiness
@@ -39,6 +40,7 @@ from tests.unit.agents.agent_loop.test_toolset_tool_approvals import (
 )
 
 _OWN = {"_id": "inst-j", "scope": "personal", "orgId": "org-1", "createdBy": "user-1"}
+_OWN_RECORD = {get_toolset_user_instance_path("org-1", "user-1", "inst-j"): _OWN}
 
 
 def _tools(context: Any, *, personal: bool = True) -> dict[str, Any]:  # noqa: ANN401
@@ -86,7 +88,7 @@ class TestItsCard:
 
     async def test_a_denied_tool_is_the_users_to_allow_not_an_admins(self) -> None:
         store = _Store()
-        store.values["/services/toolset-tool-rules/inst-j"] = {"tools": {"delete_issue": "block"}}
+        store.values |= {**_OWN_RECORD, "/services/toolset-tool-rules/inst-j": {"tools": {"delete_issue": "block"}}}
         context = _context(store)
         ctx = ToolCallContext(tool_path=_tools(context)["jira__delete_issue"].path, tool_input={"key": "J-1"})
         await approvals.approval_gate(context)(ctx, AsyncMock())
@@ -144,7 +146,8 @@ class TestABlockReachesTheChat:
     """From the stored sign-in to the gate, in an edition without organization rules: there a toolset's rules
     count only where the instance is known to be the person's own."""
 
-    async def _decision(self, load: Any, monkeypatch: pytest.MonkeyPatch, records: dict[str, Any], *, held: bool = False) -> PreDecision:  # noqa: ANN401
+    async def _decision(self, load: Any, monkeypatch: pytest.MonkeyPatch, records: dict[str, Any], *, held: bool = False,
+                        own: dict[str, Any] = _OWN_RECORD, tool: str = "create_issue", rule: str = "block") -> PreDecision:  # noqa: ANN401
         monkeypatch.setattr("app.edition_config.organization_toolset_tool_rules", False, raising=False)
 
         async def get_config(path: str, *_: object, **__: object) -> Any:  # noqa: ANN401
@@ -154,10 +157,10 @@ class TestABlockReachesTheChat:
 
         configs = await load(MagicMock(get_config=get_config), frozenset({"inst-j"} if held else ()))
         store = _Store()
-        store.values["/services/toolset-tool-rules/inst-j"] = {"tools": {"create_issue": "block"}}
+        store.values |= {**own, "/services/toolset-tool-rules/inst-j": {"tools": {tool: rule}}}
         context = _context(store)
         personal = ToolInstanceCreator(MagicMock(toolset_configs=configs)).instance_is_personal("inst-j")
-        ctx = ToolCallContext(tool_path=_tools(context, personal=personal)["jira__create_issue"].path, tool_input={})
+        ctx = ToolCallContext(tool_path=_tools(context, personal=personal)[f"jira__{tool}"].path, tool_input={})
         await approvals.approval_gate(context)(ctx, AsyncMock())
         return ctx.decision
 
@@ -172,3 +175,8 @@ class TestABlockReachesTheChat:
     async def test_not_for_an_org_instance(self, load: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
         assert await self._decision(load, monkeypatch, {_SIGN_IN: {"isAuthenticated": True}}) == PreDecision.ALLOW
         assert await self._decision(load, monkeypatch, {}, held=True) == PreDecision.ALLOW
+
+    async def test_an_org_instance_whose_owner_cannot_be_read_gets_no_stored_allow(self, load: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+        unread, allow = {_OWNER: ConnectionError("down")}, {"tool": "delete_issue", "rule": "allow"}
+        assert await self._decision(load, monkeypatch, unread, held=True, **allow) == PreDecision.ALLOW
+        assert await self._decision(load, monkeypatch, unread, held=True, own={}, **allow) == PreDecision.ASK

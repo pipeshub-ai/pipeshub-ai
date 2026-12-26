@@ -68,7 +68,8 @@ class _Store:
     async def get_config(
         self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True,  # noqa: ANN401
     ) -> Any:  # noqa: ANN401
-        assert use_cache is False and keep_in_cache is False
+        assert use_cache is False
+        assert keep_in_cache is False or "/toolset-tool-rules/" not in key  # an instance's own record may be kept
         if self.reads_fail:
             # Like the real store: a failed read is the default unless the caller asks for the error.
             if raise_on_error:

@@ -613,6 +613,14 @@ class _InstanceRules:
     unavailable: bool = False
 
 
+async def _is_own(context: "AgentContext", instance_id: str) -> bool:
+    """Whether the instance is this person's own. ``personal`` alone doesn't prove it: it is also set when the owner
+    couldn't be read, and an organization's instance may still have rules stored that no longer apply."""
+    from app.agents.toolset_store import get_personal_instance
+
+    return await get_personal_instance(context.config_service, context.org_id, context.user_id, instance_id) is not None
+
+
 async def _rules_for(context: "AgentContext", source: Source, instance_id: str, *, personal: bool = False) -> _InstanceRules:
     """Read once per request and instance; an answer to a card updates it in place."""
     cache: dict[tuple[str, str], _InstanceRules] = context.tool_state.setdefault(_RULES_CACHE, {})
@@ -624,7 +632,7 @@ async def _rules_for(context: "AgentContext", source: Source, instance_id: str, 
                 rules = ToolRules()
             elif source == "mcp":
                 rules = await load_own_rules(context.config_service, user_id=context.user_id, instance_id=instance_id)
-            elif instance_id and (personal or organization_toolset_tool_rules()):
+            elif instance_id and (organization_toolset_tool_rules() or personal and await _is_own(context, instance_id)):
                 # A personal instance's rules are its owner's, in every edition.
                 rules = await load_instance_rules(context.config_service, instance_id=instance_id)
             else:
