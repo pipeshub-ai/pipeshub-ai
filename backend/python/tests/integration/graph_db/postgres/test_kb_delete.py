@@ -24,6 +24,11 @@ from app.connectors.services import event_service as es_module
 from app.connectors.services.event_service import EventService
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from tests.integration.graph_db.project_files_sharing_support import (
+    check_a_limit_only_takes_away,
+    check_an_owner_is_a_user_of_the_organization,
+    check_only_the_project_shares_its_files,
+)
 from tests.integration.graph_db.test_kb_delete_real_backends import (
     Deleting,
     gone_cleanup,
@@ -173,3 +178,15 @@ async def test_a_delete_that_stopped_part_way_with_the_kb_still_there_is_500(env
     monkeypatch.setattr(delete_module, "_remove_records", real_records)
     assert (await deleting.finish())["success"] is True
     assert await kb_doc(env) is None and await records_left(env) == set()
+
+
+async def test_only_the_project_shares_its_files(env: SimpleNamespace) -> None:
+    await check_only_the_project_shares_its_files(env.graph, env.kb_service, env.org_id)
+
+
+async def test_a_limit_only_takes_away(env: SimpleNamespace) -> None:
+    await check_a_limit_only_takes_away(env.graph, env.kb_service, env.org_id)
+
+
+async def test_an_owner_of_a_projects_files_is_a_user_of_the_organization(env: SimpleNamespace) -> None:
+    await check_an_owner_is_a_user_of_the_organization(env.graph, env.kb_service, env.org_id)

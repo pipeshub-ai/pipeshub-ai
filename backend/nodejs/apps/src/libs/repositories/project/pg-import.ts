@@ -72,6 +72,7 @@ export function importProjectDocs(docs: NeutralDoc[]): {
           ? new Date(d.lastActivityAt).toISOString()
           : d.createdAt,
       metadata: d.metadata ?? null,
+      access_mark: str(d.accessMark),
       version: typeof d.__v === 'number' ? d.__v : 0,
       created_at: d.createdAt,
       updated_at: d.updatedAt ?? d.createdAt,

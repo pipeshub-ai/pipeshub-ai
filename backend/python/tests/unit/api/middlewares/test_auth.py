@@ -1375,6 +1375,22 @@ class TestKnowledgeLimitClaim:
         )
         assert auth_module.connection_limit(payload) is None
 
+    @pytest.mark.parametrize("limit", ["a", ["a"], 7, 0, "", [], False, {}])
+    def test_a_limit_that_cannot_be_read_reaches_nothing(self, limit: object) -> None:
+        nothing = {"apps": [], "recordGroups": [], "records": []}
+        payload = auth_module._normalize_regular_payload({
+            "userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c", "knowledgeLimit": limit,
+        }, "tok")
+        assert auth_module.connection_limit(payload) == nothing
+        if limit != {}:
+            assert auth_module.connection_limit({"knowledgeLimit": limit}) == nothing
+
+    def test_an_oauth_token_whose_limit_is_null_sees_everything(self) -> None:
+        payload = auth_module._normalize_regular_payload({
+            "userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c", "knowledgeLimit": None,
+        }, "tok")
+        assert auth_module.connection_limit(payload) is None
+
     def test_a_session_token_cannot_carry_a_limit(self) -> None:
         """Node signs the claim only into OAuth tokens; a session never has one."""
         payload = auth_module._normalize_regular_payload(

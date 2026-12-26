@@ -188,11 +188,31 @@ export interface ProjectRepository {
   touchActivity(id: string): Promise<void>;
   /**
    * Links a collection only while the project still holds `previousKbId`
-   * (null for none); null when another caller linked one first.
+   * (null for none) and, with `sharedAs`, is live and shared as in that read;
+   * null when another caller linked one first or the sharing changed.
    */
   claimLinkedKb(
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null>;
+  /**
+   * Whether the project's file collection may give more than the project does (`project-access-mark.ts`): null when it was
+   * never checked, '' when it was and nothing was given since. Undefined when there is no live project. Kept apart from
+   * `ProjectDto`, so no answer carries it.
+   */
+  accessMark(id: string): Promise<string | null | undefined>;
+  /** Stores another mark while the live project still holds `from`; false otherwise. Changes nothing else of the project. */
+  moveAccessMark(id: string, from: string | null, to: string): Promise<boolean>;
+  /**
+   * Live projects with a collection to check, in id order after `afterId`: those never checked, or those with a mark, but
+   * for `wait:<time in ms>:…` with a time to come.
+   */
+  listAccessToCheck(
+    orgId: string,
+    neverChecked: boolean,
+    limit: number,
+    afterId?: string,
+  ): Promise<Array<{ projectId: string; mark: string | null }>>;
 }

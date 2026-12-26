@@ -108,6 +108,7 @@ UNTOUCHED = {
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
+    "_limit_project_files": "permission edges to a knowledge base App (their roles, or the edges themselves), and a lock flag set and removed",
     "update_knowledge_base": "a knowledge base App",
     "create_sync_point_if_absent": "SyncPoint nodes",
     "update_sync_point_if": "SyncPoint nodes",

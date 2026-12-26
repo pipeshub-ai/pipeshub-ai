@@ -98,6 +98,11 @@ def _no_side_stores(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
 
 
+async def _give_project_files_to_owner(service: KnowledgeBaseService) -> dict:
+    service.graph_provider.get_document = AsyncMock(return_value={"id": KB, "orgId": "org1", "isHidden": True})
+    return await service.give_project_files_to_owner(KB, "u2")
+
+
 async def _finish_delete(service: KnowledgeBaseService) -> dict:
     # The cascade's own steps answer their failures; what reaches the catch-all is one that raised.
     service.graph_provider.kb_status = APP_STATUS_DELETING
@@ -121,6 +126,7 @@ CALLS: dict[str, Callable[[KnowledgeBaseService], Awaitable[dict]]] = {
     "delete_records_in_kb": lambda s: s.delete_records_in_kb(KB, ["r1"], "user1"),
     "delete_records_in_folder": lambda s: s.delete_records_in_folder(KB, "f1", ["r1"], "user1"),
     "create_kb_permissions": lambda s: s.create_kb_permissions(KB, "user1", ["u2"], [], "READER"),
+    "give_project_files_to_owner": _give_project_files_to_owner,
     "update_kb_permission": lambda s: s.update_kb_permission(KB, "user1", ["u2"], [], "WRITER"),
     "remove_kb_permission": lambda s: s.remove_kb_permission(KB, "user1", ["u2"], []),
     "list_kb_permissions": lambda s: s.list_kb_permissions(KB, "user1"),
@@ -211,7 +217,10 @@ async def test_create_whose_sharing_meets_an_outage_after_the_write_is_a_500_wit
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A retry would write a second knowledge base, so the outage in the sharing step must not invite one.
-    service = _service(Graph(ConnectionError(DRIVER_TEXT)))
+    graph = Graph(ConnectionError(DRIVER_TEXT))
+    # The new collection reads back as the create wrote it.
+    graph.get_document = AsyncMock(return_value={"orgId": "org1", "status": "ACTIVE", "isHidden": True})
+    service = _service(graph)
     service.graph_data_store = MagicMock(execute_idempotent_in_transaction=AsyncMock())
     service._validate_hidden_member_grants = AsyncMock(return_value=None)  # the outage starts after the write
     monkeypatch.setattr(kb_module, "assign_lane_to_new_connector", AsyncMock())

@@ -4,6 +4,7 @@ import 'reflect-metadata';
 import '../../../../src/config';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import {
   ACCOUNT_EVENTS,
   USER_ROLE_CHANGED,
@@ -38,6 +39,11 @@ describe('notices that follow only a real change', () => {
   it('does not call a role change on an existing member a new share', async () => {
     const emit = sinon.stub().resolves(true);
     setNotifier(() => ({ emit }) as any);
+    sinon.stub(MongoProjectRepository.prototype, 'getLive').resolves(null);
+    sinon.stub(MongoProjectRepository.prototype, 'accessMark').resolves(null);
+    sinon
+      .stub(MongoProjectRepository.prototype, 'moveAccessMark')
+      .resolves(true);
     sinon
       .stub(ProjectService, 'findExistingUserIds')
       .resolves(new Set(['had', 'new']));
@@ -45,7 +51,7 @@ describe('notices that follow only a real change', () => {
     sinon
       .stub(ProjectService, 'upsertMembers')
       .callsFake(async (_o, _u, _p, _m, onPrevious) => {
-        onPrevious?.([{ principalId: 'had', principalType: 'user' }]);
+        await onPrevious?.([{ principalId: 'had', principalType: 'user' }]);
         return { _id: 'p1', name: 'Launch', members: [] } as any;
       });
     const members = [
