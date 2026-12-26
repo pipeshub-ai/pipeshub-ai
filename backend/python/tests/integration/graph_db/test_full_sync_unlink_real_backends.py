@@ -976,8 +976,8 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     sync: _Sync,
 ) -> None:
     """Unlicensed: the connector is limited to its creator (alice), and the full sync writes content but leaves every
-    grant, membership and group as stored, even those the source no longer lists: alice keeps what she read. Licensed again: the next full sync
-    rewrites access and only then lifts the limit."""
+    grant, membership and group as stored, even those the source no longer lists: alice keeps what she read. Licensed again: a full
+    sync that did not read every channel of a message leaves the limit; the next one that did rewrites access and only then lifts it."""
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"createdBy": sync.alice})
     department, members = await _department(sync)
     await sync.processor.on_new_record_groups([_channel_shared_with_department(sync)])
@@ -986,13 +986,15 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     )
     assert await sync.can_read(sync.bob, "m1")
 
+    channels_read_whole = True
+
     async def source_without_bob(s: _Sync) -> None:
         await s.processor.batch_upsert_user_groups([department()])
         await s.processor.create_user_group_membership(f"src-{s.alice}", "dept-1", s.connector_id)
         await s.processor.on_new_record_groups([_channel_shared_with_department(s)])
         messages = [s.message(name, readers=(s.alice,), inherit=False) for name in ("m1", "m2", "m3")]
         for message, _ in messages:
-            message.shared_groups_complete = True    # every channel it is in was read, or the limit stays
+            message.shared_groups_complete = channels_read_whole
         await s.processor.on_new_records(messages)
 
     await _licence(sync, allowed=False)
@@ -1011,6 +1013,13 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     assert not await sync.can_read(sync.bob, "m1"), "nobody else does, whatever is stored"
 
     await _licence(sync, allowed=True)
+    channels_read_whole = False     # which other channels show a message was not read in full: that access is not confirmed
+    task, _lease = await sync.full_sync(source_without_bob)
+    await asyncio.wait_for(task, timeout=60)
+    assert (await _app_doc(sync)).get("accessLimit") == "CREATOR", "licensed, but not everything was read: the limit stays"
+    assert not await sync.can_read(sync.bob, "m1")
+
+    channels_read_whole = True
     task, _lease = await sync.full_sync(source_without_bob)
     await asyncio.wait_for(task, timeout=60)
 
