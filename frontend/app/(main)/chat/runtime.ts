@@ -40,7 +40,6 @@ import {
 import { withoutFailedTurn } from './components/message-area/message-pairs';
 import { isPlainChat, nothingOpenIn, nothingOpenText, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { giveBackWithFiles } from './utils/queued-send';
-import { requestExtrasOf } from './utils/request-extras-of';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
@@ -78,7 +77,7 @@ import {
 } from './compare/compare-controller';
 import { compareModelForSlot } from './compare/compare-store';
 import type { ThreadOwner } from './hooks/use-thread-owner';
-import { chatExtension } from '@/config';
+import { chatExtension, requestExtras } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
@@ -1568,7 +1567,7 @@ export function buildExternalStoreConfig(
         if (msgAttachments?.length) {
           giveBackWithFiles(
             targetSlotId,
-            { query: displayQuery, attachments: msgAttachments, mentionIds, requestExtras: requestExtrasOf() },
+            { query: displayQuery, attachments: msgAttachments, mentionIds, requestExtras: requestExtras() },
             nothingOpenText('picked'),
           );
         } else {

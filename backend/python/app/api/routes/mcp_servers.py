@@ -111,7 +111,7 @@ from app.config.configuration_service import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, OAuthScopes
 from app.config.replace_unreadable import current_grant
-from app.core.org_context import current_org_id, org_of
+from app.core.org_context import current_org_id, org_of, spawn_in_request
 from app.edition_config import (
     build_schedule_refresh_kwargs,
     can_reveal_secrets,
@@ -2439,7 +2439,7 @@ class _ListingDiscovery:
         """``discovery``'s answer, or ``asyncio.TimeoutError`` once ``seconds`` are over. Unlike ``asyncio.wait_for`` it
         does not wait for a cancelled discovery to close its connection, which a server that hangs can hold up: that
         goes on in the background, and keeps the slot."""
-        task = asyncio.ensure_future(discovery)
+        task = spawn_in_request(discovery)
         try:
             await asyncio.wait({task}, timeout=seconds)
             if task.done():
