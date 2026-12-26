@@ -40,7 +40,7 @@ describe('agent turns: a scope that is not given runs on the agent\'s own source
       it('takes filters: null as not given', () => {
         const body = parsedBody(route, { query: 'q', chatMode: 'quick', filters: null })
         expect(body.filters).to.equal(undefined)
-        expect(buildAiChatRequest({ kind: 'agent', agentKey: 'agent-1' }, body, { conversationId: 'c', previousConversations: [], isNewConversation: true }).payload.filters).to.deep.equal({})
+        expect(buildAiChatRequest({ kind: 'agent', agentKey: 'agent-1' }, body, { conversationId: 'c', previousConversations: [], isNewConversation: true, measurementFrames: false }).payload.filters).to.deep.equal({})
         expect(storedScopeOf(body)).to.equal(undefined)
       })
 

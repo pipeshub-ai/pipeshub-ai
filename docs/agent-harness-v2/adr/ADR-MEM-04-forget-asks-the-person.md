@@ -8,8 +8,9 @@
 ## Context
 
 A person can delete a memory on the Memories page, and since ADR-MEM-03 D4a a deleted fact stays deleted: a tombstone
-sends a later restatement to review. In a chat, "forget that" still has no tool behind it. The model can only say it
-can't, or call `remember` with a correction, which keeps the old fact for audit.
+sends the same words, said again, to review. The same fact in other words can be saved without one. In a chat, "forget
+that" still has no tool behind it. The model can only say it can't, or call `remember` with a correction, which keeps
+the old fact for audit.
 
 ADR-MEM-03 planned a `forget(memory_id)` that settles at the turn's end: delete in a `first_party` turn, otherwise mark
 for the person to confirm. Building it showed two problems:
@@ -60,8 +61,8 @@ grants `user` or `session` writes.
 ### D2. The card shows the memory, read by its owner
 
 - **Wording:** the card's action is "Forget a memory" (`CARD_LABELS`-style label per tool id), and its body is
-  the memory's text and scope ("about you" or "in this conversation"). Below it: "It won't be used again or saved
-  again from a mention unless you keep it."
+  the memory's text and scope ("about you" or "in this conversation"). Below it: "This deletes the memory. If it comes
+  up in a chat again, it may be saved again." The tombstone holds back the same words only, so the card promises no more.
 - **The text is read in the browser, as the person,** through a new owner-only `GET
   /api/v1/agent-harness/memories/:memoryId` (404 to anyone else). Nothing of the memory goes into the journal or the
   interaction, as for schedule cards. A viewer of a shared conversation sees only "Forget a memory", since the read
@@ -103,16 +104,16 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
 - **The step:** the activity step says "Forgot a memory" (a built-in in the tool display registry, translated in every
   locale). The memory's text is never repeated in a step, so a shared conversation's viewers learn nothing. A declined
   forget shows as Denied on its card; one that could not be made shows as a failed step, and the model says why.
-- **The Memories page:** the memory no longer appears. A later mention of the same fact waits for review there
-  (tombstone).
+- **The Memories page:** the memory no longer appears. The same words proposed again wait for review there
+  (tombstone); the same fact in other words can be saved again.
 
 ### Not doing, and when to revisit
 
 - **Forget by description** ("forget everything about Acme"): the model finds candidates with `recall_memories` and
   asks one card each. A bulk tool would put several memories behind one decision the person may not read closely.
   Revisit if people often forget more than five at once.
-- **Undo:** a forgotten memory is deleted, as on the Memories page. Remembering it again needs one review click
-  because of the tombstone. No trash.
+- **Undo:** a forgotten memory is deleted, as on the Memories page. Remembering it again in the same
+  words needs one review click because of the tombstone; in other words it may be saved without one. No trash.
 - **Forgetting from engines:** revisit only if engines get a person-facing card path for their own tools.
 
 ### Tests (pre-registered)
@@ -135,7 +136,7 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
 - **Frontend:** the card's wording, the owner's read of the text, a viewer's card without it, and the step's three
   outcomes.
 - **End-to-end (journey runner, scripted model):** `remember` keeps a fact; the model's `forget_memory` on it is asked
-  on a card; Deny keeps it, Allow removes it from the person's memories, and the same fact said again waits for review.
+  on a card; Deny keeps it, Allow removes it from the person's memories, and the same words said again wait for review.
   A feature of the journey registry, so the runner's full tier runs it on every stack it drives.
 
 ## As built
@@ -161,7 +162,7 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   step's words come from a `forgetMemory` built-in in `tool-display.json`. Every string in all ten locales.
 - **End to end.** The journey runner's `memory.forget` feature (`memory_forget_turn` in `deployment/e2e/journeys.py`,
   alone in its group): `remember` keeps a fact; `forget_memory` on it is asked on a card, Deny keeps it, Allow
-  removes it from the Memories page, and the same fact said again waits for review. It runs on every path whose turn
+  removes it from the Memories page, and the same words said again wait for review. It runs on every path whose turn
   the person starts in the web app: the loop paths, the assistant's search modes, deep mode and the job paths
   (MEM04-FU-1, MEM04-FU-2). On a job path the coder agent calls `forget_memory` before it hands off, and each forget
   turn must still run its job on the path's engine. The gate runs it on the opencode and Codex jobs; the Claude Code

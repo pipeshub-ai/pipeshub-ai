@@ -1,0 +1,389 @@
+"""The hierarchy of work records in find_records: ``inside`` on an epic, story or
+project, the ``parent`` field, the zero guards, and how a zero is labelled when
+the source has not declared how it stores sub-items (``docs/record-query.md``,
+Hierarchy).
+
+The tracker world: an epic with five direct children (two open, three done),
+sub-tasks below two of them, a story the asker cannot open with a sub-task of
+its own, a file attached to the epic, and a design page the epic links to.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app import edition_config
+from app.agents.actions.knowledge_graph.ops import record_query as tool
+from app.agents.actions.knowledge_graph.ops.record_query import NO_MATCHES_MSG, render
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
+from app.modules.retrieval.record_query import extensions, policy
+from app.modules.retrieval.record_query.engine import QueryNotRunnable, run_record_query
+from app.modules.retrieval.record_query.membership import (
+    ConnectorDeclaration,
+    DeclaredMembership,
+    LinkDirection,
+    Membership,
+)
+from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_types import MembershipKind
+from tests.unit.modules.retrieval.record_query_conformance.graph import (
+    Node,
+    WorkGraph,
+    context,
+)
+
+OPEN = {"field": "state_category", "in": ["open", "in_progress", "not_started"]}
+
+
+@pytest.fixture(autouse=True)
+def _inside_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", ("app.modules.retrieval.record_query.inside:INSIDE",))
+    extensions.registry.cache_clear()
+    yield
+    extensions.registry.cache_clear()
+
+
+def tracker() -> WorkGraph:
+    g = WorkGraph()
+    g.add(Node("E", "Checkout epic", item_type="EPIC"))
+    g.add(Node("S1", "Story one", item_type="STORY", state="open"), "E")
+    g.add(Node("S2", "Story two", item_type="STORY", state="in_progress"), "E")
+    g.add(Node("S3", "Story three", item_type="STORY", state="done"), "E")
+    g.add(Node("S4", "Story four", item_type="STORY", state="done"), "E")
+    g.add(Node("S5", "Story five", item_type="STORY", state="done"), "E")
+    g.add(Node("T1", "Sub-task one", item_type="SUBTASK", state="open"), "S1")
+    g.add(Node("T2", "Sub-task two", item_type="SUBTASK", state="done"), "S1")
+    g.add(Node("T3", "Sub-task three", item_type="SUBTASK", state="open"), "S3")
+    g.add(Node("H", "Hidden story", item_type="STORY", state="open"), "E", readable=False)
+    g.add(Node("HT", "Below the hidden story", item_type="SUBTASK", state="open"), "H")
+    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None), "E")
+    g.add(Node("P", "Design page", record_type="CONFLUENCE_PAGE", state=None, connector_id="tracker"))
+    g.links.append(("E", "P", "LINKED_TO"))
+    return g
+
+
+async def ask(g: WorkGraph, where: list[dict[str, Any]], **query: Any) -> Any:  # noqa: ANN401
+    engine = query.pop("_engine", {})
+    q = RecordQuery.model_validate({"where": where, "limit": 50, **query})
+    result = await run_record_query(g, context("tracker"), q, **engine)
+    return q, result
+
+
+def ids(result: Any) -> set[str]:  # noqa: ANN401
+    return {r["record_id"] for r in result.rows}
+
+
+# ---------------------------------------------------------------- the reported case: open children of an epic
+
+
+async def test_open_children_of_an_epic_are_counted_not_answered_zero() -> None:
+    q, result = await ask(tracker(), [{"inside": {"id": "E", "depth": 1}}, OPEN])
+    assert (result.total, ids(result), result.approximate, result.not_exact) == (2, {"S1", "S2"}, False, [])
+    text = render(q, result)
+    assert "Total: 2 matching records you can open (exact)" in text
+    assert ("Within Checkout epic: 5 sub-items found, 1 level down; sub-items more than 1 level down are not "
+            "counted.") in text
+
+
+async def test_open_items_anywhere_under_an_epic_stop_at_a_record_the_asker_cannot_open() -> None:
+    q, result = await ask(tracker(), [{"inside": {"id": "E"}}, OPEN])
+    # H and everything below it are hidden; the attachment is not work.
+    assert ids(result) == {"S1", "S2", "T1", "T3"}
+    assert policy.DEPTH_SENTENCE in render(q, result)
+
+
+async def test_parent_in_is_the_same_walk_as_inside_at_depth_one() -> None:
+    _, by_parent = await ask(tracker(), [{"field": "parent", "in": ["E"]}, OPEN])
+    _, by_inside = await ask(tracker(), [{"inside": {"id": "E", "depth": 1}}, OPEN])
+    assert by_parent.model_dump() == by_inside.model_dump()
+
+
+async def test_parent_in_several_records_counts_the_children_of_each() -> None:
+    _, result = await ask(tracker(), [{"field": "parent", "in": ["S1", "S3"]}])
+    assert ids(result) == {"T1", "T2", "T3"}
+
+
+async def test_the_answer_through_find_records_states_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = tracker()
+    monkeypatch.setattr(tool, "load_entity_access_context", AsyncMock(return_value=context("tracker")))
+    monkeypatch.setattr(tool, "cite_listed_records", AsyncMock(return_value={}))
+    monkeypatch.setattr(tool, "start_search", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "finish_recall", AsyncMock(return_value=None))
+    state = {"graph_provider": g, KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(
+        mode=KnowledgeGraphMode.FULL, record_query=True)}
+    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": "E", "depth": 1}}, OPEN])
+    assert ok and "Total: 2 matching records you can open (exact)" in text and NO_MATCHES_MSG not in text
+
+
+# ---------------------------------------------------------------- a zero the source has not confirmed
+
+
+async def test_an_undeclared_source_with_no_sub_items_gives_a_labelled_zero_never_an_exact_one() -> None:
+    q, result = await ask(tracker(), [{"inside": {"id": "T1"}}])
+    assert result.total == 0 and result.not_exact == [policy.UNDECLARED_ZERO]
+    text = render(q, result)
+    assert "(exact)" not in text.splitlines()[0] and NO_MATCHES_MSG not in text
+
+
+async def test_a_declared_parent_child_zero_is_exact() -> None:
+    async def declared(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"TICKET": DeclaredMembership(
+            Membership(MembershipKind.PARENT_CHILD))})}
+
+    _, result = await ask(tracker(), [{"inside": {"id": "T1"}}], _engine={"declarations": declared})
+    assert (result.total, result.not_exact) == (0, [])
+
+
+async def test_children_the_asker_cannot_open_read_as_none() -> None:
+    g = tracker()
+    g.readable -= {"S1", "S2", "S3", "S4", "S5", "F"}
+    _, result = await ask(g, [{"inside": {"id": "E", "depth": 1}}])
+    _, twin = await ask(_without(g, {"S1", "S2", "S3", "S4", "S5", "F", "H", "HT", "T1", "T2", "T3"}),
+                        [{"inside": {"id": "E", "depth": 1}}])
+    assert result.model_dump() == twin.model_dump()
+    assert result.not_exact == [policy.UNDECLARED_ZERO]
+
+
+def _without(g: WorkGraph, hidden: set[str]) -> WorkGraph:
+    out = WorkGraph()
+    for n in g.nodes.values():
+        if n.id not in hidden:
+            out.nodes[n.id] = n
+    out.children = [(p, c) for p, c in g.children if p not in hidden and c not in hidden]
+    out.links = [link for link in g.links if not {link[0], link[1]} & hidden]
+    out.readable = g.readable - hidden
+    return out
+
+
+@pytest.mark.parametrize("root_type", ["ITERATION", "RELEASE", "PROJECT", "PULL_REQUEST"])
+async def test_a_root_type_with_no_declared_membership_is_refused(root_type: str) -> None:
+    g = tracker()
+    g.add(Node("R", "Sprint 9", record_type=root_type))
+    with pytest.raises(QueryNotRunnable, match=f"{root_type} records"):
+        await ask(g, [{"inside": {"id": "R"}}])
+
+
+# ---------------------------------------------------------------- declared mechanisms
+
+
+async def test_a_declared_link_walks_one_hop_in_its_direction_and_not_the_roots_children() -> None:
+    g = tracker()
+    g.add(Node("PR", "Payments project", record_type="PROJECT", connector_id="tracker"))
+    g.add(Node("I1", "Issue one"))
+    g.add(Node("I2", "Issue two"))
+    g.add(Node("I1a", "Sub-issue", state="open"), "I1")
+    g.add(Node("C", "Child by edge only"), "PR")
+    g.links += [("PR", "I1", "IN_PROJECT"), ("PR", "I2", "IN_PROJECT"), ("I2", "PR", "IN_PROJECT_BACK")]
+
+    async def declared(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"PROJECT": DeclaredMembership(
+            Membership(MembershipKind.LINK, relation="IN_PROJECT", direction=LinkDirection.OUT))})}
+
+    _, direct = await ask(g, [{"inside": {"id": "PR", "depth": 1}}], _engine={"declarations": declared})
+    _, deep = await ask(g, [{"inside": {"id": "PR", "depth": 2}}], _engine={"declarations": declared})
+    assert ids(direct) == {"I1", "I2"} and ids(deep) == {"I1", "I2", "I1a"}
+
+
+async def test_a_declared_property_reads_each_members_own_field() -> None:
+    g = tracker()
+    g.add(Node("SP", "Sprint 9", record_type="ITERATION", external_id="sprint-9"))
+    g.nodes["T1"].iteration_ids = ["sprint-9"]
+    g.nodes["S2"].iteration_ids = ["sprint-9", "sprint-8"]
+
+    async def declared(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"ITERATION": DeclaredMembership(
+            Membership.parse("property:iteration_id"))})}
+
+    _, result = await ask(g, [{"inside": {"id": "SP"}}], _engine={"declarations": declared})
+    assert ids(result) == {"T1", "S2"} and result.not_exact == []
+
+
+async def test_a_mechanism_newer_than_the_last_full_sync_is_not_exact() -> None:
+    async def declared(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"TICKET": DeclaredMembership(
+            Membership(MembershipKind.PARENT_CHILD), version=2)}, completed_version=1)}
+
+    _, result = await ask(tracker(), [{"inside": {"id": "E", "depth": 1}}], _engine={"declarations": declared})
+    assert result.total == 5 and result.not_exact == [policy.STALE_MEMBERSHIP]
+
+
+async def test_a_failed_declaration_read_fails_the_query() -> None:
+    async def broken(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        raise RuntimeError("store down")
+
+    with pytest.raises(Exception, match="Record query failed"):
+        await ask(tracker(), [{"inside": {"id": "E"}}], _engine={"declarations": broken})
+
+
+async def test_declarations_are_read_only_for_the_askers_connectors() -> None:
+    asked: list[list[str]] = []
+
+    async def reader(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        asked.append(list(connector_ids))
+        return {}
+
+    g = tracker()
+    g.add(Node("X", "Elsewhere", connector_id="other"))
+    await ask(g, [{"field": "parent", "in": ["E", "X"]}], _engine={"declarations": reader})
+    assert asked == [["tracker"]]
+
+
+@pytest.mark.parametrize("text", ["sibling", "link:", "property:", "property:person", "property:no_such_field"])
+def test_an_unknown_mechanism_is_refused(text: str) -> None:
+    with pytest.raises(ValueError):
+        Membership.parse(text)
+
+
+# ---------------------------------------------------------------- the parent field
+
+
+async def test_parent_missing_counts_records_with_no_parent_the_asker_can_open() -> None:
+    _, result = await ask(tracker(), [{"field": "parent", "missing": True}, {"field": "record_type", "in": ["TICKET"]}])
+    # HT's parent is hidden: it reads as having none.
+    assert ids(result) == {"E"} | ({"HT"} if "HT" in tracker().readable else set())
+    g = tracker()
+    g.readable.add("HT")
+    _, result = await ask(g, [{"field": "parent", "missing": True}, {"field": "record_type", "in": ["TICKET"]}])
+    assert ids(result) == {"E", "HT"}
+
+
+async def test_group_by_parent_names_readable_parents_and_adds_up_to_the_total() -> None:
+    g = tracker()
+    g.readable.add("HT")
+    q, result = await ask(g, [{"field": "record_type", "in": ["TICKET"]}], group_by={"field": "parent"}, top=2)
+    parts = sum(x.count for x in [*result.groups, *result.unassigned, *([result.other] if result.other else [])])
+    assert parts == result.total
+    assert [x.label for x in result.groups] == ["Checkout epic", "Story one"]
+    assert [(x.label, x.count) for x in result.unassigned] == [(policy.NO_READABLE_PARENT, 2)]
+    assert result.other is not None and result.other.label == policy.OTHER_GROUP
+    assert "Hidden story" not in render(q, result)
+
+
+async def test_group_by_parent_past_the_key_cap_is_labelled() -> None:
+    q, result = await ask(tracker(), [{"field": "record_type", "in": ["TICKET"]}], group_by={"field": "parent"},
+                          _engine={"group_key_cap": 1})
+    assert result.groups_capped and policy.TOP_GROUPS_CAPPED in render(q, result)
+    parts = sum(x.count for x in [*result.groups, *result.unassigned, *([result.other] if result.other else [])])
+    assert parts == result.total
+
+
+@pytest.mark.parametrize("where", [
+    [{"not": {"field": "parent", "in": ["E"]}}],
+    [{"any_of": [{"field": "parent", "in": ["E"]}, {"field": "priority", "in": ["HIGH"]}]}],
+])
+def test_parent_in_goes_only_at_the_top_level(where: list[dict[str, Any]]) -> None:
+    with pytest.raises(ValueError):
+        RecordQuery.model_validate({"where": where})
+
+
+async def test_parent_in_and_inside_together_are_refused() -> None:
+    with pytest.raises(QueryNotRunnable):
+        await ask(tracker(), [{"field": "parent", "in": ["E"]}, {"inside": {"id": "S1"}}])
+
+
+@pytest.mark.parametrize("word", ["epic", "parent", "sub-task", "subtask", "child", "sub-issue", "Sub-Tasks"])
+def test_describe_answers_hierarchy_words_with_how_to_ask(word: str) -> None:
+    q = RecordQuery.model_validate({"where": [{"field": "record_type", "in": ["TICKET"]}], "describe": [word]})
+    assert q.asks_for_hierarchy and q.attribute_lookups == []
+    assert policy.HIERARCHY_GUIDE in render(q, _empty())
+
+
+def _empty() -> Any:  # noqa: ANN401
+    from app.modules.retrieval.record_query.model import RecordQueryResult
+
+    return RecordQueryResult(total=0, checked_all=True)
+
+
+# ---------------------------------------------------------------- zero guards
+
+
+async def test_linked_to_a_record_with_no_links_but_with_sub_items_points_to_inside() -> None:
+    _, result = await ask(tracker(), [{"linked_to": {"ids": ["S1"]}}])
+    assert result.total == 0
+    assert policy.LINKED_ZERO_GUARD.format(record_id="S1", n="2") in result.notes
+
+
+async def test_inside_a_record_with_no_sub_items_but_with_links_points_to_linked_to() -> None:
+    g = tracker()
+    g.links.append(("T1", "P", "LINKED_TO"))
+    _, result = await ask(g, [{"inside": {"id": "T1"}}])
+    assert policy.INSIDE_ZERO_GUARD.format(record_id="T1", n="1") in result.notes
+
+
+async def test_zero_guards_count_only_what_the_asker_can_open() -> None:
+    g = tracker()
+    g.readable -= {"T1", "T2"}
+    _, result = await ask(g, [{"linked_to": {"ids": ["S1"]}}])
+    assert not any("sub-items you can open" in n for n in result.notes)
+    g = tracker()
+    g.links.append(("T1", "P", "LINKED_TO"))
+    g.readable.discard("P")
+    _, result = await ask(g, [{"inside": {"id": "T1"}}])
+    assert not any("links to" in n for n in result.notes)
+
+
+# ---------------------------------------------------------------- a count that stops before admitting anything
+
+
+async def test_a_count_stopped_before_it_admitted_anything_states_no_number() -> None:
+    g = tracker()
+    g.readable = set()
+    q = RecordQuery.model_validate({"where": [{"field": "record_type", "in": ["TICKET"]}]})
+    result = await run_record_query(g, context("tracker"), q, scan_cap=2, candidate_ceiling=2)
+    assert result.stopped_before_any and not result.approximate
+    text = render(q, result)
+    assert text.splitlines()[0] == policy.STOPPED_BEFORE_ANY_MSG and "(exact)" not in text and "Total" not in text
+
+
+# ---------------------------------------------------------------- store fragments
+
+
+@pytest.mark.parametrize("dialect", ["cypher", "aql"])
+def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
+    from app.services.graph_db.common import record_query_fragments as fragments
+
+    builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
+    texts = {d: builder.walk_link_hop("p", "c", "lk", d) for d in ("out", "in", "any")}
+    assert len(set(texts.values())) == 3
+    with pytest.raises(ValueError, match="link direction"):
+        builder.walk_link_hop("p", "c", "lk", "out) DETACH DELETE (p")
+
+
+@pytest.mark.parametrize("dialect", ["cypher", "aql"])
+def test_the_parent_read_takes_the_proof(dialect: str) -> None:
+    from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.services.graph_db.common import record_query_fragments as fragments
+
+    builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
+    text = builder.parent_ids("rec", "families", admitted=AdmittedIds.for_system_job("o", ["r1"]))
+    assert "PARENT_CHILD" in text and str(fragments.PARENTS_PER_ROW) in text
+    with pytest.raises(TypeError, match="AdmittedIds"):
+        builder.parent_ids("rec", "families", admitted=("r1",))  # type: ignore[arg-type]
+
+
+def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:
+    from app.services.graph_db.common import record_query_fragments as fragments
+
+    sql = fragments.fragments_for(fragments.Dialect.SQL)
+    assert "jsonb_array_elements($3::jsonb)" in sql.same_family("c", "p", "$3")
+    with pytest.raises(TypeError):
+        fragments.hierarchy_fragments_for(fragments.Dialect.SQL)
+
+
+def test_every_work_root_type_either_has_a_fallback_or_needs_a_declaration() -> None:
+    from app.modules.retrieval.record_types import (
+        RECORD_TYPES,
+        Family,
+        fallback_membership,
+    )
+
+    fallback = {t for t, spec in RECORD_TYPES.items() if spec.family is Family.WORK and fallback_membership(t)}
+    assert fallback == {"TICKET", "CASE", "DEAL"}
+    assert all(fallback_membership(t) is None for t in ("ITERATION", "RELEASE", "PROJECT"))
