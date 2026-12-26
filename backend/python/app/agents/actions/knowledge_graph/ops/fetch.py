@@ -17,6 +17,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import (
+    askers_own_uploads,
     ids_by_turn_dates,
     ids_by_turn_filters,
     ids_outside_scope,
@@ -617,7 +618,7 @@ async def _execute_fetch_record(
         ImageBudget,
         _renderable_block_indices,
         image_dict_to_part,
-        named_records_shown,
+        note_read_neighbours,
         record_image_uris,
         record_to_message_content,
     )
@@ -740,6 +741,10 @@ async def _execute_fetch_record(
         # The turn's people and dates: the links named beside a record keep to them.
         admit_ids=within_choice(choice, by_turn),
         admit_links=within_choice(choice, by_turn, around=True),
+        # Read as a service agent, a run still opens the files its asker uploaded to this chat.
+        asker_uploads=lambda ids: askers_own_uploads(
+            context.tool_state, context.graph_provider, context.org_id, ids,
+        ),
         # A continuation reads what the first page left stored; it never starts a parse.
         parse_now=(
             ParseNow(config_service, logger, redis_provider=await optional_redis(config_service, logger))
@@ -803,7 +808,7 @@ async def _execute_fetch_record(
         )
         for entry in pending.values():
             if isinstance(entry, dict):
-                named_records_shown({"context_metadata": entry.get("context")})
+                note_read_neighbours(context.tool_state, {"context_metadata": entry.get("context")})
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
@@ -1029,6 +1034,8 @@ async def _execute_fetch_record(
                 )
                 if record_key in unread else budget.outcome(record_key)
             )
+            if record_key not in unread:
+                note_read_neighbours(context.tool_state, record)
             # A continuation that rendered nothing (an offset past the end)
             # read nothing, so it cannot finish a record.
             complete = (

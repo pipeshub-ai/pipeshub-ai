@@ -37,6 +37,8 @@ from app.agents.agent_loop.protocol.run_usage import (
     llm_usage_reporter,
 )
 from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.privacy.ledger import note_unnamed, remember_named
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import kind_family
@@ -171,6 +173,11 @@ async def execute_search_by_entities(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
         record_query=knowledge_graph_policy_in(state).record_query, say_how_many=say_how_many,
     )
+    # The preamble says how many records each name is in: the answer is made from every one it counts.
+    if say_how_many:
+        remember_named(state, {key for name in scope.per_name for key in name.record_ids})
+    if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
+        note_unnamed(state)
     _log(linking, scope, started)
 
     if not scope.virtual_record_ids:
@@ -186,6 +193,7 @@ async def execute_search_by_entities(
         state, (query or "").strip() or " ".join(names),
         scope_virtual_record_ids=scope.virtual_record_ids, preamble=preamble,
     )
+    _name_accepted(state, linking)
     in_scope = set(scope.virtual_record_ids)
     shown = state.get("virtual_record_id_to_result") or {}
     note_retrieved_by(state, "entity", [
@@ -194,6 +202,16 @@ async def execute_search_by_entities(
         if vrid not in shown_before and vrid in in_scope and isinstance(record, dict)
     ])
     return result
+
+
+def _name_accepted(state: ChatState, linking: Linking) -> None:
+    """Name a record each accepted name was found in, where the passages show none: the reply spells it in full."""
+    for candidate in (c for result in linking.results for c in result.accepted):
+        ids = [str(row["_key"]) for row in candidate.records if row.get("_key")]
+        if not ids:
+            note_unnamed(state)
+        elif not set(ids) & set((sources_read_of_state(state) or {}).get("recordIds") or []):
+            remember_named(state, ids[:1])
 
 
 def build_linker(
@@ -207,6 +225,11 @@ def build_linker(
         graph,
         context.org_id,
     )
+
+
+def names_look_alikes(result: LinkResult) -> bool:
+    """Whether the reply names entities beside the one asked for, whose records it does not list."""
+    return bool(result.namesakes or result.left_out or result.rejected or result.unchecked)
 
 
 def accepted_caveats(result: LinkResult, names: dict[str, str], *, say_how_many: bool = True) -> str:

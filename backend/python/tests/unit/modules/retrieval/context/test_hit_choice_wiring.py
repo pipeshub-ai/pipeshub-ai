@@ -1,5 +1,5 @@
-"""Beside the matches a search shows (``HitChoice``): the names in a record's header, which are in the answer's label once
-they are shown and follow the choice, and the two callers that hand the choice on."""
+"""Beside the matches a search shows (``HitChoice``): the names in a record's header, which follow the choice, and the two
+callers that hand the choice on."""
 
 from __future__ import annotations
 
@@ -22,18 +22,10 @@ from app.agents.chat_modes.setup import (
 from app.modules.agents.chat_extension import ChatExtension
 from app.modules.agents.privacy.ledger import bind_ledger
 from app.modules.retrieval.context.builder import KnowledgeContext
-from app.modules.retrieval.context.evidence import evidence_tokens_of
-from app.utils.chat_helpers import (
-    LIVE_ISSUE_IDS_KEY,
-    CitationRefMapper,
-    headers_shown,
-    record_to_message_content,
-)
-from app.utils.render_budget import RenderBudget
+from app.utils.chat_helpers import CitationRefMapper
 from tests.support.hit_choice import NOTE, LeavesOut, Notes
 from tests.unit.modules.retrieval.context.test_context_renderer import (
     _record,
-    _render,
     _unit,
 )
 
@@ -50,80 +42,12 @@ def choice(monkeypatch: pytest.MonkeyPatch) -> LeavesOut:
     return made
 
 
-def _linked(vrid: str, *, text: str = "") -> dict[str, Any]:
+def _linked(vrid: str) -> dict[str, Any]:
     row = lambda rid: {"record_id": f"{rid}-{vrid}", "record_name": f"{rid} of {vrid}"}  # noqa: E731
     return {
         **_record(vrid, vrid.upper()), "node_relations": [{**row("child"), "labels": ["CHILD"]}, {**row("attached"), "labels": ["ATTACHMENT"]}],
-        "address_links": {"mentioned_in": [row("memo")], "links_to": [row("ticket")]}, **({"text": text} if text else {}),
+        "address_links": {"mentioned_in": [row("memo")], "links_to": [row("ticket")]},
     }
-
-
-def _names(vrid: str) -> set[str]:
-    return {f"{kind}-{vrid}" for kind in ("child", "attached", "memo", "ticket", "parent")}
-
-
-class TestTheNamesInAHeader:
-    def test_the_records_a_shown_header_names_are_in_the_label(self) -> None:
-        unit = {**_unit("a", 0, "alpha", 0.9), "parent_node_relation": {"record_id": "parent-a", "record_name": "Parent of a"}}
-        with bind_ledger(notes := Notes()):
-            rendered = _render([unit], {"a": _linked("a")})
-        assert "memo of a" in rendered.text
-        assert "Parent of a" in rendered.text
-        assert notes.records == _names("a")
-
-    def test_so_are_the_folders_it_is_in_but_not_its_app(self) -> None:
-        line = "Location: Drive (App ID: app-1) -> Team (Record Group ID: group-1) -> Layoffs (Record ID: folder-1)"
-        record = {**_record("a", "A"), "context_metadata": f"Record ID: id-a\n{line}\nSummary: Location: x (Record ID: no)"}
-        with bind_ledger(notes := Notes()):
-            assert "Layoffs" in _render([_unit("a", 0, "alpha", 0.9)], {"a": record}).text
-        assert notes.nodes == {"group-1", "folder-1"}
-
-    def test_so_are_those_its_own_fields_name(self) -> None:
-        # A deal's products, one line each.
-        text = "Record ID: id-a\nProducts in this deal:\n* [1] from records/product-1; product: Refund module"
-        with bind_ledger(notes := Notes()):
-            assert "Refund module" in _render([_unit("a", 0, "alpha", 0.9)], {"a": {**_record("a", "A"), "context_metadata": text}}).text
-        assert notes.records == {"product-1"}
-
-    def test_measuring_passages_names_nothing(self) -> None:
-        with bind_ledger(notes := Notes()):
-            assert evidence_tokens_of([_unit("a", 0, "alpha", 0.9)], {"a": _linked("a")}) > 0
-        assert (notes.records, notes.nodes) == (set(), set())
-
-    def test_a_record_cut_for_room_names_nothing(self) -> None:
-        records = {"a": _linked("a"), "b": _linked("b")}
-        units = [_unit("a", 0, "alpha", 0.9), _unit("b", 0, "beta", 0.1)]
-        whole = len(_render(units, records).text)
-        with bind_ledger(notes := Notes()):
-            rendered = _render(units, records, max_chars=whole - 5)
-        assert (rendered.omitted_records, "memo of b" in rendered.text) == (1, False)
-        assert notes.records == _names("a") - {"parent-a"}
-
-    def test_so_are_those_of_a_record_read_by_its_id(self) -> None:
-        with bind_ledger(notes := Notes()):
-            content, _ = record_to_message_content(_linked("a"), ref_mapper=CitationRefMapper())
-        assert "memo of a" in "".join(part["text"] for part in content if part["type"] == "text")
-        assert {"memo-a", "ticket-a"} <= notes.records
-
-    def test_a_header_cut_to_size_names_only_what_is_left_of_it(self) -> None:
-        line = "Location: Drive (App ID: app-1) -> Team (Record Group ID: group-1)"
-        record = {**_linked("a"), "context_metadata": f"Record ID: id-a\n{line}\nSummary: {'long ' * 800}"}
-        with bind_ledger(notes := Notes()):
-            content, _ = record_to_message_content(record, ref_mapper=CitationRefMapper(), budget=RenderBudget(max_chars=2_500))
-        assert "memo of a" not in "".join(part["text"] for part in content if part["type"] == "text")
-        assert (notes.records, notes.nodes) == (set(), {"group-1"})
-
-    def test_so_are_the_issues_a_ticket_s_live_lines_name_by_their_key(self) -> None:
-        record = {**_record("a", "A"), "context_metadata": "Record ID: id-a\n* Parent: SEC-1 — Plans", LIVE_ISSUE_IDS_KEY: ["issue-1"]}
-        with bind_ledger(notes := Notes()):
-            record_to_message_content(record, ref_mapper=CitationRefMapper())
-        assert notes.records == {"issue-1"}
-
-    def test_so_are_those_beside_passages_rendered_before_they_were_shown(self) -> None:
-        unit = {**_unit("a", 0, "alpha", 0.9), "parent_node_relation": {"record_id": "parent-a", "record_name": "Parent of a"}}
-        with bind_ledger(notes := Notes()):
-            headers_shown([unit, _unit("gone", 0, "x", 0.1)], {"a": _linked("a"), "b": _linked("b")})
-        assert notes.records == _names("a")
 
 
 async def test_what_a_record_read_by_its_id_names_follows_the_choice(choice: LeavesOut) -> None:
@@ -179,7 +103,7 @@ async def test_a_record_read_by_its_id_names_no_folder_the_choice_does_not(choic
     assert "Record ID: r4" in output.data
     assert output.data.count("Team (Record Group ID: g1)") == 2
     assert "Layoffs" not in output.data
-    assert notes.nodes == {"g1"}
+    assert {"g1", "r2"} & (notes.records | notes.nodes) == {"g1"}
 
 
 class TestTheSearchBeforeTheFirstModelCall:
@@ -265,7 +189,7 @@ class TestTheSearchBeforeTheFirstModelCall:
             with patch(f"{mod}.turn_profile", return_value=SimpleNamespace(private=False)), \
                     patch(f"{mod}.nameable_source_ids", return_value=None), patch(f"{mod}.ensure_fetch_full_record_available"):
                 apply_prefetch(context, SimpleNamespace(constraints=[]), result, registry=MagicMock(), log=logging.getLogger("t"))
-        assert notes.records == {"id-a"} | _names("a") - {"parent-a"}
+        assert notes.records == {"id-a", "child-a", "attached-a", "memo-a", "ticket-a"}
 
     @pytest.mark.parametrize("note", ["", NOTE])
     def test_so_does_the_model_of_a_private_mode(self, note: str) -> None:

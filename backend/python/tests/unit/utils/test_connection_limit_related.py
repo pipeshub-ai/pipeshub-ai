@@ -16,7 +16,6 @@ import pytest
 
 from app.models.entities import TicketRecord
 from app.utils.chat_helpers import (
-    LIVE_ISSUE_IDS_KEY,
     describe_search_records,
     enrich_records_with_address_links,
     enrich_virtual_record_id_to_result_with_fk_children,
@@ -386,11 +385,11 @@ class TestLiveJiraFieldsUnderThePeople:
         assert "PROJ-9" not in record["context_metadata"]
         for ext in ("PROJ-1", "PROJ-2", "PROJ-4"):
             assert ext in record["context_metadata"]
-        assert record[LIVE_ISSUE_IDS_KEY] == ["k-PROJ-1", "k-PROJ-2", "k-PROJ-4"]
+        assert record["live_issue_ids"] == ["k-PROJ-1", "k-PROJ-2", "k-PROJ-4"]
 
     @pytest.mark.asyncio
     async def test_lines_taken_out_again_name_no_issue(self) -> None:
-        assert (await self._fetch(None, limit=FILE_LIMIT))[LIVE_ISSUE_IDS_KEY] == []
+        assert (await self._fetch(None, limit=FILE_LIMIT))["live_issue_ids"] == []
 
 
 class TestRecordTextUnderThePeople:

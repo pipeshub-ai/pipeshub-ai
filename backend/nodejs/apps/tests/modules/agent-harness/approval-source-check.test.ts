@@ -201,16 +201,24 @@ describe('what an approval is checked against', () => {
     const given = event('run-1', 'x.pipeshub.memory.recalled', {
       entries: [{ memoryId: 'm-1', label: complete }],
     });
-    const found = event('run-1', 'x.pipeshub.citations.recorded', {
-      skillLabels: [{ memory: 'm-2', label: complete }],
-    });
-    for (const memory of [given, found]) {
+    const found = (named: object) =>
+      event('run-1', 'x.pipeshub.citations.recorded', {
+        skillLabels: [{ ...named, label: complete }],
+      });
+    for (const memory of [
+      given,
+      found({ skill: 'memory:m-2' }),
+      found({ memory: 'm-2' }),
+    ]) {
       const journals = { 'run-1': [memory] };
       expect(await checkOver(journals).lost(run)).to.equal(true);
       expect(await checkOver(journals, { open: [PLAN] }).lost(run)).to.equal(
         false,
       );
     }
+    // A skill names what the chat it was made in used, which nobody said they could open.
+    const skill = { 'run-1': [found({ skill: 'weekly-report' })] };
+    expect(await checkOver(skill).lost(run)).to.equal(false);
   });
 
   it('while access cannot be checked: a service agent\u2019s call goes on where only its chat\u2019s earlier reads were asked about', async () => {
@@ -240,6 +248,25 @@ describe('what an approval is checked against', () => {
     const check = checkOver(journals, { history: [complete] });
     expect(await check.lost(pinned)).to.equal(false);
     expect(await check.lost(run)).to.equal(true);
+  });
+
+  it('of the chat, only what the answers its model was given used, for a run that left some out', async () => {
+    const journals = { 'run-0': [reads('run-0', 'rec-board-plan')] };
+    const given = (sourcesGiven: object) =>
+      ({
+        ...run,
+        requires: { features: ['pinned_history'] },
+        historyWithheld: true,
+        sourcesGiven: { complete: true, recordIds: [], ...sourcesGiven },
+      }) as unknown as HarnessRun;
+    const check = checkOver(journals, { history: [complete] });
+    expect(await check.lost(given({}))).to.equal(false);
+    expect(
+      await check.lost(given({ recordIds: ['rec-board-plan'] })),
+    ).to.equal(true);
+    expect(await check.lost(given({ read: ['rec-board-plan'] }))).to.equal(
+      true,
+    );
   });
 });
 

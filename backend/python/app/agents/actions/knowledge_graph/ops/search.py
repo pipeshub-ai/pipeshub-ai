@@ -71,7 +71,7 @@ from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.core.org_context import spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.chat_extension import get_chat_extension
-from app.modules.agents.privacy.ledger import current_ledger
+from app.modules.agents.privacy.ledger import current_ledger, remember_named
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
@@ -131,11 +131,11 @@ from app.utils.chat_helpers import (
     ImageBudget,
     attach_connector_instance_names,
     get_record_id_shortener_if_enabled,
-    headers_shown,
     is_base64_image,
     keep_graph_docs_inside_connection,
     keep_record_text_inside_connection,
     merge_into_records_map,
+    note_search_neighbours,
 )
 from app.utils.error_class import error_text, log_failure
 from app.utils.image_admission import admission_from_state
@@ -1043,7 +1043,11 @@ async def _execute_search(
                     return head + block + choice_note(choice)
             targets = targeted_records(agent_filters)
             pending = await pending_records(state, targets)
-            return with_pending(_empty_result(), pending, every=len(pending) == len(targets))
+            empty = _empty_result()
+            answer = with_pending(empty, pending, every=len(pending) == len(targets))
+            if answer != empty:      # an error answer names none of them
+                remember_named(state, [record["recordId"] for record in pending])
+            return answer
 
         # Retrieval treats this key as a control flag, not a filter: with it, an
         # empty scope searches nothing instead of everything the user can reach.
@@ -1642,7 +1646,7 @@ async def _execute_search(
 
         _note_provenance(state, final_results, shown_records, raw_pattern_records)
         remember_shown_results(state, [*final_results, *pm_shown], shown_records)
-        headers_shown(pm_shown, shown_records)
+        note_search_neighbours(state, final_results, shown_records, hinted=pm_shown)
         remember_trail_groups(state, [*final_results, *pm_shown], shown_records)
         if targeted:
             remember_shown(state, final_results)
@@ -1668,6 +1672,7 @@ async def _execute_search(
             _, content_record_ids = shown_ids(final_results, shown_records)
             still_indexing = [record for record in pending if record["recordId"] not in content_record_ids]
             if still_indexing:
+                remember_named(state, [record["recordId"] for record in still_indexing])
                 text += f"\n\n{pending_lines(still_indexing)}"
         return tool_output(text + closing, rendered.images, state)
 

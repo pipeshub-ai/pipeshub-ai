@@ -1,4 +1,4 @@
-import { pinsHistory } from '../domain/admission';
+import { pinnedByHost } from '../domain/admission';
 import { pipeshub } from '../domain/child-runs';
 import { HarnessUnavailableError } from '../domain/errors';
 import { childOf, type HarnessRun } from '../domain/execution';
@@ -40,6 +40,17 @@ const recordsOf = (label: TurnLabel | null | undefined): RecordSource[] =>
     (source): source is RecordSource => source.kind !== 'live',
   );
 
+/** Of what the chat's earlier turns read, what `run`'s model was given: all of it, unless some answers were left out. */
+const givenTo = (
+  run: HarnessRun,
+  seen: readonly RecordSource[],
+): readonly RecordSource[] => {
+  if (run.historyWithheld !== true) return seen;
+  const { recordIds = [], read = [] } = run.sourcesGiven ?? {};
+  const given = new Set([...recordIds, ...read]);
+  return seen.filter(({ recordId }) => given.has(recordId));
+};
+
 /**
  * An approval grants no access the run's person has since lost. Before a held call runs, every record the run was built
  * on is asked about again, as that person now: what it and its children read, what the memories they were given were
@@ -57,7 +68,7 @@ export class ApprovalSourceCheck {
   /** Rejects when it cannot be told now: an outage is not a loss, and nothing is approved meanwhile. */
   async lost(run: HarnessRun): Promise<boolean> {
     const own = await this.readBy(run.orgId, run.runId, 0);
-    const seen = (await this.labelsSeen(run)).flatMap(recordsOf);
+    const seen = givenTo(run, (await this.labelsSeen(run)).flatMap(recordsOf));
     const sources = new Map(
       [...own, ...seen].map((source) => [sourceKey(source), source]),
     );
@@ -82,7 +93,8 @@ export class ApprovalSourceCheck {
     );
     if (!(readable instanceof Set)) {
       // Whatever the answer were, what a service agent's chat read before stops nothing (`readInConversation`).
-      if (own.length === 0 && (await this.inServiceAgentChat(run))) return false;
+      if (own.length === 0 && (await this.inServiceAgentChat(run)))
+        return false;
       throw new HarnessUnavailableError(
         'Access to what this action used cannot be checked now, so nothing was approved. Try again.',
       );
@@ -117,10 +129,13 @@ export class ApprovalSourceCheck {
     return read;
   }
 
-  /** The labels of the turns `run`'s model was given: a child's is what its parent had when it asked for it. */
+  /**
+   * The labels of the turns before `run`'s, none where its host chose them (`pinnedByHost`): a child's is what its
+   * parent had when it asked for it.
+   */
   private async labelsSeen(run: HarnessRun): Promise<Array<TurnLabel | null>> {
     if (childOf(run) === null)
-      return pinsHistory(run) ? [] : this.deps.runs.historyLabels(run);
+      return pinnedByHost(run) ? [] : this.deps.runs.historyLabels(run);
     const spec = (await this.deps.runs.readClaimSubject(run.orgId, run.runId))
       ?.pinned?.spec;
     return spec === undefined
