@@ -145,7 +145,7 @@ class GrepWorld:
         async def check_access(user_key: str, org_id: str, node_ids: list[str] | None = None, **_kw: Any) -> SimpleNamespace:  # noqa: ANN401
             user = user_key.removeprefix("key-")
             mine = {world.record(v).record_id for v in world.vrids_of(user)}
-            return SimpleNamespace(node_ids=[n for n in node_ids or () if n in mine])
+            return SimpleNamespace(node_ids=[n for n in node_ids or () if n in mine], undecided=frozenset())
 
         graph.check_access = AsyncMock(side_effect=check_access)
 
