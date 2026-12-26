@@ -533,6 +533,19 @@ class TestARemovedAccountIsNoStub:
         asyncio.run(_run())
 
     @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    def test_a_cancelled_write_closes_its_transaction(self, provider_cls) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "_key": "stub-key", "userId": "google-99"}
+            with pytest.raises(asyncio.CancelledError):
+                await _run_apply(provider, keep=keep, peers=[keep, stub], absorb_error=asyncio.CancelledError())
+            provider.rollback_transaction.assert_awaited_once_with("txn")
+            provider.commit_transaction.assert_not_awaited()
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
     @pytest.mark.parametrize("then", ["active again", "moved away", "changes again"])
     def test_one_restored_or_moved_meanwhile_keeps_its_address_and_is_judged_once_more(self, provider_cls, then: str) -> None:
         async def _run() -> None:

@@ -12,6 +12,7 @@ import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/se
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { Logger } from '../../../../src/libs/services/logger.service';
 import {
   deactivateUser,
   giveBackProjects,
@@ -662,6 +663,20 @@ describe('user lifecycle service', () => {
       projects[0]!.members = [member(A2, 'editor')];
       await run();
       expect(projects[0]!.members).to.deep.equal([member(A2, 'editor')]);
+    });
+
+    it('says which project the heir may be missing from when that cannot be looked up after a failed write', async () => {
+      const { run } = world('upsertMembers');
+      getProjectRepository().getLive = async () => {
+        throw new Error('store down');
+      };
+      const error = sinon.stub(Logger.getInstance(), 'error');
+      try {
+        expect(await run().then(() => null, (e: Error) => e.message)).to.equal('upsertMembers down');
+        expect(error.firstCall.args[1]).to.deep.equal({ projectId: 'p1', heirUserId: A1, role: 'viewer', error: 'Error' });
+      } finally {
+        error.restore();
+      }
     });
 
     it('asks the store to leave a role the heir was given meanwhile, in the unit of work that takes theirs off the list', async () => {

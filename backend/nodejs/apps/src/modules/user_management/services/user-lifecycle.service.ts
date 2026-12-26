@@ -652,6 +652,8 @@ export async function giveBackProjects(
 /**
  * Puts the heir back on one project, once: the role leaves the open restore's list and the member is added in one unit
  * of work, and a role another run took off the list is not given. So a member the owner removes since is never put back.
+ * Without transactions a run that stops between the two leaves the heir off the project: the owner can add them again,
+ * whereas the other order would bring back a member the owner removed.
  */
 async function giveBackHeirRole(
   orgId: string,
@@ -693,11 +695,26 @@ async function giveBackHeirRole(
     // Without transactions the role is off the list already. The next run may give it only when this one surely did
     // not: a project that cannot be read, or where the heir is a member, leaves it off the list.
     if (taken && !unitsAreAtomic(isReplicaSet())) {
-      const now = await projects.getLive(projectId).catch(() => null);
-      if (now && !memberKbRole(now, heirUserId))
-        await users
-          .putBackHeirProjectRole(orgId, userId, restoredAt, heirRole)
-          .catch(() => undefined);
+      try {
+        const now = await projects.getLive(projectId);
+        if (now && !memberKbRole(now, heirUserId))
+          await users.putBackHeirProjectRole(
+            orgId,
+            userId,
+            restoredAt,
+            heirRole,
+          );
+      } catch (failed) {
+        Logger.getInstance().error(
+          "The heir's earlier role in a project may not have come back; its owner can add them again",
+          {
+            projectId,
+            heirUserId,
+            role,
+            error: failed instanceof Error ? failed.name : 'unknown',
+          },
+        );
+      }
     }
     throw error;
   }
