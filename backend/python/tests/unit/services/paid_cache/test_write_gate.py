@@ -139,11 +139,10 @@ async def test_a_parse_still_running_for_a_record_deleted_with_its_connector_sto
     assert store.paths(ORG, REC) == []
 
 
-async def test_the_purge_goes_on_when_the_delete_markers_cannot_be_set() -> None:
+async def test_the_purge_goes_on_when_the_delete_markers_cannot_be_set(caplog: pytest.LogCaptureFixture) -> None:
     store, locks = MemoryResultStore(), MagicMock(spec=InProcessLocks, mark=AsyncMock(side_effect=ConnectionError("down")))
     with record_in_flight(ORG, REC):
         await PaidResultCache(store, InProcessLocks()).get_or_compute(_key(), AsyncMock(return_value="stored"))
-    logger = MagicMock()
-    assert await PaidResultCache(store, locks, logger=logger).delete_records(ORG, [REC]) == {REC: None}
+    assert await PaidResultCache(store, locks).delete_records(ORG, [REC]) == {REC: None}
     assert store.paths(ORG, REC) == []
-    logger.warning.assert_called_once()
+    assert [(r.message, r.levelname) for r in caplog.records] == [("paid_cache.delete_markers_not_set", "WARNING")]

@@ -55,6 +55,7 @@ from app.services.paid_cache.store import (
     VersionedBytes,
 )
 from app.services.redis.connection_provider_factory import default_redis_mode
+from app.utils import error_class
 
 T = TypeVar("T")
 
@@ -451,12 +452,10 @@ class PaidResultCache:
             valid = [r for r in record_ids if valid_record_id(r)]
             for i in range(0, len(valid), MARKS_AT_ONCE):
                 await asyncio.gather(*(backend.mark(deleted_name(org_id, r), DELETED_TTL_MS, now) for r in valid[i:i + MARKS_AT_ONCE]))
-            fenced = bool(getattr(backend, "shared", False))
+            if not getattr(backend, "shared", False):
+                self.logger.warning("Paid-result delete markers of %d record(s) reached this process only: a parse still running for one can store a result", len(record_ids))
         except Exception as exc:
-            self.logger.debug("Paid-result delete markers not set", exc_info=exc)
-            fenced = False
-        if not fenced:
-            self.logger.warning("Paid-result delete markers of %d record(s) not shared: a parse still running for one can store a result", len(record_ids))
+            error_class.log_failure(self.logger, "paid_cache.delete_markers_not_set", exc, level=logging.WARNING, records=len(record_ids))
         return await self.purge_records(org_id, record_ids)
 
     async def purge_cutoff(self, org_id: str, record_id: str, *, require_marker: bool = False) -> int | None:
