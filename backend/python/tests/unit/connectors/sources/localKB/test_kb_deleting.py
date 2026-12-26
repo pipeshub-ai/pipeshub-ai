@@ -27,6 +27,7 @@ ARGS = {
     "delete_records_in_kb": {"kb_id": "kb1", "record_ids": ["r1"], "user_id": "u1"},
     "delete_records_in_folder": {"kb_id": "kb1", "folder_id": "f1", "record_ids": ["r1"], "user_id": "u1"},
     "create_kb_permissions": {"kb_id": "kb1", "requester_id": "u1", "user_ids": ["u2"], "team_ids": [], "role": "READER"},
+    "give_project_files_to_owner": {"kb_id": "kb1", "owner_id": "u1"},
     "update_kb_permission": {"kb_id": "kb1", "requester_id": "u1", "user_ids": ["u2"], "team_ids": [], "new_role": "READER"},
     "remove_kb_permission": {"kb_id": "kb1", "requester_id": "u1", "user_ids": ["u2"], "team_ids": []},
     "upload_records_to_kb": {"kb_id": "kb1", "user_id": "u1", "org_id": "org1", "files": [], "granted_documents": {}},

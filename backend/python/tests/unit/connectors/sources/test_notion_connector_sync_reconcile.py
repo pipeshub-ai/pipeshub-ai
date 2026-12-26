@@ -54,6 +54,7 @@ def _stored(ext_id: str, record_type: RecordType = RecordType.WEBPAGE, revision:
     rec.record_type = record_type
     rec.is_placeholder = False
     rec.external_revision_id = revision
+    rec.parent_external_record_id = None
     return rec
 
 

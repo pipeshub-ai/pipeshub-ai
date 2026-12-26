@@ -27,6 +27,7 @@ import {
 import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
 import { PgWorkspaceRepository } from '../../../src/libs/repositories/agent-harness/workspace/pg';
+import { SHARE_ROW_TABLE } from '../../support/edition-stores';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import { usePgIdentityRepositories } from './support/harness-pg-identity';
 import { PgStack, boundStore, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg, transactAs } from './support/harness-pg';
@@ -106,7 +107,7 @@ for (const bin of pgBins()) {
             [orgId, id],
           );
           const members = await sql<{ user_id: string }>(
-            `SELECT user_id FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 ORDER BY pos`,
+            `SELECT user_id FROM ${SHARE_ROW_TABLE} WHERE org_id = $1 AND session_id = $2 ORDER BY pos`,
             [orgId, id],
           );
           return {
