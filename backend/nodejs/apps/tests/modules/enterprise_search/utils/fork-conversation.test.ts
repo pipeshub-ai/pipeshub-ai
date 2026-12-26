@@ -21,6 +21,7 @@ import {
   resolveForks,
   expirePendingApprovals,
   FORK_COPY_BATCH_SIZE,
+  othersWroteFrom,
   replaceTurnWithBranch,
   redactMarkedCitationRows,
   sourcesForCopier,
@@ -1562,16 +1563,41 @@ describe('replaceTurnWithBranch', () => {
     }
   })
 
+  it('keeps a turn another participant wrote in the meantime, also when only its sender is named', async () => {
+    for (const [what, theirs] of [
+      ['a question', { messageType: 'user_query', senderId: OTHER }],
+      ['a note', { messageType: 'note', senderId: OTHER }],
+      ['an answer', { messageType: 'bot_response', senderId: OTHER }],
+      // A chat that was given away and back: the owner is named as author of what someone else sent.
+      ['a question with the owner as author', { messageType: 'user_query', senderId: OTHER, authorUserId: OWNER }],
+      ['a note with the owner as author', { messageType: 'note', senderId: OTHER, authorUserId: OWNER }],
+    ] as const) {
+      const repo = fakeRepo([
+        { _id: 'q0', messageType: 'user_query', content: 'Mine', senderId: OWNER },
+        { _id: 't0', content: 'Theirs', ...theirs },
+      ])
+      const out = await replaceTurnWithBranch(target, branch, 2, undefined, repo as never).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(out, what).to.be.instanceOf(ConflictError)
+      expect(repo.deleteMessages.called, what).to.equal(false)
+      expect(await othersWroteFrom(target, 0, repo as never), what).to.equal(true)
+    }
+  })
+
   it("replaces rows that are all the owner's, rows from before authors were stored included", async () => {
     const repo = fakeRepo([
       { _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER },
       { _id: 'a0', messageType: 'bot_response', content: 'For me', requestedBy: OWNER },
       { _id: 'q-legacy', messageType: 'user_query', content: 'Old' },
       { _id: 'a-legacy', messageType: 'bot_response', content: 'Old answer' },
+      { _id: 'q-sent', messageType: 'user_query', content: 'Sent', senderId: OWNER },
+      { _id: 'a-sent', messageType: 'bot_response', content: 'For the sender', senderId: OWNER },
     ])
     await replaceTurnWithBranch(target, branch, 2, undefined, repo as never)
     expect(repo.deleteMessages.calledOnce).to.equal(true)
-    expect(repo.deleteMessages.firstCall.args[0]).to.deep.equal(['q0', 'a0', 'q-legacy', 'a-legacy'])
+    expect(repo.deleteMessages.firstCall.args[0]).to.deep.equal(['q0', 'a0', 'q-legacy', 'a-legacy', 'q-sent', 'a-sent'])
   })
 })
 
