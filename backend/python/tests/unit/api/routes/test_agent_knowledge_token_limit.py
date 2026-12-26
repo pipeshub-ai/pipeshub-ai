@@ -199,6 +199,21 @@ def test_a_save_of_what_the_token_was_shown_changes_nothing(graph: InMemoryGraph
     assert _without_empty(_stored(graph)) == SAVED and graph.nodes[AGENTS]["shared"]["name"] == "Renamed"
 
 
+def test_a_limited_save_keeps_what_another_save_changed_while_it_ran(graph: InMemoryGraph) -> None:
+    begin, changed = graph.begin_transaction, _folders("f-out")
+
+    async def another_save_first(*args: object, **kwargs: object) -> object:
+        if kwargs.get("write") == ["agentHasKnowledge", "agentKnowledge"]:
+            _save(graph, OUT_FOLDERS, changed)
+            graph.add_node("agentKnowledge", {"_key": f"k-{NEW}", "connectorId": NEW, "filters": "{}", "filtersParsed": {}})
+            graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/shared", "_to": f"agentKnowledge/k-{NEW}"})
+        return await begin(*args, **kwargs)
+
+    graph.begin_transaction = another_save_first
+    _call(_client(graph), "PUT", body={"knowledge": _sources("kb-whole-2")})
+    assert _without_empty(_stored(graph)) == {**KEPT, OUT_FOLDERS: changed, NEW: {}, "kb-whole-2": {}}
+
+
 def test_a_folder_in_the_trash_is_kept_by_a_limited_save(graph: InMemoryGraph) -> None:
     graph.nodes["records"]["f-hidden"]["isDeleted"] = True
     test_a_save_of_what_the_token_was_shown_changes_nothing(graph)

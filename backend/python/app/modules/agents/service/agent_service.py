@@ -660,9 +660,11 @@ class AgentService:
             raise AgentNotFoundError(agent_id)
 
         agent.update(perm)
+        sent_knowledge: dict[str, dict[str, Any]] = {}
         if "knowledge" in body and self._hooks.knowledge_to_save is not None:
+            sent_knowledge = _parse_knowledge_sources(body["knowledge"])
             body["knowledge"] = list((await self._hooks.knowledge_to_save(
-                _parse_knowledge_sources(body["knowledge"]), agent.get("knowledge") or [],
+                sent_knowledge, agent.get("knowledge") or [],
             )).values())
         body.update(await self._document_fields(org_key, agent_id, agent))
 
@@ -1131,6 +1133,18 @@ class AgentService:
                         if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
                             knowledge_keys.append(parts[1])
 
+
+                # What a limited caller keeps is what the agent has now, not what it had when this save began:
+                # another save may have changed it since.
+                if self._hooks.knowledge_to_save is not None:
+                    current = await graph_provider.get_agent(
+                        agent_id, org_key, transaction=transaction_id, raise_on_error=True,
+                    )
+                    if current is None:
+                        raise AgentNotFoundError(agent_id)
+                    knowledge_sources = await self._hooks.knowledge_to_save(sent_knowledge, current.get("knowledge") or [])
+                    if self._hooks.keep_hidden_titles is not None:
+                        await self._hooks.keep_hidden_titles(knowledge_sources, current.get("knowledge") or [])
 
                 # New knowledge is written before the old is removed: on a backend whose
                 # rollback does not undo writes (Neo4j without explicit transactions), a
