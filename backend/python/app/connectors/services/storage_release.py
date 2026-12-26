@@ -211,9 +211,11 @@ async def release_connector_storage(
     intent: dict[str, Any] | None = None,
     now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
     notices: DeleteNotices | None = None,
-) -> bool:
+) -> bool | None:
     """Run one release and settle its intent: cleared when it completed,
-    rescheduled with backoff when it did not. ``org_config_service`` holds the
+    rescheduled with backoff when it did not. A release storage is still busy
+    with has not failed: it is asked again at the next tick, the attempt is
+    not counted, and the answer is None. ``org_config_service`` holds the
     connector's credentials; None when it has none (a KB). ``notices`` tells
     people when a long delete is done or keeps failing. Never raises."""
     unread = False
@@ -224,9 +226,11 @@ async def release_connector_storage(
         except Exception:
             unread = True
             logger.warning("Storage release intent not read | org=%s connector=%s", org_id, connector_id, exc_info=True)
+    running = False
     try:
         result = await helper.release_connector_storage(org_id, connector_id)
         completed = result.completed
+        running = not completed and result.running
     except Exception:
         logger.exception("Storage release raised | org=%s connector=%s", org_id, connector_id)
         completed = False
@@ -234,18 +238,18 @@ async def release_connector_storage(
     if org_config_service is not None and not await delete_connector_credentials(
         logger, org_config_service, connector_id
     ):
-        completed = False
+        completed = running = False
     # The schema registry writes through the service-wide store, for KBs as for connectors.
     try:
         if not await delete_connector_schemas(config_service, connector_id):
             logger.warning("Metadata schemas not deleted | connector=%s", connector_id)
-            completed = False
+            completed = running = False
     except Exception:
         logger.warning("Metadata schemas not deleted | connector=%s", connector_id, exc_info=True)
-        completed = False
+        completed = running = False
     # The delete retired it already; again here, so a store that failed then is retried with the intent.
     if not await retire_connector_epoch(connector_id, org_id):
-        completed = False
+        completed = running = False
     try:
         if completed:
             if not unread and (intent is None or await clear_pending_storage_release(config_service, intent)):
@@ -259,6 +263,10 @@ async def release_connector_storage(
         if unread:
             return False  # what was recorded is still there
         current = intent or {"orgId": org_id, "connectorId": connector_id, "requestedAt": now_ms()}
+        if running:
+            await _STORE.reschedule(config_service, current, next_attempt_at=now_ms(), failed=False)
+            logger.info("Storage release still running; asked again at the next tick | org=%s connector=%s", org_id, connector_id)
+            return None
         attempts = int(current.get("attempts") or 0)
         wait = retry_delay_ms(attempts)
         if await _STORE.reschedule(config_service, current, next_attempt_at=now_ms() + wait) and notices is not None:

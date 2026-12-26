@@ -311,8 +311,9 @@ async def release_late_storage(
     logger: Logger, graph_provider: IGraphDBProvider, config_service: ConfigurationService, org_id: str, connector_id: str,
 ) -> int:
     """Stored files written for a gone connector after its storage release completed (an indexing run that was in
-    flight at the delete): released again, handover first, as the delete does. Returns the rows removed; raises when
-    the release did not complete, so the pass is retried."""
+    flight at the delete): released again, handover first, as the delete does. Returns the rows removed, or 1 while
+    storage is still removing them: nothing failed, and the next pass looks again. Raises when the release did not
+    complete, so the pass is retried."""
     # Deferred: the storage release imports widely.
     from app.connectors.core.base.data_processor.storage_cleanup import (
         StorageCleanupHelper,
@@ -329,6 +330,8 @@ async def release_late_storage(
         result = await helper.release_connector_storage(org_id, connector_id)
     finally:
         await helper.close()
+    if result.running:
+        return 1
     if not result.completed:
         raise RuntimeError(f"late storage of connector {connector_id} not released: {result.reason}")
     return result.deleted

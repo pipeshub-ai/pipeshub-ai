@@ -484,7 +484,7 @@ class EntityEventService(BaseEventService):
         helper = StorageCleanupHelper(self.logger, self.graph_provider, config_service)
         producer = c.messaging_producer
 
-        async def release_storage(kb_id: str) -> bool:
+        async def release_storage(kb_id: str) -> bool | None:
             return await release_connector_storage(self.logger, helper, config_service, org_id=org_id, connector_id=kb_id)
 
         async def purge_paid_results(org: str) -> None:

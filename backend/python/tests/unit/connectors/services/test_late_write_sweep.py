@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
 from app.connectors.services.late_write_sweep import (
     GIVE_UP_MS,
     GRACE_MS,
@@ -500,13 +501,13 @@ async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one
     )
 
     calls: list[tuple[str, str]] = []
-    outcome = SimpleNamespace(completed=True, deleted=3, reason=None)
+    outcome = StorageReleaseResult(completed=True, deleted=3)
 
     class Helper:
         def __init__(self, *_a: object) -> None:
             pass
 
-        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> StorageReleaseResult:
             calls.append((org_id, connector_id))
             return outcome
 
@@ -523,7 +524,9 @@ async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one
         config.kv.clear()
         assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 3
         assert calls == [(ORG, CONNECTOR)]
-        outcome.completed = False
+        outcome.completed, outcome.running = False, True
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 1
+        outcome.running = False
         with pytest.raises(RuntimeError):
             await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR)
 
@@ -604,9 +607,9 @@ async def test_a_late_storage_release_waits_while_the_delete_recorded_its_releas
         def __init__(self, *_a: object) -> None:
             pass
 
-        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> StorageReleaseResult:
             calls.append((org_id, connector_id))
-            return SimpleNamespace(completed=True, deleted=2, reason=None)
+            return StorageReleaseResult(completed=True, deleted=2)
 
         async def close(self) -> None:
             pass

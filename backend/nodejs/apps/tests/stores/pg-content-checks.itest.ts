@@ -388,14 +388,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             },
           ]);
           expect(await tagOf(plain._id)).to.equal('c3');
-          expect(
-            await docs.pageByConnector(
-              org,
-              { connectorId: 'c3', prefixes: [] },
-              undefined,
-              5,
-            ),
-          ).to.have.length(1);
+          const page = await docs.pageByConnector(
+            org,
+            { connectorId: 'c3', prefixes: [] },
+            undefined,
+            5,
+          );
+          expect(page.rows).to.have.length(1);
         });
       });
 

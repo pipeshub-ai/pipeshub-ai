@@ -17,12 +17,14 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import jwt
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor import storage_cleanup
 from app.connectors.core.base.data_processor.storage_cleanup import (
     StorageCleanupHelper,
     StorageHandoverError,
@@ -52,6 +54,7 @@ class FakeNode:
         self.handover_routes = handover_routes
         self.fail_relocate: set[str] = set()
         self.page_size = 2
+        self.calls: list[str] = []
         self._next_id = 0
 
     def add(self, name: str, path: str, connector_id: str | None, org: str = ORG) -> str:
@@ -100,6 +103,7 @@ class FakeNode:
         if not self.handover_routes:
             return web.json_response({"error": "Not found"}, status=404)
         org, cid = self._org(request), request.match_info["cid"]
+        self.calls.append(f"list {cid}")
         after = request.query.get("after") or ""
         rows = sorted(
             (d for d in self.docs.values() if self._in_scope(d, org, cid) and d["_id"] > after),
@@ -112,7 +116,12 @@ class FakeNode:
     async def relocate(self, request: web.Request) -> web.Response:
         if not self.handover_routes:
             return web.json_response({"error": "Not found"}, status=404)
-        org, body = self._org(request), await request.json()
+        answer = await self.move(await request.json(), self._org(request))
+        if answer is None:  # the connection breaks
+            request.transport.abort()
+        return answer if isinstance(answer, web.Response) else web.json_response(answer)
+
+    async def move(self, body: dict, org: str) -> dict | web.Response | None:
         moved, failed, missing = [], [], []
         for move in body["moves"]:
             vrid = move["virtualRecordId"]
@@ -128,7 +137,7 @@ class FakeNode:
                 d["documentPath"] = f"{org}/PipesHub/{move['newPath']}"
                 d["customMetadata"] = [{"key": "connectorId", "value": move["connectorId"]}]
             (moved if docs else missing).append(vrid)
-        return web.json_response({"moved": moved, "failed": failed, "missing": missing})
+        return {"moved": moved, "failed": failed, "missing": missing}
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -197,6 +206,10 @@ class FakeGraph:
         if collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value:
             return self.mappings.get(key)
         return self.records.get(key)
+
+    async def get_nodes_by_field_in(self, collection, field, values, **_kw) -> list[dict]:
+        assert (collection, field) == (CollectionNames.APPS.value, "id")
+        return [dict(app) for key, app in self.apps.items() if key in values]
 
     async def get_record_group_path(self, record_group_id, **_kw):
         return self.groups.get(record_group_id, [])
@@ -277,7 +290,7 @@ class FakeConfig:
         self.kv[key] = value
         return True
 
-    async def create_config_if_absent(self, key, value, **_kw) -> bool:
+    async def create_config_if_absent(self, key, value, *, ttl_seconds: int | None = None) -> bool:
         return self.kv.setdefault(key, value) is value
 
     async def delete_config(self, key):
@@ -676,6 +689,43 @@ class TestReleaseFailsClosed:
         assert not result.completed and result.handed_over == 1
         assert "storage delete failed" in result.reason
 
+    async def _release_with(self, node, delete_connector, *, timeout=None) -> tuple[storage_cleanup.StorageReleaseResult, MagicMock]:
+        """The release against a storage whose delete route is ``delete_connector``, and the logger it wrote to."""
+        graph, _shared, _own = self._shared(node)
+        node.delete_connector = delete_connector
+        logger = MagicMock()
+        helper = StorageCleanupHelper(logger, graph, FakeConfig(node.endpoint))
+        server = TestServer(node.app())
+        await server.start_server()
+        try:
+            helper.config_service = FakeConfig(str(server.make_url("")).rstrip("/"))
+            if timeout is not None:
+                helper._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout))
+            return await helper.release_connector_storage(ORG, "conn-a"), logger
+        finally:
+            await helper.close()
+            await server.close()
+
+    async def test_storage_that_is_still_deleting_has_not_failed(self, node) -> None:
+        async def running(_request) -> web.Response:
+            return web.json_response({"running": True}, status=202)
+
+        result, logger = await self._release_with(node, running)
+
+        assert not result.completed and result.running and result.handed_over == 1
+        assert result.reason == "storage is still deleting the connector's files"
+        logger.error.assert_not_called()
+
+    async def test_a_delete_that_timed_out_says_so(self, node) -> None:
+        async def hang(_request) -> None:
+            await asyncio.sleep(30)
+
+        result, logger = await self._release_with(node, hang, timeout=0.5)
+
+        assert not result.completed and not result.running
+        assert result.reason == "storage delete failed: TimeoutError"
+        assert logger.error.call_args.args[-1] == "TimeoutError"
+
 
 class TestReconciler:
     NOW = 10 * 24 * 60 * 60 * 1000
@@ -823,6 +873,172 @@ class TestReconciler:
         assert await self._reconciler(FakeGraph(), config).tick() == "retrying"
         assert config.kv[key]["attempts"] == 2
         assert config.kv[key]["nextAttemptAt"] == self.NOW + retry_delay_ms(1)
+
+
+class TestAHolderThatIsDeletedToo:
+    """A and B are deleted while C stays, and all three hold the content, which is filed under A. A's release handed the copy
+    to B, which has the smaller key; B's release had listed B's storage already, and deleted the copy with the rest."""
+
+    def _three(self, node: FakeNode) -> tuple[FakeGraph, dict[str, str]]:
+        graph = FakeGraph()
+        for key, connector in (("r-a", "conn-a"), ("r-b", "conn-b"), ("r-c", "conn-c")):
+            for vrid in ("v1", "v2", "v3"):
+                graph.add(f"{key}-{vrid}", connector, vrid, name=vrid)
+        return graph, {vrid: node.add(f"record_{vrid}", f"records/conn-a/{vrid}", "conn-a") for vrid in ("v1", "v2", "v3")}
+
+    @staticmethod
+    async def _release(graph: FakeGraph, config: FakeConfig, connector_id: str) -> storage_cleanup.StorageReleaseResult:
+        """As the delete does it: the connector's rows leave the graph first."""
+        await graph.delete_connector_instance(connector_id, ORG)
+        helper = StorageCleanupHelper(MagicMock(), graph, config)
+        try:
+            return await helper.release_connector_storage(ORG, connector_id)
+        finally:
+            await helper.close()
+
+    async def test_the_copy_goes_to_a_connector_that_stays(self, node) -> None:
+        graph, docs = self._three(node)
+        graph.apps["conn-b"]["status"] = "DELETING"
+
+        assert (await self._release(graph, FakeConfig(node.endpoint), "conn-a")).completed
+
+        assert {node.path(d) for d in docs.values()} == {f"records/conn-c/{v}" for v in docs}
+
+    async def test_a_trashed_record_of_one_that_stays_comes_before_a_live_one_of_one_that_goes(self, node) -> None:
+        graph, docs = self._three(node)
+        graph.apps["conn-b"]["status"] = "DELETING"
+        for vrid in docs:
+            graph.records[f"r-c-{vrid}"]["isDeleted"] = True
+
+        assert (await self._release(graph, FakeConfig(node.endpoint), "conn-a")).completed
+
+        assert {node.path(d) for d in docs.values()} == {f"records/conn-c/{v}" for v in docs}
+
+    async def test_with_no_other_holder_one_that_goes_gets_it_as_its_delete_may_be_taken_back(self, node) -> None:
+        graph, docs = self._three(node)
+        await graph.delete_connector_instance("conn-c", ORG)
+        graph.apps["conn-b"]["status"] = "DELETING"
+
+        assert (await self._release(graph, FakeConfig(node.endpoint), "conn-a")).completed
+
+        assert {node.path(d) for d in docs.values()} == {f"records/conn-b/{v}" for v in docs}
+
+    async def test_the_wait_takes_nothing_off_the_list_the_settings_store_answered(self) -> None:
+        """On a list of its own it ends whatever the store answers with: taken off an answer that keeps its entries, the wait never did."""
+        listed = [f"{storage_cleanup.HANDOVER_DIRECTORY}{ORG}/ended"]
+        config = MagicMock(list_keys_in_directory=AsyncMock(return_value=listed), get_config=AsyncMock(return_value=None))
+
+        await StorageCleanupHelper(MagicMock(), MagicMock(), config)._let_handovers_end(ORG, "conn-a")
+
+        assert len(listed) == 1
+
+    @pytest.mark.parametrize("by", ["a release", "a record's delete"])
+    async def test_a_delete_confirmed_after_the_choice_waits_for_the_copy(self, node, by: str, monkeypatch) -> None:
+        """B is on nobody's list when it is chosen. Then its delete is asked for and gets as far as its storage."""
+        monkeypatch.setattr(storage_cleanup, "HANDOVER_POLL_SECONDS", 0.01)
+        graph, docs = self._three(node)
+        config, arriving, chosen = FakeConfig(node.endpoint), asyncio.Event(), asyncio.Event()
+        relocate = node.move
+
+        async def slow(body: dict, org: str) -> dict:
+            if body["fromConnectorId"] == "conn-a":
+                chosen.set()
+                await arriving.wait()
+            return await relocate(body, org)
+
+        node.move = slow
+        if by == "a release":
+            first = asyncio.create_task(self._release(graph, config, "conn-a"))
+        else:
+            del graph.records["r-a-v1"], docs["v2"], docs["v3"]
+            helper = StorageCleanupHelper(MagicMock(), graph, config)
+            helper.current_content_path = AsyncMock(return_value="records/conn-a/v1")
+            first = asyncio.create_task(helper.hand_over_after_record_delete(ORG, "conn-a", "v1", "r-a-v1"))
+        await asyncio.wait_for(chosen.wait(), 5)
+
+        second = asyncio.create_task(self._release(graph, config, "conn-b"))
+        await asyncio.sleep(0.1)
+        assert not second.done() and "list conn-b" not in node.calls
+
+        arriving.set()
+        assert await first and (await asyncio.wait_for(second, 5)).completed
+        assert {node.path(d) for d in docs.values()} == {f"records/conn-c/{v}" for v in docs}
+        assert not [k for k in config.kv if "/handover/" in k]
+        if by != "a release":
+            await helper.close()
+
+    @pytest.mark.parametrize("by", ["a release", "a record's delete"])
+    async def test_a_connector_deleted_since_the_first_look_gets_nothing(self, node, by: str) -> None:
+        """Its release does not wait for a handover announced later, so what arrives in its folder stays there for good."""
+        graph, docs = self._three(node)
+        await graph.delete_connector_instance("conn-c", ORG)
+        config = FakeConfig(node.endpoint)
+        announce = config.create_config_if_absent
+
+        async def deleted_by_then(*args, **kw) -> bool:
+            await graph.delete_connector_instance("conn-b", ORG)
+            return await announce(*args, **kw)
+
+        config.create_config_if_absent = deleted_by_then
+        if by == "a release":
+            assert (await self._release(graph, config, "conn-a")).completed
+            assert node.docs == {}
+            return
+        del graph.records["r-a-v1"]
+        helper = StorageCleanupHelper(MagicMock(), graph, config)
+        helper.current_content_path = AsyncMock(return_value="records/conn-a/v1")
+        assert await helper.hand_over_after_record_delete(ORG, "conn-a", "v1", "r-a-v1") is False
+        assert node.path(docs["v1"]) == "records/conn-a/v1"
+        await helper.close()
+
+    async def test_the_release_of_a_connector_nobody_hands_anything_to_waits_for_nobody(self, node) -> None:
+        graph, _docs = self._three(node)
+        config = FakeConfig(node.endpoint)
+        config.create_config_if_absent = AsyncMock(side_effect=AssertionError("nothing is shared"))
+        for vrid in ("v1", "v2", "v3"):
+            del graph.records[f"r-b-{vrid}"], graph.records[f"r-c-{vrid}"]
+
+        assert (await self._release(graph, config, "conn-a")).completed
+        assert node.docs == {}
+
+    async def test_a_move_that_was_never_answered_keeps_the_others_waiting(self, node, monkeypatch) -> None:
+        """Storage may still be at it, so its entry stays until it expires. One that never reached storage leaves none."""
+        graph, _docs = self._three(node)
+        config = FakeConfig(node.endpoint)
+        written: dict[str, int | None] = {}
+        create = config.create_config_if_absent
+
+        async def noted(key: str, value: object, *, ttl_seconds: int | None = None) -> bool:
+            written[key] = ttl_seconds
+            return await create(key, value)
+
+        config.create_config_if_absent = noted
+        helper = StorageCleanupHelper(MagicMock(), graph, config)
+        await graph.delete_connector_instance("conn-a", ORG)
+
+        monkeypatch.setattr(helper, "_list_connector_virtual_records", AsyncMock(return_value=(["v1"], None)))
+        timed_out = web.json_response({"error": "upstream timed out"}, status=504)
+        for answer, endpoint, stays in ((None, node.endpoint, True), (timed_out, node.endpoint, True), (None, "http://127.0.0.1:1", False)):
+            node.move, config.endpoint = AsyncMock(return_value=answer), endpoint
+            result = await helper.release_connector_storage(ORG, "conn-a")
+            left = [k for k in config.kv if "/handover/" in k]
+            assert not result.completed and bool(left) is stays
+            assert all(written[k] == storage_cleanup.HANDOVER_TTL_SECONDS for k in left)
+            for key in left:
+                del config.kv[key]      # expired
+        await helper.close()
+
+    async def test_a_handover_that_took_too_long_to_prepare_is_not_sent(self, node, monkeypatch) -> None:
+        """Its entry could expire while storage moves the copies."""
+        monkeypatch.setattr(storage_cleanup, "HANDOVER_PREPARE_SECONDS", -1.0)
+        graph, docs = self._three(node)
+        config = FakeConfig(node.endpoint)
+
+        result = await self._release(graph, config, "conn-a")
+
+        assert not result.completed and "took too long" in result.reason
+        assert {node.path(d) for d in docs.values()} == {f"records/conn-a/{v}" for v in docs}
+        assert not [k for k in config.kv if "/handover/" in k]
 
 
 class TestRecordDelete:

@@ -1625,6 +1625,10 @@ after the open; a missing folder (an unmounted storage root) is a 500 whose line
 `cause`.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- A connector's storage release writes one INFO `Deleted storage documents for a connector` (`connector_id`, `deleted`) when
+  it is done, however many calls waited for it. If it fails, the requests that wait log it as any other failure; if none
+  waits any more (the last was answered 202), it writes one WARNING `A connector storage release failed after its last
+  caller left` with `connector_id`, `error_type` and the vendor's `status` and `code`.
 - The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
   when storage takes its endpoint from an old variable (`AWS_ENDPOINT_URL_S3`, or `AWS_ENDPOINT_URL`) instead of
   `PIPESHUB_STORAGE_S3_ENDPOINT`, or when one of those is set next to it while other AWS SDKs in the container (boto3, so the

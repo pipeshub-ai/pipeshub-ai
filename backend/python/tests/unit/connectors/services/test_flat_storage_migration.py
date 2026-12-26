@@ -29,6 +29,12 @@ class _KV:
         self.data[key] = dict(value)
         return True
 
+    async def create_config_if_absent(self, key: str, value: dict, *, ttl_seconds: int | None = None) -> bool:
+        return self.data.setdefault(key, value) is value
+
+    async def delete_config(self, key: str) -> bool:
+        return self.data.pop(key, None) is not None
+
 bridge_cas_class(_KV)
 
 
@@ -319,3 +325,22 @@ async def test_error_texts_that_differ_for_every_copy_do_not_pile_up() -> None:
     assert len(m._reasons) <= 51 and sum(m._reasons.values()) == 200
     [call] = m.logger.error.call_args_list
     assert "other reasons (150)" in call.args[0] % call.args[1:]
+
+
+async def test_a_copy_several_connectors_hold_goes_to_one_that_stays_and_is_announced_meanwhile() -> None:
+    """The connector it goes to can be deleted at that moment: its storage release waits for the copies that are announced."""
+    holders = [{**_holder("a"), "connectorId": "leaving"}, {**_holder("b"), "connectorId": "staying"}]
+    m, kv = _migration([_docs("v1")], {"v1": holders}, stored_owner="a")
+    m.graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": "leaving", "status": "DELETING"}, {"_key": "staying"}])
+    announced: list[str] = []
+
+    async def move(*_: object, **__: object) -> dict:
+        announced.extend(k for k in kv.data if "/handover/org-1/" in k)
+        return {"moved": 2}
+
+    with patch(MOVE, side_effect=move) as moved:
+        await m.run_org("org-1")
+
+    assert moved.call_args.args[4] == "records/conn/b"
+    assert len(announced) == 1 and not [k for k in kv.data if "/handover/" in k]
+    assert kv.data[KEY]["moved"] == 1 and kv.data[KEY]["done"] is True

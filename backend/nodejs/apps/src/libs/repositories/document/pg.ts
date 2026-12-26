@@ -28,6 +28,7 @@ import type {
 import type {
   ArtifactFence,
   ConnectorDocumentRow,
+  ConnectorPage,
   ConnectorScope,
   DocumentPatch,
   DocumentRepository,
@@ -302,6 +303,19 @@ function setClauses(p: Params, set: Record<string, unknown>): string[] {
     }
   }
   return out;
+}
+
+/** A page read in id order: the last row's id is where the next one starts. */
+const idPage = <T extends { _id: string }>(
+  limit: number,
+  rows: T[],
+): ConnectorPage<T> => ({ rows, next: rows[limit - 1]?._id ?? null });
+
+/** The id an `idPage` ended on. */
+function cursorId(after: string): string {
+  const id = oidOf(after);
+  if (!id) throw new BadRequestError('The listing cursor is not valid');
+  return id;
 }
 
 /** Rows filed at `prefix` or beneath it, as a SQL condition on document_path. */
@@ -1301,13 +1315,15 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     scope: ConnectorScope,
     after: string | undefined,
     limit: number,
-  ): Promise<{ _id: string; documentName?: string; documentPath?: string }[]> {
+  ): Promise<
+    ConnectorPage<{ _id: string; documentName?: string; documentPath?: string }>
+  > {
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const p = new Params();
       const org = p.add(k.orgId);
       const { tagged, under } = connectorCondition(p, scope);
-      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const afterId = after === undefined ? undefined : cursorId(after);
       const { rows } = await k.query<Row>(
         fill(
           `/* pipeshub:content.document_page_by_connector */ SELECT id, document_name, document_path FROM content.documents
@@ -1323,11 +1339,16 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         ),
         p.values,
       );
-      return rows.map((r) => ({
-        _id: r.id,
-        documentName: r.document_name,
-        ...(r.document_path === null ? {} : { documentPath: r.document_path }),
-      }));
+      return idPage(
+        limit,
+        rows.map((r) => ({
+          _id: r.id,
+          documentName: r.document_name,
+          ...(r.document_path === null
+            ? {}
+            : { documentPath: r.document_path }),
+        })),
+      );
     });
   }
 
@@ -1337,13 +1358,13 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     after: string | undefined,
     limit: number,
     documentPath?: string,
-  ): Promise<ConnectorDocumentRow[]> {
+  ): Promise<ConnectorPage<ConnectorDocumentRow>> {
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const p = new Params();
       const org = p.add(k.orgId);
       const { tagged, under } = connectorCondition(p, scope);
-      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const afterId = after === undefined ? undefined : cursorId(after);
       const { rows } = await k.query<Row>(
         fill(
           `/* pipeshub:content.document_page_connector_documents */ SELECT id, document_name, document_path, created_at, custom_metadata
@@ -1364,14 +1385,19 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         ),
         p.values,
       );
-      return rows.map((r) => ({
-        _id: r.id,
-        documentName: r.document_name,
-        ...(r.document_path === null ? {} : { documentPath: r.document_path }),
-        createdAt: r.created_at.getTime(),
-        customMetadata:
-          r.custom_metadata as ConnectorDocumentRow['customMetadata'],
-      }));
+      return idPage(
+        limit,
+        rows.map((r) => ({
+          _id: r.id,
+          documentName: r.document_name,
+          ...(r.document_path === null
+            ? {}
+            : { documentPath: r.document_path }),
+          createdAt: r.created_at.getTime(),
+          customMetadata:
+            r.custom_metadata as ConnectorDocumentRow['customMetadata'],
+        })),
+      );
     });
   }
 

@@ -159,12 +159,13 @@ class ConnectorIntentStore:
 
     async def reschedule(
         self, config_service: ConfigurationService, intent: dict[str, Any], *, next_attempt_at: int,
-        fields: dict[str, Any] | None = None,
+        fields: dict[str, Any] | None = None, failed: bool = True,
     ) -> bool:
         """Count a failed attempt on ``intent`` (with the ``fields`` the caller names) and hold it until
-        ``next_attempt_at``."""
+        ``next_attempt_at``. ``failed`` False holds it without counting one."""
+        count = 1 if failed else 0
         updated = {k: v for k, v in intent.items() if k not in (KEYS, UNSCOPED_AT)}
-        updated |= {**(fields or {}), "attempts": int(intent.get("attempts") or 0) + 1, "nextAttemptAt": next_attempt_at}
+        updated |= {**(fields or {}), "attempts": int(intent.get("attempts") or 0) + count, "nextAttemptAt": next_attempt_at}
         # Its newest entry; one only an earlier version recorded gets an entry of its own, always the same.
         own = intent.get(KEYS) or []
         request = f"unscoped-{intent[UNSCOPED_AT]}" if UNSCOPED_AT in intent else uuid4().hex
@@ -176,7 +177,7 @@ class ConnectorIntentStore:
             if isinstance(current, dict):
                 # On the entry as stored now: only the attempt and the fields named here change.
                 wrote["done"] = True
-                return {**current, **(fields or {}), "attempts": int(current.get("attempts") or 0) + 1,
+                return {**current, **(fields or {}), "attempts": int(current.get("attempts") or 0) + count,
                         "nextAttemptAt": next_attempt_at}
             if own:
                 return NO_CHANGE  # cleared meanwhile (the cleanup settled): not written back

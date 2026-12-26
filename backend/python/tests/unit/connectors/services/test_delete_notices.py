@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
 from app.connectors.services import storage_release
 from app.connectors.services.delete_notices import (
     DONE_AFTER_MS,
@@ -52,7 +53,7 @@ def _release_steps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _helper(completed: bool) -> Any:  # noqa: ANN401
-    return SimpleNamespace(release_connector_storage=AsyncMock(return_value=SimpleNamespace(completed=completed)))
+    return SimpleNamespace(release_connector_storage=AsyncMock(return_value=StorageReleaseResult(completed=completed)))
 
 
 async def _recorded(age_ms: int, **fields: Any) -> Config:  # noqa: ANN401
