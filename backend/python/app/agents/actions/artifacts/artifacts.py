@@ -25,7 +25,7 @@ from typing import Any
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
-from app.agent_loop_lib.tools.tags import TAG_SINK_NONE
+from app.agent_loop_lib.tools.tags import TAG_OUTPUT_DERIVED, TAG_SINK_NONE
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER, LEGACY_FORMATTER, ArtifactSSEPayload
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
@@ -259,6 +259,12 @@ class ArtifactManager:
 
         return request_provenance(self.chat_state, task_id=task_id)
 
+    def _note_named(self, *files: ArtifactMetadata) -> None:
+        """The answer of the tool names `files`."""
+        from app.agents.agent_loop.artifact_provenance import note_listed_files
+
+        note_listed_files(self.chat_state, files)
+
     @staticmethod
     async def _record_provenance(registry: Any, artifact_id: str, version: int, provenance: Any) -> None:  # noqa: ANN401
         from app.agents.agent_loop.artifact_provenance import record_output_provenance
@@ -318,7 +324,11 @@ class ArtifactManager:
                 ),
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE],
+        # The answer is a receipt: the name the call gave, an id and a status.
+        tags=[
+            Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE,
+            TAG_OUTPUT_DERIVED,
+        ],
     )
     async def save_artifact(
         self,
@@ -449,6 +459,8 @@ class ArtifactManager:
         provenance = self._provenance("artifacts.update_artifact")
         try:
             current = await registry.resolve(actor=self._actor(), ref=artifact_id)
+            # Every answer below can name it. The new version's own sources are stored after it.
+            self._note_named(current)
             refusal = _not_a_real_document(current.name, mime_type or current.mime_type, raw)
             if refusal:
                 return _result(False, {"success": False, "error": refusal})
@@ -471,8 +483,7 @@ class ArtifactManager:
             logger.exception("[update_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to update artifact"})
 
-        # Viewers are checked against every version's sources, so this one's
-        # adds to the earlier versions' rather than replacing them.
+        # Each version is given by its own sources, so this one's are kept beside the earlier versions'.
         await self._record_provenance(registry, metadata.artifact_id, metadata.version, provenance)
         conversation_id = self.chat_state.get("conversation_id")
         if conversation_id:
@@ -591,13 +602,14 @@ class ArtifactManager:
             # first having to look up the code artifact's generated name.
             metadata = await registry.resolve(
                 actor=actor, ref=artifact_id,
-                conversation_id=self.chat_state.get("conversation_id"),
+                conversation_id=self.chat_state.get("conversation_id"), told=told_files_in(self.chat_state),
             )
             # Size is known from metadata, so an oversized artifact is
             # rejected before the blob is read rather than after. A 0/absent
             # size means "not recorded" (artifacts predating the field), not
             # "empty" — refusing on that would make them unreadable forever.
             if metadata.size_bytes and metadata.size_bytes > _MAX_ARTIFACT_FETCH_BYTES:
+                self._note_named(metadata)
                 return _result(False, {
                     "success": False,
                     "artifact_id": metadata.artifact_id,
@@ -610,7 +622,10 @@ class ArtifactManager:
                         "run_code's input_artifacts to process it inside the sandbox."
                     ),
                 })
-            raw = await registry.get_content(actor=actor, artifact_id=metadata.artifact_id)
+            # The version named below, whatever was written since: what the model makes next is judged by it.
+            raw = await registry.get_content(
+                actor=actor, artifact_id=metadata.artifact_id, version=metadata.version,
+            )
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found for {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
@@ -624,6 +639,7 @@ class ArtifactManager:
         except UnicodeDecodeError:
             # Binary in the context window is wasted tokens at best and can
             # wedge the turn at worst; the download URL is the right handle.
+            self._note_named(metadata)
             return _result(False, {
                 "success": False,
                 "artifact_id": metadata.artifact_id,
@@ -636,11 +652,13 @@ class ArtifactManager:
                 ),
             })
 
-        from app.agents.agent_loop.artifact_provenance import note_read_artifact
+        from app.agents.agent_loop.artifact_provenance import note_artifact_inputs
 
-        # What this file was made from counts for whatever the model makes of it next.
-        await note_read_artifact(self.chat_state, registry, org_id=actor.org_id, artifact_id=metadata.artifact_id)
-
+        # What the model makes of this file next was made from the file's own sources too.
+        await note_artifact_inputs(
+            self.chat_state, registry, actor, [{"artifact_id": metadata.artifact_id, "version": metadata.version}],
+            read_back=True,
+        )
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))
@@ -738,10 +756,22 @@ class ArtifactManager:
             return _refused("Failed to check access to this record", "unavailable", "access_check_failed", classify_error(exc))
         if outside:
             return not_found
-        from app.modules.agents.privacy.ledger import note_shown
+        from app.modules.agents.privacy.ledger import (
+            note_named,
+            note_shown,
+            note_unnamed,
+        )
 
-        # The link and the file name both come from this record.
-        note_shown(records=[record_id])
+        # The link and the file name both come from this record; a file of a chat says what it was made from.
+        if _is_artifact(record):
+            note_shown(records=[record_id])
+            try:
+                self._note_named(await self._registry().resolve(actor=self._record_actor(), ref=record_id))
+            except Exception as exc:
+                log_failure(logger, "artifact.download_url.sources_unknown", exc, record_id=record_id, include_error_text=False)
+                note_unnamed(self.chat_state)
+        else:
+            note_named(self.chat_state, records=[record_id])
 
         if record.origin == OriginTypes.UPLOAD:
             if not record.external_record_id:
@@ -827,6 +857,7 @@ class ArtifactManager:
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
             return _result(False, {"success": False, "error": "Failed to list artifacts"})
+        self._note_named(*artifacts)
 
         return _result(True, {
             "success": True,
@@ -885,6 +916,7 @@ class ArtifactManager:
             logger.exception("[promote_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to promote artifact"})
 
+        self._note_named(metadata)
         # Emit a live SSE artifact event when an event_sink is available in
         # the chat state (stored there by stream_bridge / bridge at context
         # construction time).  Falls back gracefully to the ::artifact marker

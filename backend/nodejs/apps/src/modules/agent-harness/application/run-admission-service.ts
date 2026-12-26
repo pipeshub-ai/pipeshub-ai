@@ -9,6 +9,13 @@ import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
 import type { RunInputSnapshot } from '../domain/execution';
 import type { RunPlacement } from '../ports/run-placement';
+import type {
+  SenderHistory,
+  SenderHistoryCheck,
+  SenderHistoryQuery,
+} from './sender-history';
+import { openedByAsker } from '../domain/sources-given';
+import type { QuestionSources } from '../ports/question-sources';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
@@ -27,6 +34,8 @@ import {
   HarnessNotFoundError,
   HarnessRunConfigUnavailableError,
   HarnessUnavailableError,
+  HistoryMovedError,
+  HistoryUncheckedError,
 } from '../domain/errors';
 import {
   ExecutorKind,
@@ -218,6 +227,58 @@ function recordDecisions(
 /** A question left Needs you: the turn that moved its chat on was admitted (ADR-INBOX-02 D4). */
 export type QuestionAnswered = (orgId: string, askingRunId: string) => void;
 
+/** What the check of a turn's earlier turns puts on its command. */
+type CheckedHistory = Pick<
+  AdmitRunCommand,
+  | 'pinnedHistory'
+  | 'historyWithheld'
+  | 'withheldKey'
+  | 'sourcesGiven'
+  | 'historySources'
+  | 'sourcesGivenThrough'
+>;
+
+/** What a turn's question picks to search, for the check of what its sender can open; undefined when it picks nothing. */
+const picksOf = ({
+  appliedFilters,
+  filters,
+  recordIds,
+}: SubmitDurableRun['input']): SenderHistoryQuery['picks'] =>
+  [appliedFilters, filters, { recordIds }].some((scope) =>
+    Object.values(scope ?? {}).some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ),
+  )
+    ? {
+        ...(appliedFilters !== undefined && { appliedFilters }),
+        filters,
+        ...(recordIds.length > 0 && { recordIds }),
+      }
+    : undefined;
+
+/**
+ * `checked` with what the asker of an agent brings with this very question: it is in no earlier answer. First, so that
+ * the bound on the names a run journals never drops it.
+ */
+function withQuestionSources(
+  checked: CheckedHistory,
+  turn: Pick<AdmitRunCommand, 'input'> & { agentKey?: string },
+  questionSources: QuestionSources | undefined,
+): CheckedHistory {
+  const brought =
+    turn.agentKey !== undefined && turn.agentKey !== ''
+      ? (questionSources?.(turn.input) ?? [])
+      : [];
+  return brought.length === 0
+    ? checked
+    : {
+        ...checked,
+        historySources: [
+          ...new Set([...brought, ...(checked.historySources ?? [])]),
+        ],
+      };
+}
+
 /** What admission is built from; everything but the store and the rollout is optional. */
 export interface RunAdmissionServiceOptions {
   store: RunAdmissionStore;
@@ -303,6 +364,13 @@ export interface RunAdmissionServiceOptions {
    * `sessions` and `liveness`, until CPD-10 supplies the resolved one.
    */
   routing?: RoutingDecider;
+  /**
+   * What of the chat's earlier turns the sender's model may be given (`SenderHistoryCheck`), asked before each turn of
+   * an existing chat; undefined while nothing is bound. Absent: the session's history as the store reads it.
+   */
+  senderHistory?: () => SenderHistoryCheck | undefined;
+  /** What an agent's asker brings with the question itself; the binder always gives it. */
+  questionSources?: QuestionSources;
   /** Steps that read every policy decision, after them (CPD-5's policy pinning). */
   policySteps?: readonly AdmissionStep<PolicyContext>[];
   /** Pins again on a refreshed snapshot when the store finds the org head moved (`CP_STALE`, CPD-5 `on`). */
@@ -366,6 +434,8 @@ export class RunAdmissionService {
   private readonly repositories?: RunAdmissionServiceOptions['repositories'];
   private readonly placement?: RunPlacement;
   private readonly questionAnswered?: QuestionAnswered;
+  private readonly senderHistory: () => SenderHistoryCheck | undefined;
+  private readonly questionSources?: QuestionSources;
   private readonly askedAgain?: AskedAgainFor;
   private readonly capabilityRepair?: CapabilityRepairOnTurn;
 
@@ -447,6 +517,9 @@ export class RunAdmissionService {
     this.repositories = options.repositories;
     this.placement = options.placement;
     this.questionAnswered = options.questionAnswered;
+    this.senderHistory = options.senderHistory ?? (() => undefined);
+    if (options.questionSources !== undefined)
+      this.questionSources = options.questionSources;
     this.askedAgain = options.askedAgain;
   }
 
@@ -469,7 +542,7 @@ export class RunAdmissionService {
     const timing: AdmissionTiming = {};
     let outcome: SubmitOutcome;
     try {
-      outcome = await oneSightingPass(() => this.decide(request, timing));
+      outcome = await oneSightingPass(() => this.decideOnRead(request, timing));
     } catch (error) {
       const refused = asRefusal(error);
       this.log.refused(fields, refused);
@@ -484,6 +557,21 @@ export class RunAdmissionService {
       // A log line must never fail an admission that succeeded.
     }
     return outcome;
+  }
+
+  /** `decide`, from the start while an answer lands between the check of the chat's history and the admission. */
+  private async decideOnRead(
+    request: SubmitDurableRun,
+    timing: AdmissionTiming,
+  ): Promise<SubmitOutcome> {
+    for (let left = HISTORY_CHECKS; ; left -= 1) {
+      try {
+        return await this.decide(request, timing);
+      } catch (error) {
+        const cause = error instanceof AdmissionRefusal ? error.error : error;
+        if (left <= 1 || !(cause instanceof HistoryMovedError)) throw error;
+      }
+    }
   }
 
   private async decide(
@@ -528,6 +616,15 @@ export class RunAdmissionService {
         throw refusal(error, 'region');
       }
     }
+    // Before the policy steps: a turn whose history leaves answers out is given no memory that could carry them.
+    const checked = withQuestionSources(
+      await this.checkedHistory(request),
+      request,
+      this.questionSources,
+    );
+    Object.assign(command, checked);
+    if (checked.pinnedHistory !== undefined)
+      request = { ...request, pinnedHistory: checked.pinnedHistory };
     // The sender's policy and the labelled turns are independent reads; a refusal still wins in this order.
     const decided = policyContext(request, timing);
     if (answered !== null) decided.answered = answered;
@@ -637,6 +734,82 @@ export class RunAdmissionService {
     } catch (error) {
       throw refusal(error, 'question');
     }
+  }
+
+  /**
+   * What the earlier answers this turn's model is given used, and the turns it is given in place of the session's own
+   * when the sender can't open a source of one of their earlier answers now. A host that chose the turns keeps its
+   * choice: what they used is then at most this. A `/run`'s answer no model writes, so it says nothing of what it was
+   * given, but it works on the files earlier turns wrote, so it leaves the same turns, and their files, out. A check
+   * that fails refuses the turn: it is never admitted on an unchecked history.
+   */
+  private async checkedHistory(
+    turn: Pick<
+      SubmitDurableRun,
+      | 'orgId'
+      | 'actorId'
+      | 'sessionId'
+      | 'agentKey'
+      | 'input'
+      | 'pinnedHistory'
+      | 'regenerate'
+    >,
+  ): Promise<CheckedHistory> {
+    const check = this.senderHistory();
+    if (check === undefined) return {};
+    const isCommand = turn.input.sandboxCommand !== undefined;
+    const picks = picksOf(turn.input);
+    // A new chat: no earlier answer, unless its host pinned some, whose sources nobody told.
+    if (turn.sessionId === undefined) {
+      if (isCommand || (turn.pinnedHistory?.length ?? 0) > 0) return {};
+      if (picks === undefined)
+        return { sourcesGiven: { recordIds: [], complete: true } };
+    }
+    let history: SenderHistory | null;
+    try {
+      history = await check({
+        orgId: turn.orgId,
+        actorId: turn.actorId,
+        ...(turn.sessionId !== undefined && { sessionId: turn.sessionId }),
+        ...(picks !== undefined && { picks }),
+        ...(turn.agentKey !== undefined && turn.agentKey !== ''
+          ? { agentKey: turn.agentKey }
+          : {}),
+        ...(turn.regenerate !== undefined
+          ? { leaving: turn.regenerate.messageId }
+          : {}),
+      });
+    } catch (error) {
+      this.logger.warn(
+        'run.history_check_failed',
+        harnessLogMeta('run.history_check_failed', {
+          orgId: turn.orgId,
+          sessionId: turn.sessionId,
+          actorId: turn.actorId,
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'refused',
+        }),
+      );
+      throw refusal(new HistoryUncheckedError(), 'unavailable');
+    }
+    // Not a chat of the org: the store refuses the turn.
+    if (history === null) return {};
+    const { withheld, given, through } = history;
+    return {
+      ...(!isCommand && {
+        sourcesGiven: given,
+        ...(through !== undefined && { sourcesGivenThrough: through }),
+      }),
+      // A file the turn makes closes with these, a `/run`'s too.
+      historySources: openedByAsker(given),
+      ...(withheld !== undefined && turn.pinnedHistory === undefined
+        ? {
+            pinnedHistory: withheld.turns,
+            historyWithheld: true as const,
+            withheldKey: withheld.key,
+          }
+        : {}),
+    };
   }
 
   /**
@@ -756,8 +929,26 @@ export class RunAdmissionService {
     command: AdmitRunCommand,
     authorization: string,
   ): Promise<AdmitRunCommand> {
+    // A queued command keeps no history of its own: what its sender may still be told is checked as it starts.
+    let checked: CheckedHistory;
+    try {
+      checked = await this.checkedHistory({
+        orgId: command.orgId,
+        actorId: command.actorId,
+        input: command.input,
+        ...(command.agentKey !== undefined
+          ? { agentKey: command.agentKey }
+          : {}),
+        ...(command.sessionId !== null ? { sessionId: command.sessionId } : {}),
+      });
+    } catch (error) {
+      throw error instanceof AdmissionRefusal ? error.error : error;
+    }
     const decided = policyContext(
       {
+        ...(checked.pinnedHistory !== undefined
+          ? { pinnedHistory: checked.pinnedHistory }
+          : {}),
         orgId: command.orgId,
         actorId: command.actorId,
         ...(command.agentKey !== undefined
@@ -790,7 +981,10 @@ export class RunAdmissionService {
     } catch (error) {
       throw error instanceof AdmissionRefusal ? error.error : error;
     }
-    const readmitted = structuredClone(command);
+    const readmitted = {
+      ...structuredClone(command),
+      ...withQuestionSources(checked, command, this.questionSources),
+    };
     recordDecisions(readmitted, decided);
     return readmitted;
   }
@@ -1173,6 +1367,9 @@ export class RunAdmissionService {
 }
 
 /** Why a steered message naming a record the caller may not read is refused. */
+/** How often a turn's history is checked while answers keep landing before its admission; then it is refused. */
+const HISTORY_CHECKS = 3;
+
 const UNREADABLE_RECORD = "A record this message names isn't available to you";
 
 function withoutPastedSecrets(request: SubmitDurableRun): SubmitDurableRun {

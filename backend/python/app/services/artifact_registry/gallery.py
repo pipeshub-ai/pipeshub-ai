@@ -7,7 +7,7 @@ through ``IGraphDBProvider`` so this module stays store-agnostic.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -28,8 +28,12 @@ from app.modules.authz.chat_content_access import (
 from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.source_access import newest_open, withheld_versions
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
+
+if TYPE_CHECKING:
+    from collections.abc import Container, Iterable
 
 __all__ = [
     "ALLOWED_GALLERY_ARTIFACT_TYPES",
@@ -157,6 +161,11 @@ class ArtifactListPage(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
 
 
+def _owned(rows: Iterable[dict]) -> set[str]:
+    """Those of `rows` that are the reader's: each carries their own edge, so it is not read again."""
+    return {str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") == "OWNER"}
+
+
 class ArtifactGalleryService:
     def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
@@ -190,6 +199,7 @@ class ArtifactGalleryService:
                 sort_by=sort_by,
                 sort_order=sort_order,
                 ownership="all",
+                with_counts=False,
             )
             rows = rows or []
             ids = [str(row["id"]) for row in rows]
@@ -222,11 +232,14 @@ class ArtifactGalleryService:
     async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
         """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
         rows = await self._still_open(user_key, actor, rows)
+        withheld = await withheld_versions(
+            self._graph, actor, [str(row.get("id") or "") for row in rows], owned=_owned(rows),
+        )
         gate = asyncio.Semaphore(_LIST_CONCURRENCY)
 
         async def newest(row: dict) -> int | None:
             async with gate:
-                return await self._newest_readable(actor, row)
+                return await self._newest_readable(actor, row, withheld.get(str(row.get("id") or ""), frozenset()))
 
         shown = await asyncio.gather(*(newest(row) for row in rows))
         return [self._to_list_item(row, at=at) for row, at in zip(rows, shown, strict=True) if at is not None]
@@ -250,6 +263,10 @@ class ArtifactGalleryService:
         artifact_doc = row.get("artifactDoc") or {}
         if not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+        withheld = (await withheld_versions(self._graph, actor, [artifact_id], owned=_owned([row]))).get(artifact_id)
+        if withheld is not None:
+            every = range(1, int(row.get("version") or 1) + 1)
+            readable = [v for v in (every if readable is None else readable) if v not in withheld]
         if readable is not None and not readable:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         return self._to_detail(row, readable)
@@ -322,21 +339,22 @@ class ArtifactGalleryService:
             self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id,
         )
 
-    async def _newest_readable(self, actor: Actor, row: dict) -> int | None:
+    async def _newest_readable(self, actor: Actor, row: dict, withheld: Container[int] = frozenset()) -> int | None:
         """The version a listing shows the reader: the current one when they may open
-        it, else the newest they may open; None when they may open none."""
+        it, else the newest they may open; None when they may open none. `withheld`:
+        those they may not be given for what they were made from."""
         current = int(row.get("version") or 1)
         if self._all_versions_granted(row):
-            return current
+            return newest_open(range(1, current + 1), withheld)
         record_id = str(row.get("id") or "")
         if not record_id:
             return None
-        if await self._access().can_read_chat_content(
+        if current not in withheld and await self._access().can_read_chat_content(
             self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id, version=current,
         ):
             return current
         readable = await self._readable_versions(actor, row)
-        return readable[-1] if readable else None
+        return newest_open(readable or (), withheld)
 
     async def _resolve_user_key(self, actor: Actor) -> str:
         user = await get_caller_user(self._graph, actor.user_id, org_id=actor.org_id)
@@ -438,6 +456,7 @@ class ArtifactGalleryService:
         return ArtifactDetail(
             **item.model_dump(),
             versions=versions,
-            description=art.get("description") or "",
+            # Written with the first version, so it goes with it.
+            description="" if readable is not None and 1 not in readable else art.get("description") or "",
             source_tool=art.get("sourceTool"),
         )

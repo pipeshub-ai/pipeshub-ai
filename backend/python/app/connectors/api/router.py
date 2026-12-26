@@ -296,11 +296,6 @@ from app.modules.ocr import viewing as ocr_viewing
 from app.modules.pipeline.models import RETRYABLE_STAGES
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
-from app.services.artifact_registry.models import Actor
-from app.services.artifact_registry.viewer_access import (
-    artifact_viewer_access,
-    is_artifact_record,
-)
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
     notify_kb_records_changed,
@@ -580,10 +575,19 @@ def _refuse_epub_pdf_preview(file_extension: str | None) -> None:
         )
 
 
+# What a record says of the artifact itself, whichever version is read. Any other field describes the newest version, a
+# field added later included, so an older version is answered without it.
+_SAME_FOR_EVERY_VERSION = (
+    "id", "_key", "orgId", "recordName", "recordType", "externalRecordId", "connectorId", "connectorName", "origin",
+    "createdAtTimestamp", "sourceCreatedAtTimestamp", "isDeleted", "isArchived", "webUrl", "hideWeburl",
+    "previewRenderable", "accessRule", "externalGroupId", "externalParentId", "recordGroupId", "rootRecordGroupId",
+    "parentNodeId",
+)
+
+
 async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version: int) -> dict:
     """An artifact's record as of `version`: what a reader who may open no later version is told of it."""
-    current = record.get("version")
-    if not isinstance(current, int) or version == current:
+    if version == (record.get("version") or 1):
         return record
     record_id = record.get("id") or record.get("_key")
     artifact = await graph_provider.get_document(record_id, CollectionNames.ARTIFACTS.value) if record_id else None
@@ -591,12 +595,17 @@ async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version:
         (e for e in deserialize_artifact_versions((artifact or {}).get("versions")) if e.get("registryVersion") == version),
         {},
     )
+    changed = entry.get("createdAt") or record.get("createdAtTimestamp")
     return {
-        **record,
+        **{key: record[key] for key in _SAME_FOR_EVERY_VERSION if key in record},
         "version": version,
         "sizeInBytes": entry.get("sizeBytes"),
-        "updatedAtTimestamp": entry.get("createdAt") or record.get("createdAtTimestamp"),
-        **({"mimeType": entry["mimeType"]} if entry.get("mimeType") else {}),
+        "mimeType": entry.get("mimeType"),
+        "updatedAtTimestamp": changed,
+        "sourceLastModifiedTimestamp": changed,
+        # Artifacts are not indexed.
+        "indexingStatus": ProgressStatus.NOT_STARTED.value,
+        "extractionStatus": ProgressStatus.NOT_STARTED.value,
     }
 
 
@@ -1393,7 +1402,9 @@ async def _publication_raw_read(
     denied: HTTPException,
 ) -> None:
     """For a record the user cannot read themselves (P2.13, D21): returns when a live ``full`` publication discloses
-    it to them and ``allow_full``; an ``answer_only`` one is a typed 403; anything else raises ``denied`` (today's)."""
+    it to them and ``allow_full``; an ``answer_only`` one is a typed 403; anything else raises ``denied`` (today's).
+
+    Not for a chat's file (`is_chat_content`): it is in no collection, and its own check has refused it."""
     publications = KnowledgePublications(graph_provider, config_service)
     if not await publications.enabled():
         raise denied
@@ -1433,25 +1444,6 @@ async def _published_record_details(record_id: str, doc: dict | None) -> dict:
             "accessType": "PUBLICATION",
         }],
     }
-
-
-async def _refuse_artifact_hidden_from_viewer(
-    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record
-) -> None:
-    """A READER edge on an artifact comes from a conversation share, which is not
-    a check of what the artifact was derived from (SS0). Errors propagate: the
-    caller turns them into a failed stream, never into the bytes."""
-    if not is_artifact_record(record):
-        return
-    if await artifact_viewer_access(graph_provider).may_stream(
-        Actor(org_id=org_id, user_id=user_id), record.id
-    ):
-        return
-    logger.warning("artifacts.stream_refused recordId=%s reason=provenance_not_readable", record.id)
-    raise HTTPException(
-        status_code=HttpStatusCode.FORBIDDEN.value,
-        detail="You do not have permission to access this record",
-    )
 
 
 class ReindexFailedRequest(BaseModel):
@@ -2587,9 +2579,11 @@ async def _authorize_record_read(
     ))
     if granted is None:
         logger.warning(f"User {user_id} does not have access to record {record_id}")
+        denied = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+        if is_chat_content(record):
+            raise denied
         await _publication_raw_read(
-            graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
-            denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+            graph_provider, config_service, org_id, user_id, record_id, allow_full=True, denied=denied,
         )
     version = served_version(granted, version)
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
@@ -2607,7 +2601,6 @@ async def _authorize_record_read(
                 status_code=HttpStatusCode.GONE.value,
                 detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
             )
-    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
     return record, version, org_id, user_id
 
 
@@ -3044,13 +3037,15 @@ async def get_record_by_id(
             graph_provider, user_id=user_id, org_id=org_id, record=record_id, newest_readable=True,
         ))
         logger.debug(f"🚀 has_access: {has_access}")
+        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         if not has_access:
+            denied = HTTPException(status_code=404, detail="You do not have access to this record")
+            if is_chat_content(doc):
+                raise denied
             await _publication_raw_read(
-                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=404, detail="You do not have access to this record"),
+                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True, denied=denied,
             )
         served = has_access.pop(SERVED_VERSION, None) if has_access else None
-        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
         )
@@ -3119,10 +3114,12 @@ async def get_record_content(
             # its answer.
             accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
+            denied = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+            if is_chat_content(doc):
+                raise denied
             # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(
-                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True, denied=denied,
             )
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")

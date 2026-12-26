@@ -23,7 +23,13 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from dependency_injector import containers, providers
 
 from app.agents.actions.util.sign_in_rejected import SIGN_IN_REJECTED_STATE
-from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES
+from app.agents.agent_loop.artifact_provenance import (
+    SANDBOX_TOOL_NAMES,
+    adds_no_content,
+    bind_session_records,
+    reads_chat_file,
+    run_code_provenance,
+)
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.core.org_context import OrgContext, set_request_context
 from app.harness.activity import journals_commands
@@ -142,6 +148,8 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    inherited_records,
+    inherited_unnamed_reads,
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
@@ -164,6 +172,7 @@ from app.harness.schedules import (
 from app.harness.schedules import schedule_tools as schedule_toolset
 from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
+from app.harness.web_reachability import PageReview, mark_org_only_reads
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
@@ -175,6 +184,7 @@ from app.services.featureflag.platform_settings import (
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
+from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
 from app.utils.time_conversion import resolve_zone
 from app.web.addresses import user_turns
@@ -195,7 +205,9 @@ from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
     AGENT_READS,
+    ANSWER_SOURCES,
     ATTACHMENT_COUNT,
+    LABEL_UNNAMED_READS,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
     PROVENANCE_RECORDS,
@@ -776,7 +788,10 @@ class PipesHubRuntimeAssembler:
             sessions = SessionSourceLedger(
                 inherited=inherited_label(claim.spec),
                 inherited_fields=inherited_fields(claim.spec),
+                inherited_records=inherited_records(claim.spec),
+                inherited_unnamed=inherited_unnamed_reads(claim.spec),
                 pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
+                reads_as_agent=knowledge_reader_of(env.context) != run.actor_id,
             )
             ledger = (
                 GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
@@ -796,8 +811,15 @@ class PipesHubRuntimeAssembler:
             fed = (
                 ledger
                 if ledger is not None
-                else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
+                else ProvenanceFeed(sessions.provenance) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
+            # What the session's runs read, the person's and all of it: a file this run makes can repeat it.
+            bind_session_records(
+                env.context.tool_state,
+                lambda: sessions.named_records(run.run_id),
+                lambda: sessions.every_source(run.run_id, accounted=adds_no_content, reads_file=reads_chat_file),
+            )
+            built.presenter.use_context(lambda: sessions.label_for(run.run_id).complete)
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned
 
@@ -1072,12 +1094,15 @@ class PipesHubRuntimeAssembler:
         *,
         tool_disclosure: str | None = None,
         write_identity: WriteIdentitySettings | None = None,
-        review: ResultReview | None = None,
+        review: PageReview | None = None,
     ) -> _BuiltParts:
         """Everything the loop runs with beside the model: hooks, composition, shaping, deep mode, steps."""
         registry, skills = tools.registry, tools.skills
         skill_manager = skills.manager if skills is not None else None
         sandbox = await self._sandbox(claim, env, model, tools, skill_manager, log)
+        if review is not None:
+            # The port reviews the calls of the run's own loop; a sub-agent's and code's reach it through the hooks.
+            mark_org_only_reads(sandbox.hooks.registry, review, env.context.tool_state)
         if write_identity is not None:
             # OWD-18: last of the call hooks, so the disclosure joins the arguments exactly as they are sent.
             _ = use_write_identity(sandbox.hooks.registry, write_identity, registry)
@@ -1319,7 +1344,7 @@ async def load_run_tools(
     # binding is leased first.
     env.context.tool_credentials().route(leases)
     await lease_pinned_bindings(run, leases, credentials, claim.attempt_id)
-    if claim.journal_accepts(SKILL_LABELS):
+    if claim.journal_accepts(SKILL_LABELS) and claim.journal_accepts(LABEL_UNNAMED_READS):
         from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 
         # Where the skill reads note what agent-written content they hand the model (FOLLOWUPS1-1); without it
@@ -1528,10 +1553,9 @@ class _Shaping:
     plan: TaskLedger
 
 
-def page_review(policy: RunPolicy, log: HarnessLog) -> ResultReview:
+def page_review(policy: RunPolicy, log: HarnessLog) -> PageReview:
     """WP83-FU-3: the run's review of each page fetch, so a page from an address only the org reaches is not public."""
     from app.harness.repositories import org_reachability
-    from app.harness.web_reachability import PageReview
 
     return PageReview(org_reachability(policy), log=log)
 
@@ -1566,7 +1590,8 @@ def _shape(
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(
-        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS),
+        attempt_id=claim.attempt_id,
     )
     presenter = PipesHubPresenter(
         env.context,
@@ -1578,6 +1603,7 @@ def _shape(
         model=run.model.model_name,
         history_pinned=run.history_pinned,
         memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
+        lists_sources=claim.journal_accepts(ANSWER_SOURCES) and claim.journal_accepts(LABEL_UNNAMED_READS),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
@@ -2104,7 +2130,7 @@ def _receipted_sandbox(
     Without the conversation's artifact registry there is nowhere durable to keep a
     receipt: the tools keep their plain ``execute`` effect (a lost outcome goes to a person)."""
     from app.harness.assembly.run_code import RECEIPTED_TOOLS, ReceiptedSandboxTools
-    from app.harness.sandbox.receipts import RegistryExecutionReceipts
+    from app.harness.sandbox.receipts import RECEIPT_TOOL, RegistryExecutionReceipts
     context = env.context
     if context.sandbox_manager is None or not any(registry.has(n) for n in RECEIPTED_TOOLS):
         return None
@@ -2113,7 +2139,8 @@ def _receipted_sandbox(
         return None
     receipts = RegistryExecutionReceipts(
         # A service-account agent's receipts belong to the person chatting, as its other artifacts (main #4433).
-        context.artifact_registry, context.artifact_actor, context.conversation_id
+        context.artifact_registry, context.artifact_actor, context.conversation_id,
+        provenance=lambda: run_code_provenance(context, context.artifact_registry, task_id=RECEIPT_TOOL),
     )
     return ReceiptedSandboxTools(
         registry,
@@ -2272,7 +2299,8 @@ async def _input_files(env: ToolEnvironment, run: RunContext, claim: NodeClaim) 
     from app.services.artifact_registry.models import Actor
 
     return await input_listing(
-        env.context.artifact_registry, Actor(org_id=run.org_id, user_id=run.actor_id), claim.input_artifacts, run.session_id
+        env.context.artifact_registry, Actor(org_id=run.org_id, user_id=run.actor_id), claim.input_artifacts, run.session_id,
+        state=env.context.tool_state,
     )
 
 

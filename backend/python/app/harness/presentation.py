@@ -35,10 +35,16 @@ from app.harness import step_display
 from app.harness.assembly.code_task import CODE_TASK, RESULT_PRESENTED
 from app.harness.assembly.plan import PLAN_TOOL
 from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import TELEMETRY_EVENT
+from app.harness.citations import TELEMETRY_EVENT, citations_event
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.grounding import GROUNDING_CARD_KEY
-from app.harness.labels import label_wire, own_work
+from app.harness.labels import (
+    SUB_AGENTS,
+    answer_sources,
+    call_said,
+    label_wire,
+    own_work,
+)
 from app.harness.memories import (
     RECALLED_EVENT,
     memory_unavailable_notice,
@@ -167,21 +173,25 @@ class PipesHubPresenter:
         model: str | None = None,
         history_pinned: bool = False,
         memory_notice: bool = True,
+        lists_sources: bool = False,
     ) -> None:
         """``report_confidence``: the run's own confidence goes on the answer, as legacy's agent route
         reports it; its ``/chat/stream`` does not (``run_chat_stream``), so a chat run passes False.
         ``history_pinned``: the run's model is given its host's earlier turns, so its label counts no import
-        (``own_work``). ``memory_notice``: the claim's Node accepts the worker's ``memory_unavailable`` notice."""
+        (``own_work``). ``memory_notice``: the claim's Node accepts the worker's ``memory_unavailable`` notice.
+        ``lists_sources``: it accepts the list of all that reached an answer (``ANSWER_SOURCES``)."""
         from app.agents.agent_loop.tool_summarizer import PipesHubToolSummarizer
 
         self._report_confidence = report_confidence
         self._outcome: Callable[[], list[NewEvent]] | None = None
         self._settle: Callable[[RunEnding], LoopSettled | None] | None = None
+        self._context_known: Callable[[], bool] = lambda: True
         # What ``run_usage`` names (opt-in telemetry): the run's turn cap and model, as legacy's agent had them.
         self._max_turns = max_turns
         self._model = model
         self._history_pinned = history_pinned
         self._memory_notice = memory_notice
+        self._lists_sources = lists_sources
         self._context = context
         self._registry = registry
         self._summarizer = summarizer or PipesHubToolSummarizer()
@@ -215,9 +225,16 @@ class PipesHubPresenter:
         self._outcome = outcome
         self._settle = settle
 
+    def use_context(self, known: Callable[[], bool]) -> None:
+        """``known``: whether the label of the run's context (its own work and the session's turns before it) is
+        complete. Node joins those into the label it keeps with the answer, so an unknown one leaves it unknown."""
+        self._context_known = known
+
     # ---- events ----
 
     def _event(self, event_type: str, data: dict[str, Any]) -> NewEvent | None:
+        if event_type == CITATIONS_EVENT:
+            return citations_event(data, log=self._log)
         model = cast("type[BaseModel]", EVENT_MODELS[event_type])
         data_model = cast("type[BaseModel]", model.model_fields["data"].annotation)
         clean = json.loads(json.dumps(data, default=str))
@@ -308,8 +325,10 @@ class PipesHubPresenter:
             presented["reasoning"] = reasoning
         if message.truncated:
             presented["truncated"] = True
+        # An attempt that took over after the pre-run steps says here what the first one said there: beside the response.
+        said = self._citation_sources(None) if self._citations is not None and self._citations.unsaid else None
         shown = self._event("x.pipeshub.message.presented", presented)
-        events: list[NewEvent] = [shown] if shown is not None else []
+        events: list[NewEvent] = [e for e in (said, shown) if e is not None]
         for made in message.tool_calls or []:
             # The chat names the tool a call_tool calls, as the kernel runs it (R4).
             call = unwrapped(made)
@@ -359,9 +378,27 @@ class PipesHubPresenter:
             events.extend(await self._artifacts(call))
         except Exception as exc:
             self._stage_failed("artifacts", exc)
+        self._call_said(call, result)
         events.extend(self._stage("citations", lambda: [self._citation_sources(call.id)]))
         events.extend(telemetry)
         return tuple(e for e in events if e is not None)
+
+    def _call_said(self, call: ToolCall, result: ToolResult) -> None:
+        """What a sub-agent that works inside this run read is on no journal of its own, and what a file read back was
+        made from is known to this process: whether all of it is named goes with the call's result, in the same event as
+        what it cited. A sub-agent that failed says that it is not; a file read that failed brought nothing."""
+        labels = self._context.tool_state.get("skill_labels")
+        name = unwrapped(call).name
+        from app.agents.agent_loop.artifact_provenance import (
+            READ_ARTIFACT,
+            names_own_reads,
+        )
+
+        if not isinstance(labels, list) or name not in SUB_AGENTS | READ_ARTIFACT:
+            return
+        named = result.denied or (not result.is_error and names_own_reads(self._context.tool_state))
+        if named or name in SUB_AGENTS:
+            labels.append(call_said(call.id, named=named))
 
     def _telemetry(self) -> list[NewEvent | None]:
         """The opt-in measurement frames (``includeRetrievalContext``) legacy code wrote to the sink, journaled
@@ -696,7 +733,26 @@ class PipesHubPresenter:
             labelComplete=label.complete,
             labelSources=len(label.sources),
         )
-        return [event] if event is not None else []
+        known = label.complete and self._context_known()
+        listed = None if known or ending.outcome != "answered" else self._answer_sources()
+        return [e for e in (listed, event) if e is not None]
+
+    def _answer_sources(self) -> NewEvent | None:
+        """All that reached the answer, listed right before it, where the label Node keeps with it can't say: the run
+        ran code, or a turn before it did. Node then holds the list against what the answer names itself. Nothing when
+        something is not known or the list was cut."""
+        if not self._lists_sources:
+            return None
+        from app.agents.agent_loop.artifact_provenance import request_sources
+
+        try:
+            named = request_sources(self._context.tool_state)
+            entry = answer_sources(named) if named is not None else None
+            event = self._event(CITATIONS_EVENT, {"skillLabels": [entry]}) if entry is not None else None
+        except Exception as exc:
+            self._stage_failed("answer_sources", exc)
+            return None
+        return event if event is not None and event.data.get("skillLabels") == [entry] else None
 
     async def _clarify(
         self,

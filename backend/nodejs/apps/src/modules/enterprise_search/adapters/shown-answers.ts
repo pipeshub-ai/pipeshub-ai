@@ -9,7 +9,8 @@ import {
 
 /**
  * The answers of a chat as its page has them for a person, by the page's own decision (`redactConversationFor`), for a
- * copy of it. The rows are read whole, as a fetch of the chat reads them: an answer is judged with its question.
+ * copy of it. The rows are read whole, as a fetch of the chat reads them: an answer is judged with its question and by
+ * all it was given.
  */
 export const answersShownTo =
   (appConfig: () => AppConfig): ShownAnswers =>

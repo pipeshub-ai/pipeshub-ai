@@ -407,6 +407,31 @@ class TestReasoningTranslation:
         assert frames[2]["data"]["delta"] == "thinking..."
 
 
+class TestSourcesReadSoFar:
+    """A run cut off before its answer: Node saves what it had read by then."""
+
+    async def _frames(self, read: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        sink = MagicMock()
+        sink.write = AsyncMock(return_value=True)
+        emitter = AGUIEventEmitter(sink, thread_id="thread-1", read_so_far=lambda: read)
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_START, {}))
+        await emitter.emit(_event(
+            EventType.TOOL_CALL_END, {"tool_call_id": "c1", "content": "cut short"}, run_context=_CHILD_CTX,
+        ))
+        return {call.args[0]["event"]: call.args[0]["data"] for call in sink.write.await_args_list}
+
+    async def test_a_service_agents_run_says_what_it_has_read(self) -> None:
+        read = {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
+        frames = await self._frames(read)
+        assert frames["TEXT_MESSAGE_START"]["sourcesRead"] == read
+        assert frames["TOOL_CALL_RESULT"]["sourcesRead"] == read
+
+    async def test_any_other_run_says_nothing(self) -> None:
+        for read in (None, {"recordIds": ["rec-d"], "complete": True}):
+            frames = await self._frames(read)
+            assert all("sourcesRead" not in data for data in frames.values())
+
+
 class TestUnmappedEvents:
     async def test_unmapped_event_types_are_silently_dropped(self) -> None:
         emitter, sink = _make_emitter()

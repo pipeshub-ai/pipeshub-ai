@@ -15,7 +15,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import aiohttp
 
@@ -25,6 +25,7 @@ from app.config.constants.arangodb import (
     DeleteSource,
     RecordTypes,
 )
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import (
     ArtifactType,
     ArtifactVersionWriter,
@@ -37,9 +38,16 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .access import AccessDeniedError, AccessPolicy, ArtifactNotFoundError
 from .limits import input_max_bytes
-from .lineage import LineageTracker
+from .lineage import (
+    LineageTracker,
+    copied,
+    every_source,
+    owner_sources,
+    parse_provenance,
+)
 from .models import Actor, ArtifactCopy, ArtifactMetadata, ArtifactVersion, UploadGrant
 from .signed_urls import GrantVerificationError, SignedUrlBroker
+from .source_access import withheld_versions
 from .versioning import (
     VersionConflictError,
     VersionManager,
@@ -50,6 +58,8 @@ from .versioning import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Container, Iterable, Mapping
+
     from app.modules.agents.context.told_files import ToldFiles
     from app.modules.authz.chat_content_access import ChatContentAccess
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -57,6 +67,8 @@ if TYPE_CHECKING:
     from .models import ArtifactProvenance
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 __all__ = [
     "DRAFT_DISCARDED_REASON",
@@ -102,6 +114,10 @@ class ArtifactStorageError(RuntimeError):
 # Confluence attachments). The registry itself keeps files as large as the deployment takes as
 # a run's input (`limits.input_max_bytes`, J-26), so any artifact it holds fits as an input.
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
+
+# A file that isn't there for the caller. Any other failure means it couldn't be checked, which is raised, never answered
+# as "no such file".
+_NOT_THEIRS = (AccessDeniedError, ArtifactNotFoundError)
 
 # `list_for_conversation` filters visibility in Python, so a page can be
 # mostly non-matching rows (a code-heavy conversation registers one STAGING
@@ -211,6 +227,21 @@ def _metadata_at(record: dict, artifact_doc: dict, version: int) -> ArtifactMeta
     })
 
 
+def _with_sources(metadata: ArtifactMetadata, artifact_doc: dict) -> ArtifactMetadata:
+    """`metadata` with what the version listed was made from, and the first one, whose name and description are shown.
+    One whose source was removed says nothing of it, so what it was made from is not known."""
+    if metadata.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
+        return metadata
+    listed = {metadata.version, 1}
+    entries = [e for e in parse_provenance(metadata.artifact_id, artifact_doc.get("provenance")) if e.version in listed]
+    known = {e.version for e in entries if e.source_record_ids is not None} == listed
+    agent_made = artifact_doc.get("serviceAgentRun") is True
+    return metadata.model_copy(update={
+        "source_record_ids": frozenset().union(*map(every_source, entries)) if known else None,
+        "owner_record_ids": frozenset().union(*(owner_sources(e, agent_made=agent_made) for e in entries)),
+    })
+
+
 class ArtifactRegistryService:
     def __init__(
         self, graph_provider: Any, blob_store: Any, *, max_bytes: int | None = None,
@@ -280,7 +311,7 @@ class ArtifactRegistryService:
         intent, so a retry finds what it made); `lifecycle_status` is written
         on create and on a real (non-deduplicated) bump."""
         self._check_size(content)
-        existing = await self.resolve_by_logical_name(actor, name, conversation_id=conversation_id)
+        existing = await self.resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=True)
         if existing is None:
             created = await self._versions.create(
                 actor=actor, name=name, artifact_type=artifact_type, mime_type=mime_type,
@@ -369,7 +400,7 @@ class ArtifactRegistryService:
                     "re-resolving and retrying once.",
                     artifact_id, expected_version,
                 )
-                refreshed = await self.resolve(actor=actor, ref=artifact_id)
+                refreshed = await self.resolve(actor=actor, ref=artifact_id, writing=True)
                 expected_version = refreshed.version
         raise AssertionError("unreachable: loop above always returns or raises")
 
@@ -392,7 +423,7 @@ class ArtifactRegistryService:
         ArangoDB/Neo4j, so this is a best-effort post-hoc fix-up, not a
         prevention — the window between `create()` and this re-resolve is
         real, if narrow."""
-        winner = await self.resolve_by_logical_name(actor, name, conversation_id=conversation_id)
+        winner = await self.resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=True)
         if winner is None or winner.artifact_id == created.artifact_id:
             return created, None
 
@@ -507,7 +538,8 @@ class ArtifactRegistryService:
                         actor=writer.model_copy(update={"run_id": wrote.run_id if wrote else None}),
                         name=source.name, artifact_type=source.artifact_type,
                         mime_type=source.mime_type, content=content, conversation_id=conversation_id,
-                        description=source.description, source_tool=source.source_tool,
+                        # Written with the first version, so it goes with it.
+                        description=source.description if 1 in readable else "", source_tool=source.source_tool,
                         is_temporary=source.is_temporary, visibility=source.visibility,
                         result_schema=source.result_schema,
                     )
@@ -520,11 +552,15 @@ class ArtifactRegistryService:
                     versions[version] = added.version
             if copy is not None:
                 # Each copied version keeps what it was made from, so a deleted record's redaction reaches the copy.
+                owned = bool(await self._access.owned_by(actor, [artifact_id]))
                 for provenance in await self._lineage.provenance_of(artifact_id):
                     if provenance.version in versions:
                         await self._lineage.record_derivation(
                             output_artifact_id=copy.artifact_id, output_version=versions[provenance.version],
-                            provenance=provenance.model_copy(update={"version": versions[provenance.version]}),
+                            provenance=copied(
+                                provenance, version=versions[provenance.version], owned=owned,
+                                agent_made=(source_doc or {}).get("serviceAgentRun") is True,
+                            ),
                         )
         except Exception:
             if copy is not None:
@@ -601,7 +637,10 @@ class ArtifactRegistryService:
     # Read
     # ------------------------------------------------------------------
 
-    async def resolve(self, *, actor: Actor, ref: str, conversation_id: str | None = None) -> ArtifactMetadata:
+    async def resolve(
+        self, *, actor: Actor, ref: str, conversation_id: str | None = None, writing: bool = False,
+        told: ToldFiles | None = None,
+    ) -> ArtifactMetadata:
         """Resolve `ref` (an `artifact_id`, or a logical name scoped to
         `conversation_id`) to its current metadata, authorizing as it
         goes. Tries `ref` as an ID first (a UUID artifact_id will never
@@ -609,15 +648,25 @@ class ArtifactRegistryService:
         back to logical-name lookup, then to an extension-fuzzy variant of
         the logical-name lookup (see `_resolve_by_logical_name_fuzzy`) —
         models routinely drop or guess wrong on the file extension when
-        recalling a name from an earlier tool response's prose."""
+        recalling a name from an earlier tool response's prose.
+
+        `writing`: the caller is about to write to it, so it is found at its
+        current version even when that one is closed to `actor` for what it was
+        made from: a new version is judged by its own sources.
+
+        `told`: which files the run's model may be told about (`told_files`), for a caller that gives the model what is
+        in the file: one it is not told of is answered as one that is not there."""
+        withheld = frozenset() if writing else None
         try:
-            record, served = await self._access.authorize_version(actor, ref)
-        except Exception:
+            record, served = await self._access.authorize_version(actor, ref, withheld=withheld)
+        except _NOT_THEIRS:
             if conversation_id is None:
                 raise
-            found = await self.resolve_by_logical_name(actor, ref, conversation_id=conversation_id)
+            found = await self.resolve_by_logical_name(
+                actor, ref, conversation_id=conversation_id, writing=writing, told=told,
+            )
             if found is None:
-                found = await self._resolve_by_logical_name_fuzzy(actor, ref, conversation_id=conversation_id)
+                found = await self._resolve_by_logical_name_fuzzy(actor, ref, conversation_id=conversation_id, told=told)
             if found is None:
                 from .access import ArtifactNotFoundError
                 raise ArtifactNotFoundError(f"No artifact named {ref!r} in this conversation") from None
@@ -626,11 +675,14 @@ class ArtifactRegistryService:
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {ref}")
+        if await self.is_untold(told, artifact_doc, served):
+            from .access import ArtifactNotFoundError
+            raise ArtifactNotFoundError(f"Artifact not found: {ref}")
         _note_read(ref, artifact_doc, served, record)
-        return await self._with_lineage(_metadata_at(record, artifact_doc, served))
+        return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
 
     async def resolve_by_logical_name(
-        self, actor: Actor, name: str, *, conversation_id: str,
+        self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False, told: ToldFiles | None = None,
     ) -> ArtifactMetadata | None:
         """Backend-agnostic equality lookup via `get_documents_paginated`
         (no raw AQL/Cypher — works unchanged on ArangoDB and Neo4j).
@@ -643,7 +695,7 @@ class ArtifactRegistryService:
         `_reconcile_create_race`) would otherwise nondeterministically
         resolve to the deleted loser instead of the live winner. This is a
         bounded mitigation, not a uniqueness guarantee: an unbounded number
-        of racers could still exceed the window."""
+        of racers could still exceed the window. `writing` and `told` as in `resolve`."""
         candidates = await self._graph_provider.get_documents_paginated(
             CollectionNames.ARTIFACTS.value, skip=0, limit=5,
             filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
@@ -655,16 +707,18 @@ class ArtifactRegistryService:
             if artifact_doc.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value:
                 continue
             try:
-                record, served = await self._access.authorize_version(actor, artifact_id)
-            except Exception:
+                record, served = await self._access.authorize_version(
+                    actor, artifact_id, withheld=frozenset() if writing else None,
+                )
+            except _NOT_THEIRS:
                 continue
-            if record.get("isDeleted"):
+            if record.get("isDeleted") or await self.is_untold(told, artifact_doc, served):
                 continue
-            return await self._with_lineage(_metadata_at(record, artifact_doc, served))
+            return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
         return None
 
     async def _resolve_by_logical_name_fuzzy(
-        self, actor: Actor, ref: str, *, conversation_id: str,
+        self, actor: Actor, ref: str, *, conversation_id: str, told: ToldFiles | None = None,
     ) -> ArtifactMetadata | None:
         """Extension-tolerant fallback for `resolve()`, tried only after an
         EXACT logical-name match already failed. Two cases, in order:
@@ -691,7 +745,7 @@ class ArtifactRegistryService:
         else:
             candidates = []
         for candidate in candidates:
-            found = await self.resolve_by_logical_name(actor, candidate, conversation_id=conversation_id)
+            found = await self.resolve_by_logical_name(actor, candidate, conversation_id=conversation_id, told=told)
             if found is not None:
                 logger.info(
                     "resolve(): fuzzy-matched ref=%r -> logicalName=%r (artifact_id=%s)",
@@ -799,40 +853,80 @@ class ArtifactRegistryService:
             limit=limit * _VISIBILITY_FILTER_OVERFETCH if visibility_filter is not None else limit,
             filters=filters,
         )
+        # One check for every version of every file listed, over the documents just read.
+        withheld = await withheld_versions(self._graph_provider, actor, docs)
+        untold = await self.untold_versions(told, docs)
         results: list[ArtifactMetadata] = []
         for start in range(0, len(docs), _AUTHORIZE_WINDOW):
             window = docs[start:start + _AUTHORIZE_WINDOW]
             records = await asyncio.gather(
-                *(self._authorized_record(actor, d, told) for d in window)
+                *(self._authorized_record(actor, d, told, withheld, untold) for d in window)
             )
             for artifact_doc, authorized in zip(window, records):
                 if authorized is None:
                     continue
                 record, served = authorized
                 metadata = _metadata_at(record, artifact_doc, served)
+                if 1 in withheld.get(metadata.artifact_id, ()):
+                    # Written with the first version.
+                    metadata = metadata.model_copy(update={"description": ""})
                 if visibility_filter is not None and metadata.visibility != visibility_filter:
                     continue
                 if include_lineage:
                     metadata = await self._with_lineage(metadata)
-                results.append(metadata)
+                results.append(_with_sources(metadata, artifact_doc))
                 if len(results) >= limit:
                     return results
         return results
 
+    async def untold_versions(
+        self, told: ToldFiles | None, artifacts: Iterable[str | Mapping[str, Any]],
+    ) -> Mapping[str, Container[int]]:
+        """Per artifact, the versions the service agent a run reads as can't open the sources of, or whose sources are
+        not known: the run is not told of them, whoever owns them. Nothing for a run that reads as its asker."""
+        if told is None or told.read_as is None:
+            return {}
+        return await withheld_versions(self._graph_provider, told.read_as, artifacts, owned=())
+
+    async def is_untold(self, told: ToldFiles | None, artifact: str | Mapping[str, Any], version: int) -> bool:
+        """Whether the run may not be given what is in `version` of the file (`untold_versions`), its name being the first
+        version's. What this run made itself of sources it can't all name holds nothing it was not given."""
+        if told is None or told.read_as is None:
+            return False
+        artifact_doc: Mapping[str, Any] = (
+            await self._graph_provider.get_document(artifact, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
+            if isinstance(artifact, str) else artifact
+        )
+        artifact_id = str(artifact_doc.get("_key") or artifact_doc.get("id") or "")
+        hidden = (await self.untold_versions(told, [artifact_doc])).get(artifact_id, ())
+        made = {entry.version: entry for entry in parse_provenance(artifact_id, artifact_doc.get("provenance"))}
+
+        def is_own_unnamed(number: int) -> bool:
+            entry = made.get(number)
+            return entry is not None and entry.source_record_ids is None and entry.run_id in told.run_ids
+
+        return any(number in hidden and not is_own_unnamed(number) for number in {1, version})
+
     async def _authorized_record(
         self, actor: Actor, artifact_doc: dict, told: ToldFiles | None = None,
+        withheld: Mapping[str, Container[int]] | None = None, untold: Mapping[str, Container[int]] | None = None,
     ) -> tuple[dict, int] | None:
         """The record and the version of it `actor` is shown: the newest they may open, or, where `told` names only
         what every member of the chat may open, the newest every member may (a file the request picked, as for
         `actor`)."""
         artifact_id = artifact_doc.get("_key") or artifact_doc.get("id")
         every_member = told is not None and told.every_member_only and artifact_id not in told.picked
+        closed = None if withheld is None else withheld.get(artifact_id, frozenset())
         try:
             if every_member:
-                record, served = await self._access.authorize_version_for_every_member(actor, artifact_id)
+                record, served = await self._access.authorize_version_for_every_member(actor, artifact_id, withheld=closed)
             else:
-                record, served = await self._access.authorize_version(actor, artifact_id)
-        except Exception:
+                record, served = await self._access.authorize_version(actor, artifact_id, withheld=closed)
+        except _NOT_THEIRS:
+            return None
+        # The name shown is the first version's.
+        hidden = (untold or {}).get(artifact_id, ())
+        if served in hidden or 1 in hidden:
             return None
         # A listing names it; the reminder puts that name in front of a model.
         _note_read(artifact_id, artifact_doc, served, record)
@@ -850,6 +944,8 @@ class ArtifactRegistryService:
         for scheduling the SSE event and ``::artifact`` marker delivery
         after this returns — the registry only manages the stored state."""
         record = await self._access.authorize_write(actor, artifact_id)
+        # The answer names it, so it is given as `resolve` gives it: not one closed to its owner.
+        _ = await self._access.authorize_version(actor, artifact_id)
         artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
         if not artifact_doc:
             from .access import ArtifactNotFoundError
@@ -862,7 +958,7 @@ class ArtifactRegistryService:
             current_vis = ArtifactVisibility.VISIBLE
 
         if current_vis != ArtifactVisibility.STAGING:
-            return to_metadata_from_docs(record, artifact_doc)
+            return _with_sources(to_metadata_from_docs(record, artifact_doc), artifact_doc)
 
         await self._graph_provider.update_node(
             artifact_id, CollectionNames.ARTIFACTS.value,
@@ -870,7 +966,7 @@ class ArtifactRegistryService:
         )
         artifact_doc = {**artifact_doc, "visibility": ArtifactVisibility.VISIBLE.value}
         logger.info("Artifact %s promoted from STAGING to VISIBLE by user=%s", artifact_id, actor.user_id)
-        return await self._with_lineage(to_metadata_from_docs(record, artifact_doc))
+        return _with_sources(await self._with_lineage(to_metadata_from_docs(record, artifact_doc)), artifact_doc)
 
     async def set_lifecycle(
         self, *, actor: Actor, artifact_id: str, lifecycle_status: LifecycleStatus,
@@ -943,22 +1039,36 @@ class ArtifactRegistryService:
         # Scan again after each round: the agent may still be saving into the
         # conversation, and once it is gone nothing would delete what it wrote.
         while new_ids := [i for i in await self._conversation_artifact_ids(actor, conversation_id) if i not in handled]:
+            owned = await self._read_or_stop(self._access.owned_by(actor, new_ids))
             for artifact_id in new_ids:
                 handled.add(artifact_id)
-                try:
-                    await self.delete(actor=actor, artifact_id=artifact_id)
-                except AccessDeniedError:
-                    result.kept += 1
-                    continue
-                except ArtifactNotFoundError:
-                    if await self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value):
+                # Not asked of someone else's file: whether the caller may read it. It is kept either way.
+                if artifact_id in owned:
+                    try:
+                        await self.delete(actor=actor, artifact_id=artifact_id)
+                        result.deleted += 1
+                        continue
+                    except AccessDeniedError:
                         result.kept += 1
-                    else:
-                        # Metadata a failed delete left behind: no record, no edges.
-                        await self._graph_provider.delete_nodes([artifact_id], CollectionNames.ARTIFACTS.value)
-                    continue
-                result.deleted += 1
+                        continue
+                    except ArtifactNotFoundError:
+                        pass
+                if await self._read_or_stop(
+                    self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value, raise_on_error=True),
+                ):
+                    result.kept += 1
+                else:
+                    # Metadata a failed delete left behind: no record, no edges.
+                    await self._graph_provider.delete_nodes([artifact_id], CollectionNames.ARTIFACTS.value)
         return result
+
+    @staticmethod
+    async def _read_or_stop(read: Awaitable[_T]) -> _T:
+        """What `read` answers. A failed one is neither "someone else's" nor "gone": it stops the deletion."""
+        try:
+            return await read
+        except Exception as e:
+            raise PermissionVerificationUnavailableError() from e
 
     async def _conversation_artifact_ids(self, actor: Actor, conversation_id: str) -> list[str]:
         page_size = 100

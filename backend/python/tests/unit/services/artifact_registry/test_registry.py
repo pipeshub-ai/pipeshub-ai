@@ -199,8 +199,8 @@ class TestVersionRaces:
 
         real_resolve_by_logical_name = service.resolve_by_logical_name
 
-        async def _stale_resolve_by_logical_name(actor, name, *, conversation_id):
-            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id)
+        async def _stale_resolve_by_logical_name(actor, name, *, conversation_id, writing=False):
+            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing)
             return result.model_copy(update={"version": 1}) if result is not None else None
 
         with patch.object(service, "resolve_by_logical_name", side_effect=_stale_resolve_by_logical_name):
@@ -228,13 +228,13 @@ class TestVersionRaces:
 
         real_resolve_by_logical_name = service.resolve_by_logical_name
 
-        async def _always_stale_resolve_by_logical_name(actor, name, *, conversation_id):
-            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id)
+        async def _always_stale_resolve_by_logical_name(actor, name, *, conversation_id, writing=False):
+            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing)
             return result.model_copy(update={"version": 999}) if result is not None else None
 
-        async def _always_stale_resolve(*, actor, ref, conversation_id=None):
+        async def _always_stale_resolve(*, actor, ref, conversation_id=None, writing=False):
             metadata = await ArtifactRegistryService.resolve(
-                service, actor=actor, ref=ref, conversation_id=conversation_id,
+                service, actor=actor, ref=ref, conversation_id=conversation_id, writing=writing,
             )
             return metadata.model_copy(update={"version": 999})
 
@@ -260,7 +260,7 @@ class TestVersionRaces:
         real_resolve_by_logical_name = service.resolve_by_logical_name
         winner_holder: dict[str, Any] = {}
 
-        async def _resolve_with_delayed_winner(actor, name, *, conversation_id):
+        async def _resolve_with_delayed_winner(actor, name, *, conversation_id, writing=False):
             if "winner" not in winner_holder:
                 # First call is register_output's pre-create check — both
                 # racers must see `existing is None` here.
@@ -269,7 +269,7 @@ class TestVersionRaces:
                     mime_type="application/pdf", content=b"winner-v1", conversation_id=conversation_id,
                 )
                 return None
-            return await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id)
+            return await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing)
 
         with patch.object(service, "resolve_by_logical_name", side_effect=_resolve_with_delayed_winner):
             metadata, version = await service.register_output(
