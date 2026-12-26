@@ -165,13 +165,17 @@ class TestAFailedDeleteAndTheFinisher:
         config.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
         recorded = AsyncMock()
         monkeypatch.setattr(f"{MODULE}.read_pending_storage_release", AsyncMock(side_effect=[ConnectionError("kv down"), None]))
-        monkeypatch.setattr(f"{MODULE}.record_pending_storage_release", recorded)
+        others = {n: AsyncMock() for n in ("record_pending_entity_cleanup", "record_pending_late_write_sweep")}
+        for name, stub in (others | {"record_pending_storage_release": recorded}).items():
+            monkeypatch.setattr(f"{MODULE}.{name}", stub)
         monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0, 0.0))
 
         assert await _delete(svc, None) is False
         svc.graph_provider.delete_connector_instance.assert_not_awaited()
         await asyncio.gather(*event_service._storage_release_tasks)
         recorded.assert_awaited_once()
+        for stub in others.values():
+            stub.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_delete_without_a_lease_does_not_put_back_what_the_finisher_is_deleting(self) -> None:

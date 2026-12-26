@@ -439,6 +439,19 @@ def _kb_finisher(
     return KnowledgeBaseService(logger, graph_provider, kafka_service, config_service=config_service).finish_delete
 
 
+async def _pushed_files_removed(
+    config_service: ConfigurationService, logger: Logger, org_id: str, app: dict[str, Any], connector_id: str,
+) -> bool:
+    """A local repository's pushed files go before its graph rows, as in the delete event: nothing could say whose they were."""
+    # Imported when used: the local repository loads its connector, which this module does not otherwise need.
+    from app.connectors.sources.local_repo.cleanup import remove_mirror
+    from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
+
+    if app.get("type") != LOCAL_REPO_CONNECTOR_NAME:
+        return True
+    return await remove_mirror(config_service, logger, org_id, app.get("createdBy"), connector_id)
+
+
 def _connector_finisher(
     logger: Logger,
     graph_provider: IGraphDBProvider,
@@ -470,6 +483,10 @@ def _connector_finisher(
             app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
             if app is not None and app.get("status") != APP_STATUS_DELETING:
                 logger.warning("Interrupted delete left alone; the connector was put back | org=%s connector=%s", org_id, connector_id)
+                return {"success": False}
+            if app is not None and config_service is not None and not await _pushed_files_removed(
+                config_service, logger, org_id, app, connector_id,
+            ):
                 return {"success": False}
             # Before the graph rows go: nothing can list the records after. Raises, which leaves the delete unfinished.
             redaction_keys = (
