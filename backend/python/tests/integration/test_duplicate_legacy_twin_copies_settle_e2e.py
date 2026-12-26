@@ -46,7 +46,7 @@ class _Redriver:
         self.states = states
         self.calls = 0
 
-    async def has_seen_revision(self, vrid: str, rev: str) -> bool:
+    async def has_seen_revision(self, vrid: str, rev: str, *, org_id: str | None = None) -> bool:
         return bool(await self.states.get_many(vrid, rev))
 
     async def redrive_for_followers(self, *a: object, **k: object) -> None:  # pragma: no cover - never reached

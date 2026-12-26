@@ -502,7 +502,7 @@ class _NoStageRuntimeState:
     async def get_many(self, vrid: str, rev: str) -> dict:
         return {}
 
-    async def has_seen_revision(self, vrid: str, rev: str) -> bool:
+    async def has_seen_revision(self, vrid: str, rev: str, *, org_id: str | None = None) -> bool:
         return False
 
     async def redrive_for_followers(self, *args: object, **kwargs: object) -> None:

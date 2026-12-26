@@ -81,9 +81,19 @@ class TestGraphClassifyIO:
     @pytest.mark.asyncio
     async def test_only_records_still_on_the_revision_are_current(self) -> None:
         graph = AsyncMock()
-        docs = {"rec-1": {"_key": "rec-1", "contentRev": "rev-a"}, "rec-2": {"_key": "rec-2", "contentRev": "rev-b"}}
+        docs = {"rec-1": {"_key": "rec-1", "orgId": "org-1", "contentRev": "rev-a"}, "rec-2": {"_key": "rec-2", "orgId": "org-1", "contentRev": "rev-b"}}
         graph.get_document = AsyncMock(side_effect=lambda rid, _c, **_: docs.get(rid))
         assert await _io(graph=graph).current_record_ids(_job()) == ["rec-1"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("org", [{"orgId": "org-2"}, {}])
+    async def test_only_records_of_the_jobs_organization_are_current(self, org: dict[str, str]) -> None:
+        graph = AsyncMock()
+        docs = {"rec-1": {"_key": "rec-1", "orgId": "org-1", "contentRev": "rev-a"}, "rec-2": {"_key": "rec-2", **org, "contentRev": "rev-a"}}
+        graph.get_document = AsyncMock(side_effect=lambda rid, _c, **_: docs.get(rid))
+        io = _io(graph=graph)
+        assert await io.current_record_ids(_job()) == ["rec-1"]
+        assert [await io._on_revision(_job(), rid) for rid in docs] == [True, False]
 
     @pytest.mark.asyncio
     async def test_departments_are_read_once_per_job(self) -> None:
@@ -108,7 +118,7 @@ class TestGraphClassifyIO:
         graph, blob, sink = AsyncMock(), AsyncMock(), MagicMock()
         sink.prepare_enrichment = AsyncMock()
         sink.write_enrichment = AsyncMock()
-        graph.get_document = AsyncMock(side_effect=lambda rid, _c: {"_key": rid, "contentRev": "rev-a"})
+        graph.get_document = AsyncMock(side_effect=lambda rid, _c: {"_key": rid, "orgId": "org-1", "contentRev": "rev-a"})
         blob.get_record_from_storage = AsyncMock(return_value={"block_containers": {"blocks": [], "block_groups": []}})
         blob.config_service.get_config = AsyncMock(return_value={})
         blob.rewrite_semantic_metadata = AsyncMock(return_value={"semantic_metadata": {}})
