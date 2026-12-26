@@ -309,6 +309,22 @@ describe('history turns: an answer removed because a file it used was deleted', 
     ])
   })
 
+  it('a steered answer gives a later one no steps, those before the added message included', () => {
+    const turns = historyTurns(
+      removed({
+        parts: [
+          { type: 'tool_call', toolCallId: 't1', toolName: 'docs__search', status: 'completed', artifactId: 'art-1' },
+          { type: 'user_input', content: 'and Q3?', messageSeq: 1, consumed: true },
+          { type: 'text', content: '', isFinal: true },
+        ] as IMessagePart[],
+      }),
+    )
+    expect(turns).to.deep.equal([
+      { content: 'and Q3?', role: 'user_query' },
+      { content: '', role: 'bot_response', status: 'source_removed' },
+    ])
+  })
+
   it('a row the reader check withheld keeps its mark', () => {
     const turns = formatPreviousConversations([asked, removed({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } } as Partial<IMessage>)])
     expect(removedTurn(turns)).to.include({ content: '', status: 'source_removed' })

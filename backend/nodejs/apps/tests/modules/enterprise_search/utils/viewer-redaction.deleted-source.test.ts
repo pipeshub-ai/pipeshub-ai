@@ -69,6 +69,14 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
     expect(finished.calledOnceWith(ORG, ['r-gone'], { finished: true })).to.equal(true)
   })
 
+  it('removed: its row names no file, one emptied before its notes went too included', async () => {
+    const notes = { notFound: { subject: 'salaries.pdf', hits: 0, line: 'I found nothing on salaries.pdf.', near: [] }, limits: { items: [], line: 'I could not open salaries.pdf.' } }
+    const rows = [question, answer({ content: '', sourceRemoved: true, citations: [], ...notes, parts: [{ type: 'text', content: '', isFinal: true, ...notes }] })]
+    const [, seen] = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, ownerOf, { known: known() })
+    expect(JSON.stringify(seen)).to.not.include('salaries.pdf')
+    expect(seen).to.include({ sourceRemoved: true })
+  })
+
   it("removed: a kept source the reader can't open still hides it, as any answer that used it", async () => {
     const out = await view(answer({ citations: [cite('r-gone', true), cite('r-kept')], sourceRemoved: true }), DANA, known(true))
     expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })

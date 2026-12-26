@@ -77,6 +77,7 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import { isValidId } from '../../../libs/repositories/ids';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
+import { withoutRemovedNotes } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -1992,7 +1993,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
-  return messages.map((m, i) => {
+  const shown = messages.map((m, i) => {
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
       if (v !== null) return hiddenFor(m, v);
@@ -2046,6 +2047,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       withoutOthersSteps({ ...viewed }, m.messageType, m),
     ) as M;
   });
+  return shown.map((m) => withoutRemovedNotes(m));
 };
 
 /**
