@@ -940,7 +940,10 @@ const legacyFileOfKey = (key: string): LegacyFile | undefined => {
   }
 };
 
-/** Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. */
+/**
+ * Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. A row that names
+ * neither is its sender's (a collaborator's turn as the harness stores it), else the chat owner's.
+ */
 export const rowAuthorOf = (
   row: ReaderRow,
   ownerId: string | undefined,
@@ -951,7 +954,7 @@ export const rowAuthorOf = (
     row.messageType === SHARED_ANSWER
       ? (idOf(row.authorUserId) ?? idOf(row.requestedBy))
       : idOf(row.requestedBy);
-  return by ?? ownerId;
+  return by ?? idOf(row.senderId) ?? ownerId;
 };
 
 /**
@@ -1615,7 +1618,9 @@ class Judge {
   }
 
   askerOf(row: ReaderRow): string | undefined {
-    return idOf(row.requestedBy) ?? this.ownerOfSession(row);
+    return (
+      idOf(row.requestedBy) ?? idOf(row.senderId) ?? this.ownerOfSession(row)
+    );
   }
 
   /**
@@ -1681,6 +1686,9 @@ class Judge {
                 consentTo: stored.consentTo,
                 ...(stored.requestedBy !== undefined && {
                   requestedBy: stored.requestedBy,
+                }),
+                ...(stored.senderId !== undefined && {
+                  senderId: stored.senderId,
                 }),
                 ...(stored.respondingAgentKey !== undefined && {
                   respondingAgentKey: stored.respondingAgentKey,
@@ -3502,7 +3510,10 @@ class Judge {
     const responder = idOf(row.respondingAgentKey);
     if (responder !== undefined) self.responders.add(responder);
     const { label, state, short } = versionAt(row, ref.ver, false);
-    const asker = askerKey(idOf(row.requestedBy), sessionId);
+    const asker = askerKey(
+      idOf(row.requestedBy) ?? idOf(row.senderId),
+      sessionId,
+    );
     if (state !== 'ok' || !label) {
       // Its asker reads past it; nobody else does, and nothing behind it is read.
       const part = self.part(asker);
@@ -4066,6 +4077,7 @@ const withStoredLabel = (
         ...(stored.requestedBy !== undefined && {
           requestedBy: stored.requestedBy,
         }),
+        ...(stored.senderId !== undefined && { senderId: stored.senderId }),
         ...(stored.agentUsersOnly !== undefined && {
           agentUsersOnly: stored.agentUsersOnly,
         }),
@@ -6275,6 +6287,7 @@ export function hiddenView(row: ReaderRow & Plain): Record<string, unknown> {
     'updatedAt',
     'inReplyTo',
     'requestedBy',
+    'senderId',
   ] as const) {
     if (row[field] !== undefined) out[field] = row[field];
   }
@@ -8143,7 +8156,8 @@ export const readAsServiceAgent = (
  * row the filter left: the sender's own answers a service agent's run wrote whose label the reader check, judged now,
  * let through by itself (`basis: 'label'`), and that the filter, run again without the agent's own knowledge in their
  * turn's questions' filters (`namedByAsker`), leaves whole; and the cards of a turn whose every emptied answer is one of
- * them.
+ * them. Another person's answer goes as stored wherever its label lets the sender see it, as the page shows it to them:
+ * what of it reaches the model is decided after (`includableRows`).
  *
  * Such a run reads knowledge and calls tools as the agent's own identity, and what it read goes to the people who can
  * use the agent: its label names the agent, which the check asks the sender may still use, and, checked for each
@@ -8182,25 +8196,30 @@ async function unemptiedServiceAnswers<R extends object>(
   const answers = asRows.flatMap((row, i) =>
     isLabelledType(row) && emptied(row) ? [i] : [],
   );
-  const byLabel = new Set(
-    answers.filter((i) => {
-      const row = asRows[i] as ReaderRow & Plain;
-      const id = idOf(row._id);
-      const verdict = id === undefined ? undefined : verdicts.get(id);
-      const before = storedAt(i) as ReaderRow | undefined;
-      const judged = id === undefined ? undefined : stored.get(id);
-      return (
-        before !== undefined &&
-        judged !== undefined &&
-        // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
-        versionOf(before) === versionOf(judged) &&
-        verdict?.verdict === 'visible' &&
-        verdict.basis === 'label' &&
-        rowAuthorOf(row, ownerId) === reader.userId &&
-        writtenByServiceAgent(judged)
-      );
-    }),
-  );
+  // Whose label, judged now, lets the sender see them by itself.
+  const shown = answers.filter((i) => {
+    const row = asRows[i] as ReaderRow & Plain;
+    const id = idOf(row._id);
+    const verdict = id === undefined ? undefined : verdicts.get(id);
+    const before = storedAt(i) as ReaderRow | undefined;
+    const judged = id === undefined ? undefined : stored.get(id);
+    return (
+      before !== undefined &&
+      judged !== undefined &&
+      // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
+      versionOf(before) === versionOf(judged) &&
+      verdict?.verdict === 'visible' &&
+      verdict.basis === 'label'
+    );
+  });
+  const byLabel = new Set<number>();
+  for (const i of shown) {
+    const row = asRows[i] as ReaderRow & Plain;
+    if (rowAuthorOf(row, ownerId) !== reader.userId)
+      out.set(rows[i] as R, storedAt(i) as R);
+    else if (writtenByServiceAgent(stored.get(idOf(row._id) ?? '')))
+      byLabel.add(i);
+  }
   if (byLabel.size === 0) return out;
   const appConfig = opts.appConfig ?? appConfigOf?.();
   if (appConfig === undefined) return out;
@@ -8214,7 +8233,8 @@ async function unemptiedServiceAnswers<R extends object>(
         : m,
     ) as ViewerMessage[],
     opts.known,
-    { agentKey, ...(ownerId !== undefined && { ownerId }) },
+    // An owner that isn't known leaves a row that names nobody nobody's, never the reader's.
+    { agentKey, ownerId: ownerId ?? '' },
   );
   const turns = turnsOf(asRows);
   /** Each turn with an emptied answer: whether every such answer of it goes as stored. */
@@ -8457,14 +8477,13 @@ export async function includableRows<R extends object>(
       }
       if (!isLabelledType(row)) return sealed(m);
       const withheld = isWithheld(row);
-      const cut =
-        !withheld &&
-        answerOfAnother(row, reader, ownerId) &&
-        (before || hasUnnamedResults(row));
+      const others = answerOfAnother(row, reader, ownerId);
+      const cut = !withheld && others && (before || hasUnnamedResults(row));
       if (withheld || cut) before = true;
       if (cut) return blank(m);
-      return answerOfAnother(row, reader, ownerId) ||
-        addedByAnother(storedOf?.get(m) ?? row, reader.userId)
+      // As text, never with what its tools were asked and returned: the page shows no more of it.
+      if (others) return withReplies(sealed(othersText(m)));
+      return addedByAnother(storedOf?.get(m) ?? row, reader.userId)
         ? withReplies(sealed(m))
         : sealed(m);
     });

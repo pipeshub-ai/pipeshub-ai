@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
+import { onPlatformEvent } from '../../../src/libs/platform-events';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
@@ -16,6 +17,8 @@ import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configura
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
+import { rowAuthorOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { ownersRunFailures } from '../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -932,6 +935,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(due.map((r) => r.id)).to.deep.equal([mine._id]);
       expect((await repo.findById(theirs._id))!.isDeleted).to.not.equal(true);
       expect(await repo.softDeleteByOwner(org, u1, 1_000)).to.equal(0);
+      const [kept, other] = [await open(org, u1), await open(org, u1)];
+      expect(await repo.softDeleteByOwner(org, u1, 1_000, [kept._id]), 'but for one').to.equal(1);
+      expect((await repo.findById(kept._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.findById(other._id)).to.include({ isDeleted: true });
     });
   });
 
@@ -960,6 +967,43 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findOwned(CHAT, s._id, actor(org, user)))!.status).to.equal('Inprogress');
       await repo.releaseRun(r);
       expect((await repo.findOwned(CHAT, s._id, actor(org, user)))!.status).to.equal('Complete');
+    });
+
+    it('holdRun is true for the run that took the chat last, whether it still answers or is done, until another takes it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { status: 'Complete' });
+      const first = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
+      expect(await repo.holdRun(first)).to.equal(true);
+      await repo.releaseRun(first);
+      expect(await repo.holdRun(first), 'done, and nobody came').to.equal(true);
+      expect(await asOrg(fx.newId(), user, () => repo.holdRun(first)), 'another org').to.equal(false);
+      const second = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
+      await repo.releaseRun(second);
+      expect(await repo.holdRun(first), 'another run took it, and is done').to.equal(false);
+      expect(await repo.holdRun(second)).to.equal(true);
+      // Another write of the harness's fields leaves whose the chat is; a harness turn that pins it takes it.
+      await repo.setHarnessFields(s._id, org, { lastActivityAt: Date.now() });
+      expect(await repo.holdRun(second)).to.equal(true);
+      await repo.setHarnessFields(s._id, org, { harnessVersion: 'durable-v1', status: 'Inprogress', lastActivityAt: Date.now() });
+      expect(await repo.holdRun(second)).to.equal(false);
+    });
+
+    it('nobody takes the chat while a unit that holds its run is open', async function () {
+      if (!fx.transactional) this.skip();
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { status: 'Complete' });
+      const first = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
+      await repo.releaseRun(first);
+      let taken: Promise<unknown> | undefined;
+      let took = false;
+      await fx.uow.run(async (tx) => {
+        expect(await repo.holdRun(first, tx)).to.equal(true);
+        taken ??= repo.reserveRun(CHAT, s._id, actor(org, user), 5_000).then(() => (took = true));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(took).to.equal(false);
+      }, { org, user });
+      await taken;
+      expect(await repo.holdRun(first)).to.equal(false);
     });
 
     it('listIdleRuns finds the silent runs of chats and agents, never a live, durable, leased, ended or deleted one', async () => {
@@ -1280,6 +1324,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(text!.attachments).to.have.length(1);
       const files = await repo.updateUserQueryContent(q1!._id, org, s._id, 'newer', { attachments: [{ recordId: 'rec-2', recordName: 'b.pdf' }], putBy: user });
       expect(files!.attachments!.map((f) => f.recordId)).to.deep.equal(['rec-2']);
+      // No text given: the files change and the words stay as they are stored, at the version they have.
+      const revOf = async () => (await asOrg(org, user, () => repo.currentPartVersions(org, [q1!._id])))[0]!.contentRev;
+      expect(await revOf(), 'two new texts').to.equal(2);
+      const filesOnly = await repo.updateUserQueryContent(q1!._id, org, s._id, null, { attachments: [{ recordId: 'rec-3', recordName: 'c.pdf' }], putBy: user });
+      expect(filesOnly).to.include({ content: 'newer' });
+      expect(filesOnly!.attachments!.map((f) => f.recordId)).to.deep.equal(['rec-3']);
+      expect(await revOf()).to.equal(2);
       const cleared = await repo.updateUserQueryContent(q1!._id, org, s._id, 'newer', { attachments: [], putBy: user });
       expect(cleared!.attachments).to.have.length(0);
       // Not a question, another session's id, or another org: nothing matches.
@@ -3402,16 +3453,161 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listMessagesOfSessions([chat._id], { orgId: org })).get(chat._id)!.map((r) => names(r.dto))).to.deep.equal(read.map(names));
         const labels = await repo.listMessageLabels(org, read.map((m) => m._id));
         for (const row of read) {
-          const asked = { ...names(row) } as Record<string, unknown>;
-          delete asked.senderId;
           expect(names((await repo.findMessage(chat._id, org, row._id))!)).to.deep.equal(names(row));
-          expect(names(labels.get(row._id)!), 'as the reader check reads it').to.deep.equal(asked);
+          expect(names(labels.get(row._id)!), 'as the reader check reads it').to.deep.equal(names(row));
         }
         const [byRun] = await repo.listMessagesOfRuns(org, [chat._id], ['run-bobs']);
         expect(names(byRun!)).to.deep.equal({ requestedBy: bob });
         // What a write gives back is read the same way.
         const rated = await repo.appendFeedback(read[1]!._id, org, { isHelpful: true, timestamp: 1 });
         expect(names(rated!)).to.deep.equal({ requestedBy: bob });
+      });
+
+      describe('a failed run or a question card that names no one', () => {
+        const NOBODY = '0'.repeat(24);
+        const failedRun = (over: Partial<NewMessage> = {}): NewMessage => ({ ...botMsg('it failed'), messageType: 'error', ...over }) as NewMessage;
+        const card = (over: Partial<NewMessage> = {}): NewMessage => ({ ...botMsg('which one'), messageType: 'tool_call', ...over }) as NewMessage;
+        /** Who asked for the last failed run and card, by every read of the chat. */
+        const askedBy = async (org: string, chat: string): Promise<string | null> => {
+          const rows = (await repo.listMessages(chat, { orgId: org })).map((r) => r.dto);
+          const last = rows.filter((m) => m.messageType === 'error' || m.messageType === 'tool_call').slice(-2);
+          expect(last).to.have.length(2);
+          const labels = await repo.listMessageLabels(org, last.map((m) => m._id));
+          const listed = (await repo.listMessagesOfSessions([chat], { orgId: org })).get(chat)!.map((r) => r.dto);
+          // A page that starts after the question.
+          const page = (await repo.listMessages(chat, { orgId: org, afterSeq: last[0]!.seq - 1 })).map((r) => r.dto);
+          const all = [
+            ...last,
+            ...last.map((m) => labels.get(m._id)!),
+            ...[...listed, ...page].filter((m) => last.some((l) => l._id === m._id)),
+            ...(await Promise.all(last.map(async (m) => (await repo.findMessage(chat, org, m._id))!))),
+          ].map((m) => (names(m) as { requestedBy?: string }).requestedBy ?? null);
+          expect(new Set(all).size, JSON.stringify(all)).to.equal(1);
+          return all[0]!;
+        };
+
+        it("is whoever's its turn's question is", async () => {
+          for (const by of ['senderId', 'authorUserId'] as const) {
+            const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+            const chat = await open(org, bob);
+            await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), [by]: carl }, failedRun(), card()]);
+            expect(await askedBy(org, chat._id), by).to.equal(carl);
+            const sent = (await repo.listMessages(chat._id, { orgId: org, withSenders: true })).slice(-2).map((r) => r.dto.senderId);
+            expect(sent, by).to.deep.equal([carl, carl]);
+            // The next question is the next turn's.
+            await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), [by]: bob }, card(), failedRun()]);
+            expect(await askedBy(org, chat._id), by).to.equal(bob);
+          }
+        });
+
+        it("is the owner's while nobody else ever wrote in the chat, and nobody's once someone did", async () => {
+          for (const name of ['senderId', 'authorUserId', 'requestedBy']) {
+            const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+            const chat = await open(org, bob);
+            await repo.appendMessages(chat._id, org, [userMsg('q'), failedRun(), card()]);
+            expect(await askedBy(org, chat._id)).to.equal(null);
+            await repo.appendMessages(chat._id, org, [botMsg('mine', { requestedBy: bob } as Partial<NewMessage>)]);
+            expect(await askedBy(org, chat._id)).to.equal(null);
+            await repo.appendMessages(chat._id, org, [botMsg('theirs', { [name]: carl } as Partial<NewMessage>), userMsg('q'), failedRun(), card()]);
+            expect(await askedBy(org, chat._id), name).to.equal(NOBODY);
+          }
+        });
+
+        it("a search of the owner's own words finds it only while it is theirs", async () => {
+          const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+          const parts: ConversationListPart[] = [{ scope: { access: { kind: 'any', owned: true, shareRows: false, projectIds: [] } }, archived: 'no' }];
+          const failed = (word: string) => failedRun({ content: `${word} is not reachable` });
+          const finds = async (word: string) => {
+            const { sessionIds, answers } = await repo.findContentCandidates({ orgId: org, userId: bob, parts }, word, { sessions: 10, answers: 10 });
+            expect(sessionIds).to.deep.equal([]);
+            return [answers.map((a) => a.sessionId), (await repo.findIdsByContent(org, bob, word)).ids];
+          };
+          const chat = await open(org, bob);
+          await repo.appendMessages(chat._id, org, [failed('heron')]);
+          expect(await finds('heron')).to.deep.equal([[chat._id], [chat._id]]);
+          await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: carl } as NewMessage, failed('osprey')]);
+          expect(await finds('osprey')).to.deep.equal([[], []]);
+          // Someone else wrote here, so nobody can say whose the first one is; one after the owner's named question is theirs.
+          expect(await finds('heron')).to.deep.equal([[], []]);
+          await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: bob } as NewMessage, failed('crane')]);
+          expect(await finds('crane')).to.deep.equal([[chat._id], [chat._id]]);
+        });
+
+        it('with no question before it, the same', async () => {
+          const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+          const chat = await open(org, bob, {}, failedRun());
+          await repo.appendMessages(chat._id, org, [card()]);
+          expect(await askedBy(org, chat._id)).to.equal(null);
+          await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: carl } as NewMessage]);
+          expect(await askedBy(org, chat._id)).to.equal(NOBODY);
+        });
+
+        it('one that names someone, and any other row, reads as it is', async () => {
+          const org = fx.newId(), bob = fx.newId(), carl = fx.newId(), dora = fx.newId();
+          const chat = await open(org, bob);
+          await repo.appendMessages(chat._id, org, [
+            { ...userMsg('q'), senderId: carl } as NewMessage,
+            failedRun({ requestedBy: dora } as Partial<NewMessage>),
+            card({ senderId: dora } as Partial<NewMessage>),
+            botMsg('a'),
+          ]);
+          const read = (await repo.listMessages(chat._id, { orgId: org, withSenders: true })).slice(-3).map((r) => names(r.dto));
+          expect(read).to.deep.equal([{ requestedBy: dora }, { senderId: dora }, {}]);
+        });
+
+        // As the reader check reads a row (`listMessageLabels`), and whose it takes it for (`rowAuthorOf`).
+        const judgedAs = async (row: (carl: string) => NewMessage): Promise<{ author: unknown; carl: string; bob: string }> => {
+          const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+          const chat = await open(org, bob, {}, userMsg('q'));
+          await repo.appendMessages(chat._id, org, [botMsg('theirs', { senderId: carl } as Partial<NewMessage>)]);
+          const [stored] = await repo.appendMessages(chat._id, org, [row(carl)]);
+          const labels = await repo.listMessageLabels(org, [stored!._id]);
+          return { author: rowAuthorOf(labels.get(stored!._id)!, bob), carl, bob };
+        };
+
+        it('the reader check takes a failed run that names only its sender for theirs', async () => {
+          const { author, carl } = await judgedAs((by) => failedRun({ senderId: by } as Partial<NewMessage>));
+          expect(author).to.equal(carl);
+        });
+
+        it('the reader check takes a question card that names only its sender for theirs', async () => {
+          const { author, carl } = await judgedAs((by) => card({ senderId: by } as Partial<NewMessage>));
+          expect(author).to.equal(carl);
+        });
+
+        it("the reader check takes a row that is nobody's for nobody's, not for the owner's", async () => {
+          const { author, bob } = await judgedAs(() => failedRun());
+          expect(author).to.equal(NOBODY).and.not.equal(bob);
+        });
+
+        it("in a chat handed over it is its question's, else the owner's of that time", async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), carl = fx.newId();
+          const chat = await open(org, bob);
+          await repo.appendMessages(chat._id, org, [userMsg('q'), failedRun(), card()]);
+          await repo.transferOwners(org, [chat._id], bob, ann);
+          expect(await askedBy(org, chat._id)).to.equal(bob);
+          await repo.appendMessages(chat._id, org, [userMsg('q'), failedRun(), card()]);
+          expect(await askedBy(org, chat._id)).to.equal(null);
+          await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: carl } as NewMessage, failedRun(), card()]);
+          expect(await askedBy(org, chat._id)).to.equal(carl);
+        });
+
+        it("it is nobody's once anyone but the owner of that time wrote there, before a hand-over and after it alike", async () => {
+          for (const name of ['senderId', 'authorUserId', 'requestedBy']) {
+            for (const when of ['before', 'after']) {
+              const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), carl = fx.newId();
+              const chat = await open(org, bob);
+              const theirs = botMsg('theirs', { [name]: carl } as Partial<NewMessage>);
+              await repo.appendMessages(chat._id, org, [botMsg('mine', { [name]: bob } as Partial<NewMessage>), ...(when === 'before' ? [theirs] : []), userMsg('q'), failedRun(), card()]);
+              expect(await askedBy(org, chat._id), `${name} ${when}`).to.equal(when === 'before' ? NOBODY : null);
+              await repo.transferOwners(org, [chat._id], bob, ann);
+              await repo.appendMessages(chat._id, org, [botMsg('new owner', { [name]: ann } as Partial<NewMessage>)]);
+              expect(await askedBy(org, chat._id), `${name} ${when}`).to.equal(when === 'before' ? NOBODY : bob);
+              if (when === 'after') await repo.appendMessages(chat._id, org, [theirs]);
+              expect(await askedBy(org, chat._id), `${name} ${when}`).to.equal(NOBODY);
+            }
+          }
+        });
       });
 
       it('a question keeps a source stored without its name and id as that', async () => {
@@ -3490,16 +3686,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const w = await setup();
           await repo.transferOwners(w.org, [w.chat._id], w.bob, w.ann);
           const before = (await w.read())[0]!;
+          const partAuthor = (row: object) => (row as { metadata?: { partAuthorId?: string } }).metadata?.partAuthorId;
+          expect(partAuthor(before)).to.equal(w.bob);
           await repo.updateUserQueryContent(w.question._id, w.org, w.chat._id, 'osprey question', { attachments: [{ recordId: 'ann-1', recordName: 'a.pdf' }], putBy: w.ann }, undefined, { userId: w.ann });
           expect((await w.read())[0]!.appliedFilters ?? null).to.equal(null);
           expect(await repo.whoPutQuestionFiles(w.org, w.chat._id, w.question._id)).to.deep.equal([{ recordId: 'ann-1', userId: w.ann }]);
           await repo.updateUserQueryContent(w.question._id, w.org, w.chat._id, before.content, { attachments: [file], putBy: [{ recordId: 'bob-1', userId: w.bob }] }, undefined, {
-            userId: w.bob, appliedFilters: before.appliedFilters, referenceData: before.referenceData,
+            userId: w.bob, appliedFilters: before.appliedFilters, referenceData: before.referenceData, saidBy: partAuthor(before),
           });
           const after = (await w.read())[0]!;
           expect(after).to.include({ content: 'heron question', authorUserId: w.bob });
           expect(after.appliedFilters).to.deep.equal(before.appliedFilters);
           expect(after.referenceData).to.deep.equal(before.referenceData);
+          expect(partAuthor(after)).to.equal(w.bob);
           expect(await w.finds(w.ann, 'heron')).to.deep.equal([]);
           expect(await w.holds(w.bob, 'bob-1')).to.equal(true);
         });
@@ -3636,7 +3835,38 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.findById(chat._id))!.conversationErrors!.map((e) => e.message)).to.deep.equal(['anns reason']);
         await repo.transferOwners(org, [chat._id], ann, bob);
         expect(JSON.stringify(await detail())).to.not.include('anns reason');
+        const again = await detail();
+        expect([again.conversationErrors ?? [], again.failReason], 'nor their own older one as if it were the last').to.deep.equal([[], undefined]);
       });
+    });
+
+    it('why a run failed, as the page reads it: the owner gets their own reason, everyone else none', async () => {
+      const org = fx.newId(), owner = fx.newId(), collaborator = fx.newId(), reader = fx.newId();
+      const chat = await open(org, owner);
+      const failed = { lastActivityAt: 1, status: 'Failed' };
+      const seenBy = async (who: string) => {
+        const stored = [(await repo.findDetail(CHAT, chat._id, org))!, (await repo.findById(chat._id))!];
+        return stored.map((read) => ownersRunFailures<object>(read, who) as { failReason?: string; failedRunBy?: string; conversationErrors?: Array<{ message: string; requestedBy?: string }> });
+      };
+      await repo.patchTurnSession(chat._id, org, { ...failed, failReason: 'the model stopped', failedRunBy: owner, appendError: { message: 'the model stopped', errorType: 't', requestedBy: owner } });
+      for (const read of await seenBy(owner)) {
+        expect(read.failReason).to.equal('the model stopped');
+        expect(read.conversationErrors!.map((e) => [e.message, e.requestedBy])).to.deep.equal([['the model stopped', owner]]);
+      }
+      for (const other of [collaborator, reader])
+        for (const read of await seenBy(other)) {
+          expect(read).to.not.have.any.keys('failReason', 'conversationErrors', 'failedRunBy');
+          expect(JSON.stringify(read)).to.not.include('the model stopped');
+        }
+
+      // An entry that names somebody else is nobody's here, its reason with it.
+      await repo.patchTurnSession(chat._id, org, { ...failed, failReason: 'theirs', failedRunBy: collaborator, appendError: { message: 'theirs', errorType: 't', requestedBy: collaborator } });
+      for (const read of await seenBy(owner)) {
+        expect(JSON.stringify(read)).to.not.include('theirs').and.not.include(collaborator);
+        expect((read.conversationErrors ?? []).every((e) => e.requestedBy === owner)).to.equal(true);
+      }
+      for (const read of await seenBy(reader)) expect(JSON.stringify(read)).to.not.include('theirs').and.not.include(collaborator);
+      expect((await seenBy(collaborator))[0]).to.include({ failedRunBy: collaborator }).and.not.have.any.keys('failReason', 'conversationErrors');
     });
 
     describe('a file on a message counts for whoever put it there', () => {
@@ -4008,7 +4238,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
             { messageType: 'tool_call', content: '', tools: [{ toolName: 'pay_card', toolResult: { recordId: 'gone', rows: [['Carol', '185k']] } }], ...stamp },
             { messageType: 'tool_call', content: '', tools: [{ toolName: 'deck_card', toolResult: { rows: [['Q3', '12%']] } }], runId: 'run-2', ...stamp },
           ] as unknown as NewMessage[]);
-          return { org, s, goneCitation: gone!._id, mixed: mixed!, only: only!, steered: steered!, citesOnly: citesOnly!, readOnly: readOnly!, unrelated: unrelated!, card: card!, unlinked: unlinked!, otherRun: otherRun! };
+          return { org, user, s, goneCitation: gone!._id, mixed: mixed!, only: only!, steered: steered!, citesOnly: citesOnly!, readOnly: readOnly!, unrelated: unrelated!, card: card!, unlinked: unlinked!, otherRun: otherRun! };
         };
         const rowOf = async (w: { org: string; s: { _id: string } }, id: string) =>
           (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto).find((m) => m._id === id)! as unknown as Record<string, any>;
@@ -4016,6 +4246,40 @@ export function describeConversationContract(fx: ConversationFixture): void {
           parts.flatMap((p) => [...(p.type === 'text' ? [p.content as string] : []), ...textsOf((p.parts ?? []) as Array<Record<string, any>>)]);
         const linkedIds = (row: Record<string, any>): string[] =>
           ((row.citations ?? []) as Array<{ citationId?: unknown }>).map((c) => String(c.citationId));
+
+        it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
+          this.timeout(30_000);
+          const w = await proseWorld();
+          const before = await rowOf(w, w.readOnly._id);
+          expect(before.content, 'the answer names the record').to.not.equal('');
+          const run = (await repo.reserveRun(CHAT, w.s._id, actor(w.org, w.user), 300))!;
+          let attempts = 0;
+          let deadlocks = 0;
+          const stop = onPlatformEvent('db.unit_of_work.retried', ({ cause }) => {
+            if (cause === '40P01') deadlocks += 1;
+          });
+          let redaction: Promise<unknown> | undefined;
+          await uow.run(async (tx) => {
+            attempts += 1;
+            expect(await repo.holdRun(run, tx)).to.equal(true);
+            await repo.retireMessages(w.s._id, w.org, [w.card._id], w.user, tx);
+            if (!redaction) {
+              // It takes the answers and waits for the card; the answer below is then asked for the other way round.
+              redaction = repo.redactRecordText(w.org, ['gone']);
+              redaction.catch(() => undefined);
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+            expect(await repo.replaceMessage(w.readOnly._id, w.org, botMsg('the new answer', { sourcesRead: { recordIds: ['kept'], complete: true } } as Partial<NewMessage>), tx)).to.not.equal(null);
+          }, { org: w.org, user: w.user });
+          await redaction;
+          stop();
+          if (fx.transactional) expect(deadlocks + attempts - 1, 'the two met').to.be.greaterThan(0);
+          const rows = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
+          expect(rows.map((r) => r._id)).to.not.include(w.card._id);
+          expect((await rowOf(w, w.readOnly._id)).content, 'it reads another record only').to.equal('the new answer');
+          expect((await rowOf(w, w.mixed._id)).content).to.equal('');
+          expect(JSON.stringify(rows)).to.not.include('185k');
+        });
 
         it('goes whole though it cited and read a kept record too: its text, steps, reasoning, follow-ups, references and sources', async () => {
           const w = await proseWorld();
@@ -4509,16 +4773,72 @@ export function describeConversationContract(fx: ConversationFixture): void {
       });
     });
 
+    it('sessions taken over from a person leave the named project with their shares: no other session of it does', async () => {
+      const org = fx.newId(), user = fx.newId(), heir = fx.newId(), reader = fx.newId();
+      const [project, elsewhere] = [fx.newId(), fx.newId()];
+      const link = (projectId: string) => ({ projectId, projectVisibility: 'private' as const });
+      const taken = await open(org, user, link(project));
+      await repo.setSharing(CHAT, taken._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      const takenElsewhere = await open(org, user, link(elsewhere));
+      const own = await open(org, user, link(project));
+      const heirs = await open(org, heir, link(project));
+      await repo.transferOwners(org, [taken._id, takenElsewhere._id], user, heir);
+      expect(await repo.unlinkTakenFrom(fx.newId(), user, project), 'another org').to.deep.equal([]);
+      expect(await repo.unlinkTakenFrom(org, 'not-an-id', project)).to.deep.equal([]);
+      expect(await repo.unlinkTakenFrom(org, user, 'not-an-id')).to.deep.equal([]);
+      expect(await repo.unlinkTakenFrom(org, user, project)).to.deep.equal([taken._id]);
+      const free = (await repo.findById(taken._id))!;
+      expect(free.projectId ?? null).to.equal(null);
+      expect(free.projectVisibility ?? null).to.equal(null);
+      expect(free.userId).to.equal(heir);
+      expect((free.sharedWith ?? []).map((m) => m.userId)).to.deep.equal([reader]);
+      for (const [kept, where] of [[takenElsewhere, elsewhere], [own, project], [heirs, project]] as const)
+        expect((await repo.findById(kept._id))!.projectId).to.equal(where);
+      expect(await repo.unlinkTakenFrom(org, user, project), 'again').to.deep.equal([]);
+    });
+
+    it('a person\'s sessions open to the named projects become private: nobody else\'s, no other project\'s, no other org\'s', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const [project, elsewhere] = [fx.newId(), fx.newId()];
+      const link = (projectId: string) => ({ projectId, projectVisibility: 'project' as const });
+      const mine = await open(org, user, link(project));
+      const theirs = await open(org, other, link(project));
+      const otherProject = await open(org, user, link(elsewhere));
+      const visibility = async (id: string) => (await repo.findById(id))!.projectVisibility;
+      expect(await repo.closeToProjects(fx.newId(), user, [project]), 'another org').to.equal(0);
+      expect(await repo.closeToProjects(org, user, [])).to.equal(0);
+      expect(await repo.closeToProjects(org, user, ['not-an-id'])).to.equal(0);
+      expect(await visibility(mine._id)).to.equal('project');
+      expect(await repo.closeToProjects(org, user, [project, 'not-an-id'])).to.equal(1);
+      expect(await visibility(mine._id)).to.equal('private');
+      expect((await repo.findById(mine._id))!.projectId, 'still in it').to.equal(project);
+      for (const untouched of [theirs, otherProject]) expect(await visibility(untouched._id)).to.equal('project');
+      expect(await repo.closeToProjects(org, user, [project]), 'again').to.equal(0);
+      // With the unit of work it is in: undone when that is.
+      const failed = await uow.run(async (tx) => {
+        expect(await repo.closeToProjects(org, user, [elsewhere], tx)).to.equal(1);
+        throw new Error('boom');
+      }, { org }).catch((error: Error) => error.message);
+      expect(failed).to.equal('boom');
+      if (fx.transactional) expect(await visibility(otherProject._id)).to.equal('project');
+    });
+
     it("a person's deletion: their own sessions with whether they are shared; a shared one moves to an admin, who no longer holds a share", async () => {
       const org = fx.newId(), user = fx.newId(), reader = fx.newId(), admin = fx.newId();
       const own = await open(org, user);
       const shared = await open(org, user);
       await repo.setSharing(CHAT, shared._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }, { userId: admin, accessLevel: 'write' }] });
+      const project = fx.newId();
+      const inProject = await open(org, user, { projectId: project, projectVisibility: 'project' });
+      const kept = await open(org, user, { projectId: project, projectVisibility: 'private' });
       const gone = await open(org, user);
       await repo.softDelete(gone._id, actor(org, user));
       await open(org, reader);
       expect(await repo.listOwnedForHandover(org, user)).to.deep.equal(
-        [{ sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true }].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
+        [
+          { sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true },
+          { sessionId: inProject._id, shared: false, projectId: project }, { sessionId: kept._id, shared: false },
+        ].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       );
       expect(await repo.listOwnedForHandover(fx.newId(), user)).to.deep.equal([]);
       expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.deep.equal([]);
@@ -4551,7 +4871,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const { groups } = await repo.listArchivedAgentGroups({ orgId: org, userId: admin, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 });
       expect(groups.flatMap((g) => g.conversations.map((c) => c._id))).to.deep.equal([agentChat._id]);
       expect(groups[0]!.conversations[0]).to.not.have.property('metadata');
-      expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.deep.equal([own._id]);
+      expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.have.members([own._id, inProject._id, kept._id]);
     });
 
     it("an org's deletion: every session id by id, sessions marked deleted for erasure once, the org's citations removed in batches", async () => {

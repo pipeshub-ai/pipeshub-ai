@@ -369,7 +369,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('another person’s model is told nothing of it, its asker’s is told all', async () => {
       const rows = [ask(1), answer(2, { parts: [SEARCH, MCP], sourcesRead: FROM_1, sourcesGiven: NONE })]
-      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'))).map((m) => m.content)
+      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { ownerId: DANA })).map((m) => m.content)
       expect((await told(CAROL))[1]).to.equal('')
       expect((await told(DANA))[1]).to.equal('answer 2')
     })

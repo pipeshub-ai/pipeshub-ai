@@ -383,16 +383,27 @@ export function InviteUsersSidebar({
         });
 
         // The panel stays open listing only those left out, so the admin sees who they are and can send again.
-        const refused = new Set(result.refused);
-        if (refused.size > 0) {
+        const { refused = [], notRestored = [] } = result;
+        const leftOut = new Set([...refused, ...notRestored]);
+        if (leftOut.size > 0) {
           addToast({
             variant: 'warning',
             title: t('workspace.users.invite.noSeatsTitle'),
-            description: result.refusedReason ?? t('workspace.users.invite.noSeatsDescription'),
+            description: [
+              // Named only next to people left out for another reason: alone, they are everyone still listed.
+              refused.length > 0 &&
+                (notRestored.length > 0
+                  ? t('workspace.users.invite.noSeatsForDescription', { emails: refused.join(', ') })
+                  : (result.refusedReason ?? t('workspace.users.invite.noSeatsDescription'))),
+              notRestored.length > 0 &&
+                t('workspace.users.invite.notRestoredDescription', { emails: notRestored.join(', ') }),
+            ]
+              .filter(Boolean)
+              .join(' '),
             duration: 10000,
           });
           setInviteEmails(
-            inviteEmails.filter((tag) => refused.has(tag.value.trim().toLowerCase())),
+            inviteEmails.filter((tag) => leftOut.has(tag.value.trim().toLowerCase())),
           );
           onInviteSuccess?.();
           return;

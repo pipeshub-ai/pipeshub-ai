@@ -89,7 +89,7 @@ interface IMessageMetadata {
   aiTransactionId?: string;
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
-  partAuthorId?: string;
+  partAuthorId?: string | null;
   /** An answer copied from another chat: whether it ran an action there. */
   ranAction?: 'yes' | 'unknown';
 }

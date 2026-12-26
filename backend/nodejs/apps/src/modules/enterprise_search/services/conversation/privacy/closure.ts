@@ -428,8 +428,11 @@ export const closureKey = (id: string, ver: string): string => `${id}@${ver}`;
 
 // ---- stored closures ------------------------------------------------------------------------------------------
 
-/** Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. */
-export const CLOSURE_REV = 12;
+/**
+ * Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. 17 holds
+ * both what an answer's own steps and list keep back (12) and whose a row of a failed run is (16).
+ */
+export const CLOSURE_REV = 17;
 
 /** Closures a stored one is built on, at most, before one is stored whole. */
 export const CHAIN_MAX = 32;

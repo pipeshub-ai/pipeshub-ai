@@ -8168,7 +8168,7 @@
     "requireScopes",
     "validateRequest",
     "userAdminCheck",
-    "userExists"
+    "userExistsOrRemoved"
    ]
   },
   {

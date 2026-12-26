@@ -338,8 +338,12 @@ describe('the PostgreSQL conversation writer, for a run with its host\'s fields'
     await writer.saveRunTranscript(runOf(), failure, TX);
     expect(stored).to.have.length(3);
     for (const row of stored) {
-      expect(row).to.not.have.any.keys('requestedBy', 'origin', 'inReplyTo');
+      expect(row).to.not.have.any.keys('origin', 'inReplyTo');
     }
+    // The failure and the question card name who asked the run; an answer's own turn says it.
+    expect(byType('bot_response')[0]).to.not.have.property('requestedBy');
+    expect(byType('tool_call')[0]).to.include({ requestedBy: OWNER });
+    expect(byType('error')[0]).to.include({ requestedBy: OWNER });
     expect(byType('bot_response')[0]).to.deep.include({ runId: 'run-1', made: true, label: labelOf('r1') });
     expect(byType('tool_call')[0]).to.not.have.property('made');
     expect(byType('error')[0]).to.not.have.property('made');

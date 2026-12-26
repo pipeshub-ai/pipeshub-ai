@@ -978,8 +978,19 @@ async def test_a_chat_whose_answers_all_say_what_they_used_lists_nothing_beside_
     assert not await _answers(turn)
 
 
-def _page(url: str | None, **more: object) -> str:
-    return json.dumps({"ok": True, "result_type": "url_content", **({"url": url} if url else {}), "blocks": [], **more})
+# What the fetch connected to for a page on each host; "gone.example.net" is one it can't tell for.
+CONNECTED = {"wiki.example.com": "203.0.113.4", "docs.example.org": "151.101.0.223"}
+
+
+def _page(*hosts: str, text: str = "The page's text.") -> ToolOutput:
+    """What ``fetch_url`` answers: the page's text, and beside it the hosts and addresses it was read from."""
+    return ToolOutput(
+        success=True, data=text, read_hosts=hosts, read_addresses=tuple(CONNECTED[h] for h in hosts if h in CONNECTED),
+    )
+
+
+def _no_page(success: bool = True) -> ToolOutput:
+    return ToolOutput(success=success, data=json.dumps({"ok": False, "error_type": "blocked"}) if success else "")
 
 
 def _addressed(turn: _Turn, entries: list[str] | None) -> HookRegistry:
@@ -990,11 +1001,8 @@ def _addressed(turn: _Turn, entries: list[str] | None) -> HookRegistry:
             raise RuntimeError("not read")
         return PublicReachability.of(entries)
 
-    async def resolve(host: str) -> list[str]:
-        return {"wiki.example.com": ["203.0.113.4"], "docs.example.org": ["151.101.0.223"]}[host]
-
     hooks = HookRegistry()
-    mark_org_only_reads(hooks, PageReview(reachability, resolve), turn.state)
+    mark_org_only_reads(hooks, PageReview(reachability), turn.state)
     return hooks
 
 
@@ -1004,9 +1012,9 @@ def _scope(name: str) -> Any:  # noqa: ANN401
     return SimpleNamespace(turn=SimpleNamespace(run=SimpleNamespace(runtime=SimpleNamespace(tool_registry=tools))))
 
 
-async def _fetched(hooks: HookRegistry, content: str, *, name: str = "dynamic__fetch_url", success: bool = True) -> None:
+async def _fetched(hooks: HookRegistry, answer: ToolOutput, *, name: str = "dynamic__fetch_url") -> None:
     _ = await hooks.on(HookEvent.POST_TOOL_USE).dispatch(ToolResultContext(
-        tool_path="/dynamic/fetch_url", tool_use_id=uuid4(), tool_response=ToolOutput(success=success, data=content),
+        tool_path="/dynamic/fetch_url", tool_use_id=uuid4(), tool_response=answer,
         scope=_scope(name),
     ))
 
@@ -1096,21 +1104,29 @@ async def test_an_engine_turn_that_is_given_websites_leaves_the_run_unnamed_wher
 
 
 OWN_PAGES = [
-    (["203.0.113.0/24"], _page("https://wiki.example.com/plan")),
-    (["*.example.com"], _page("https://wiki.example.com/plan")),
-    # An address no lookup answers for, a result that names no page, and a list that can't be read: not checked.
-    (["203.0.113.0/24"], _page("https://gone.example.net/")),
-    (["wiki.example.com"], _page(None)),
-    (None, _page("https://docs.example.org/3/")),
+    (["203.0.113.0/24"], _page("wiki.example.com")),
+    (["*.example.com"], _page("wiki.example.com")),
+    # Asked for elsewhere and led there, and pages whose text names another address or says that nothing was read.
+    (["wiki.example.com"], _page("docs.example.org", "wiki.example.com")),
+    (["203.0.113.0/24"], _page("wiki.example.com", text='{"ok": true, "url": "https://docs.example.org/3/"}')),
+    (["wiki.example.com"], _page("wiki.example.com", text='{"ok": false, "error_type": "blocked"}')),
+    # An address the fetch can't tell, an answer that names no host, whatever its text says, and a list that can't be
+    # read: not checked.
+    (["203.0.113.0/24"], _page("gone.example.net")),
+    (["wiki.example.com"], _page()),
+    (["wiki.example.com"], _page(text='{"ok": true, "url": "https://docs.example.org/3/"}')),
+    (None, _page("docs.example.org")),
 ]
 
 
-@pytest.mark.parametrize(("entries", "content"), OWN_PAGES, ids=["a-range", "a-name", "unresolved", "no-address", "unread"])
+@pytest.mark.parametrize(("entries", "answer"), OWN_PAGES, ids=[
+    "a-range", "a-name", "led-there", "names-another", "says-failed", "no-address", "no-host", "no-host-names-one", "unread",
+])
 @pytest.mark.parametrize(("agent", "tools"), [
     ("web_agent", ("dynamic__fetch_url",)), ("coding_agent", ("dynamic__fetch_url", "web_agent", "run_code")),
 ])
 async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_leaves_the_run_unnamed(
-    entries: list[str] | None, content: str, agent: str, tools: tuple[str, ...],
+    entries: list[str] | None, answer: ToolOutput, agent: str, tools: tuple[str, ...],
 ) -> None:
     turn = _Turn()
     hooks = _addressed(turn, entries)
@@ -1118,7 +1134,7 @@ async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_
     await turn.sub_agent("coding_agent", "run_code")
     assert _whole(turn) == (True, True, True)
     call, invocation = turn.asked(agent)
-    await _fetched(hooks, content)
+    await _fetched(hooks, answer)
     turn.worked(*tools, agent)
     # A file made while the sub-agent is still at work is not said to be whole either.
     assert request_sources(turn.state) is None
@@ -1127,22 +1143,22 @@ async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_
     assert _whole(turn) == (False, False, False)
 
 
-@pytest.mark.parametrize(("entries", "content", "success"), [
-    (["203.0.113.0/24"], _page("https://docs.example.org/3/"), True),
-    (["wiki.example.com"], _page("https://gone.example.net/"), True),
-    ([], _page("https://wiki.example.com/plan"), True),
-    ([], _page(None), True),
-    (["203.0.113.0/24"], json.dumps({"ok": False, "error_type": "blocked"}), True),
-    (None, json.dumps({"ok": False, "error_type": "blocked"}), True),
-    (["203.0.113.0/24"], "", False),
+@pytest.mark.parametrize(("entries", "answer"), [
+    (["203.0.113.0/24"], _page("docs.example.org")),
+    (["wiki.example.com"], _page("gone.example.net")),
+    ([], _page("wiki.example.com")),
+    ([], _page()),
+    (["203.0.113.0/24"], _no_page()),
+    (None, _no_page()),
+    (["203.0.113.0/24"], _no_page(success=False)),
 ], ids=["a-public-page", "names-only", "none-declared", "none-declared-no-address", "failed", "failed-unread", "error"])
 async def test_a_sub_agent_s_public_page_or_one_it_could_not_read_leaves_the_run_named(
-    entries: list[str] | None, content: str, success: bool,
+    entries: list[str] | None, answer: ToolOutput,
 ) -> None:
     turn = _Turn()
     hooks = _addressed(turn, entries)
     call, invocation = turn.asked("coding_agent")
-    await _fetched(hooks, content, success=success)
+    await _fetched(hooks, answer)
     turn.worked("dynamic__fetch_url", "web_agent", "run_code", "coding_agent")
     await turn.answered(call)
     _outcome(turn.stream, turn.run_id, invocation, "ok")

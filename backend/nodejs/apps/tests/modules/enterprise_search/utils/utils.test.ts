@@ -1541,6 +1541,7 @@ describe('Enterprise Search Utils', () => {
         sharedWith: [{ userId: VALID_OID2, accessLevel: 'read' }],
         status: 'Failed',
         failReason: reason,
+        conversationErrors: [{ message: reason, requestedBy: VALID_OID }],
         createdAt: new Date(),
       }
       const pagination = {
@@ -2305,7 +2306,7 @@ describe('Enterprise Search Utils', () => {
       const error = new Error('Stream broke')
 
       await handleRegenerationError(
-        res, error, null, null, 'conv-1', null, 'req-1', 'stream_error', undefined, reader
+        res, error, null, null, 'conv-1', null, 'req-1', 'stream_error', undefined, undefined, undefined, undefined, reader
       )
 
       expect(res.write.calledOnce).to.be.true
@@ -2326,7 +2327,7 @@ describe('Enterprise Search Utils', () => {
       }
 
       await handleRegenerationError(
-        res, error, mockConv, null, VALID_OID, null, 'req-1', 'regen_error', undefined, reader
+        res, error, mockConv, null, VALID_OID, null, 'req-1', 'regen_error', undefined, undefined, undefined, undefined, reader
       )
 
       expect(res.write.calledOnce).to.be.true
@@ -2357,7 +2358,7 @@ describe('Enterprise Search Utils', () => {
       // As the request would run it: in its user's org.
       await asRequestUser({ userId: 'author-1', orgId: VALID_OID2 }, () =>
         handleRegenerationError(
-          res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, reader
+          res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, undefined, undefined, undefined, reader
         ),
       )
 
@@ -2387,7 +2388,7 @@ describe('Enterprise Search Utils', () => {
       stubGetMessagesChain([])
 
       await inOrg('org-1', () => handleRegenerationError(
-        res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'stream_error', undefined, reader
+        res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'stream_error', undefined, undefined, undefined, undefined, reader
       ))
 
       const saved = JSON.stringify(findOneAndReplaceStub.firstCall.args)

@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { userExists } from '../../../../src/modules/user_management/middlewares/userExists';
+import { userExists, userExistsOrRemoved } from '../../../../src/modules/user_management/middlewares/userExists';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 
@@ -62,6 +62,21 @@ describe('userExists Middleware', () => {
 
     expect(next.firstCall.args).to.have.lengthOf(0);
     expect(req.user).to.include({ _id: '507f1f77bcf86cd799439011', userId: 'actor-1', isOAuth: true });
+  });
+
+  it('for a delete finds a removed person too, in the org of the actor alone; one of another org or never there is not found', async () => {
+    req.user = { orgId: '507f1f77bcf86cd799439012', userId: 'actor-1' };
+    sinon.stub(Org, 'findOne').resolves({ _id: '507f1f77bcf86cd799439012', isDeleted: false } as any);
+    const find = sinon.stub(Users, 'findOne');
+    find.resolves(null);
+    await userExistsOrRemoved(req, res, next);
+    expect(next.firstCall.args[0].message).to.equal('User not found');
+    expect(find.firstCall.args[0]).to.deep.equal({ orgId: '507f1f77bcf86cd799439012', _id: '507f1f77bcf86cd799439011' });
+
+    find.resolves({ _id: '507f1f77bcf86cd799439011', orgId: '507f1f77bcf86cd799439012', isDeleted: true } as any);
+    await userExistsOrRemoved(req, res, next);
+    expect(next.secondCall.args).to.have.lengthOf(0);
+    expect(req.user).to.include({ _id: '507f1f77bcf86cd799439011', isDeleted: true, userId: 'actor-1' });
   });
 
   it('should call next with NotFoundError when org does not exist', async () => {

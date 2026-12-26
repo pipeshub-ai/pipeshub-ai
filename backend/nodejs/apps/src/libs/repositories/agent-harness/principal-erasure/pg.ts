@@ -52,6 +52,7 @@ const toJob = (doc: StoredJob): PrincipalErasureJob => ({
   cursor: doc.cursor ?? null,
   transfers: [...doc.transfers],
   journaled: doc.journaled,
+  ...(doc.chatsOnly === true ? { chatsOnly: true } : {}),
   incarnation: doc.incarnation ?? null,
   counts: { ...doc.counts },
   extension: doc.extension ?? null,
@@ -137,6 +138,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       by: string;
       requestedAt: number;
       transfers: PrincipalErasureJob['transfers'];
+      chatsOnly?: boolean;
     },
     tx: Tx,
   ): Promise<void> {
@@ -152,6 +154,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: request.transfers,
       journaled: 0,
+      ...(request.chatsOnly === true ? { chatsOnly: true } : {}),
       incarnation: randomUUID(),
       counts: {},
       failures: 0,
@@ -160,7 +163,8 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     };
     // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
     // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
-    // `requestedAt` is the latest deletion's, so the wait before the person's data is erased is that one's too.
+    // `requestedAt` is the latest deletion's, so the wait before the person's data is erased is that one's too; a
+    // request for moved chats alone does not make a waiting deletion wait longer.
     // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
     // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await orgOrJobsUnit(tx, request.orgId, REASON, { write: true }, (k) =>
@@ -169,8 +173,9 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
            (org_id, id, doc, region) VALUES ($1, $2, $3::jsonb, $4)
          ON CONFLICT (org_id, id) DO UPDATE
            SET doc = jsonb_set(
-             j.doc || jsonb_build_object(
-               'requestedAt', EXCLUDED.doc->'requestedAt', 'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
+             (CASE WHEN EXCLUDED.doc ? 'chatsOnly' THEN j.doc ELSE j.doc - 'chatsOnly' END) || jsonb_build_object(
+               'requestedAt', CASE WHEN EXCLUDED.doc ? 'chatsOnly' THEN j.doc->'requestedAt' ELSE EXCLUDED.doc->'requestedAt' END,
+               'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
                'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb,
                'incarnation', EXCLUDED.doc->'incarnation'),
              '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,

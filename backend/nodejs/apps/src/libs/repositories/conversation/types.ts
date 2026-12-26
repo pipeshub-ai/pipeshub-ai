@@ -64,6 +64,8 @@ export interface SessionErrorDto {
   messageId?: string;
   stack?: string;
   metadata?: Map<string, unknown> | Record<string, unknown>;
+  /** Who asked the run that failed; absent on failures saved before it was recorded. */
+  requestedBy?: string;
 }
 
 /** A session row. `sessionType`, `nextSeq` and `activeRunId` are internal and never read through here except where noted. */
@@ -363,7 +365,8 @@ export interface RowWriteOptions {
 
 /** A turn's terminal write to its session: only the fields present are written. */
 export interface TurnSessionPatch {
-  lastActivityAt: number;
+  /** Left out by a turn answered beside another run, whose sign of life it is. */
+  lastActivityAt?: number;
   /** The edited first question moves the title with it. */
   title?: string;
   status?: string;
@@ -410,6 +413,8 @@ export interface MessageLabelRow {
   sourcesRead?: unknown;
   requestedBy?: string;
   authorUserId?: string;
+  /** Who sent a collaborator's turn the harness wrote. */
+  senderId?: string;
   runId?: string;
   respondingAgentKey?: string;
   sharedFrom?: unknown;
@@ -566,7 +571,7 @@ export interface QuestionFiles {
   putBy: string | readonly FilePutBy[];
 }
 
-/** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
+/** Whose words an edit gives a question, and what they ask it with. */
 export interface QuestionWriter {
   userId: string;
   appliedFilters?: NewMessage['appliedFilters'];
@@ -1065,6 +1070,15 @@ export interface SessionStateDto extends ConversationStateDto {
   sessionType: 'chat' | 'agent' | null;
 }
 
+/** A session of a person who leaves. */
+export interface OwnedForHandover {
+  sessionId: string;
+  /** Someone else holds a share of it. */
+  shared: boolean;
+  /** The project whose people it is open to. */
+  projectId?: string;
+}
+
 export interface ConversationRepository {
   /** False when the store is not connected (unit tests); callers skip optional reads then. */
   isConnected(): boolean;
@@ -1504,12 +1518,13 @@ export interface ConversationRepository {
   ): Promise<number>;
   /**
    * Soft-deletes every live session the person owns, dated `deletedAt` (epoch ms), so the chat purge takes them once that
-   * is past the grace window. Returns how many changed.
+   * is past the grace window; those in `keep` stay. Returns how many changed.
    */
   softDeleteByOwner(
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep?: readonly string[],
   ): Promise<number>;
   setProjectLink(
     scope: SessionScope,
@@ -1534,6 +1549,15 @@ export interface ConversationRepository {
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
+  /**
+   * Whether no run has taken the chat since this reservation did, and holds it to the end of the unit: a run that takes
+   * it waits, so what the unit writes beside this is written by the run that has the chat. Not so on a standalone
+   * MongoDB, which has no transactions.
+   */
+  holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean>;
   /**
    * Sessions of every org still in progress whose last activity is between the two times (epoch ms), oldest first. Left
    * out: a durable session, which waits on a person for as long as they take and is closed by its own engine, and a
@@ -1612,12 +1636,13 @@ export interface ConversationRepository {
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
    * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
+   * `content` null leaves the words as they are stored.
    */
   updateUserQueryContent(
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
+    content: string | null,
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
@@ -2099,11 +2124,28 @@ export interface ConversationRepository {
   ): Promise<Map<string, string>>;
 
   // ---- an org's or a person's deletion (ORGDEL, CLEANUP-G1, G2)
-  /** The person's own sessions that are not deleted, by id; `shared` when someone else holds a share of it. */
+  /** The person's own sessions that are not deleted, by id. In `tx`, they are held until it ends. */
   listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>>;
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]>;
+  /** The person's own sessions open to one of these projects are private from now on (deleted ones too); how many. Their named shares stay. */
+  closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+    tx?: Tx,
+  ): Promise<number>;
+  /**
+   * Takes the sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`) out of the
+   * project; returns their ids. Who a session is shared with stays.
+   */
+  unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]>;
   /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
   listTakenFrom(
     orgId: string,

@@ -502,13 +502,13 @@ const textAfter = (
 
 /**
  * Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. New text is
- * `writer.saidBy`'s words for the memory parts registry.
+ * `writer.saidBy`'s words for the memory parts registry. Null text leaves it as it is stored.
  */
 export async function rewriteQuestion(
   messageId: string,
   orgId: string,
   sessionId: string,
-  content: string,
+  content: string | null,
   files: QuestionFiles | undefined,
   tx?: Tx,
   /** Told whether its words, or whose question it is, changed. */
@@ -555,7 +555,7 @@ export async function rewriteQuestion(
     writer?.userId,
   );
   const $set: Record<string, unknown> = {
-    content,
+    ...(content !== null && { content }),
     changeRev,
     ...(files && { attachments: files.attachments }),
     ...(filesPutBy && { filesPutBy }),
@@ -605,18 +605,21 @@ export async function rewriteQuestion(
           },
         },
         // A literal: text that reads like `$content` is text, not a field path.
-        { $literal: content.split('\u0000').join('') },
+        { $literal: (content ?? '').split('\u0000').join('') },
       ],
     };
-    const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
-      { ...question, $expr: { $not: [same] } },
-      writeOf(true),
-      { returnDocument: 'after', session },
-    );
+    const rewritten: unknown =
+      content === null
+        ? null
+        : await ChatSessionMessage.findOneAndUpdate(
+            { ...question, $expr: { $not: [same] } },
+            writeOf(true),
+            { returnDocument: 'after', session },
+          );
     const updated: unknown =
       rewritten ??
       (await ChatSessionMessage.findOneAndUpdate(
-        { ...question, $expr: same },
+        content === null ? question : { ...question, $expr: same },
         writeOf(false),
         { returnDocument: 'after', session },
       ));

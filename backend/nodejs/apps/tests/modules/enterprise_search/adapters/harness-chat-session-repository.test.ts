@@ -95,6 +95,8 @@ describe('HarnessChatSessionRepository', () => {
         status: 'Inprogress',
         lastActivityAt: 1_000,
       },
+      // The run that took the chat before is not the last one any more.
+      $unset: { activeRunId: 1 },
     });
     expect(options).to.deep.equal({ returnDocument: 'after', session: tx });
     expect(

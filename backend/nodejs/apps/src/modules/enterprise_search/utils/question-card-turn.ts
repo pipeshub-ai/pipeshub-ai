@@ -11,6 +11,8 @@ export interface CardTurnQuestion<Id = string> {
   question: IMessage & { _id: Id };
   /** Rows between that question and the turn's last answer: the card, its answers, earlier replies. */
   intermediateIds: Id[];
+  /** Those of them that are `tool_call` rows. */
+  toolRowIds: Id[];
   /** Whether the turn's answers each follow a stored question card. Text alone does not make a card turn. */
   hasCard: boolean;
 }
@@ -36,6 +38,7 @@ export function findQuestionBehindCard<Id = string>(
   older: Array<IMessage & { _id: Id }>,
 ): CardTurnQuestion<Id> | null {
   const intermediateIds: Id[] = [];
+  const toolRowIds: Id[] = [];
   let hasCard = false;
   for (const [i, row] of older.entries()) {
     if (row.messageType === 'user_query') {
@@ -48,9 +51,10 @@ export function findQuestionBehindCard<Id = string>(
         continue;
       }
       if (isToolApprovalAnswer(row.content)) return null;
-      return { question: row, intermediateIds, hasCard };
+      return { question: row, intermediateIds, toolRowIds, hasCard };
     }
     intermediateIds.push(row._id);
+    if (row.messageType === 'tool_call') toolRowIds.push(row._id);
   }
   return null;
 }

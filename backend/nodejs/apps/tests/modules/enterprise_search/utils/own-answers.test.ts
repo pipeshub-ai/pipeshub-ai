@@ -26,8 +26,10 @@ import { SharedArtifactService } from '../../../../src/modules/agent-harness/app
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations'
 import type { RunConversationView } from '../../../../src/modules/agent-harness/ports/conversation-reader'
 import { type FrameSink, RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service'
-import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
-import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
+import { configureVisibility, resetVisibility, rowAuthorOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { withoutReadAsAgent } from '../../../../src/modules/agent-harness/domain/sources-read'
+import { formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
+import { historyForModel, messageActor, redactMessagesFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { parseSse, readJournal } from '../../../contracts/support/durable'
 import { recordCitation, withCitations } from '../../agent-harness/support/citations'
 import { testCipher } from '../../agent-harness/support/data-protection'
@@ -521,6 +523,62 @@ describe("the harness's checks of a person's own answers", () => {
         expect(JSON.stringify(turns)).to.not.include('budget?').and.not.include('4.2M').and.not.include('Birch')
         expect(contents(turns)?.slice(-2)).to.deep.equal(['which room?', ''])
       })
+    })
+
+    describe('beside what the page shows, with the harness on and off', () => {
+      const handedOver = [{ from: CAROL, seq: 2 }]
+      const note = (partAuthorId: unknown) => ({ copied: true, metadata: { partAuthorId } })
+      /** Whose the first turn is, and what its chat keeps of it. */
+      const WHOSE: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+        ["an earlier owner's, naming nobody", {}, { handedOver }],
+        ["an earlier owner's, naming them", { requestedBy: CAROL }, { handedOver }],
+        ["another participant's, naming them as its sender", { senderId: CAROL }, {}],
+        ["a copy of another person's, naming them", { copied: true, requestedBy: CAROL }, {}],
+        ['a copy with only a note of who said it', note(CAROL), {}],
+        ['a copy noted as nobody’s', note(null), {}],
+        ['an older copy with neither a name nor a note', { copied: true }, {}],
+      ]
+      const READS: Array<[string, Record<string, unknown>]> = [
+        ['a closed record and says so', { sourcesRead: { recordIds: ['rec-9'], complete: true } }],
+        ['a closed record as the agent', { sourcesRead: { recordIds: ['rec-9'], complete: true, asAgent: true } }],
+        ['more than it says', { sourcesRead: { recordIds: [], complete: false } }],
+        ['nothing it says', {}],
+      ]
+      for (const [whose, over, of] of WHOSE)
+        for (const [what, read] of READS)
+          for (const citations of [[], [cite('rec-9')]])
+            it(`${whose}, whose run read ${what}${citations.length > 0 ? ', cited' : ''}`, async () => {
+              chat = of
+              readable = ['rec-1']
+              rows = [
+                ask(1, 'theirs?', over),
+                // A copy of another person's answer never keeps that its run read as the agent.
+                answer(2, FACT, { ...over, ...read, ...(over['copied'] === true && 'sourcesRead' in read && { sourcesRead: withoutReadAsAgent(read['sourcesRead']) }), citations }),
+                ask(3, 'mine?', { authorUserId: DANA }),
+                answer(4, 'It is open.', { requestedBy: DANA, citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+              ]
+              const viewer = viewerOf(DANA, ORG)
+              const stored = (withSenders: boolean) =>
+                rows.map((r) => asOfItsOwner(structuredClone(r), { ownerId: DANA, handedOver: chat['handedOver'] }, withSenders)) as never[]
+              const answersIn = (all: ReadonlyArray<{ content?: unknown }>) =>
+                [FACT, 'It is open.'].filter((words) => all.some((t) => t.content === words))
+
+              const page = await redactMessagesFor(appConfig, viewer, stored(false), (m) => rowAuthorOf(m as never, messageActor(m as never, DANA)), { whole: true })
+              const shown = answersIn(page.filter((m) => (m as { answerHidden?: unknown }).answerHidden === undefined))
+              const off = answersIn(formatPreviousConversations((await historyForModel(appConfig, viewer, stored(true), undefined, { ownerId: DANA })) as never) as never)
+              const checked = await check()
+              // An ordinary turn is given the chat as it is, another sender's turns as stubs.
+              const on = answersIn((checked?.withheld?.turns ?? formatPreviousConversations(stored(true))) as never)
+
+              // An answer from before one said what its run read is judged by what it cites, for every reader: the page
+              // shows this one. To the model it is another person's turn, with the harness on and off.
+              const isOlder = 'handedOver' in of && Object.keys(read).length === 0 && citations.length === 0
+              if (isOlder) expect(shown, 'the page shows it').to.include(FACT)
+              if (citations.length > 0) expect(shown, 'the page leaves out what cites a closed record').to.not.include(FACT)
+              expect(shown, 'the page').to.include('It is open.')
+              expect(off, 'off').to.deep.equal(['It is open.'])
+              expect(on, 'on').to.deep.equal(['It is open.'])
+            })
     })
 
     it('a record that was deleted and removed everywhere leaves nothing out for the answer it emptied', async () => {
