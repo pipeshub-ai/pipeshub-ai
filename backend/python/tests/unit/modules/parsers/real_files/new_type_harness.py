@@ -137,7 +137,7 @@ async def service(ext: str, content: bytes, mime: str | None = None) -> BlocksCo
     """The blocks the parsing service's parser for this type returns, built as the indexer builds them."""
     from docling_core.types.doc.document import DoclingDocument
 
-    from app.modules.parsers.email.msg_parser import MsgParser
+    from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
     from app.modules.parsers.ooxml.ooxml_package_parser import OoxmlPackageParser
     from app.modules.parsers.text.plain_text_parser import PlainTextParser
     from app.services.parsing.providers.local_docling_parser import LocalDoclingParser
@@ -151,6 +151,7 @@ async def service(ext: str, content: bytes, mime: str | None = None) -> BlocksCo
         "potx": OoxmlPackageParser(local, "slides"),
         "pptx": local,  # a macro-enabled deck is read by the pptx parser as it is
         "msg": MsgParser(SelectolaxHtmlParser(allow_remote_fetch=False)),
+        "eml": EmlParser(SelectolaxHtmlParser(allow_remote_fetch=False)),
         "log": PlainTextParser(),
         "cfg": PlainTextParser(),
     }

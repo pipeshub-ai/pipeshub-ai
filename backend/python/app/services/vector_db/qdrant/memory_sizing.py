@@ -71,13 +71,15 @@ UNCAPPED_SEGMENT_BYTES_PER_CORE = 200 * 1024**2
 # merge does not fit and a capped one does.
 RECOMMENDED_MAX_SEGMENT_SIZE_KB = 300_000
 RECOMMEND_SEGMENT_CAP = "cap_segments"
-# Below this the index is too small for a shortfall to matter, and the fixed
-# base figure (sized for large collections) would otherwise dominate the sum.
+# Below this the index is too small for a shortfall to matter when the limit
+# covers the base. A limit under the base (measured, or BASE_BYTES) is always a
+# shortfall, whatever the index size: Qdrant needs the base on its own.
 MIN_INDEX_BYTES_TO_WARN = 1 * GIB
 
 _FLOAT32_BYTES = 4
 _BINARY_BITS = {"one_bit": 1.0, "one_and_half_bits": 1.5, "two_bits": 2.0}
 _TURBO_BITS = {"bits1": 1.0, "bits1_5": 1.5, "bits2": 2.0, "bits4": 4.0, "bits8": 8.0}
+# What Qdrant applies to a turbo config that states no bits.
 _DEFAULT_TURBO_BITS = "bits4"
 _COLD = "cold"
 _CACHED = "cached"
@@ -405,7 +407,7 @@ def assess_memory(
     def verdict(wanted: int) -> str:
         if available is None:
             return STATUS_UNKNOWN
-        if wanted > available and index_bytes >= MIN_INDEX_BYTES_TO_WARN:
+        if wanted > available and (index_bytes >= MIN_INDEX_BYTES_TO_WARN or available < base):
             return STATUS_INSUFFICIENT
         if source == SOURCE_HOST and not configured_limit_bytes:
             return STATUS_UNKNOWN
