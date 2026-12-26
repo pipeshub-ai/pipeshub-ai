@@ -1,8 +1,9 @@
 """Regenerate pydantic (datamodel-code-generator) and zod (json-schema-to-zod) models, and the typed
 constants of ``constants.py``, for every contract root and every target, and the token vector modules.
 
-Roots: ``contracts/harness`` (groups ``core`` and ``ext/pipeshub``) and ``contracts/control-plane``.
-Targets: Python (one package per group), Node and the frontend (one tree per root each).
+Roots: ``contracts/harness`` (groups ``core`` and ``ext/pipeshub``), ``contracts/control-plane`` and
+``contracts/dashboards``.
+Targets: Python (one package per group), Node (one tree per root) and the frontend (one tree per root but dashboards).
 Overlay: an edition's schemas under ``contracts/harness/ee/<group>/`` (``core``, ``ext/pipeshub``,
 ``control-plane``), when present, are generated beside the group's own, into an ``ee`` package or directory of
 each of its targets; absent, nothing is generated for them and nothing else changes.
@@ -114,6 +115,11 @@ GROUPS: tuple[Group, ...] = (
         "backend/python/app/control_plane/contracts/generated", "app.control_plane.contracts.generated",
         events=False,
     ),
+    Group(
+        "dashboards", "dashboards", CONTRACTS_ROOT / "dashboards", "dashboards",
+        "backend/python/app/modules/dashboards/generated", "app.modules.dashboards.generated",
+        events=False,
+    ),
 )
 
 # The Node API's zod and the frontend's are 4 (main #4674); the generator writes the zod 3 API, which zod 4 serves at
@@ -121,6 +127,7 @@ GROUPS: tuple[Group, ...] = (
 TS_TARGETS: tuple[TsTarget, ...] = (
     TsTarget("harness", "backend/nodejs/apps/src/modules/agent-harness/contracts/generated", "zod/v3"),
     TsTarget("control-plane", "backend/nodejs/apps/src/modules/control-plane/contracts/generated", "zod/v3"),
+    TsTarget("dashboards", "backend/nodejs/apps/src/modules/dashboards/contract/generated", "zod/v3"),
     TsTarget("harness", "frontend/lib/contracts/harness/generated", "zod/v3", types="emit"),
     TsTarget("control-plane", "frontend/lib/contracts/control-plane/generated", "zod/v3", types="emit"),
 )

@@ -86,7 +86,11 @@ from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.title_hits import is_named
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.services.featureflag.platform_settings import response_language
-from app.utils.chat_helpers import CitationRefMapper, ImageBudget
+from app.utils.chat_helpers import (
+    CitationRefMapper,
+    ImageBudget,
+    note_search_neighbours,
+)
 from app.utils.connector_instances import (
     fetch_shared_connector_instances,
     fetch_user_connector_instances,
@@ -597,6 +601,9 @@ def apply_prefetch(
         context.tool_state,
         prefetch_result.ranked_results,
         prefetch_result.virtual_record_id_to_result,
+    )
+    note_search_neighbours(
+        context.tool_state, prefetch_result.ranked_results, prefetch_result.virtual_record_id_to_result,
     )
     note_retrieved_by(context.tool_state, "prefetch", [
         (vrid, record.get("id"), record.get("record_name"))
