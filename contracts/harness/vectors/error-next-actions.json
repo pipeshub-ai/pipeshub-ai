@@ -31,7 +31,7 @@
     },
     "history_changed": {
       "kind": "retry",
-      "text": "Earlier answers in the chat changed while the run was waiting. Send your message again to run it once more."
+      "text": "An earlier answer in the chat is no longer available to you. Send your message again to run it without that answer."
     },
     "binary_mismatch": {
       "kind": "ask_admin",

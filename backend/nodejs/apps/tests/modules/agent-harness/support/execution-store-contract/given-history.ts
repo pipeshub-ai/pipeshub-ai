@@ -12,6 +12,7 @@ import { ExecutionService } from '../../../../../src/modules/agent-harness/appli
 import { HarnessUnavailableError } from '../../../../../src/modules/agent-harness/domain/errors';
 import { APPROVAL_WAIT_ENV, HarnessRun } from '../../../../../src/modules/agent-harness/domain/execution';
 import { inlineContentRef } from '../../../../../src/modules/agent-harness/domain/run-content';
+import { principalRefFor } from '../../../../../src/modules/agent-harness/domain/run-spec';
 import { ExecutionStore } from '../../../../../src/modules/agent-harness/ports/execution-store';
 import { agentDefinition } from '../agent-definition';
 import { testCipher } from '../data-protection';
@@ -69,8 +70,17 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       });
     const askEvent = () =>
       workerEvent('interaction.requested', { interactionId: INTERACTION, kind: 'approval', bindingDigest: `sha256:${'1'.repeat(64)}` });
+    /** What the worker says of the ask: it may be allowed for the whole chat. */
+    const explained = () =>
+      workerEvent('interaction.explained', {
+        interactionId: INTERACTION,
+        rule: 'flow_external_write',
+        conversationGrant: true,
+        toolId: 'slack@default/send_message',
+        destination: { key: `sha256:${'2'.repeat(64)}` },
+      });
     const ask = async (run: HarnessRun): Promise<HarnessRun> => {
-      await commit(run, 'ask', undefined, [askEvent()]);
+      await commit(run, 'ask', undefined, [explained(), askEvent()]);
       const { run: waiting } = await commit(run, 'suspend', {
         status: 'waiting_approval',
         detail: { kind: 'suspend', reason: 'approval', interactionId: INTERACTION },
@@ -138,7 +148,7 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       ],
       ['its approval was answered', async (run) => void (await answer(await ask(run)))],
       // As `ConversationGrantReach` answers it for a grant given in another run of the chat.
-      ['a grant saved for the chat answered it', async (run) => void (await answer(await ask(run), { scope: 'conversation' }))],
+      ['a grant saved for the chat answered it', async (run) => void (await answer(await ask(run), { scope: 'conversation', by: principalRefFor(run.actorId) }))],
     ];
     for (const [way, wait] of WAYS) {
       it(`${way}, everything it was given still open: it goes on`, async () => {

@@ -147,7 +147,7 @@
       "quarantined": "Questa esecuzione continuava a non riuscire ed è stata interrotta. Invia di nuovo il messaggio per riprovare.",
       "capabilityLost": "Uno strumento o una connessione necessari a questo agente non sono più disponibili. Riprova; se continua a succedere, chiedi al tuo amministratore.",
       "modelNoLongerConfigured": "Il modello AI usato da questa conversazione non è più configurato. Invia di nuovo il messaggio per continuare con un modello attuale o chiedi al tuo amministratore di controllare Modelli AI.",
-      "historyChanged": "Le risposte precedenti di questa chat sono cambiate mentre l'attività era in attesa, quindi è stata interrotta. Invia di nuovo il messaggio per eseguirla ancora.",
+      "historyChanged": "Una risposta precedente di questa chat non è più disponibile per te, quindi questa attività si è fermata. Invia di nuovo il messaggio per eseguirla senza quella risposta.",
       "engineUnavailable": "Il motore di coding di questo agente non può essere eseguito su questa installazione al momento. Non è stato fatto nulla. Chiedi al tuo amministratore.",
       "mcpUnavailable": "I server MCP non sono raggiungibili al momento. Riprova tra un minuto; se continua a succedere, chiedi al tuo amministratore.",
       "mcpToolWithdrawn_one": "{{servers}} non offre più uno strumento usato da questa attività, quindi l'attività si è interrotta. Invia di nuovo il messaggio per continuare senza, o chiedi al tuo amministratore di rivedere gli strumenti dell'app.",

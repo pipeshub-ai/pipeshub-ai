@@ -148,7 +148,7 @@
       "quarantined": "Tento běh opakovaně selhával a byl zastaven. Odešlete zprávu znovu a zkuste to ještě jednou.",
       "capabilityLost": "Nástroj nebo připojení, které tento agent potřebuje, už není k dispozici. Zkuste to znovu; pokud se to opakuje, obraťte se na správce.",
       "modelNoLongerConfigured": "Model AI, který tato konverzace používala, už není nastaven. Odešlete zprávu znovu a pokračujte s aktuálním modelem, nebo požádejte správce o kontrolu Modelů AI.",
-      "historyChanged": "Dřívější odpovědi v tomto chatu se během čekání úlohy změnily, proto byla zastavena. Odešlete zprávu znovu a spusťte ji ještě jednou.",
+      "historyChanged": "Dřívější odpověď v tomto chatu už pro vás není dostupná, proto se tato úloha zastavila. Odešlete zprávu znovu a spusťte ji bez této odpovědi.",
       "engineUnavailable": "Programovací engine tohoto agenta teď na tomto nasazení nemůže běžet. Nic se neprovedlo. Obraťte se na správce.",
       "mcpUnavailable": "MCP servery teď nejsou dostupné. Zkuste to za minutu znovu; pokud se to opakuje, obraťte se na správce.",
       "mcpToolWithdrawn_one": "{{servers}} už nenabízí nástroj, který tento úkol používal, a proto se úkol zastavil. Pošlete zprávu znovu a pokračujte bez něj, nebo požádejte správce, ať nástroje aplikace zkontroluje.",

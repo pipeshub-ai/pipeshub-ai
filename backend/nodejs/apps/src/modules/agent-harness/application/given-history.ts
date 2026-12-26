@@ -62,7 +62,10 @@ const isStillTold = (
   if (run.historyWithheld === true) {
     if (now.withheld === undefined) return true;
     const told = new Set(now.withheld.turns.map(wordsOf));
-    return turns.every((turn) => told.has(wordsOf(turn)));
+    // An answer left out was given as an empty turn, which told it nothing: it may be shown again by now.
+    return turns.every(
+      (turn) => turn['content'] === '' || told.has(wordsOf(turn)),
+    );
   }
   if (now.withheld !== undefined) return false;
   const shown = new Set(now.shownRuns ?? []);

@@ -134,7 +134,7 @@ export const FOREIGN_TURN_STUB =
 export const HISTORY_CHANGED_ERROR = 'history_changed';
 
 export const HISTORY_CHANGED_MESSAGE =
-  'Earlier answers in this chat changed while this task was waiting, so it was stopped. Send your message again to run it once more.';
+  'An earlier answer in this chat is no longer available to you, so this task stopped. Send your message again to run it without that answer.';
 
 /** One `previousConversations` entry, as the history source writes it. */
 export type HistoryTurnEntry = Record<string, unknown>;
