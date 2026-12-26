@@ -301,6 +301,18 @@ describe('a chat continued by the MCP chat tool', () => {
       }
     });
 
+    it('a pick stored without its id decides past later questions that say no sources, outside a project too', async () => {
+      const closed = { redacted: true, name: 'Restricted source' };
+      const later = [{ appliedFilters: { apps: [], kb: [{ ...node(B), mentioned: true }] } }, {}];
+      for (const newer of [...later.map((row) => [row]), later]) {
+        const alone = await turn([...newer, { appliedFilters: { apps: [], kb: [closed] } }]);
+        expect(alone.error).to.include({ statusCode: 422 });
+        expect(alone.body).to.deep.equal({ query: 'next' });
+        const { body } = await turn([...newer, { appliedFilters: { apps: [], kb: [closed, node(A)] } }]);
+        expect(asked(body).durable).to.deep.equal({ apps: [], kb: [A] });
+      }
+    });
+
     it('a source deleted since keeps its id, so the follow-up asks in that one alone', async () => {
       const filters = { apps: [], kb: [A] };
       const { body } = await turn([{ appliedFilters: { apps: [], kb: [node(A)] } }]);
