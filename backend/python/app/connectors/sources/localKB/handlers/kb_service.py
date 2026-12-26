@@ -172,6 +172,10 @@ OWNER_USER_ID_HIDDEN_ONLY_REASON = (
 HIDDEN_GRANTS_ONLY_REASON = (
     "Initial member grants are only valid when creating a hidden knowledge base"
 )
+REPLACED_KB_EXISTS_REASON = (
+    "The project's files are there, but you can't open them right now. Try again shortly; "
+    "if it keeps failing, ask a workspace admin."
+)
 KB_CREATED_SHARING_UNFINISHED_REASON = (
     "The knowledge base was created, but sharing it with everyone could not be finished. "
     "Share it again instead of creating it again."
@@ -848,6 +852,7 @@ class KnowledgeBaseService:
         writer_user_ids: list[str] | None = None,
         reader_user_ids: list[str] | None = None,
         team_ids: list[str] | None = None,
+        replaces_id: str | None = None,
     ) -> Optional[Dict]:
         """Create a new knowledge base.
 
@@ -861,6 +866,10 @@ class KnowledgeBaseService:
         (writer_user_ids / reader_user_ids), in the same write. A caller who is
         in the project through a team gets no grant of their own: it would
         outlive the team's access.
+
+        replaces_id (hidden KBs only) is the collection this one stands in for.
+        A lookup by someone without a role on it answers "not found" as well, so
+        it is refused with 409 while that collection is still in the organization.
         """
         try:
             self.logger.info(f"🚀 Creating KB '{name}' for user {user_id} in org {org_id}")
@@ -893,6 +902,22 @@ class KnowledgeBaseService:
                     "code": 404,
                     "reason": f"User not found for user_id: {user_id}"
                 }
+
+            if replaces_id and is_hidden:
+                replaced, refusal = await self._read_or_refusal(
+                    self.graph_provider.get_document(replaces_id, CollectionNames.APPS.value, raise_on_error=True)
+                )
+                if refusal:
+                    return refusal
+                if (
+                    replaced
+                    and replaced.get("orgId") == org_id
+                    and replaced.get("type") == Connectors.KNOWLEDGE_BASE.value
+                    and replaced.get("isHidden") is True
+                    and not replaced.get("isDeleted")
+                    and replaced.get("status") != APP_STATUS_DELETING
+                ):
+                    return {"success": False, "code": 409, "reason": REPLACED_KB_EXISTS_REASON}
 
             requester_key = user.get('id') or user.get('_key')
             user_name = user.get('fullName') or f"{user.get('firstName', '')} {user.get('lastName', '')}".strip() or 'Unknown'

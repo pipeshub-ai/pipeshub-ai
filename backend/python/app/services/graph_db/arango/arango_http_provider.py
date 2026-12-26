@@ -14,6 +14,7 @@ import contextlib
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import random
@@ -257,6 +258,12 @@ from app.services.graph_db.common.org_scope import (
     aql_team_of_org,
     aql_user_in_org,
     request_org,
+)
+from app.services.graph_db.common.people_merge import (
+    MERGED_KEY_PREFIX,
+    merged_key,
+    merged_prefix,
+    plan_mark,
 )
 from app.services.graph_db.common.project_files_limit import (
     HOLDERS,
@@ -1793,6 +1800,12 @@ _KH_AUTHOR_AQL = _KH_PEOPLE_AQL.replace("<facet>", "author")
 # The same read for the Last modified by facet: its own edges and ids, so a record must match each facet sent.
 _KH_MODIFIER_AQL = _KH_PEOPLE_AQL.replace("<facet>", "modifier")
 
+
+
+# Every edge collection that names a person besides entityRelations (``schema/arango/graph.py``): a person holding one is
+# never folded by a people merge, and one is deleted only with none of these nor an entity relation.
+_ARANGO_UNIQUE_VIOLATED = 1210
+PERSON_NON_RELATION_EDGES: tuple[str, ...] = (*PERSON_CRM_EDGES, *PERSON_TRANSFERABLE_EDGES)
 
 
 class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkKeysMixin, IGraphDBProvider):
@@ -12028,6 +12041,188 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="upsert_person_by_source_key")
             return None
+
+    _PERSON_ROW = ("{id: p._key, sourceKey: p.sourceKey, email: p.email, createdAtTimestamp: p.createdAtTimestamp, "
+                   "updatedAtTimestamp: p.updatedAtTimestamp}")
+
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500, transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. No index serves ``STARTS_WITH``: with it in the
+        statement a page would read on to the end of the org's keys. So the statement takes the next ``limit`` keys in the
+        (orgId, sourceKey) index's order, and the page ends at the first one without the prefix. No upper bound is
+        computed: the index orders strings by ICU rules, not by bytes."""
+        if not prefix:
+            raise ValueError("a source key range needs a prefix")
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR p IN {CollectionNames.PEOPLE.value}
+                FILTER p.orgId == @org_id AND p.sourceKey > @after
+                SORT p.sourceKey
+                LIMIT @limit
+                RETURN {self._PERSON_ROW}
+            """,
+            bind_vars={"org_id": org_id, "after": after_key or prefix, "limit": max(1, limit)}, txn_id=transaction,
+        )
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
+
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
+        keys = sorted({k for k in source_keys if k})
+        if not keys:
+            return []
+        rows = await self.http_client.execute_aql(
+            f"FOR p IN {CollectionNames.PEOPLE.value} FILTER p.orgId == @org_id AND p.sourceKey IN @keys "
+            f"SORT p._key RETURN {self._PERSON_ROW}",
+            bind_vars={"org_id": org_id, "keys": keys},
+        )
+        return [dict(r) for r in rows or []]
+
+    @staticmethod
+    def _has_edges(var: str, collections: Iterable[str]) -> str:
+        """An AQL expression: whether the vertex id ``var`` has an edge in one of ``collections``."""
+        parts = [f"LENGTH(FOR e IN {c} FILTER e._from == {var} OR e._to == {var} LIMIT 1 RETURN 1)" for c in collections]
+        return f"(SUM([{', '.join(parts)}]) > 0)"
+
+    async def _repoint_folded_people(self, org_id: str, folded_id: str, into_id: str, txn: str) -> None:
+        """Point every person folded into ``folded_id`` at ``into_id``, a page of the key index at a time."""
+        prefix, after, page = merged_prefix(folded_id), "", 500
+        while True:
+            rows = await self.get_people_by_source_key_range(org_id, prefix, after_key=after, limit=page, transaction=txn)
+            if rows:
+                await self.http_client.execute_aql(
+                    f"FOR m IN @marks UPDATE {{_key: m.id, sourceKey: m.key}} IN {CollectionNames.PEOPLE.value}",
+                    bind_vars={"marks": [{"id": r["id"], "key": merged_key(into_id, str(r["id"]))} for r in rows]}, txn_id=txn,
+                )
+            if len(rows) < page:
+                return
+            after = str(rows[-1]["sourceKey"])
+
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """See :meth:`IGraphDBProvider.mark_people_merged`. In one stream transaction, aborted on any failure; a holder
+        written meanwhile fails the unique (orgId, sourceKey) index, which answers None."""
+        people = CollectionNames.PEOPLE.value
+        ids = sorted({into_id, *(f for f in from_ids if f)})
+        txn = await self.begin_transaction(read=list(PERSON_NON_RELATION_EDGES), write=[people])
+        try:
+            rows = await self.http_client.execute_aql(
+                f"""
+                FOR p IN UNION_DISTINCT(
+                        (FOR x IN {people} FILTER x._key IN @ids RETURN x),
+                        (FOR x IN {people} FILTER x.orgId == @org_id AND x.sourceKey == @source_key RETURN x))
+                    FILTER p.orgId == @org_id
+                    RETURN {{id: p._key, email: p.email, sourceKey: p.sourceKey,
+                             other_edges: {self._has_edges("p._id", PERSON_NON_RELATION_EDGES)}}}
+                """,
+                bind_vars={"org_id": org_id, "ids": ids, "source_key": source_key}, txn_id=txn,
+            )
+            plan = plan_mark(into_id, from_ids, source_key=source_key, holder_id=holder_id,
+                             persons={str(r["id"]): dict(r) for r in rows or []})
+            if plan is None or not plan.writes:
+                await self.rollback_transaction(txn)
+                return None if plan is None else plan.result()
+            now = get_epoch_timestamp_in_ms()
+            if plan.marked:
+                await self.http_client.execute_aql(
+                    f"""
+                    FOR m IN @marks
+                        UPDATE {{_key: m.id, sourceKey: m.key, updatedAtTimestamp: @now}} IN {people}
+                    """,
+                    bind_vars={"marks": [{"id": f, "key": merged_key(into_id, f)} for f in plan.marked], "now": now}, txn_id=txn,
+                )
+                # Folded earlier into one now folded: their survivor is ours.
+                for folded in plan.marked:
+                    await self._repoint_folded_people(org_id, folded, into_id, txn)
+            if plan.rekey:
+                await self.http_client.execute_aql(
+                    f"UPDATE {{_key: @into_id, sourceKey: @source_key, updatedAtTimestamp: @now}} IN {people}",
+                    bind_vars={"into_id": into_id, "source_key": source_key, "now": now}, txn_id=txn,
+                )
+            await self.commit_transaction(txn)
+            return plan.result()
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            if getattr(exc, "error_num", None) == _ARANGO_UNIQUE_VIOLATED:
+                return None
+            raise
+
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. In one stream transaction, aborted on any failure."""
+        people, relations = CollectionNames.PEOPLE.value, CollectionNames.ENTITY_RELATIONS.value
+        from_ref, into_ref = f"{people}/{from_id}", f"{people}/{into_id}"
+        txn = await self.begin_transaction(read=[people], write=[relations])
+        try:
+            ok = await self.http_client.execute_aql(
+                f"""
+                LET p = DOCUMENT("{people}", @from_id)
+                LET i = DOCUMENT("{people}", @into_id)
+                RETURN p != null AND p.orgId == @org_id AND p.sourceKey == @marked
+                    AND i != null AND i.orgId == @org_id AND NOT STARTS_WITH(i.sourceKey || "", @merged)
+                """,
+                bind_vars={"from_id": from_id, "into_id": into_id, "org_id": org_id,
+                           "marked": merged_key(into_id, from_id), "merged": MERGED_KEY_PREFIX}, txn_id=txn,
+            )
+            if not (ok and ok[0]):
+                await self.rollback_transaction(txn)
+                return None
+            batch = await self.http_client.execute_aql(
+                f"FOR e IN {relations} FILTER e._from == @ref OR e._to == @ref LIMIT @limit RETURN e",
+                bind_vars={"ref": from_ref, "limit": max(1, limit)}, txn_id=txn,
+            ) or []
+            if not batch:
+                await self.rollback_transaction(txn)
+                return 0
+            wanted: dict[tuple[str, str, Any], dict[str, Any]] = {}
+            for edge in batch:
+                ends = {"_from": into_ref if edge["_from"] == from_ref else edge["_from"],
+                        "_to": into_ref if edge["_to"] == from_ref else edge["_to"]}
+                # A person-to-person edge between the two would join the survivor to itself: dropped.
+                if ends["_from"] != ends["_to"]:
+                    wanted.setdefault((ends["_from"], ends["_to"], edge.get("edgeType")),
+                                      {**{k: v for k, v in edge.items() if k not in ("_id", "_key", "_rev")}, **ends})
+            moves = list(wanted.values())
+            if moves:
+                held = await self.http_client.execute_aql(
+                    f"""
+                    FOR m IN @moves
+                        RETURN LENGTH(FOR d IN {relations}
+                            FILTER d._from == m._from AND d._to == m._to AND d.edgeType == m.edgeType LIMIT 1 RETURN 1) > 0
+                    """,
+                    bind_vars={"moves": moves}, txn_id=txn,
+                ) or []
+                fresh = [m for m, there in zip(moves, held, strict=True) if not there]
+                if fresh:
+                    await self.http_client.execute_aql(
+                        f"FOR m IN @moves INSERT m INTO {relations}", bind_vars={"moves": fresh}, txn_id=txn,
+                    )
+            await self.http_client.execute_aql(
+                f"FOR k IN @keys REMOVE k IN {relations}", bind_vars={"keys": [e["_key"] for e in batch]}, txn_id=txn,
+            )
+            await self.commit_transaction(txn)
+            return len(batch)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            raise
+
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.delete_merged_person`. One statement, so one transaction."""
+        people = CollectionNames.PEOPLE.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR p IN {people}
+                FILTER p._key == @id AND p.orgId == @org_id AND STARTS_WITH(p.sourceKey, @merged)
+                FILTER NOT {self._has_edges("p._id", (*PERSON_NON_RELATION_EDGES, CollectionNames.ENTITY_RELATIONS.value))}
+                REMOVE p IN {people}
+                RETURN 1
+            """,
+            bind_vars={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},
+        )
+        return bool(rows)
+
     async def ensure_app_membership(
         self,
         principal_id: str,
@@ -27945,13 +28140,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 "org_id": org_id,
                 "connector_ids": list(connector_ids),
                 "within": within_param(within),
-                "scan_cap": cap,
+                # One past the cap: a scope holding exactly ``cap`` candidates is then not read as capped, which made a
+                # caller that grows the cap scan the same candidates again.
+                "scan_cap": cap + 1,
             },
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         found = (rows or [{}])[0] or {}
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
-        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
+        return RecordCandidates(keys[:cap], capped=bool(found.get("capped")) or len(keys) > cap, walk=walk,
                                 walk_capped=walk_capped)
 
     async def get_recent_record_keys(

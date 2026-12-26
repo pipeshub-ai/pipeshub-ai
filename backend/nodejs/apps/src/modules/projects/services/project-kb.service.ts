@@ -299,14 +299,19 @@ export class ProjectKnowledgeBaseService {
       if (owner?.purge?.restoredAt !== undefined)
         throw new ConflictError('Another change holds this record; try again');
       // Self-heal: Mongo points at a KB that no longer exists upstream —
-      // fall through and recreate, racing on the same stale value below.
+      // fall through and recreate, racing on the same stale value below. One the
+      // caller only has no role on answers 404 as well: `replacesId` makes the
+      // create refuse with 409 while the collection exists.
     }
 
     const createResponse = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/`,
       HttpMethod.POST,
       headers,
-      hiddenKbCreateBody(project, projectId),
+      {
+        ...hiddenKbCreateBody(project, projectId),
+        ...(previousKbId === null ? {} : { replacesId: previousKbId }),
+      },
     );
     if (
       createResponse.statusCode !== 200 &&

@@ -339,6 +339,8 @@ async def _other(source: str, query: str, *, limited: bool, executor_name: str) 
     client.resize_pool = MagicMock()
     client.get_connection_info.return_value = {}
     client.execute_query_raw = AsyncMock(return_value=(["a"], [("x",)]))
+    client.execute_read_only_query = AsyncMock(return_value=(["a"], [("x",)], False))
+    client.close = AsyncMock()
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
     builder.get_client.return_value = client
