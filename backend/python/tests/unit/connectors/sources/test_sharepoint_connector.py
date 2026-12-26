@@ -355,7 +355,7 @@ def _stub_run_sync_parts(c) -> None:
     c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
-    # Never confirmed, so past the freshness bound: a site that failed is withdrawn.
+    # Never confirmed, so past the freshness bound: what a failed site did not read is withdrawn.
     c.data_entities_processor.on_record_group_deleted = AsyncMock()
     c._forget_site = AsyncMock()
 
@@ -1753,7 +1753,12 @@ class TestRunIncrementalSync:
 
         mock_site = _make_sync_site("site-1", "Fail Site", "fail")
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
-        connector._sync_site_content = AsyncMock(side_effect=Exception("site sync fail"))
+        connector._sync_site_content = SharePointConnector._sync_site_content.__get__(connector)
+        connector._get_date_filters = MagicMock(return_value=(None, None, None, None))
+        connector._process_site_drives = MagicMock(side_effect=Exception("site sync fail"))
+        connector._stored_record_groups = AsyncMock(return_value={"drive-1": None})
+        connector._stored_pages = AsyncMock(return_value=[])
+        connector._forget_library = AsyncMock()
 
         # A site that could not be synced makes the run fail, after it notified the user.
         with patch(
@@ -1763,7 +1768,9 @@ class TestRunIncrementalSync:
             await connector.run_incremental_sync()
         connector.notify.assert_awaited_once()
         assert connector.full_sync_coverage().complete is False
-        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("site-1", connector.connector_id)
+        # Never confirmed, so past the freshness bound: the library it did not read goes, and the site, whose own
+        # permissions were read, stays.
+        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("drive-1", connector.connector_id)
 
     @pytest.mark.asyncio
     async def test_incremental_sync_outer_error(self):
