@@ -85,6 +85,7 @@ from app.services.parsing.interface import (
     ParseError,
     ParseErrorCode,
     ParserProvider,
+    UnreadableFileError,
 )
 from app.services.parsing.load import (
     parse_load,
@@ -230,6 +231,8 @@ async def _parse_or_read_as_text(
     except Exception as exc:
         if fmt not in TEXT_FALLBACK_FORMATS or not is_content_rejection(exc, never=_NOT_A_REJECTION):
             raise
+        if fmt == "eml" and not isinstance(exc, UnreadableFileError):
+            raise  # a mail whose page the HTML reader could not take: its source holds its encoded attachments
         rejection = exc
     text = await read_as_text(
         content, record_name, fmt=str(fmt), extension=extension, provider=provider, rejection=rejection,
@@ -1032,7 +1035,7 @@ async def _parse_file(
                 },
             )
         except LLMUnavailableError as exc:
-            # The model provider could not serve a call (VLM OCR): not a fault of the parsing service. As a 500 the client
+            # The model provider could not serve a call (VLM OCR, a table): not a fault of the parsing service. As a 500 the client
             # re-sent the whole parse and charged its breaker for it; a 424 is neither, and the indexer retries the record.
             logger.warning(
                 "Parse deferred: provider=%s, the model provider could not serve (%s)",
@@ -1046,10 +1049,12 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "The model provider could not serve; retry later",
                         # ``sent`` as the extraction service's 424 carries it: a refusal before any request left (an open
-                        # circuit) is waited for by the indexer without counting a delivery, as in process.
+                        # circuit), and a throttle that named a wait (``rate_limited``), are waited for by the indexer
+                        # without counting a delivery, as in process.
                         "details": {
                             "requestId": message_id, "error_type": type(exc).__name__,
                             "sent": exc.sent, "retry_after": exc.retry_after,
+                            "rate_limited": getattr(exc, "rate_limited", False) is True,
                         },
                     },
                 },

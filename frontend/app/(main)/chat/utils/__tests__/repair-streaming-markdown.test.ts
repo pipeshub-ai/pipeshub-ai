@@ -130,6 +130,16 @@ describe('settledAnswerText', () => {
     expect(settledAnswerText('See the release process [Release process](ref2) now', 0)).toBe('See the release process now');
   });
 
+  it('keeps a figure written as link text, and drops a citation number', () => {
+    expect(settledAnswerText('The team closed [527](ref1) tickets.', 0)).toBe('The team closed 527 tickets.');
+    expect(settledAnswerText('The team closed [1,250](ref1) tickets.', 0)).toBe('The team closed 1,250 tickets.');
+    expect(settledAnswerText('The team closed [42](ref1) tickets.', 0)).toBe('The team closed tickets.');
+    expect(settledAnswerText('As the plan says [124](ref124) today', 0)).toBe('As the plan says today');
+    // Badges the server numbered stay badges, from 100 up too.
+    const numbered = `Closed [100]${url(100)} today`;
+    expect(settledAnswerText(numbered, numbered.length)).toBe(numbered);
+  });
+
   it('shows a run of citations only whole: all of it numbered and the sentence going on after it', () => {
     const numbered = `Freeze rules [1]${url(1)} [2]${url(2)}`;
     // The third citation of the run is not numbered yet: none of it shows, so the group never grows.
