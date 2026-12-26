@@ -4,7 +4,7 @@ import { isHiddenSource } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
-import { resendApplied } from '@/chat/utils/restore-applied-filters';
+import { lostPicks, resendApplied } from '@/chat/utils/restore-applied-filters';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 
 type Lists = Partial<Record<(typeof SELECTION_KEYS)[number], readonly unknown[]>>;
@@ -106,7 +106,7 @@ const withoutMarks = (turn: AppliedFilters): AppliedFilters => {
 /**
  * The scope a stored question of a plain chat is asked again with: its own, without the sources the person can't open
  * any more, else what the composer has picked. With nothing left it is null and the person is told to choose: the
- * question is never widened to everything without them.
+ * question is never widened to everything without them. One that could not list its picks goes the same way.
  */
 export function openTurnScope(
   turn: AppliedFilters,
@@ -116,7 +116,7 @@ export function openTurnScope(
   // One shown without its id can't be named or sent, so it is closed too.
   const open = withoutMarks(resendApplied(withoutClosedSources(turn, meta)));
   // It looks in no source, so there is nothing to widen.
-  if (!hasAnyFilter(turn) || hasAnyFilter(open) || noSource) return open;
+  if ((!hasAnyFilter(turn) && !lostPicks(turn)) || hasAnyFilter(open) || noSource) return open;
   const picks = withoutClosedSources(settings.filters, meta);
   if (!hasAnyFilter(picks)) {
     sayNothingOpen('question');

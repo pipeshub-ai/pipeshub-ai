@@ -424,7 +424,10 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
-  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  /**
+   * In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. In any
+   * other chat `true` with no picked source: the chat was limited to sources that could not be opened then (`lostPicks`).
+   */
   narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for

@@ -14367,13 +14367,14 @@ components:
         narrowed:
           type: boolean
           description: |
-            Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
+            In a project chat, whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
             named with @ only (`mentioned` without `picked`), when `true`. A follow-up of the MCP server's chat tool
             does the same. Sent as `true` beside `noSources`, no source is searched even once the chat has left its
             project. When the request sent no `appliedFilters`, the server sets it from `filters`
             and `noSources`; it also stores empty `apps` and `kb` when the question was limited by dates, people or entity
-            filters alone. Absent on older messages and in other chats.
+            filters alone. In any other chat the web app sends `true` with a question asked while none of the chat's
+            sources could be opened, so that the chat stays limited. Absent on older messages and otherwise.
         limitedFurther:
           type: boolean
           readOnly: true

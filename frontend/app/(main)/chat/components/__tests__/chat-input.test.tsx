@@ -208,6 +208,7 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 import { ChatInput } from '../chat-input';
 import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
+import { useRunGatesStore } from '@/chat/run-gates';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
 import { sayNothingOpen } from '@/chat/utils/open-scope';
@@ -1770,6 +1771,23 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
     });
 
+    it('a question asked while no pick could be opened is not regenerated in everything', async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: ['lost'], kb: [] } } }));
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3', text: 'Original question', appliedFilters: { apps: [], kb: [], narrowed: true },
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+    });
+
     it.each([['another chat', false], ['another chat and back', true]])(
       'keeps its files with its words for its own chat when %s is opened during that check',
       async (_label, back) => {
@@ -1785,7 +1803,9 @@ describe('ChatInput — regenerate and edit a previous message', () => {
         });
         await act(async () => pick(pdf()));
         type('Edited question');
+        act(() => useRunGatesStore.getState().set('dryRun', true));
         fireEvent.keyDown(composer(), { key: 'Enter' });
+        act(() => useRunGatesStore.getState().clear());
         act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
         if (back) act(() => useChatStore.setState({ activeSlotId: slotId }));
         await act(async () => check.resolve({ breadcrumbs: [] }));
@@ -1793,7 +1813,16 @@ describe('ChatInput — regenerate and edit a previous message', () => {
         expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
         expect(onDeleteFile).not.toHaveBeenCalled();
         const { queue, composerRestore } = useChatStore.getState().slots[slotId];
-        expect(queue).toMatchObject([{ query: 'Edited question', attachments: [ref('rec-a'), ref('rec-new')], failed: expect.any(String) }]);
+        expect(queue).toMatchObject([
+          {
+            query: 'Edited question',
+            attachments: [ref('rec-a'), ref('rec-new')],
+            // As chosen when it was sent, not in the chat opened meanwhile.
+            requestExtras: {},
+            turn: { gates: { dryRun: true } },
+            failed: expect.any(String),
+          },
+        ]);
         expect(composerRestore ?? null).toBeNull();
       },
     );

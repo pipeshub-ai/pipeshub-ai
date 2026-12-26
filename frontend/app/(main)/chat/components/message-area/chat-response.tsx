@@ -111,7 +111,7 @@ import { useChatStore } from '../../store';
 import { toast } from '@/lib/store/toast-store';
 import { askedAgainHere, checkSources } from '../../utils/check-sources';
 import { isPlainChat, nothingOpenIn, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
-import { resendApplied, resendScope } from '../../utils/restore-applied-filters';
+import { lostPicks, resendApplied, resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -519,10 +519,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     // and the question goes without the others.
     let scope = appliedFilters;
     const plain = isPlainChat(useChatStore.getState(), answerSlotId);
-    if (plain && scope && hasAnyFilter(scope)) {
+    if (plain && scope && (hasAnyFilter(scope) || lostPicks(scope))) {
       const openChat = openChatNow();
       setCheckingSources(true);
-      await checkSources(scope);
+      await checkSources(hasAnyFilter(scope) ? scope : useChatStore.getState().settings.filters);
       setCheckingSources(false);
       slot = useChatStore.getState().slots[answerSlotId];
       // Another chat was opened, or another answer started: it is not asked there.

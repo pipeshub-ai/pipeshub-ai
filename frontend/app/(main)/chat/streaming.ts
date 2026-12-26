@@ -64,7 +64,7 @@ import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
 import { purgeJustClosedChat } from './utils/purge-temporary-chat';
-import { noteQuestionsSentHere } from './utils/restore-applied-filters';
+import { lostPicks, noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
 import {
@@ -1466,8 +1466,10 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    // A project question asked with every source off keeps its empty scope: the chat goes on with it.
-                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                    // A project question asked with every source off keeps its empty scope: the chat goes on with it. So
+                    // does one asked while no picked source could be opened.
+                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters) || lostPicks(request.appliedFilters)) &&
+                    request.appliedFilters
                       ? { appliedFilters: request.appliedFilters }
                       : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),
