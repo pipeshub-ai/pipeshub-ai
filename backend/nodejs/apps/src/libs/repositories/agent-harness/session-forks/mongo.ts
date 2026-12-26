@@ -4,7 +4,9 @@ import {
   type NewCitation,
   type NewMessage,
 } from '../../conversation';
+import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
+import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
 import {
@@ -89,6 +91,14 @@ function senderOf(message: Json): StoredId {
   ) as StoredId;
 }
 
+/** A copy is stored at its original's time: the same words said then, not new ones (MEM-V2 V1.1 contentKey). */
+export const copiedAt = (fields: {
+  createdAt?: number;
+}): { createdAt?: Date } =>
+  fields.createdAt !== undefined
+    ? { createdAt: new Date(fields.createdAt) }
+    : {};
+
 export function sourceMessage(message: Json): ForkSourceMessage {
   const fields: Json = {};
   for (const field of COPIED_FIELDS) {
@@ -96,6 +106,12 @@ export function sourceMessage(message: Json): ForkSourceMessage {
       fields[field] = message[field];
     }
   }
+  const createdAt =
+    message['createdAt'] instanceof Date ||
+    typeof message['createdAt'] === 'string'
+      ? new Date(message['createdAt']).getTime()
+      : Number.NaN;
+  if (Number.isFinite(createdAt)) fields['createdAt'] = createdAt;
   const citations: ForkCitationLink[] = [];
   for (const entry of Array.isArray(message['citations'])
     ? (message['citations'] as unknown[])
@@ -118,7 +134,9 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     });
   }
   const sender = senderOf(message);
+  const id = message['_id'] as StoredId;
   return {
+    ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),
     content: typeof message['content'] === 'string' ? message['content'] : '',
@@ -201,7 +219,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey metadata +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -228,12 +246,15 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       .lean<Json[]>();
     return {
       participants: sessionParticipantsOf(session),
+      ...(takenOver(session) ? { takenOver: true as const } : {}),
       sessionType: isAgent ? 'agent' : 'chat',
       agentKey: isAgent ? (session.agentKey ?? null) : null,
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: messages.map(sourceMessage),
+      messages: (await withTheirOwners(messages, scope.orgId)).map(
+        sourceMessage,
+      ),
     };
   }
 
@@ -298,6 +319,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
             messageType: message.messageType,
             content: message.content,
             ...message.fields,
+            ...copiedAt(message.fields),
             citations: message.citations.map(({ data: _data, ...use }) => ({
               ...use,
               citationId: citationIdAt(created, next++),

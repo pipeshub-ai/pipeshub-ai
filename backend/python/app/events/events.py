@@ -577,6 +577,7 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                record_id=record_id,
                 # Only a plain-tables parse names the flag, so every other request stays exactly as it was.
                 **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
             )
@@ -4368,6 +4369,7 @@ class EventProcessor:
                         virtual_record_id,
                         event_type=event_type,
                         prev_virtual_record_id=prev_virtual_record_id,
+                        image_type=str(image_type) if image_type else None,
                     )
                 async for event in image_events:
                     if event.event == IndexingEvent.PARSING_COMPLETE:

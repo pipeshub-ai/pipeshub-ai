@@ -1339,7 +1339,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="query", type=ParameterType.STRING, description="Display name, username, or userKey.", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max users to return (1-50). Default 10.", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Confluence users: "{query}"', "query"),
         result_summary=list_summary("results", _confluence_dc_user_label, "user"),
     )
@@ -1351,6 +1351,13 @@ class ConfluenceDataCenter:
                     "guidance": "Provide a display name, username, or userKey.",
                 })
             query = query.strip()
+            # The search appends `*` to the term: a term of only wildcards becomes `user.fullname ~ "*"`, which
+            # matches every user, so this lookup would list the directory (as the Cloud action refuses too).
+            if not query.replace("*", "").replace("?", "").strip():
+                return False, json.dumps({
+                    "error": "Query must contain non-wildcard characters.",
+                    "guidance": "Pass a name fragment, username or userKey; the action adds its own wildcard.",
+                })
             exact = await self._resolve_user_exact(query)
             if exact is not None:
                 return exact

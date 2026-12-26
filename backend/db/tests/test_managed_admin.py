@@ -4,14 +4,22 @@ migration run with it, and the catalog and surface checks accept it as the boots
 on PostgreSQL 16 and later it holds ADMIN (without INHERIT or SET) on every role it created. Nothing is relaxed for any other role,
 and an owner that also holds an attribute reaching around row security is not the administrator."""
 import contextlib
+import textwrap
 
 import psycopg
 import pytest
 from psycopg import sql
 
-from db import bootstrap_roles, surface
+from db import bootstrap_roles, lint, surface
 
-from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
+from .conftest import (
+    EXTENSIONS,
+    VETTED,
+    _drop_roles,
+    fresh_database,
+    managed_admin_problems,
+    run_migrate,
+)
 
 pytestmark = pytest.mark.postgres
 ADMIN = "platform_admin"
@@ -76,6 +84,36 @@ def test_a_non_superuser_administrator_bootstraps_and_migrates_with_every_check_
     assert _violations(cluster, name) == []
     with cluster.admin(name) as c:  # the large-object functions belong to the platform's superuser: a warning, not a failure
         assert c.execute("SELECT count(*) FROM kernel.rls_warnings").fetchone()[0] > 0
+
+
+def test_an_extension_the_service_installed_first_stands_for_the_one_the_migrations_create(cluster):
+    """Where only the service's administrator may create extensions it installs btree_gin too; the migrations leave it in place."""
+    with _managed(cluster) as (c, name):
+        with c.admin(name) as su:                  # the service's own CREATE on the layout's schema, for its extension step only
+            su.execute(f"GRANT CREATE ON SCHEMA ext TO {ADMIN}")
+        with psycopg.connect(host="127.0.0.1", port=c.port, user=ADMIN, dbname=name, autocommit=True) as a:
+            a.execute("CREATE EXTENSION btree_gin WITH SCHEMA ext")       # trusted: the database's owner may create it
+        with c.admin(name) as su:
+            su.execute(f"REVOKE CREATE ON SCHEMA ext FROM {ADMIN}")
+            assert su.execute("SELECT extowner::regrole::text FROM pg_extension WHERE extname = 'btree_gin'").fetchone()[0] == ADMIN
+        r = _migrate(c, name)
+        assert r.returncode == 0, r.stdout
+        assert _violations(c, name) == []
+
+
+def test_without_a_managed_administrator_an_extension_the_migrations_did_not_create_is_reported(cluster):
+    name = "t_ext_owner"
+    fresh_database(cluster, name, VETTED)
+    try:
+        with cluster.admin(name) as su:
+            su.execute("CREATE EXTENSION btree_gin WITH SCHEMA ext")
+        r = _migrate(cluster, name)
+        assert r.returncode == 4, r.stdout                                 # the surface check: the whole run rolls back
+        assert f"('50 surface: unexpected', 'extension btree_gin schema=ext owner={surface.BOOTSTRAP_SUPERUSER}')" in r.stdout, r.stdout
+    finally:
+        with cluster.admin() as su:
+            su.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            _drop_roles(su)
 
 
 # Names that a pattern, a quoting rule or a token substitution could get wrong: '_' is a LIKE wildcard ('pipeshubx_admin' matched
@@ -206,3 +244,114 @@ def test_a_held_role_that_can_log_in_or_holds_an_attribute_is_still_in_the_surfa
     found = {v[1] for v in _violations(cluster, name) if v[0] == "50 surface: unexpected"}
     assert any(x.startswith("role probe_actor login=") for x in found), found
     assert any(x.startswith(f"member {surface.BOOTSTRAP_SUPERUSER} -> probe_actor ") for x in found), found
+
+
+def test_the_lint_knows_every_superuser_only_setting_of_the_server(cluster):
+    """db.lint refuses a revision that sets one of these; a new PostgreSQL release that adds one fails here until the lint lists it."""
+    with cluster.admin() as c:
+        server = {n for (n,) in c.execute("SELECT name FROM pg_settings WHERE context = 'superuser'")}
+    assert {n for n in server if n not in lint.SUPERUSER_SETTINGS and not n.startswith(lint._SUPERUSER_PREFIXES)} == set()
+
+
+@pytest.mark.parametrize("attrs,grant,problem", [
+    ("LOGIN CREATEROLE CREATEDB SUPERUSER", "", "SUPERUSER"), ("LOGIN CREATEROLE CREATEDB BYPASSRLS", "", "BYPASSRLS"),
+    ("LOGIN CREATEROLE CREATEDB REPLICATION", "", "REPLICATION"), ("LOGIN CREATEDB", "", "no CREATEROLE"),
+    ("LOGIN CREATEROLE CREATEDB", "probe_actor", "member of probe_actor"),
+    ("LOGIN CREATEROLE CREATEDB", "pg_execute_server_program", "member of pg_execute_server_program"),   # predefined, and no service gives it
+])
+def test_the_managed_profile_refuses_an_administrator_no_managed_service_hands_out(cluster, attrs, grant, problem):
+    """The CI job's MIGRATE_TEST_MANAGED_ADMIN must be what a managed service gives: the check that guards it, on planted roles."""
+    with cluster.admin() as su:
+        for r in ("probe_provider_admin", "probe_actor"):
+            su.execute(f"DROP ROLE IF EXISTS {r}")
+        su.execute("CREATE ROLE probe_actor NOLOGIN")
+        try:
+            su.execute(f"CREATE ROLE probe_provider_admin {attrs} IN ROLE pg_monitor")
+            if grant:
+                su.execute(f"GRANT {grant} TO probe_provider_admin")
+            assert problem in managed_admin_problems(su, "probe_provider_admin")
+            su.execute("DROP ROLE probe_provider_admin")
+            su.execute("CREATE ROLE probe_provider_admin LOGIN CREATEROLE CREATEDB NOSUPERUSER NOBYPASSRLS IN ROLE pg_monitor, pg_signal_backend")
+            assert managed_admin_problems(su, "probe_provider_admin") == []
+        finally:
+            su.execute("DROP ROLE IF EXISTS probe_provider_admin")
+            su.execute("DROP ROLE probe_actor")
+
+
+def test_the_profile_check_reads_the_exact_role_name_and_accepts_only_a_creators_admin_grant(cluster):
+    """A name in mixed case is that role, not its lower-case spelling; the ADMIN-only grant a role's creator holds (left by a bootstrap
+    that stopped before its clean-up) is accepted, and a grant it can act through is not."""
+    name = "Probe_Provider_Admin"
+    with cluster.admin() as su:
+        su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(name)))
+        su.execute("DROP ROLE IF EXISTS probe_actor")
+        su.execute(sql.SQL("CREATE ROLE {} LOGIN CREATEROLE CREATEDB IN ROLE pg_monitor").format(_ident(name)))
+        try:
+            assert managed_admin_problems(su, name) == []
+            su.execute(sql.SQL("SET ROLE {}").format(_ident(name)))
+            su.execute("CREATE ROLE probe_actor NOLOGIN")                  # its creator holds ADMIN on it, without INHERIT or SET
+            su.execute("RESET ROLE")
+            assert managed_admin_problems(su, name) == []
+            su.execute(sql.SQL("GRANT probe_actor TO {} WITH INHERIT TRUE").format(_ident(name)))
+            assert managed_admin_problems(su, name) == ["member of probe_actor"]
+        finally:
+            su.execute("RESET ROLE")
+            su.execute("DROP ROLE IF EXISTS probe_actor")
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(name)))
+
+
+# Each needs a superuser: a migration must fail where none exists, and db.lint must refuse it before it gets there.
+NEEDS_SUPERUSER = [
+    "SET session_replication_role = replica",
+    "CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
+    "CREATE FUNCTION kernel.p_evt() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; "
+    "CREATE EVENT TRIGGER p_evt ON ddl_command_end EXECUTE FUNCTION kernel.p_evt()",
+    "ALTER ROLE pipeshub_jobs BYPASSRLS",
+]
+
+
+@pytest.mark.parametrize("plant", NEEDS_SUPERUSER)
+def test_a_revision_that_needs_a_superuser_fails_the_lint_and_the_migration(managed, tmp_path, plant):
+    cluster, name = managed
+    d = tmp_path / "plant"
+    d.mkdir()
+    (d / "0001_plant.py").write_text(textwrap.dedent('''
+        from db.lib.run_sql import run_sql
+        revision = "plant_0001"
+        down_revision = None
+        branch_labels = ("plant",)
+        depends_on = "kernel_0010"
+        older_code_compatible = "a probe revision that never ships"
+        def upgrade():
+            run_sql(__file__)
+        def downgrade():
+            pass
+    '''))
+    (d / "0001_plant.sql").write_text(plant + ";\n")
+    assert lint.main([str(d / "0001_plant.sql")]) == 1
+    edition = tmp_path / "edition.py"
+    edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(d)]!r}\n")
+    r = run_migrate(cluster.url(name, "pipeshub_migrate"), PIPESHUB_EDITION_FILE=str(edition), PG_MIGRATE_SURFACE_CHECK="skip")
+    assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_known_gap_an_administrator_that_holds_bypassrls_fails_the_catalog_check(cluster):
+    """Azure Database for PostgreSQL 16 and later hands out an administrator that holds BYPASSRLS (only the platform's superuser can
+    remove it) and is a member of the platform's NOLOGIN azure_pg_admin. The catalog check does not accept such an administrator
+    yet: it is not kernel.bootstrap_admin(), so the migration's check reports it. When the check learns to accept it, this test fails
+    and is replaced by the regression test of that change."""
+    with cluster.admin() as su:
+        made = su.execute("SELECT 1 FROM pg_roles WHERE rolname = 'azure_pg_admin'").fetchone() is None
+        if made:
+            su.execute("CREATE ROLE azure_pg_admin NOLOGIN")
+    try:
+        with _managed(cluster, ADMIN, "LOGIN CREATEROLE CREATEDB NOSUPERUSER BYPASSRLS IN ROLE azure_pg_admin") as (c, name):
+            r = _migrate(c, name)
+            assert r.returncode != 0, r.stdout
+            for v in (("22 role can bypass RLS", ADMIN), ("41 role holds CREATEROLE", ADMIN),
+                      (f"37 unexpected membership {ADMIN} -> azure_pg_admin", ADMIN)):
+                assert f"VIOLATION {v!r}" in r.stdout, r.stdout
+    finally:
+        if made:
+            with cluster.admin() as su:
+                su.execute("DROP ROLE azure_pg_admin")

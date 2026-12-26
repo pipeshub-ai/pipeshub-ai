@@ -121,8 +121,8 @@ class _StreamedRepo:
     async def count_nodes_by_filters(self, **_) -> int:
         return self.files * self.per_file
 
-    async def get_nodes_by_filters(self, **_) -> list[dict]:
-        return [{"_key": f"rec{f:07d}"} for f in range(self.files)]
+    async def get_code_file_ids(self, *_) -> list[str]:
+        return [f"rec{f:07d}" for f in range(self.files)]
 
     async def get_file_paths_for_records(self, *, record_ids, **_) -> dict:
         return {r: MagicMock(file_path=f"pkg/m{r[3:]}.py", referenced_names=None) for r in record_ids}

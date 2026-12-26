@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '@/lib/i18n';
 
 const apiMocks = vi.hoisted(() => ({
   listMembers: vi.fn(),
@@ -45,6 +46,12 @@ describe('artifact share adapter', () => {
       ['owner-id', 'Ada', 'OWNER', true, true],
       ['reader-id', 'bob@example.com', 'READER', false, false],
     ]);
+  });
+
+  it('says that being shared with may not be enough to open the file', () => {
+    expect(createArtifactShareAdapter('art-1').sharedHint).toBe(
+      'They can open it only if we can confirm they have access to everything it was made from.',
+    );
   });
 
   it('shares with users, not teams, and removes one user at a time', async () => {

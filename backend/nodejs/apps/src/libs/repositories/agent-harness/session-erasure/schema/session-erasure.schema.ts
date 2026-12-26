@@ -19,7 +19,11 @@ const sessionErasureSchema = new Schema<SessionErasureDocument>(
       required: true,
     },
     by: { type: String, default: null },
-    status: { type: String, enum: ['pending', 'completed'], required: true },
+    status: {
+      type: String,
+      enum: ['pending', 'completed', 'completed_with_failures'],
+      required: true,
+    },
     step: { type: String, enum: [...ERASURE_STEPS, null], default: null },
     counts: { type: Schema.Types.Mixed, default: {} },
     attempt: { type: Number, required: true },
@@ -30,6 +34,7 @@ const sessionErasureSchema = new Schema<SessionErasureDocument>(
     lastErrorType: { type: String, default: null },
     holder: { type: String, default: null },
     leaseExpiresAt: { type: Number, default: null },
+    runTextErased: { type: Boolean, default: undefined },
   },
   {
     collection: 'agentSessionErasures',

@@ -121,6 +121,33 @@ for (const bin of pgBins()) {
       expect(await stack.admin((c) => dump(c, other))).to.deep.equal(theirs);
     });
 
+    it('restores a chat citation an older write left with text as references and hashes only (MEM-V2-CIT-1a)', async () => {
+      const org = hexOrg();
+      const session = newObjectId();
+      await stack.admin((c) => seed(c, org, session, hexOrg()));
+      // A row written before the rules (raw SQL, as an older Node or a hand-made archive could hold it).
+      await stack.admin((c) =>
+        c.query(
+          `UPDATE conversation.citations SET content = 'SECRET', metadata = $2::jsonb WHERE org_id = $1`,
+          [org, JSON.stringify({ orgId: org, recordId: 'chat-1', sourceKind: 'chat', blockId: 'pv-1', quote: { exact: 'SECRET' }, blockText: 'SECRET' })],
+        ),
+      );
+      const dir = await mkdtemp(join(tmpdir(), 'pg-backup-'));
+      const backup = new PgSessionBackup();
+      await inOrg(org, () => backup.export(org, session, dir));
+      await stack.admin(async (c) => {
+        for (const table of Object.keys(SESSION_BACKUP_PG_TABLES).filter((t) => t !== 'harness.data_keys'))
+          await c.query(`DELETE FROM ${table} WHERE org_id = $1`, [org]);
+      });
+      await backup.restore(dir);
+      const { rows } = await stack.admin((c) =>
+        c.query<{ content: string; metadata: Record<string, unknown> }>(`SELECT content, metadata FROM conversation.citations WHERE org_id = $1`, [org]),
+      );
+      expect(rows).to.have.length(1);
+      expect(rows[0]!.content).to.equal('');
+      expect(rows[0]!.metadata).to.deep.equal({ orgId: org, recordId: 'chat-1', sourceKind: 'chat', blockId: 'pv-1' });
+    });
+
     it('refuses a changed file and a row of another organisation before writing anything', async () => {
       const org = hexOrg();
       const session = newObjectId();

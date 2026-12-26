@@ -93,6 +93,7 @@ def test_migrate_without_createrole_names_the_bootstrap_when_roles_are_missing(d
     assert r.returncode == 1 and "python -m db.bootstrap_roles" in r.stdout, r.stdout
 
 
+@pytest.mark.superuser_bootstrap      # the committed text records PUBLIC's large-object functions revoked
 def test_surface_matches_the_committed_text(db):
     cluster, name = db
     update = os.environ.get("UPDATE_SURFACE") == "1"

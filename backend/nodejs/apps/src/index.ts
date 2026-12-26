@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
 import { applyStoreUmbrella } from './libs/config/storeUmbrella';
+import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
 import { Logger } from './libs/services/logger.service';
 import {
@@ -11,6 +12,7 @@ import { validateEnvFlags } from './libs/utils/env-flags';
 import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 import { enforceStoreAuth, StoreAuthRefused } from './libs/config/store-auth';
 import { DataEditionRefused } from './libs/config/data-edition';
+import { StoreRecordRefused } from './libs/config/store-record';
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
 import { installUpstreamLogging } from './libs/http/upstream-call';
@@ -18,6 +20,7 @@ import { RETRY_POLICY } from './libs/http/retry-policy';
 
 // Loads environment variables
 config({ quiet: true });
+enforceTlsFloor();
 applyStoreUmbrella();
 checkStartup();
 // The imports above created the logger before .env was loaded.
@@ -68,7 +71,8 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
     // The refusal is the operator's instructions: log it as text, not as an error object's fields.
     if (
       error instanceof StoreAuthRefused ||
-      error instanceof DataEditionRefused
+      error instanceof DataEditionRefused ||
+      error instanceof StoreRecordRefused
     )
       logger.error(error.message);
     else logger.error('Failed to start application:', error);

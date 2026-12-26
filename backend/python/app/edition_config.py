@@ -35,8 +35,9 @@ layer_ask_answers = None
 # (``app.modules.retrieval.record_query.extensions``). The default adds
 # ``inside``, the records within a folder or page.
 record_query_extensions: tuple[str, ...] = ("app.modules.retrieval.record_query.inside:INSIDE",)
-# A service account agent's own credentials: any editor of the agent sets them.
-agent_credentials_admin_only = False
+# A service account agent's own credentials and its tool list: only an org admin sets them, since everyone who
+# uses the agent acts with them. An edition may set False to let any editor of the agent set them.
+agent_credentials_admin_only = True
 from app.config.redaction import can_reveal_secrets, hide_secrets_by_default
 from app.api.routes.search_llm_resolver import resolve_llm_for_search
 from app.api.routes.toolset_resolvers import (

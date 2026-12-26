@@ -35,6 +35,7 @@ ENVELOPE = f"{ORG}/PipesHub/records/conn-1/bucket/report.pdf"
 def _footprint(**overrides: object) -> RecordFootprint:
     base = {
         "record_name": "report.pdf",
+        "record_id": "rec-1",
         "virtual_record_id": VRID,
         "org_id": ORG,
         "storage_prefix": ENVELOPE,
@@ -110,7 +111,7 @@ def _probes(embeddings: int = 3, files: int = 2, documents: int = 1):
 @pytest.mark.asyncio
 async def test_capture_records_what_every_store_holds() -> None:
     graph = MagicMock()
-    graph.get_record_by_name = AsyncMock(return_value={"virtualRecordId": VRID})
+    graph.get_record_by_name = AsyncMock(return_value={"id": "rec-1", "virtualRecordId": VRID})
     vector, blob, mongo = _probes()
 
     footprint = await capture_footprint(
@@ -118,7 +119,7 @@ async def test_capture_records_what_every_store_holds() -> None:
         connector_id="conn-1", record_name="report.pdf", org_id=ORG,
     )
 
-    assert footprint.virtual_record_id == VRID
+    assert (footprint.record_id, footprint.virtual_record_id) == ("rec-1", VRID)
     assert (footprint.embedding_count, footprint.blob_file_count) == (3, 2)
 
 
@@ -170,7 +171,7 @@ async def test_capture_fails_when_the_record_is_not_in_the_graph() -> None:
 
 def _clean_stores():
     graph = MagicMock()
-    graph.assert_record_not_exists = AsyncMock()
+    graph.get_document = AsyncMock(return_value=None)
     vector = MagicMock()
     vector.assert_embeddings_gone = AsyncMock()
     blob = MagicMock()
@@ -185,6 +186,7 @@ async def test_all_four_clean_passes() -> None:
     graph, vector, blob, mongo = _clean_stores()
     await assert_fully_deleted(_footprint(), graph, vector, blob, mongo)
 
+    graph.get_document.assert_awaited_once_with("rec-1", "records", raise_on_error=True)
     blob.assert_blobs_gone.assert_awaited_once_with(ENVELOPE, "local", timeout=180)
     mongo.assert_documents_under_path_gone.assert_awaited_once_with(ENVELOPE, timeout=180)
 

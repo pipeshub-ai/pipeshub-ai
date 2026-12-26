@@ -294,6 +294,7 @@ export function ManageOAuthApplicationPanel({
   const [regeneratingSecret, setRegeneratingSecret] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  const [regenerateDialogOpen, setRegenerateDialogOpen] = useState(false);
   const [revokeDialogOpen, setRevokeDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [suspendDialogOpen, setSuspendDialogOpen] = useState(false);
@@ -332,6 +333,7 @@ export function ManageOAuthApplicationPanel({
     return n && n.length > 0 ? n : null;
   }, [detail?.name]);
 
+  const regenerateConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'GENERATE';
   const revokeConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'REVOKE';
   const deleteConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'DELETE';
   const OAUTH_SUSPEND_CONFIRMATION_KEYWORD = typedConfirmKeywordFromAppName ?? 'SUSPEND';
@@ -446,6 +448,7 @@ export function ManageOAuthApplicationPanel({
       setNewClientSecret(null);
       setRegeneratingSecret(false);
       setIsSaving(false);
+      setRegenerateDialogOpen(false);
       setRevokeDialogOpen(false);
       setDeleteDialogOpen(false);
       setSuspendDialogOpen(false);
@@ -801,6 +804,7 @@ export function ManageOAuthApplicationPanel({
     try {
       const res = await Oauth2Api.regenerateOAuthClientSecret(clientId);
       setNewClientSecret(res.clientSecret);
+      setRegenerateDialogOpen(false);
       addToast({
         variant: 'success',
         title: t('workspace.oauth2.manageApplication.regenerateSuccessTitle'),
@@ -1093,7 +1097,7 @@ export function ManageOAuthApplicationPanel({
                       size="2"
                       disabled={regeneratingSecret}
                       style={{ alignSelf: 'flex-start', cursor: 'pointer', gap: 8 }}
-                      onClick={() => void handleRegenerateSecret()}
+                      onClick={() => setRegenerateDialogOpen(true)}
                     >
                       <MaterialIcon
                         name="refresh"
@@ -1786,6 +1790,33 @@ export function ManageOAuthApplicationPanel({
           </Tabs.Root>
         )}
       </WorkspaceRightPanel>
+
+      <DestructiveTypedConfirmationDialog
+        open={regenerateDialogOpen}
+        onOpenChange={setRegenerateDialogOpen}
+        heading={t('workspace.oauth2.manageApplication.generateSecret')}
+        body={
+          <>
+            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              {t('workspace.oauth2.manageApplication.regenerateTypedConfirmBodyLine1', {
+                name: oauthAppDisplayName,
+              })}
+            </Text>
+            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              {t('workspace.oauth2.manageApplication.regenerateTypedConfirmBodyLine2')}
+            </Text>
+          </>
+        }
+        confirmationKeyword={regenerateConfirmationKeyword}
+        confirmInputLabel={t('workspace.oauth2.manageApplication.typeKeywordToConfirm', {
+          keyword: regenerateConfirmationKeyword,
+        })}
+        primaryButtonText={t('workspace.oauth2.manageApplication.regenerateConfirmAction')}
+        cancelLabel={t('workspace.oauth2.create.cancel')}
+        isLoading={regeneratingSecret}
+        confirmLoadingLabel={t('workspace.oauth2.manageApplication.generatingSecret')}
+        onConfirm={() => void handleRegenerateSecret()}
+      />
 
       <DestructiveTypedConfirmationDialog
         open={revokeDialogOpen}

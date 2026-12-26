@@ -33,7 +33,7 @@ logger = logging.getLogger("s3-lifecycle-test")
 @pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def synced(s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol):
     """A team S3 connector on the largest readable bucket (so a full sync runs long enough to watch), after its first sync."""
-    readable, _ = _bucket_access(s3_storage)
+    readable, _, _ = _bucket_access(s3_storage)
     files = {b: [k for k in keys if not k.endswith("/")] for b, keys in readable.items()}
     files = {b: keys for b, keys in files.items() if keys}
     if not files:
@@ -176,7 +176,7 @@ class TestS3Lifecycle:
         second = pipeshub_client.request("DELETE", f"/api/v1/connectors/{cid}")
         if second.status_code != 404:  # 404 once the delete already finished
             assert second.status_code == 409, f"a second delete must be refused; got HTTP {second.status_code}"
-            assert "already in progress" in second.text
+            assert "being deleted" in second.text, second.text[:300]
 
         await graph_provider.assert_connector_graph_fully_cleaned(cid, timeout=300)
         # The stopped sync writes nothing after the delete.

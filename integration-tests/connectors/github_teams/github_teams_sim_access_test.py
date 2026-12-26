@@ -11,7 +11,8 @@ organisation, a PipesHub user with no GitHub account, and the PipesHub user who 
 
   TC-GHSIM-ACL-001  Private repository: the team, the collaborator and the owner read; a member with no grant, a stranger
                     and a PipesHub user with no GitHub account read nothing [E]
-  TC-GHSIM-ACL-002  Public repository: every GitHub account reads, a PipesHub user with no account does not [E]
+  TC-GHSIM-ACL-002  Public repository: every member and collaborator reads; a GitHub account outside the organisation and a
+                    PipesHub user with no GitHub account do not [E]
   TC-GHSIM-ACL-003  A PipesHub user with no GitHub account reads nothing, in a private and in an internal repository [E]
   TC-GHSIM-ACL-004  A collaborator and a team member removed lose access on the next sync [E]
   TC-GHSIM-ACL-005  A child team inherits; the base permission raised and lowered moves everyone [E]
@@ -25,14 +26,14 @@ organisation, a PipesHub user with no GitHub account, and the PipesHub user who 
   TC-GHSIM-ACL-012  The comparison is not satisfied by a world nobody reads: the readers differ per person [O]
   TC-GHSIM-ACL-013  A GitHub account with no public e-mail: its verified-domain address is used; one with none reads nothing
                     and never gives access to a wrong PipesHub user [E]
-  TC-GHSIM-ACL-014  A GitHub account that is in no organisation reads a public repository and nothing private [E]
-  TC-GHSIM-ACL-015  A PipesHub user with no GitHub account must not read a public repository's records: strict known gap,
-                    fixed by the open pull request #6209 [E]
+  TC-GHSIM-ACL-014  A GitHub account in no organisation reads nothing, public or not: the connector lists only members and
+                    collaborators, and reads a public repository's records from the moment it is one of them [E]
+  TC-GHSIM-ACL-015  A PipesHub user with no GitHub account reads nothing of a public repository, and every member does [E]
 """
 
 import pytest
 from connectors.github_teams.sim_instances import ADMIN, ALICE, BOB, CAROL, CLIENT_EMAIL, DAVE, OLGA, acme
-from connectors.github_teams.sim_world import KNOWN_GAPS, GithubWorld, succeeded
+from connectors.github_teams.sim_world import GithubWorld, succeeded
 
 ONE = [{"op": "add_issue", "repo": "widgets", "title": "Issue", "key": "issue"},
        {"op": "add_pull", "repo": "widgets", "title": "PR", "changes": {"src/pr.py": "pr = 1\n"}}]
@@ -62,8 +63,8 @@ class TestGithubSimAccess:
         spec["repos"][0]["visibility"] = "public"
         assert succeeded(await w.start(spec, ops=ONE))
         await w.assert_matches_source("public repository")
-        # CAROL (a PipesHub user with no GitHub account) is TC-GHSIM-ACL-015's known gap
-        assert await readers(w, ADMIN, ALICE, OLGA, BOB, DAVE) == {ADMIN: True, ALICE: True, OLGA: True, BOB: True, DAVE: True}
+        assert await readers(w, ADMIN, ALICE, OLGA, BOB, DAVE, CAROL) == {
+            ADMIN: True, ALICE: True, OLGA: True, BOB: True, DAVE: False, CAROL: False}
 
     async def test_tc_ghsim_acl_003_user_with_no_github_account(self, github_world: GithubWorld) -> None:
         w = github_world
@@ -109,8 +110,8 @@ class TestGithubSimAccess:
             assert succeeded(await w.sync())
             await w.assert_matches_source(visibility)
             assert bool((await w.holdings())[BOB]) is bob, f"{visibility}: bob (member, no grant) reads: {not bob}"
-            if visibility != "public":  # public: TC-GHSIM-ACL-015
-                assert not (await w.holdings())[CAROL], f"{visibility}: a person with no GitHub account reads"
+            assert await readers(w, CAROL, DAVE) == {CAROL: False, DAVE: False}, \
+                f"{visibility}: a person with no GitHub account, or with one outside the organisation, reads"
         assert (await w.holdings())[OLGA], "an outside collaborator lost her direct grant on an internal repository"
 
     async def test_tc_ghsim_acl_007_nested_teams(self, github_world: GithubWorld) -> None:
@@ -208,19 +209,22 @@ class TestGithubSimAccess:
         assert not (await w.holdings())[DAVE]
         w.ops({"op": "set_repo", "repo": "widgets", "visibility": "public"})
         assert succeeded(await w.sync())
-        assert (await w.holdings())[DAVE], "a GitHub account outside the organisation cannot read a public repository"
+        assert not (await w.holdings())[DAVE], "a GitHub account the connector does not list reads a public repository"
         await w.assert_matches_source("public, with a stranger")
+        w.ops({"op": "set_member", "org": "acme", "user": "dave", "role": "member"})
+        assert succeeded(await w.sync())
+        assert (await w.holdings())[DAVE], "a member with no grant of his own does not read a public repository"
+        await w.assert_matches_source("public, the stranger now a member")
 
     async def test_tc_ghsim_acl_015_public_content_needs_an_account(self, github_world: GithubWorld) -> None:
         w = github_world
         spec = acme()
         spec["repos"][0]["visibility"] = "public"
         assert succeeded(await w.start(spec, ops=ONE))
-        problems = await w.differences()
-        w.assert_gap("public repository", problems, "LEAK:public-without-account")
-        assert {p["user"] for p in problems if p["type"] == "LEAK:public-without-account"} == {CAROL}, \
-            "only the PipesHub user with no GitHub account may read public records without a GitHub account"
-        assert not [p for p in problems if p["type"] not in KNOWN_GAPS], problems
+        holdings = await w.holdings()
+        assert not holdings[CAROL], "a person with no GitHub account reads a public repository's records"
+        assert holdings[BOB] == holdings["records"] != set(), "a member does not read all of a public repository"
+        await w.assert_matches_source("public repository")
 
 
 def repo_filter_for(name: str):

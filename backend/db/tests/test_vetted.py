@@ -22,10 +22,18 @@ from psycopg import errors as pg
 from psycopg import sql as pgsql
 from psycopg.types.json import Jsonb
 
-from db import bootstrap_roles, lint, surface, vetted_harness
+from db import lint, surface, vetted_harness
 from db.lib import vetted
 
-from .conftest import BACKEND, EXTENSIONS, VETTED, _drop_roles, _free_port, run_migrate
+from .conftest import (
+    BACKEND,
+    MANAGED_ADMIN,
+    VETTED,
+    _drop_roles,
+    _free_port,
+    fresh_database,
+    run_migrate,
+)
 from .rls_fixture import ORG_A, ORG_B, OrgDb, start_pgbouncer, uow
 
 CORE = BACKEND / "db" / "versions" / "kernel" / "vetted" / "manifest.yaml"
@@ -104,12 +112,7 @@ def vdb(cluster, tmp_path_factory):
     pgb = os.environ.get("MIGRATE_TEST_PGBOUNCER") or shutil.which("pgbouncer")
     if not pgb:
         pytest.skip("no pgbouncer (set MIGRATE_TEST_PGBOUNCER)")
-    with cluster.admin() as admin:
-        admin.execute(f"DROP DATABASE IF EXISTS {DB_NAME} WITH (FORCE)")
-        _drop_roles(admin)
-        admin.execute(f"CREATE DATABASE {DB_NAME}")
-    with cluster.admin(DB_NAME) as admin:
-        bootstrap_roles.bootstrap(admin, ["kt", "ku", *VETTED], extensions=EXTENSIONS)
+    fresh_database(cluster, DB_NAME, ["kt", "ku", *VETTED])
     r = run_migrate(cluster.url(DB_NAME, "pipeshub_migrate"), PG_MIGRATE_SURFACE_CHECK="skip")       # the fixture adds roles and schemas
     assert r.returncode == 0, r.stdout
     with cluster.admin(DB_NAME) as admin:
@@ -411,6 +414,87 @@ def test_the_plan_gate_fails_a_function_that_scans_a_big_org_table_or_misses_its
     assert threshold == []                                                  # a table under the threshold is not a finding
 
 
+GUARD_CALLER = ("enable_indexscan = off", "enable_bitmapscan = off", "enable_seqscan = on")
+
+
+@pytest.mark.parametrize("cache_mode", ["force_custom_plan", "force_generic_plan"])
+def test_the_planner_guard_keeps_the_index_when_the_caller_turns_index_scans_off(vdb, cache_mode):
+    """A caller turns index and bitmap scans off: the function without the guard reads the whole table, the guarded one still reads
+    its index, on every call, with the plpgsql plan cache forced to a custom and to a generic plan (each on its own connection, so no
+    plan is carried over from the other mode)."""
+    plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
+    assert guarded.planner_guard and not plain.planner_guard and guarded.body == plain.body
+    volume(vdb, plain)
+    seed(vdb, plain)
+    got = {}
+    for fn in (plain, guarded):
+        with vdb.admin() as c, c.transaction(force_rollback=True):
+            for setting in (*GUARD_CALLER, f"plan_cache_mode = {cache_mode}"):
+                c.execute(f"SET LOCAL {setting}")
+            got[fn.name] = vetted_harness.plans_auto_explain(c, "pipeshub_node", ORG_B, call_sql(fn, 2), ("findme", 5))
+    assert all("Seq Scan on notes" in p for p in got["notes_by_title"]), got["notes_by_title"][0]
+    assert all(vetted_harness.plan_uses_index(p, "notes_title_idx") for p in got["notes_by_title_guarded"]), got["notes_by_title_guarded"]
+    assert not any("Seq Scan" in p for p in got["notes_by_title_guarded"])
+
+
+def test_the_plan_gate_explain_fallback_applies_the_planner_guard(vdb):
+    """Where auto_explain cannot load, the gate EXPLAINs the bare query, which does not carry the function's settings: it applies the
+    guard itself, or a guarded function that keeps its index would be reported as scanning the table under the same caller."""
+    plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
+    volume(vdb, plain)
+    got = {}
+    for fn in (plain, guarded):
+        with vdb.admin() as c, c.transaction(force_rollback=True):
+            for setting in GUARD_CALLER:
+                c.execute(f"SET LOCAL {setting}")
+            got[fn.name] = vetted_harness.check_plans(c, fn, ORG_B, call_sql(fn, 2), ["findme", 5], "pipeshub_node", "notes_title_idx", "explain")
+    assert "EXPLAIN does not use index notes_title_idx" in got["notes_by_title"]           # unguarded: the caller's settings stand
+    assert got["notes_by_title_guarded"] == []
+
+
+def test_the_explain_fallback_guard_ends_with_its_own_check(vdb):
+    """The guard's settings are transaction-local, and a savepoint that is released keeps them: a guarded check inside the
+    caller's transaction must not leave them for an unguarded check that follows on the same connection."""
+    plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
+    volume(vdb, plain)
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        for setting in GUARD_CALLER:
+            c.execute(f"SET LOCAL {setting}")
+        first = vetted_harness.check_plans(c, guarded, ORG_B, call_sql(guarded, 2), ["findme", 5], "pipeshub_node", "notes_title_idx", "explain")
+        after = vetted_harness.check_plans(c, plain, ORG_B, call_sql(plain, 2), ["findme", 5], "pipeshub_node", "notes_title_idx", "explain")
+        still = c.execute("SELECT current_setting('enable_indexscan')").fetchone()[0]
+    assert first == []
+    assert "EXPLAIN does not use index notes_title_idx" in after, after     # the caller's settings, not the guard's
+    assert still == "off"
+
+
+def test_an_opted_out_replacement_runs_before_the_planner_guard_revision(vdb):
+    """An extension's replacement revision depends only on the kernel revision it names; one ordered before kernel_0025 must still
+    run when it does not opt in, since there is no flag to clear yet."""
+    fn = FNS["kt.notes_by_title(text, int)"]
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        c.execute("DROP FUNCTION kernel.set_planner_guard(regprocedure, boolean)")
+        install(c, vetted.render(fn, replace=True))
+        assert c.execute("SELECT to_regprocedure('kt.notes_by_title(text, int)') IS NOT NULL").fetchone()[0]
+
+
+def test_a_guarded_function_replays_before_the_planner_guard_revision_and_opts_in_after_it(vdb):
+    """A new database runs the revision that first installed the function from the regenerated file, before kernel_0025; the revision that
+    turned the guard on runs the same file again after it."""
+    fn = FNS["kt.notes_by_title_guarded(text, int)"]
+    drop = "DROP FUNCTION kt.notes_by_title_guarded(text, int); DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)"
+    rules = "SELECT rule FROM kernel.rls_violations WHERE object LIKE 'kt.notes_by_title_guarded%'"
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        c.execute(drop)
+        c.execute("ALTER FUNCTION kernel.set_planner_guard(regprocedure, boolean) RENAME TO not_yet")
+        install(c, vetted.render(fn))
+        assert "99 SECURITY DEFINER function sets enable_seqscan" in {r for r, in c.execute(rules)}       # not opted in: refused if nothing follows
+        c.execute("ALTER FUNCTION kernel.not_yet(regprocedure, boolean) RENAME TO set_planner_guard")
+        c.execute(drop)
+        install(c, vetted.render(fn))
+        assert c.execute(rules).fetchall() == []
+
+
 def test_an_index_is_matched_by_its_whole_name():
     plan = "Index Scan using notes_title_idx2 on notes n\n  Index Cond: (org_id = 'x')"
     assert not vetted_harness.plan_uses_index(plan, "notes_title_idx")
@@ -502,10 +586,10 @@ END"""
 
 def plant(name="kt.plant", args="p_x text", types="text", returns="TABLE (id text)", lang="plpgsql", vol="STABLE",
           path="pg_catalog, kt, pg_temp", body=GOOD, owner="pipeshub_vetted_kt", grants=("pipeshub_app",), public=False,
-          reg=("read", None, "org", False), extra="") -> str:
+          reg=("read", None, "org", False), extra="", config="") -> str:
     """SQL that creates one (violating) function the way the generated SQL would, as a superuser in a transaction."""
     sig = f"{name}({types})"
-    settings = (f"SET search_path = {path} " if path else "") + "SET standard_conforming_strings = on"
+    settings = (f"SET search_path = {path} " if path else "") + "SET standard_conforming_strings = on" + (f" {config}" if config else "")
     src = f"AS $b${body}$b$" if lang == "plpgsql" else f"AS {body}"
     parts = [f"CREATE FUNCTION {name}({args}) RETURNS {returns} LANGUAGE {lang} {vol} SECURITY DEFINER {settings} {src};",
              f"ALTER FUNCTION {sig} OWNER TO {owner};"]
@@ -530,6 +614,9 @@ BEGIN
   UPDATE kt.notes SET title = p_x WHERE org_id = v_org AND id = 'n1';
   RETURN FOUND;
 END"""
+
+PLANNER_GUARD_SQL = "SET enable_seqscan = off SET enable_indexscan = on SET enable_bitmapscan = on"
+OPT_IN = "SELECT kernel.set_planner_guard('kt.plant(text)', true);"
 
 CHECKLIST = [
     # (item, planted SQL, rule that must be reported)
@@ -602,6 +689,23 @@ CHECKLIST = [
     ("the lineage function becomes SECURITY INVOKER", "ALTER FUNCTION kernel.org_lineage(text) SECURITY INVOKER", "68 kernel.org_lineage"),
     ("a built-in function runs with its owner's rights", "UPDATE pg_proc SET prosecdef = true WHERE proname = 'texteq'", "70"),
     ("an unregistered SECURITY DEFINER function", plant(reg=None), "35"),
+    # planner settings: only the whole planner guard, with its own values (see test_the_planner_guard_is_accepted_whole)
+    ("2 a planner setting outside the planner guard", plant(config="SET enable_seqscan = off"), "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 a planner guard that misses a setting", plant(config="SET enable_seqscan = off SET enable_indexscan = on"), "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 a planner guard with another value", plant(config="SET enable_seqscan = off SET enable_indexscan = off SET enable_bitmapscan = on"),
+     "99 SECURITY DEFINER function sets enable_indexscan"),
+    ("2 a planner guard spelled with another value", plant(config="SET enable_seqscan = false SET enable_indexscan = on SET enable_bitmapscan = on"),
+     "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 another planner setting beside the planner guard", plant(config=PLANNER_GUARD_SQL + " SET enable_nestloop = off"), "99 SECURITY DEFINER function sets enable_nestloop"),
+    # the same on a function that opted in: the opt-in admits the whole guard, not any planner setting
+    ("2 opted in, a planner guard that misses a setting", plant(config="SET enable_seqscan = off SET enable_indexscan = on", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 opted in, a planner guard with another value", plant(config="SET enable_seqscan = off SET enable_indexscan = off SET enable_bitmapscan = on", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_indexscan"),
+    ("2 opted in, a planner guard spelled with another value", plant(config="SET enable_seqscan = false SET enable_indexscan = on SET enable_bitmapscan = on", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 opted in, another planner setting beside the planner guard", plant(config=PLANNER_GUARD_SQL + " SET enable_nestloop = off", extra=OPT_IN),
+     "99 SECURITY DEFINER function sets enable_nestloop"),
 ]
 
 
@@ -624,6 +728,28 @@ def test_checklist_violation_is_caught(vdb, case):
     _, sql, rule = case
     found = run_plant(vdb, sql)
     assert any(r.startswith(rule) for r, _ in found), f"{rule!r} not reported; got {sorted({r for r, _ in found})}"
+
+
+def test_the_planner_guard_is_accepted_whole_on_a_function_that_opted_in(vdb):
+    assert run_plant(vdb, plant(config=PLANNER_GUARD_SQL, extra=OPT_IN)) == []
+    assert run_plant(vdb, plant(config="SET enable_bitmapscan = on SET enable_seqscan = off SET enable_indexscan = on", extra=OPT_IN)) == []      # in any order
+
+
+def test_the_catalog_refuses_the_planner_guard_on_a_function_that_did_not_opt_in(vdb):
+    """The catalog check is the whole verification on some paths (no manifest at hand): the guard needs the registry's opt-in."""
+    found = run_plant(vdb, plant(config=PLANNER_GUARD_SQL))
+    assert {r for r, _ in found} >= {"99 SECURITY DEFINER function sets enable_seqscan", "99 SECURITY DEFINER function sets enable_indexscan",
+                                     "99 SECURITY DEFINER function sets enable_bitmapscan"}, found
+
+
+def test_a_prologue_cannot_opt_into_the_planner_guard(vdb):
+    with vdb.admin() as c, c.transaction(force_rollback=True), pytest.raises(pg.CheckViolation):
+        c.execute("SELECT kernel.set_planner_guard(proc, true) FROM kernel.function_registry WHERE class = 'prologue' LIMIT 1")
+
+
+def test_the_planner_guard_opt_in_is_refused_for_an_unregistered_function(vdb):
+    with vdb.admin() as c, c.transaction(force_rollback=True), pytest.raises(pg.RaiseException, match="is not registered"):
+        c.execute("SELECT kernel.set_planner_guard('kernel.src_text(text, boolean)', true)")
 
 
 def test_a_content_column_is_allowed_when_the_function_is_registered_for_it(vdb):
@@ -668,6 +794,47 @@ def test_a_manifest_that_disagrees_with_the_registry_is_reported(vdb):
         finally:
             c.rollback()
     assert ("71 manifest and function registry disagree", "kt.notes_by_title(text,integer)") in found
+
+
+@pytest.mark.parametrize("name, alter", [
+    ("kt.notes_by_title(text,integer)", "SET enable_seqscan = off SET enable_indexscan = on SET enable_bitmapscan = on"),     # the guard without the flag
+    ("kt.notes_by_title_guarded(text,integer)", "RESET enable_bitmapscan"),                                                 # the flag with part of the guard
+    ("kt.notes_by_title_guarded(text,integer)", "RESET enable_seqscan RESET enable_indexscan RESET enable_bitmapscan"),      # the flag without the guard
+])
+def test_a_planner_guard_that_disagrees_with_the_manifest_is_reported(vdb, name, alter):
+    with vdb.admin(autocommit=False) as c:
+        try:
+            c.execute(f"ALTER FUNCTION {name} {alter}")
+            found = vetted.problems(c, FNS)
+        finally:
+            c.rollback()
+    assert ("71 manifest and function planner settings disagree", name) in found
+
+
+@pytest.mark.parametrize("name, flag", [
+    ("kt.notes_by_title(text,integer)", "true"),              # opted in in the registry, not in the manifest
+    ("kt.notes_by_title_guarded(text,integer)", "false"),     # the manifest flag without the registry's opt-in
+])
+def test_a_planner_guard_opt_in_that_disagrees_with_the_manifest_is_reported(vdb, name, flag):
+    with vdb.admin(autocommit=False) as c:
+        try:
+            c.execute(f"SELECT kernel.set_planner_guard('{name}', {flag})")
+            found = vetted.problems(c, FNS)
+        finally:
+            c.rollback()
+    assert ("71 manifest and function planner settings disagree", name) in found
+
+
+def test_a_planner_guard_opt_in_on_a_hand_written_function_is_reported(vdb):
+    """Hand-written functions are left out of the manifest comparison, so their opt-in is checked on its own."""
+    sig = sorted(vetted.HAND_WRITTEN)[0]
+    with vdb.admin(autocommit=False) as c:
+        try:
+            c.execute("SELECT kernel.set_planner_guard(%s, true)", (sig,))
+            found = vetted.problems(c, FNS)
+        finally:
+            c.rollback()
+    assert ("71 planner guard opted in for a function no manifest declares it for", sig) in found
 
 
 def test_a_manifest_entry_that_reads_a_table_without_vetted_read_is_reported(vdb):
@@ -739,6 +906,7 @@ def entry(**kw) -> dict:
     ({"args": [{"name": "p_x", "type": "text", "max_items": "3; SELECT 1"}]}, "max_items must be"),
     ({"scope": "lineage", "org_arg": "p_x; SELECT 1"}, "org_arg must be an identifier"),
     ({"ext": "yes"}, "ext must be true or false"),
+    ({"planner_guard": "yes"}, "planner_guard must be true or false"),
     ({"reads": ["kt.x; SELECT 1"]}, "a table name must be an identifier"),
     ({"body": "RAISE NOTICE 'x';"}, "RAISE is allowed only"),
     ({"body": "RAISE EXCEPTION 'x %', p_x USING ERRCODE = '22023';"}, "RAISE is allowed only"),
@@ -777,6 +945,23 @@ def test_the_rendered_function_follows_the_template():
     assert "GRANT EXECUTE ON FUNCTION kt.f(text, int, text, text[]) TO pipeshub_app;" in sql
     assert "REVOKE CREATE ON SCHEMA kt FROM pipeshub_vetted_kt;" in sql and "REVOKE pipeshub_vetted_kt FROM pipeshub_owner;" in sql
     assert "kernel.register_function('kt.f(text, int, text, text[])', 'read', NULL, 'org', false)" in sql
+
+
+def test_the_planner_guard_pins_exactly_its_three_settings_and_only_when_asked():
+    guarded = vetted.render(vetted.parse(entry(planner_guard=True)))
+    head = guarded[guarded.index("SECURITY DEFINER"):guarded.index("AS $fn$")]
+    assert re.findall(r"SET (enable_\w+) = (\w+)", head) == [("enable_seqscan", "off"), ("enable_indexscan", "on"), ("enable_bitmapscan", "on")]
+    assert vetted.PLANNER_GUARD == ("enable_seqscan=off", "enable_indexscan=on", "enable_bitmapscan=on")       # what check 99 accepts, as pg_proc.proconfig holds it
+    assert "enable_" not in vetted.render(vetted.parse(entry()))
+
+
+def test_the_generated_sql_records_the_planner_guard_opt_in_in_the_registry():
+    assert "PERFORM kernel.set_planner_guard('kt.f(text)', true);" in vetted.render(vetted.parse(entry(planner_guard=True)))
+    assert "set_planner_guard" not in vetted.render(vetted.parse(entry()))                  # a new function starts opted out
+    # a replaced function that dropped the flag withdraws its opt-in, where the kernel has the flag at all
+    replaced = vetted.render(vetted.parse(entry()), replace=True)
+    assert "PERFORM kernel.set_planner_guard('kt.f(text)', false);" in replaced
+    assert "to_regprocedure('kernel.set_planner_guard(regprocedure, boolean)') IS NOT NULL" in replaced
 
 
 def test_a_hostile_argument_name_or_message_cannot_break_out_of_the_generated_sql():
@@ -859,6 +1044,7 @@ def test_explain_sql_inlines_the_org_and_the_sample_arguments():
     fn = FNS["kt.notes_by_title(text, int)"]
     sql = vetted_harness.explain_sql(fn, ["it's", 5])
     assert "n.org_id = NULLIF(current_setting('app.org_id', true), '')" in sql and "n.title = 'it''s'" in sql and "LIMIT 5" in sql
+    assert r"n.title = 'a\1\n'" in vetted_harness.explain_sql(fn, [r"a\1\n", 5])          # text, not a replacement pattern
 
 
 # ---- per-schema owners ------------------------------------------------------------------------------------------------
@@ -867,7 +1053,8 @@ def test_each_function_belongs_to_its_schemas_vetted_owner(vdb):
     with vdb.admin() as c:
         owners = dict(c.execute("SELECT p.oid::regprocedure::text, p.proowner::regrole::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                                 "WHERE n.nspname IN ('kt', 'ku', 'kernel') AND p.prosecdef"))
-    assert owners == {"kt.notes_by_title(text,integer)": "pipeshub_vetted_kt", "kt.set_note_title(text,text)": "pipeshub_vetted_kt",
+    assert owners == {"kt.notes_by_title(text,integer)": "pipeshub_vetted_kt", "kt.notes_by_title_guarded(text,integer)": "pipeshub_vetted_kt",
+                      "kt.set_note_title(text,text)": "pipeshub_vetted_kt",
                       "kt.token_owner(text)": "pipeshub_vetted_kt", "ku.item_labels(integer)": "pipeshub_vetted_ku",
                       "kernel.org_lineage(text)": "pipeshub_vetted_kernel", "kernel.org_parent_ids(text)": "pipeshub_vetted_kernel",
                       "kernel.org_writes_held(text)": "pipeshub_vetted_kernel", "kernel.assert_org_writable(text)": "pipeshub_vetted_kernel",
@@ -886,7 +1073,8 @@ def test_a_vetted_owner_holds_nothing_outside_its_schema_and_nobody_is_its_membe
         assert c.execute("SELECT has_table_privilege('pipeshub_vetted_kt', 'kt.secrets', 'SELECT')").fetchone()[0] is False
         members = c.execute("SELECT m.member::regrole::text, m.inherit_option, m.set_option FROM pg_auth_members m "
                             "WHERE m.roleid IN (SELECT oid FROM pg_roles WHERE rolname LIKE 'pipeshub\\_vetted\\_%')").fetchall()
-        assert set(members) == {("pipeshub_owner", False, False)}                  # ADMIN only: it can hand the role out, never act as it
+        # ADMIN only: it can hand the role out, never act as it (and so may a managed service's administrator, which created the role)
+        assert set(members) == {("pipeshub_owner", False, False), *([(MANAGED_ADMIN, False, False)] if MANAGED_ADMIN else [])}
 
 
 def test_a_function_of_one_schema_cannot_read_another_schemas_tables(vdb):

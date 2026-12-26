@@ -439,6 +439,17 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
     record.sourceLastModifiedTimestamp ?? record.updatedAtTimestamp,
   );
 
+  const versionDate =
+    typeof record.sourceVersionTimestamp === 'number' && record.sourceVersionTimestamp > 0
+      ? formatTimestamp(record.sourceVersionTimestamp)
+      : undefined;
+  // Shown as the stated day string: parsing it as a Date would shift it for viewers west of UTC.
+  const documentDate = record.statedDocumentDate?.trim()
+    ? `${record.statedDocumentDate.trim()} (${t(
+        record.statedDocumentDateVia === 'app' ? 'recordView.labels.statedByApp' : 'recordView.labels.statedByUser',
+      )})`
+    : undefined;
+
   const statusHint = indexingStatusHint(record);
   const reasonReader = useIndexingReasonReader(record.uploadedBy, statusHint?.kind === 'reason' ? statusHint.content : null);
   const isAttachment = record.connectorName?.toUpperCase() === 'ATTACHMENTS';
@@ -635,7 +646,11 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={t('recordView.labels.origin')} value={originText} />
               <DetailRow label={t('recordView.labels.version')} value={record.version?.toString()} />
               <DetailRow label={t('recordView.labels.createdAt')} value={createdDate} />
-              <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} isLast />
+              {versionDate ? <DetailRow label={t('recordView.labels.versionDate')} value={versionDate} /> : null}
+              <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} isLast={!documentDate} />
+              {documentDate ? (
+                <DetailRow label={t('recordView.labels.documentDate')} value={documentDate} isLast />
+              ) : null}
             </Box>
 
             <OpenInGraphLink recordId={record.id} />

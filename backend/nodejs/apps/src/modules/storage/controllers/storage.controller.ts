@@ -279,9 +279,10 @@ export class StorageController {
       defaultConfig.endpoint,
     );
 
-    // The user-facing config route answers {} so storage secrets never reach a
-    // browser, and every caller shares what is cached here. A user's request
-    // therefore reads the internal route too, with a storage token for its org.
+    // The user-facing config route masks every credential (and renames the fields
+    // for the settings form), and every caller shares what is cached here. A
+    // user's request therefore reads the internal route too, with a storage token
+    // for its org: never point this cache at the user-facing route.
     const token =
       'user' in req && req.user
         ? scopedStorageServiceJwtGenerator(

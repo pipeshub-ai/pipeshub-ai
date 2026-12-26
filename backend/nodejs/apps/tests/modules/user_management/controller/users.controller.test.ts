@@ -41,7 +41,7 @@ import { setProjectRepository } from '../../../../src/libs/repositories/project'
 import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
-import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
+import { ProjectFileAccessService } from '../../../../src/modules/user_management/services/project-file-access.service';
 import { principalErasers } from '../support/principal-erasers';
 import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
 
@@ -222,10 +222,12 @@ describe('UserController', () => {
 
     next = sinon.stub();
 
-    // deleteUser calls find-then-revoke-then-pull; default both to no-op
+    // deleteUser ends the project file access, then pulls the memberships; default both to no-op
     // so tests that don't care about project cleanup aren't affected.
-    if (!(ProjectService.findProjectsWithLinkedKbForUser as any).restore) {
-      sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]);
+    if (!(ProjectFileAccessService.endForRemoval as any).restore) {
+      sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]);
+      sinon.stub(ProjectFileAccessService, 'giveBack').resolves();
+      sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     }
     if (!(ProjectService.removeUserFromAllProjects as any).restore) {
       sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves();
@@ -3254,7 +3256,6 @@ describe('UserController', () => {
 
   describe('deleteUser: the connectors service first', () => {
     const userId = '507f1f77bcf86cd799439011';
-    const project = { _id: 'p1', orgId: '507f1f77bcf86cd799439012', linkedKnowledgeBaseId: 'kb1' } as any;
     let mockUser: Record<string, unknown>;
     let groups: sinon.SinonStub;
     let removal: sinon.SinonStub;
@@ -3275,7 +3276,6 @@ describe('UserController', () => {
       stubOAuthAppsForDeletedUser([]);
       sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
       removal = stubRemovalOf(mockUser as { isDeleted: boolean });
-      (ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).resolves([project]);
     });
 
     const deleting = (personalInstances: unknown): UserController =>
@@ -3284,13 +3284,13 @@ describe('UserController', () => {
         null, null, null, null, null, personalInstances as any,
       );
 
-    for (const down of ['revoke', 'personalInstances'] as const) {
-      it(`leaves the account as it was when the ${down === 'revoke' ? 'project KB revoke' : 'personal instance erase'} times out`, async () => {
-        const revoke = sinon
-          .stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission')
-          .callsFake(async () => {
-            if (down === 'revoke') throw new Error('upstream timeout');
-          });
+    for (const down of ['projectFiles', 'personalInstances'] as const) {
+      it(`leaves the account as it was when the ${down === 'projectFiles' ? 'end of the project file access' : 'personal instance erase'} times out`, async () => {
+        const taken = [{ id: 'kb-1', role: 'READER', listed: false }];
+        const end = (ProjectFileAccessService.endForRemoval as sinon.SinonStub).callsFake(async () => {
+          if (down === 'projectFiles') throw new Error('upstream timeout');
+          return taken;
+        });
         const personalInstances = {
           eraseUser: sinon.stub().callsFake(async () => {
             if (down === 'personalInstances') throw new Error('upstream timeout');
@@ -3302,7 +3302,7 @@ describe('UserController', () => {
         await deleting(personalInstances).deleteUser(req, res, next);
 
         expect((next.firstCall.args[0] as Error).message).to.equal('upstream timeout');
-        expect(revoke.calledOnce).to.be.true;
+        expect(end.calledOnceWith(mockConfig, String(mockUser.orgId), userId)).to.be.true;
         expect(groups.called, 'still in every group').to.be.false;
         expect((OAuthApp.find as sinon.SinonStub).called, 'apps and projects not handed over').to.be.false;
         expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).called, 'still a project member').to.be.false;
@@ -3310,23 +3310,103 @@ describe('UserController', () => {
         expect(removal.called).to.be.false;
         expect(mockUser.isDeleted).to.be.false;
         expect(mockEventService.publishEvent.called).to.be.false;
+        // No answer: what was taken is not known.
+        expect((ProjectFileAccessService.giveBack as sinon.SinonStub).args).to.deep.equal([
+          [mockConfig, String(mockUser.orgId), userId, down === 'projectFiles' ? undefined : taken],
+        ]);
       });
     }
 
-    it('revokes the project KB grants and erases the personal instances before the groups and memberships go', async () => {
-      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+    it('a removal that stops late, or finds them promoted, gives back their file access and leaves them in their projects', async () => {
+      const taken = [{ id: 'kb-1', role: 'WRITER', listed: true }];
+      (ProjectFileAccessService.endForRemoval as sinon.SinonStub).resolves(taken);
+      const giveBack = ProjectFileAccessService.giveBack as sinon.SinonStub;
+      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
+      (UserCredentials.updateOne as sinon.SinonStub).onFirstCall().rejects(new Error('store down'));
+      await controller.deleteUser(req, res, next);
+      removal.onFirstCall().resolves(null);
+      await controller.deleteUser(req, res, next);
+
+      expect(next.args.map(([e]) => (e as Error).message)[0]).to.equal('store down');
+      expect(next.callCount).to.equal(2);
+      expect(giveBack.args.map((args) => args[3])).to.deep.equal([taken, taken]);
+      expect(leave.called).to.be.false;
+
+      await controller.deleteUser(req, res, next);
+      expect(mockUser.isDeleted).to.be.true;
+      expect(leave.calledOnce).to.be.true;
+      expect(giveBack.calledTwice).to.be.true;
+    });
+
+    it('an account that is removed but still listed in projects is announced all the same', async () => {
+      (ProjectService.removeUserFromAllProjects as sinon.SinonStub).rejects(new Error('store down'));
+      await controller.deleteUser(req, res, next);
+      expect(next.called).to.be.false;
+      expect(mockEventService.publishEvent.calledOnce).to.be.true;
+    });
+
+    it('ends the project file access and erases the personal instances before the groups and memberships go', async () => {
+      const end = ProjectFileAccessService.endForRemoval as sinon.SinonStub;
       const personalInstances = { eraseUser: sinon.stub().resolves(0), eraseOrg: sinon.stub() };
       const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
 
       await deleting(personalInstances).deleteUser(req, res, next);
 
       expect(next.called).to.be.false;
-      expect(revoke.calledOnceWith(sinon.match.any, sinon.match.any, project, userId, 'user')).to.be.true;
-      expect(revoke.calledBefore(personalInstances.eraseUser)).to.be.true;
+      expect(end.calledOnceWith(mockConfig, String(mockUser.orgId), userId)).to.be.true;
+      expect(end.calledBefore(personalInstances.eraseUser)).to.be.true;
       expect(personalInstances.eraseUser.calledBefore(groups)).to.be.true;
       expect(groups.calledBefore(leave)).to.be.true;
       expect(leave.calledOnceWith(req.user.orgId, userId)).to.be.true;
       expect(mockUser.isDeleted).to.be.true;
+    });
+
+    it('a removal that fails after the projects moved gives them back, and the second try hands them over again', async () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      req.user._id = req.user.userId = heir;
+      let owner = userId;
+      const transferOwner = sinon.stub().callsFake(async (_org: string, from: string, to: string) => {
+        if (owner !== from) return [];
+        owner = to;
+        return ['p1'];
+      });
+      setProjectRepository({ transferOwner } as never);
+      (UserCredentials.updateOne as sinon.SinonStub).onFirstCall().rejects(new Error('store down'));
+
+      await controller.deleteUser(req, res, next);
+      expect((next.firstCall.args[0] as Error).message).to.equal('store down');
+      expect(owner, 'the account is still there, and so are its projects').to.equal(userId);
+      expect(removal.called).to.be.false;
+
+      await controller.deleteUser(req, res, next);
+      expect(next.calledOnce).to.be.true;
+      expect(owner).to.equal(heir);
+      const { purge } = removal.firstCall.args[1].$set;
+      expect(purge, 'what a restore gives back').to.deep.equal({ heirUserId: heir, handedOverProjects: ['p1'] });
+      expect(mockEventService.publishEvent.calledOnce).to.be.true;
+    });
+
+    it('a failure after the account is removed leaves the projects with the heir, and one of the give-back hides no error', async () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      req.user._id = req.user.userId = heir;
+      const transferOwner = sinon.stub().resolves(['p1']);
+      setProjectRepository({ transferOwner } as never);
+      mockEventService.publishEvent.onFirstCall().callsFake(async () => {
+        expect(mockUser.isDeleted).to.be.true;
+        // Restored at this moment: what goes back is then the restore's to do.
+        mockUser.isDeleted = false;
+        throw new Error('broker down');
+      });
+      await controller.deleteUser(req, res, next);
+      expect((next.lastCall.args[0] as Error).message).to.equal('broker down');
+      expect(transferOwner.calledOnce).to.be.true;
+
+      mockUser.isDeleted = false;
+      transferOwner.onThirdCall().rejects(new Error('projects down'));
+      (UserCredentials.updateOne as sinon.SinonStub).rejects(new Error('store down'));
+      await controller.deleteUser(req, res, next);
+      expect((next.lastCall.args[0] as Error).message).to.equal('store down');
+      expect(transferOwner.calledThrice).to.be.true;
     });
   });
 
@@ -4219,6 +4299,49 @@ describe('UserController', () => {
       expect(record.called).to.be.false;
     });
 
+    it('ends the project file access left to every removed account before any of them comes back', async () => {
+      req.body = { emails: ['one@test.com', 'two@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const purge = { heirUserId: 'a1', handedOverProjects: ['p1'] };
+      const asked = Date.now();
+      let read = Infinity;
+      const gone = [
+        { _id: 'du1', email: 'one@test.com', isDeleted: true, purge },
+        { _id: 'du2', email: 'two@test.com', isDeleted: true },
+      ];
+      sinon.stub(Users, 'find').callsFake((async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        read = Math.min(read, Date.now());
+        return gone;
+      }) as any);
+      const record = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
+      const end = ProjectFileAccessService.endForRestore as sinon.SinonStub;
+      end.onSecondCall().rejects(new Error('connectors service down'));
+      setProjectRepository({ transferOwner: async () => [] } as never);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.addManyUsers(req, res, next);
+
+      // The second one fails: the first stays removed too, and the invite can be sent again.
+      expect(end.args.map((args) => [args[2], args[3]])).to.deep.equal([['du1', purge], ['du2', undefined]]);
+      // From before the accounts were read: what another invite gave them since stays.
+      for (const [, , , , readAt] of end.args) expect(readAt).to.be.within(asked, read - 1);
+      expect(restore.called).to.be.false;
+      expect(record.called).to.be.false;
+      expect((next.firstCall.args[0] as Error).message).to.equal('connectors service down');
+
+      end.reset();
+      end.resolves();
+      next.resetHistory();
+      await controller.addManyUsers(req, res, next);
+      expect(end.callCount).to.equal(2);
+      expect(end.secondCall.calledBefore(restore.firstCall)).to.be.true;
+    });
+
     it('restores nothing when the restore cannot be recorded', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };
       stubActorAsOrgAdmin();
@@ -5047,6 +5170,8 @@ describe('UserController', () => {
   // -----------------------------------------------------------------------
   describe('createUser - success', () => {
     beforeEach(() => {
+      // Every request has an address; the credential store requires it for a starting password.
+      req.ip = '10.0.0.1';
       // A sample-account address looks for removed leftovers first; none here.
       sinon.stub(getUserRepository(), 'listRemovedIdsByEmail').resolves([]);
     });
@@ -5122,7 +5247,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       const userSave = sinon.stub(Users.prototype, 'save').resolves();
-      const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
+      const credentialSave = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
 
       await controller.createUser(req, res, next);
 
@@ -5130,7 +5255,7 @@ describe('UserController', () => {
       expect(res.status.calledWith(201)).to.be.true;
       expect(userSave.calledOnce).to.be.true;
       expect(credentialSave.calledOnce).to.be.true;
-      const credential = credentialSave.firstCall.thisValue;
+      const credential = credentialSave.firstCall.args[1].$setOnInsert;
       expect(credential.hashedPassword).to.be.a('string');
       expect(credential.hashedPassword).to.not.equal('Str0ng-pass!');
       // The plaintext must not land on the user document.
@@ -5149,7 +5274,7 @@ describe('UserController', () => {
       };
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const userSave = sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(bcrypt, 'hash').rejects(new Error('hash failed'));
 
       await controller.createUser(req, res, next);
@@ -5172,7 +5297,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential save failed'));
+      sinon.stub(UserCredentials, 'updateOne').rejects(new Error('credential save failed'));
       sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
 
@@ -5195,7 +5320,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(UserGroups, 'updateOne').resolves();
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential save failed'));
+      sinon.stub(UserCredentials, 'updateOne').rejects(new Error('credential save failed'));
       sinon.stub(UserCredentials, 'deleteOne').resolves();
       stubUndoRemoval().returns({ select: sinon.stub().returnsThis(), lean: sinon.stub().rejects(new Error('db down')) } as any);
 
@@ -5214,7 +5339,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
@@ -5240,7 +5365,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
@@ -5266,7 +5391,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       const userDelete = stubUndoRemoval();
@@ -5287,7 +5412,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves();
       const credentialDelete = sinon.stub(UserCredentials, 'deleteOne').resolves();
       stubUndoRemoval({ _id: 'saved' }, null);
@@ -5308,7 +5433,7 @@ describe('UserController', () => {
       };
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').resolves();
-      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
       sinon.stub(UserGroups, 'updateOne').rejects(new Error('group write failed'));
       sinon.stub(UserCredentials, 'deleteOne').rejects(new ServiceUnavailableError('connection reset by peer'));
       const userDelete = stubUndoRemoval();
@@ -5334,7 +5459,7 @@ describe('UserController', () => {
       const order: string[] = [];
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(Users.prototype, 'save').callsFake(async () => { order.push('user'); });
-      sinon.stub(UserCredentials.prototype, 'save').callsFake(async () => { order.push('credential'); });
+      sinon.stub(UserCredentials, 'updateOne').callsFake((async () => { order.push('credential'); return { upsertedCount: 1 }; }) as any);
       sinon.stub(UserGroups, 'updateOne').callsFake(async () => { order.push('group'); });
       mockEventService.publishEvent.callsFake(async () => { order.push('event'); });
 
@@ -5369,7 +5494,7 @@ describe('UserController', () => {
         req.body = { email, fullName: 'Someone Real', password: 'Str0ng-pass!' };
         const groupUpdate = sinon.stub(UserGroups, 'updateOne').resolves({} as any);
         const userSave = sinon.stub(Users.prototype, 'save').resolves();
-        const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
+        const credentialSave = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
 
         await controller.createUser(req, res, next);
 
@@ -5389,7 +5514,7 @@ describe('UserController', () => {
       sinon.stub(Users, 'findOne').resolves(null);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       sinon.stub(Users.prototype, 'save').resolves();
-      const credentialSave = sinon.stub(UserCredentials.prototype, 'save').resolves();
+      const credentialSave = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as any);
 
       await controller.createUser(req, res, next);
 
@@ -7064,6 +7189,7 @@ describe('UserController', () => {
 
       await controller.addManyUsers(req, res, next);
 
+      expect(mockMailService.sendMail.firstCall.args[0].templateData.rejoin).to.equal(true);
       if (!next.called) {
         expect(res.status.calledWith(502)).to.be.true;
         const response = res.json.firstCall.args[0];

@@ -42,6 +42,7 @@ from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
 from harness_core.models.call_options import (
     PARALLEL_TOOL_CALLS,
     PROMPT_CACHE_KEY,
+    call_cache_salt,
     current_call_options,
 )
 from harness_core.models.open_models import REASONING_FIELDS
@@ -254,16 +255,22 @@ def _marked(block: dict[str, Any]) -> dict[str, Any]:
 
 
 def _system_parts(
-    system: str | None, system_blocks: list[str] | None, *, mark_stable: bool,
+    system: str | None, system_blocks: list[str] | None, *, mark_stable: bool, salt: str = "",
 ) -> list[tuple[str, bool]]:
     """The system prompt as one system message per part, each with whether
     it ends in a cache breakpoint. With one, the stable block is a message
     of its own: on Chat Completions a change later in the same message
-    misses the cache even past an explicit breakpoint."""
+    misses the cache even past an explicit breakpoint. ``salt`` opens it
+    (``OpenAICachePlan.salt``)."""
     stable, volatile = split_system_prompt(system, system_blocks)
+    if salt:
+        stable = salt + stable
     if mark_stable and stable:
         return [(stable, True), *([(volatile, False)] if volatile else [])]
-    text = system or "\n\n".join(block for block in system_blocks or [] if block)
+    if salt:
+        text = "\n\n".join(part for part in (stable, volatile) if part)
+    else:
+        text = system or "\n\n".join(block for block in system_blocks or [] if block)
     return [(text, False)] if text else []
 
 
@@ -684,7 +691,9 @@ class OpenAITransport(LLMTransport):
         plan = self._cache_plan if cache_markers else OpenAICachePlan()
         formatted = [
             {"role": "system", "content": [_marked({"type": "text", "text": text})] if marked else text}
-            for text, marked in _system_parts(system, system_blocks, mark_stable=plan.breakpoint)
+            for text, marked in _system_parts(
+                system, system_blocks, mark_stable=plan.breakpoint, salt=call_cache_salt(self._cache_plan.salt),
+            )
         ]
         relocated = relocated_images(messages)
         for index, msg in enumerate(messages):
@@ -740,7 +749,9 @@ class OpenAITransport(LLMTransport):
         system_items = [
             {"type": "message", "role": "system",
              "content": [_marked({"type": "input_text", "text": text})] if marked else text}
-            for text, marked in _system_parts(system, system_blocks, mark_stable=self._cache_plan.breakpoint)
+            for text, marked in _system_parts(
+                system, system_blocks, mark_stable=self._cache_plan.breakpoint, salt=call_cache_salt(self._cache_plan.salt),
+            )
         ]
         items = format_responses_input(messages, None, keep_state=self._keep_state)
         if self._cache_plan.last_message and items:
@@ -1093,24 +1104,27 @@ class OpenAITransport(LLMTransport):
         return AssistantMessage(content=text, tool_calls=tool_calls or None)  # pyright: ignore[reportArgumentType]
 
     def _record_usage(
-        self, input_tokens: int, output_tokens: int, cache_read: int, cache_write: int = 0, *, reasoning: int = 0
+        self, input_tokens: int, output_tokens: int, cache_read: int | None, cache_write: int = 0, *, reasoning: int = 0
     ) -> TokenUsage:
         """Bump the cumulative counters and build the per-call TokenUsage.
 
         Shared by both API shapes: the Responses API names every usage field
         differently, so only the extraction differs, never the accounting.
+        ``cache_read`` None: the server sent no cached-token count (many
+        OpenAI-compatible servers), so the cache counts are unknown.
         """
         self.total_input_tokens += input_tokens
         self.total_output_tokens += output_tokens
         self.total_llm_calls += 1
-        self.total_cache_read_tokens += cache_read
+        self.total_cache_read_tokens += cache_read or 0
         self.total_cache_write_tokens += cache_write
         return TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            cache_read_tokens=cache_read,
+            cache_read_tokens=cache_read or 0,
             cache_write_tokens=cache_write,
             reasoning_tokens=reasoning,
+            cache_reported=cache_read is not None,
         )
 
     @staticmethod
@@ -1134,12 +1148,12 @@ class OpenAITransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         input_tokens = _int_field(usage, "prompt_tokens")
         output_tokens = _int_field(usage, "completion_tokens")
         details = getattr(usage, "prompt_tokens_details", None)
-        cached = _int_field(details, "cached_tokens")
+        cached = _int_field(details, "cached_tokens") if isinstance(getattr(details, "cached_tokens", None), int) else None
         written = _int_field(details, "cache_write_tokens")
         reasoning = _int_field(getattr(usage, "completion_tokens_details", None), "reasoning_tokens")
 

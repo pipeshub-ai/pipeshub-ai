@@ -372,7 +372,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             for (const d of done) if (d.status === 'rejected') expect(d.reason).to.be.instanceOf(BadRequestError);
             expect(done.filter((d) => d.status === 'fulfilled'), `round ${round}`).to.have.length(1);
             expect(await inOrg(org, () => users.countActiveAdmins(org))).to.equal(4);
-            const loser = done[0].status === 'rejected' ? a : b;
+            const loser = done[0]!.status === 'rejected' ? a : b;
             const removed = await inOrg(org, () => users.getAny(org, loser.removed._id));
             const pending = await inOrg(org, () => users.getAny(org, loser.pending._id));
             expect([removed?.isDeleted, removed?.role, pending?.role]).to.deep.equal([true, 'member', 'member']);

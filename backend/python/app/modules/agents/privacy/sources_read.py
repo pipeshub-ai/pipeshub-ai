@@ -6,8 +6,9 @@ is readable to that reader now. The answer carries the list as `sourcesRead`
 (`{"recordIds": [...], "complete": bool}`), built from the request's tool state
 as the citation journal reads it (``app.harness.citations``): the records and
 blocks the tools put there, and the record ids navigation surfaced. Public web
-results name no record and are left out. An item that names no record, or a
-list past `MAX_SOURCES_READ`, makes it incomplete, which Node treats as unknown.
+results name no record and are left out. A chat message, an item that names no
+record, or a list past `MAX_SOURCES_READ`, makes it incomplete, which Node treats
+as unknown.
 
 It only describes what was read; nothing here reaches the model.
 """
@@ -37,6 +38,11 @@ def _is_web(item: Mapping[str, Any]) -> bool:
     return item.get("sourceKind") == "web" or item.get("origin") == "WEB_SEARCH"
 
 
+def _is_chat(item: Mapping[str, Any]) -> bool:
+    kind = item.get("sourceKind")
+    return isinstance(kind, str) and kind.strip().lower() == "chat"
+
+
 def sources_read(
     *,
     records: Mapping[str, Any] | None = None,
@@ -62,6 +68,11 @@ def sources_read(
         metadata = item.get("metadata")
         entry = metadata if isinstance(metadata, Mapping) else item
         if _is_web(entry):
+            continue
+        # Private to its conversation, which no record check decides; listed, Node's deletion sweep would read the
+        # chat's id as a deleted record.
+        if _is_chat(entry):
+            complete = False
             continue
         record_id = _record_id(entry)
         if record_id is None:

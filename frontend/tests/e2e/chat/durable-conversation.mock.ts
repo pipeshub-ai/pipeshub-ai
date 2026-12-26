@@ -117,6 +117,7 @@ export async function mockInFlightConversation(page: Page, c: InFlightConversati
           ...c.stored(),
           id: c.sessionId,
           access: c.access ?? { isOwner: true, accessLevel: 'OWNER' },
+          durable: true,
           activeRunId: c.stream.finished ? null : c.runId,
         },
         filters: {},
