@@ -9410,9 +9410,10 @@ class DataSourceEntitiesProcessor:
     @retry_on_deadlock()
     async def replace_record_grants(self, record: Record, permissions: list[Permission]) -> None:
         """Replace every grant a stored record has of its own, whoever holds it, by these, in one write. What it
-        inherits, and everything else about it, stays as stored; the full sync in progress is told nothing."""
+        inherits, and everything else about it, stays as stored; the full sync in progress is told nothing. Refused like
+        every other save when a re-index asks for it and a sync has run since it read the source."""
         await self.limit_if_licence_lapsed([record.connector_id])
-        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
+        async with grant_fence().shared(), self._delete_transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store, replace=True)
         await self._access_changed([record.connector_id])
 
