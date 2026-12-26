@@ -83,6 +83,9 @@ spec:
       app.kubernetes.io/component: mongodb
   template:
     metadata:
+      annotations:
+        # /etc/mongosh.conf is a subPath mount, which a running pod never re-reads: a changed config must replace the pods.
+        checksum/mongosh-config: {{ include (print $.Template.BasePath "/mongosh-config.yaml") . | sha256sum }}
       labels:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: mongodb
@@ -200,6 +203,10 @@ spec:
               mountPath: /data/db
             - name: keyfile
               mountPath: /keyfile
+            - name: mongosh-config
+              mountPath: /etc/mongosh.conf
+              subPath: mongosh.conf
+              readOnly: true
             {{- if $tls }}
             {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- end }}
@@ -234,6 +241,9 @@ spec:
             defaultMode: 0400
         - name: keyfile
           emptyDir: {}
+        - name: mongosh-config
+          configMap:
+            name: {{ .Release.Name }}-mongosh-config
         {{- if $tls }}
         - name: mongodb-tls
           secret:
@@ -368,12 +378,19 @@ spec:
                   }
                 }
               '
-          {{- if $tls }}
           volumeMounts:
+            - name: mongosh-config
+              mountPath: /etc/mongosh.conf
+              subPath: mongosh.conf
+              readOnly: true
+            {{- if $tls }}
             {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
-          {{- end }}
-      {{- if $tls }}
+            {{- end }}
       volumes:
+        - name: mongosh-config
+          configMap:
+            name: {{ .Release.Name }}-mongosh-config
+        {{- if $tls }}
         {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
-      {{- end }}
+        {{- end }}
 {{- end }}

@@ -103,6 +103,9 @@ services:
     ports:
       - "${FAULT_NEO4J_PORT:-29132}:7687"
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      NEO4J_dbms_usage__report_enabled: "false"
+      NEO4J_client_allow__telemetry: "false"
       NEO4J_AUTH: neo4j/fault-suite-graph
       NEO4J_server_memory_heap_max__size: 512m
       NEO4J_server_memory_pagecache_size: 64m
@@ -115,6 +118,9 @@ services:
   qdrant:
     profiles: ["degraded"]
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
+    environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      - QDRANT__TELEMETRY_DISABLED=true
     ulimits:
       nofile:
         soft: 50000

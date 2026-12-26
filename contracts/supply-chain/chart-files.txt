@@ -27,6 +27,7 @@ templates/httproute.yaml
 templates/ingress.yaml
 templates/kafka-statefulset.yaml
 templates/mongodb-statefulset.yaml
+templates/mongosh-config.yaml
 templates/neo4j-statefulset.yaml
 templates/networkpolicy.yaml
 templates/paid-calls-service.yaml
