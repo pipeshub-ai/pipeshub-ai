@@ -3400,6 +3400,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect(await w.holds(w.bob, 'bob-1')).to.equal(true);
         });
 
+        it('put back only while nothing was written since the edit', async () => {
+          const w = await setup();
+          const edited = (await w.edit(w.bob, 'osprey question'))!;
+          const later = (await w.edit(w.bob, 'crane question'))!;
+          expect(await w.edit(w.bob, 'heron question', { atChangeRev: edited.changeRev })).to.equal(null);
+          expect((await w.read())[0]).to.include({ content: 'crane question', changeRev: later.changeRev });
+          expect(await w.edit(w.bob, 'heron question', { atChangeRev: later.changeRev })).to.not.equal(null);
+          expect((await w.read())[0]!.content).to.equal('heron question');
+        });
+
         it('its own writer edits it, or the chat was never handed over: it stays as it is but for its words', async () => {
           const never = await setup();
           await never.edit(never.ann, 'osprey question');

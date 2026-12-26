@@ -527,6 +527,9 @@ export async function rewriteQuestion(
     sessionId,
     messageType: 'user_query',
     ...NOT_REMOVED,
+    ...(writer?.atChangeRev !== undefined && {
+      changeRev: writer.atChangeRev,
+    }),
   };
   const before =
     typeof files?.putBy === 'string' || writer !== undefined
