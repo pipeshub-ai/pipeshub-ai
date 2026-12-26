@@ -6198,6 +6198,10 @@ components:
           pattern: '^$|^\+?[0-9]{10,15}$'
         designation:
           type: string
+        language:
+          type: string
+          enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+          description: The screen language the user chose for their account. Absent until they choose one.
         kind:
           title: Kind
           type: string
@@ -8999,6 +9003,10 @@ components:
         designation:
           type: string
           description: Job title/designation
+        language:
+          type: string
+          enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+          description: The screen language the user chose for their account. Absent until they choose one.
         kind:
           type: string
           enum: [human, service]
@@ -9140,6 +9148,10 @@ components:
         designation:
           type: string
           description: Job title/designation
+        language:
+          type: string
+          enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+          description: The screen language the user chose for their account. Absent until they choose one.
         kind:
           type: string
           enum: [human, service]
@@ -46564,6 +46576,77 @@ paths:
               still a member; please try again in a moment.`), nothing was changed.
             - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
               account can still use.` The user is a member; do not repeat the request to finish.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /users/{id}/language:
+    patch:
+      tags:
+        - Users
+      summary: Set your screen language
+      description: |
+        Saves the screen language the caller chose, so the app shows it on every device and browser they sign in
+        from. Only the caller's own id is accepted: anyone else, an org admin included, gets `403`.
+      operationId: updateUserLanguage
+      security:
+        - bearerAuth: []
+        - oauth2: [user:write]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The caller's own user ID (24-character MongoDB ObjectId)
+          schema:
+            type: string
+            pattern: '^[a-fA-F0-9]{24}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [language]
+              properties:
+                language:
+                  type: string
+                  enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+      responses:
+        '200':
+          description: The language was saved
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [language]
+                properties:
+                  language:
+                    type: string
+                    enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+        '400':
+          description: A language the app does not have, another body field, or an invalid user ID (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The id is not the caller's (`You can change only your own language`), or an OAuth access token
+            without the `user:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The caller's account was removed (`User not found`).
           content:
             application/json:
               schema:

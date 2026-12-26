@@ -41,6 +41,7 @@ export function userRow(d: NeutralDoc): Row {
         ? true
         : bool(d.hasLoggedIn),
     designation: str(d.designation),
+    language: str(d.language),
     kind: str(d.kind) ?? 'human',
     description: str(d.description),
     is_disabled: unclosed || bool(d.isDisabled),

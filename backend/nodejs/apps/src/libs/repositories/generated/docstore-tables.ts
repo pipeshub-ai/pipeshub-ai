@@ -497,9 +497,13 @@ export interface IdentityUsers {
   updated_at: Date;
   deleted_at: Date | null;
   purge: unknown;
+<<<<<<< HEAD
   push_hold: Generated<string | null>;
   push_life: string | null;
   push_closed_life: string | null;
+=======
+  language: string | null;
+>>>>>>> 15d84adea7 (feat(users): save a person's screen language on their account)
 }
 
 export interface IntegrationsSlackThreads {
