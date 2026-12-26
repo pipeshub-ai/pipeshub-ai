@@ -1,5 +1,6 @@
 import { editionBoot } from '../src/config';
 import { checkStores } from '../src/libs/config/store-record';
+import { resetRedisProviderRegistry } from '../src/libs/services/redis/connectionProviderFactory';
 import { getOrgRepository } from '../src/libs/repositories/org';
 import path from 'path';
 import os from 'os';
@@ -1857,6 +1858,58 @@ describe('Application', () => {
         .resolves({ success: true, migratedKeys: [], failedKeys: [], skippedKeys: [] });
       expect(await refused()).to.contain('etcd');
       expect(recorded()).to.contain('key-value=etcd');
+    });
+
+    // A mode that only REDIS_PROVIDER_MODULE registers (backend/env.template): the flag read comes before initialize()
+    it('loads and prepares the Redis provider before it reads the copy flag', async () => {
+      const fixture = require.resolve('./fixtures/fakeRedisProviderModule');
+      RedisConnectionProviderFactory.resetForTests(['fake-fixture']);
+      resetRedisProviderRegistry();
+      delete require.cache[fixture];
+      const before = [process.env.REDIS_MODE, process.env.REDIS_PROVIDER_MODULE];
+      Object.assign(process.env, {
+        REDIS_MODE: 'fake-fixture',
+        REDIS_PROVIDER_MODULE: fixture,
+      });
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable')
+        .resolves(false);
+      try {
+        await new Application().preInitMigration();
+      } finally {
+        restoreEnv('REDIS_MODE', before[0]);
+        restoreEnv('REDIS_PROVIDER_MODULE', before[1]);
+        resetRedisProviderRegistry();
+        // as the next file to load it expects: not registered, not cached
+        RedisConnectionProviderFactory.resetForTests(['fake-fixture']);
+        delete require.cache[fixture];
+      }
+    });
+
+    it('leaves a conflict to the one message the start stops with', async () => {
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype as any, 'connect')
+        .callsFake(async function (this: any) {
+          this.redisClient = { get: async () => 'newer', quit: async () => 'OK' };
+          this.etcdClient = {
+            getAll: () => ({ keys: async () => ['/a'] }),
+            get: () => ({ string: async () => 'older' }),
+            close: async () => {},
+          };
+        });
+      const error = mockLogger.error as sinon.SinonStub;
+      expect(await refused()).to.contain('Redis already holds other values');
+      const printed = error.getCalls().filter((c) => JSON.stringify(c.args).includes('Redis already holds'));
+      expect(printed).to.have.lengthOf(0);
+    });
+
+    it('logs why a record was not compared', async () => {
+      fs.writeFileSync(file(), 'graph=neo4j\n');
+      etcd(false, false);
+      const warn = mockLogger.warn as sinon.SinonStub;
+      await new Application().preInitMigration();
+      expect(warn.getCalls().some((c) => String(c.args[0]).includes('cannot be read'))).to.equal(true);
     });
 
     it('stops with the keys named where Redis differs from etcd, and records nothing', async () => {

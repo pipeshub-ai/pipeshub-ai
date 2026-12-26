@@ -292,7 +292,6 @@ export class KVStoreMigrationService {
           missing.filter(([key]) => !settled.has(key)).length,
           keyPrefix,
         );
-        this.logger.error(result.error);
         return result;
       }
       if (result.failedKeys.length > 0) return result;

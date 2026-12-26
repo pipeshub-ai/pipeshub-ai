@@ -559,6 +559,18 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(data.get(flag)).to.equal('true')
     })
 
+    it('counts a key another start wrote first, with the same value, as copied', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1' }, {
+        beforeSet: async (k) => {
+          if (k === a) data.set(a, '1')
+        },
+      }).migrate()
+      expect(result).to.include({ success: true })
+      expect(result.conflicts).to.equal(undefined)
+      expect(result.migratedKeys).to.deep.equal(['/a'])
+    })
+
     it('keeps a setting saved while it was stalled before its write', async () => {
       const data = new Map<string, string>()
       const etcd = { '/a': 'etcd' }
