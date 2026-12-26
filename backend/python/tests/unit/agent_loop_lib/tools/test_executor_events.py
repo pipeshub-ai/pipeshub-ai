@@ -48,6 +48,22 @@ async def test_a_failed_tool_and_one_that_raised_are_failures() -> None:
     assert SECRET not in repr(events)
 
 
+async def test_a_failure_is_announced_with_its_code_and_a_success_with_none() -> None:
+    with captured_events("tool.call.completed") as events:
+        for output in (
+            ToolOutput(success=False, error=OUTPUT, error_code="not_found"),
+            ToolOutput(success=False, error=OUTPUT),
+            ToolOutput(success=True, data=OUTPUT),
+        ):
+            await _executor(_Tool(_returns(output))).call_tool(_call())
+        await _executor(_Tool(_raises(TimeoutError(SECRET)))).call_tool(_call())
+        await _executor(_Tool(_returns(ToolOutput(success=True)))).call_tool(_call(nope=1))
+
+    codes = [call["error_code"] for call in facts(events, "tool.call.completed")]
+    assert codes == ["not_found", "failed", None, "timeout", "invalid_call"]
+    assert OUTPUT not in repr(events) and SECRET not in repr(events)
+
+
 async def test_a_name_the_model_made_up_is_not_kept() -> None:
     with captured_events("tool.call.completed") as events:
         await _executor().call_tool(_call(name="made_up_" + SECRET))
