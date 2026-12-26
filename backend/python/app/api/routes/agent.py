@@ -10,6 +10,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from dataclasses import replace
 from logging import Logger
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -75,6 +76,14 @@ from app.agents.versions import (
     agent_definition,
     pinned_agent,
     without_replaced_skills,
+)
+from app.api.agent_knowledge_limit import (
+    hide_sources_outside_connection,
+    knowledge_to_save,
+)
+from app.api.connection_limit import (
+    connector_outside_connection,
+    connectors_inside_connection,
 )
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
@@ -1786,8 +1795,21 @@ def _write_hooks(
             current_org_id(), is_admin=is_request_admin(request),
         )
 
+    kept_sources: set[str] = set()  # over the tries of this one save
+
+    async def bounded_knowledge(
+        incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any],
+    ) -> dict[str, dict[str, Any]]:
+        # Only a rollback writes a stored version (keep_gone is False).
+        return await knowledge_to_save(
+            request, services["graph_provider"], _get_user_context(request)["userId"], current_org_id(),
+            incoming, stored_knowledge, restores_version=not keep_gone, kept_before=kept_sources,
+        )
+
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
+        knowledge_to_save=bounded_knowledge if connection_limit(request.state.user) is not None else None,
+        may_name_source=lambda connector_id: not connector_outside_connection(request, connector_id),
         check_sources=check_sources if keep_gone else check_version_sources,
         closed_sources=closed_sources,
         check_limits=check_limits,
@@ -1970,6 +1992,9 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
         await hide_names_the_viewer_cannot_open(
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_sources_outside_connection(
+            request, services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
         )
         await hide_closed_own_collections(
             services["graph_provider"], [(agent.get("createdBy"), agent.get("knowledge") or [])], user_doc["_key"], org_key,
@@ -2258,6 +2283,7 @@ async def _hide_frozen_names(
     await hide_closed_own_collections(
         graph, [((agent or {}).get("createdBy"), knowledge)], user_doc["_key"], current_org_id(), _log,
     )
+    await hide_sources_outside_connection(request, graph, [knowledge], user_id, current_org_id())
 
 
 async def _exported_definition(
@@ -2423,6 +2449,8 @@ async def import_agent(request: Request) -> JSONResponse:
         catalog = await _import_catalog(
             services, current_org_id(), user_context["userId"], is_admin=is_request_admin(request),
         )
+        # As the save would refuse it, a source outside the calling app's limit binds as one that does not exist.
+        catalog = replace(catalog, connectors=connectors_inside_connection(request, catalog.connectors))
         try:
             plan = plan_import(body["agent"], catalog, sole_instance=body.get("bind") == "sole_instance")
         except ValueError as e:
@@ -2860,6 +2888,13 @@ async def get_agents(
             user_context["userId"],
             org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_sources_outside_connection(
+            request,
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            user_context["userId"],
+            org_key,
         )
         await hide_closed_own_collections(
             services["graph_provider"],

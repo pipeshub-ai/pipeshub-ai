@@ -12,6 +12,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors, ProgressS
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.modules.indexing.deleted_org import ORG_DELETED_REASON
+from app.services.graph_db.common.utils import NOBODYS_ORG
 from app.services.principal_lifecycle import org_purge
 from app.services.principal_lifecycle.org_purge import OrgPurgeDeps, purge_org
 from app.services.principal_lifecycle.purge_results import (
@@ -44,6 +45,8 @@ class Graph:
         self.nodes_left = 0
         self.calls: list[str] = []
         self.refuse_updates = False
+        #: The orgs that link an app; one not named here is linked by this org only.
+        self.links: dict[str, list[str]] | None = {}
 
     @property
     def in_flight(self) -> bool:
@@ -60,7 +63,10 @@ class Graph:
         return [r for r in self.records if all(r.get(k) == v for k, v in wanted.items())]
 
     async def get_document(self, key, collection, raise_on_error=False) -> dict | None:
-        assert collection == CollectionNames.ORGS.value and raise_on_error
+        assert raise_on_error
+        if collection == CollectionNames.APPS.value:
+            return next((dict(a) for a in self.apps if a["_key"] == key), None)
+        assert collection == CollectionNames.ORGS.value
         return self.org
 
     async def has_nodes_by_filters(self, collection, filters) -> bool:
@@ -71,7 +77,21 @@ class Graph:
         assert collection == CollectionNames.RECORDS.value and raise_on_error
         return [dict(r) for r in self._matching(filters)[skip:skip + limit]]
 
+    async def get_edges_to_node(self, node_id, collection, *, raise_on_error) -> list[dict]:
+        assert collection == CollectionNames.ORG_APP_RELATION.value and raise_on_error
+        if self.links is None:
+            raise RuntimeError("the links cannot be read")
+        return [{"from_id": org} for org in self.links.get(node_id.partition("/")[2], ["o1"])]
+
+    async def get_edges_from_node(self, node_id, collection, *, raise_on_error) -> list[dict]:
+        assert node_id.startswith("organizations/") and collection == CollectionNames.ORG_APP_RELATION.value and raise_on_error
+        return [{"_to": f"apps/{a['_key']}"} for a in self.apps]
+
     async def update_node(self, key, collection, updates) -> bool:
+        if collection == CollectionNames.APPS.value:
+            assert set(updates) == {"orgId"}
+            next(a for a in self.apps if a["_key"] == key).update(updates)
+            return not self.refuse_updates
         assert collection == CollectionNames.RECORDS.value
         self.calls.append("settle")
         if self.refuse_updates:
@@ -314,6 +334,46 @@ async def test_busy_while_connector_deletes_pending(tmp_path) -> None:
     # Only the one not already being deleted is asked for; nothing else ran.
     assert [c.args[1]["_key"] for c in deps.request_connector_delete.await_args_list] == ["c1"]
     assert order == ["connector_delete"] and "graph_page" not in graph.calls
+
+
+@pytest.mark.parametrize("in_graph", [False, True])
+@pytest.mark.asyncio
+async def test_what_names_no_org_and_another_org_links_too_is_not_erased(tmp_path, vectors, in_graph) -> None:
+    apps = [{"_key": "own", "type": "Drive"}, {"_key": "ownKb", "type": KB}, {"_key": "shared", "type": "Drive"}, {"_key": "sharedKb", "type": KB}]
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=apps)
+    graph.links = {"shared": ["o1", "o2"], "sharedKb": ["o2", "o1"]}
+    deps, _ = _deps(graph, tmp_path)
+
+    assert (await purge_org(deps, "o1", dry_run=True))["counts"]["connectors"] == 1
+    assert not any("orgId" in a for a in graph.apps), "a dry run writes nothing"
+    first = await purge_org(deps, "o1", dry_run=False, connectors_in_graph=in_graph)
+
+    assert {a["_key"] for a in graph.apps if a.get("orgId") == "o1"} == {"own", "ownKb"}
+    # Left to nobody before this org's link goes: linked by the other org alone, it would become that org's.
+    assert [a["orgId"] for a in graph.apps if a["_key"].startswith("shared")] == [NOBODYS_ORG, NOBODYS_ORG]
+    if not in_graph:
+        assert first["reason"] == "connectors" and first["pending"] == 1
+        assert [c.args[1]["_key"] for c in deps.request_connector_delete.await_args_list] == ["own"]
+        graph.apps = [a for a in graph.apps if a["_key"] != "own"]
+        first = await purge_org(deps, "o1", dry_run=False)
+    assert first["state"] == "done"
+    assert [c.args[0] for c in deps.kb_service._mark_deleting.await_args_list] == ["ownKb"]
+    assert [c.args[1] for c in deps.kb_service.finish_delete.await_args_list] == ["ownKb"]
+
+
+@pytest.mark.parametrize("in_graph", [False, True])
+@pytest.mark.parametrize("unread", [True, False])
+@pytest.mark.asyncio
+async def test_nothing_is_deleted_when_the_links_cannot_be_read_or_an_app_cannot_be_marked(tmp_path, vectors, in_graph, unread) -> None:
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=[{"_key": "c1", "type": "Drive"}, {"_key": "kb", "type": KB}])
+    if unread:
+        graph.links = None
+    else:
+        graph.refuse_updates = True
+    deps, order = _deps(graph, tmp_path)
+
+    assert (await purge_org(deps, "o1", dry_run=False, connectors_in_graph=in_graph))["state"] == "failed"
+    assert order == [] and vectors["deleted"] == 0 and "graph_page" not in graph.calls
 
 
 @pytest.mark.asyncio

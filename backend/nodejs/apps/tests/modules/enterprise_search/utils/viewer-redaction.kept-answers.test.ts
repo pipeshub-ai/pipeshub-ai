@@ -13,6 +13,7 @@ import {
   useConversationExtensions,
 } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import {
+  ANSWER_DELETED,
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
   newReadable,
@@ -56,6 +57,7 @@ const row = (over: Record<string, unknown> = {}): Row => ({
   requestedBy: DANA,
   citations: [],
   sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true },
+  sourcesGiven: undefined,
   parts: [
     { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
     { type: 'user_input', content: 'And Bob?', messageSeq: 1 } as never,
@@ -66,6 +68,29 @@ const row = (over: Record<string, unknown> = {}): Row => ({
 const own = async (a: Row, known: Readable, opts: Record<string, unknown> = {}): Promise<Row> =>
   (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [question, a], () => DANA, { known, ...opts }))[1] as Row;
 const texts = (r: Row): unknown[] => (r.parts ?? []).map((p) => (p as { content?: unknown }).content);
+
+describe("an answer to another person's question, by its reader's own run", () => {
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
+  afterEach(() => {
+    setConversationRepository();
+    sinon.restore();
+  });
+
+  it('is shown though a source only the question picked could not be checked, and only while all that it read is open', async () => {
+    const CARL = 'c00000000000000000000001';
+    const asked: Row = { ...question, authorUserId: CARL, appliedFilters: { apps: [], kb: [{ id: 'kb-1', name: 'Plans' }] } };
+    const answered: Row = { _id: 'a2', sessionId: CHAT, seq: 2, messageType: 'bot_response', content: 'Twenty days.', requestedBy: DANA, inReplyTo: 'q1', citations: [], sourcesRead: { recordIds: ['r-1'], complete: true }, sourcesGiven: { recordIds: [], complete: true } };
+    const read = async (known: Readable, over: Record<string, unknown> = {}): Promise<Row> =>
+      (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [asked, { ...answered, ...over }], (m) => (m._id === 'q1' ? CARL : DANA), { known }))[1] as Row;
+    const unchecked = (known: Readable): Readable => ({ ...known, askNoOne: true });
+
+    expect((await read(unchecked(settled(['r-1'])))).content).to.equal('Twenty days.');
+    // One that does not say what its run was given can't tell all its answer rests on.
+    expect((await read(unchecked(settled(['r-1'])), { sourcesGiven: undefined })).answerHidden).to.deep.equal({ ...ANSWER_UNCONFIRMED });
+    expect((await read(unchecked(settled([], ['r-1'])))).answerHidden).to.deep.equal({ ...ANSWER_LOST });
+    expect((await read(unchecked(settled([])))).answerHidden).to.deep.equal({ ...ANSWER_UNCONFIRMED });
+  });
+});
 
 describe("the answers an asker's own failed run keeps", () => {
   beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
@@ -110,6 +135,15 @@ describe("the answers an asker's own failed run keeps", () => {
     const emptied = { ...row(), ...rowWithoutRecords(row(), gone, true) } as Row;
     expect(texts(emptied)).to.deep.equal(['', 'And Bob?', FAILED]);
     hidden(await own(emptied, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  });
+
+  it('a deleted record says so only where nothing else closes the row, and their own run read it', async () => {
+    const known = (denied: string[]) => Object.assign(settled(['r-1'], denied), { deleted: new Set(['r-2']) });
+    hidden(await own(row(), known(['r-2'])), ANSWER_DELETED, 'A source it used was deleted.');
+    const alsoLost = row({ sourcesRead: { recordIds: ['r-1', 'r-2', 'r-3'], complete: true } });
+    hidden(await own(alsoLost, known(['r-2', 'r-3'])), ANSWER_LOST, LOST.content);
+    const told = row({ sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true, told: ['r-2'] } });
+    hidden(await own(told, known(['r-2'])), ANSWER_LOST, LOST.content);
   });
 
   it("another organisation's record id answers exactly as an unknown one", async () => {
@@ -157,6 +191,26 @@ describe("the answers an asker's own failed run keeps", () => {
       expect(texts(kept)[0]).to.equal('Carol earns 185k.');
       expect(kept).to.not.have.property('sourcesRead');
       sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
+    });
+
+    it('a deleted record says so as on a row that comes with its list, and not for one an earlier turn told the run', async () => {
+      const known = () => Object.assign(settled(['r-1'], ['r-2']), { deleted: new Set(['r-2']) });
+      hidden(await own(bare(), known()), ANSWER_DELETED, 'A source it used was deleted.');
+      for (const over of [{ told: ['r-2'] }, { asAgent: true, told: ['r-2'] }]) {
+        readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true, ...over }]]));
+        hidden(await own(bare(), known()), ANSWER_LOST, LOST.content);
+      }
+    });
+
+    it('a record its run read that was deleted since is told as deleted, as on a row that comes with its list', async () => {
+      const known = settled(['r-1'], ['r-2']);
+      known.deleted = new Set(['r-2']);
+      for (const a of [row(), bare()]) {
+        const out = await own(a, known);
+        expect(out.answerHidden).to.deep.equal({ ...ANSWER_DELETED });
+        expect(JSON.stringify(out)).to.not.include('185k');
+      }
+      sinon.assert.calledOnce(readsOfRows);
     });
 
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {

@@ -4,6 +4,8 @@ import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
+import { buildDraftKey, loadDraftFields, saveDraft, withGivenBack } from './composer-draft';
+import { getCurrentUserId } from './current-user-id';
 
 /*
  * The questions queue: a question asked while the chat is busy waits its turn instead of being refused, several of
@@ -53,6 +55,52 @@ function boxSlotOf(slotId: string): string {
   return activeSlotId && chatExtension.queue.pairedSlotId(slots, slotId) === activeSlotId ? activeSlotId : slotId;
 }
 
+/** Leaves a text for a slot's box, with any that still waits for it: while an edit is open the box takes none. */
+function leaveForBox(slotId: string, text: string): void {
+  const { slots, updateSlot } = useChatStore.getState();
+  const waiting = slots[slotId]?.composerRestore ?? '';
+  const composerRestore = withGivenBack(text, waiting);
+  if (composerRestore === waiting) return;
+  updateSlot(slotId, { composerRestore, composerRestoreTexts: [...textsForBox(slots[slotId]), text] });
+}
+
+/** The texts that wait for a slot's box, oldest first. One left there as a whole (`composerRestore` alone) is one text. */
+function textsForBox(slot: ChatSlot | undefined): string[] {
+  const joined = slot?.composerRestore;
+  if (!joined) return [];
+  const texts = slot.composerRestoreTexts ?? [];
+  return [...texts].reverse().join('\n') === joined ? texts : [joined];
+}
+
+/** What waits for a slot's box, before what the box or the draft holds by now: each text once. */
+export const withTextsForBox = (slot: ChatSlot | undefined, current: string): string =>
+  textsForBox(slot).reduce((held, text) => withGivenBack(text, held), current);
+
+/** The slots whose box is on the page: a chat stays the active one when its page is left. */
+const boxesShown = new Set<string>();
+
+/** Says that a slot's box is on the page, until the returned call. */
+export function showsBox(slotId: string): () => void {
+  boxesShown.add(slotId);
+  return () => void boxesShown.delete(slotId);
+}
+
+/**
+ * A text goes back to the box of the chat it was written in. While its box is not on the page nobody saves that chat's
+ * draft, so the text joins the stored one too and a reload does not lose it; the box takes it once.
+ */
+export function giveBackText(slotId: string, text: string): void {
+  const { activeSlotId, slots } = useChatStore.getState();
+  leaveForBox(slotId, text);
+  const slot = slots[slotId];
+  if ((slotId === activeSlotId && boxesShown.has(slotId)) || !slot?.convId) return;
+  const key = buildDraftKey({ userId: getCurrentUserId(), convId: slot.convId, agentId: slot.threadAgentId });
+  if (!key) return;
+  const since = loadDraftFields(key);
+  // Given back while the box was there for an edit, an earlier text is not in the draft yet: it joins it first.
+  saveDraft(key, withGivenBack(text, withTextsForBox(slot, since.text)), { excerpt: since.quotedExcerpt, truncated: since.quotedExcerptTruncated });
+}
+
 function newQueuedId(): string {
   const cryptoApi = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
   if (cryptoApi && typeof cryptoApi.randomUUID === 'function') return cryptoApi.randomUUID();
@@ -93,7 +141,7 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
   const slot = slotOf(slotId);
   if (!slot) return false;
   if (queuedWithPair(slotId) >= MAX_QUEUED_SENDS) {
-    useChatStore.getState().updateSlot(boxSlotOf(slotId), { composerRestore: message.query });
+    leaveForBox(boxSlotOf(slotId), message.query);
     toast.error(i18n.t('chat.queue.full', { count: MAX_QUEUED_SENDS }));
     return false;
   }
@@ -126,6 +174,9 @@ export function requeueFirst(slotId: string, item: QueuedSend, failed?: string):
   if (failed) back.failed = failed;
   else delete back.failed;
   setQueue(slotId, [back, ...queue]);
+  // The chat page keeps the tab's copy, and only of the chat in front.
+  const convId = slotOf(slotId)?.convId;
+  if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
 /**
@@ -157,24 +208,32 @@ export function retryQueued(slotId: string, id: string): void {
   );
 }
 
+/** A question that could not go waits first in line above the box, with its files, even when the queue is full. */
+export function giveBackWithFiles(slotId: string, message: QueuedMessage, failed?: string): void {
+  const { query, attachments, mentionIds, requestExtras, turn } = message;
+  requeueFirst(
+    slotId,
+    {
+      query,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(mentionIds?.length ? { mentionIds } : {}),
+      ...(requestExtras ? { requestExtras } : {}),
+      ...(turn ? { turn } : {}),
+      clientMessageId: newQueuedId(),
+      queuedAt: Date.now(),
+    },
+    failed,
+  );
+}
+
 /**
  * A question the setup card lets go of waits above the box, with its files, instead of being lost: first in line,
  * since it was asked before what waits, and even when the queue is full.
  */
 export function keepHeldQuestion({ slotId, question, attachments, mentionIds, turn }: HeldQuestion): void {
   if (!slotOf(slotId)) return;
-  requeueFirst(slotId, {
-    query: question,
-    ...(attachments?.length ? { attachments } : {}),
-    ...(mentionIds?.length ? { mentionIds } : {}),
-    ...(turn ? { turn } : {}),
-    clientMessageId: newQueuedId(),
-    queuedAt: Date.now(),
-  });
+  giveBackWithFiles(slotId, { query: question, attachments, mentionIds, turn });
   holdQueue(slotId);
-  // The chat page keeps the tab's copy, and it may not be the page in front.
-  const convId = slotOf(slotId)?.convId;
-  if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
 /**
@@ -186,7 +245,7 @@ export function editQueued(slotId: string, id: string): void {
   const item = queueOf(slot).find((q) => q.clientMessageId === id);
   if (!slot || !item) return;
   removeQueued(slotId, id);
-  useChatStore.getState().updateSlot(boxSlotOf(slotId), { composerRestore: item.query });
+  leaveForBox(boxSlotOf(slotId), item.query);
 }
 
 export function clearQueue(slotId: string): void {

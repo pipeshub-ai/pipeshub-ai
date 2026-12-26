@@ -50,6 +50,8 @@ describe('the answers a copy of a chat may take', () => {
   let accessStatus: number;
   /** The places of the answers shown to `actorId`. */
   let shownTo: (actorId: string, orgId?: string) => Promise<number[]>;
+  /** Of the last such read, the answers hidden only because their access could not be checked. */
+  let unconfirmedOf: number[];
 
   beforeEach(() => {
     accessStatus = 200;
@@ -81,7 +83,8 @@ describe('the answers a copy of a chat may take', () => {
     }));
     shownTo = async (actorId, orgId = ORG) => {
       reader = actorId;
-      const { shown } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      const { shown, unconfirmed } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      unconfirmedOf = rows.filter((r) => unconfirmed.has(r._id)).map((r) => r.seq);
       return rows.filter((r) => shown.has(r._id)).map((r) => r.seq);
     };
   });
@@ -93,19 +96,22 @@ describe('the answers a copy of a chat may take', () => {
     sinon.restore();
   });
 
-  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it', async () => {
+  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it that was given it', async () => {
     rows = [
       row(1, 'user_query'),
       row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
       row(3, 'user_query'),
       row(4, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open'), cite('rec-closed')], sourcesRead: read('rec-open', 'rec-closed'), sourcesGiven: read() }),
       row(5, 'user_query'),
-      // As the page has it for anyone but its asker: an answer after a hidden one is hidden with it.
-      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
+      // As its run is given the chat: both answers before it, so the closed file with them.
+      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read('rec-closed', 'rec-open') }),
+      row(7, 'user_query'),
+      // The asker had lost the file as they asked: this run was given neither answer that used it.
+      row(8, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read('rec-open') }),
     ];
-    expect(await shownTo(CAROL)).to.deep.equal([2]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 8]);
     readable[CAROL]!.push('rec-closed');
-    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6, 8]);
   });
 
   it('nor one that cites only the open file and was given the closed one', async () => {
@@ -197,8 +203,15 @@ describe('the answers a copy of a chat may take', () => {
       row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
     ];
     expect(await shownTo(CAROL, OTHER_ORG)).to.deep.equal([]);
+    expect(unconfirmedOf).to.deep.equal([]);
     accessStatus = 503;
     expect(await shownTo(CAROL)).to.deep.equal([]);
+    expect(unconfirmedOf, 'trying again may show it').to.deep.equal([2]);
+    accessStatus = 200;
+    accessCheckBreakers.reset();
+    readable[CAROL] = [];
+    expect(await shownTo(CAROL)).to.deep.equal([]);
+    expect(unconfirmedOf, 'one she may not read is settled').to.deep.equal([]);
   });
 });
 

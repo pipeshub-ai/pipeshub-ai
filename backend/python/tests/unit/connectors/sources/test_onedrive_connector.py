@@ -249,6 +249,23 @@ class TestProcessDeltaItem:
         assert result.record.is_file is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [True, False])
+    async def test_an_item_whose_permissions_were_not_read_keeps_the_stored_ones(self, read: bool) -> None:
+        """Saved as a new record or as an update, the empty list must not replace what is stored, nor count as read."""
+        connector = _make_connector()
+        connector.msgraph_client = MagicMock()
+        connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed.url")
+        connector.msgraph_client.get_file_permission = AsyncMock(side_effect=None if read else RuntimeError("503"), return_value=[])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_file_record_by_id = AsyncMock(return_value=None)
+
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+
+        result = await connector._process_delta_item(
+            _make_drive_item(name="report.docx", mime_type="text/plain"), hold_page_on_incomplete_walk=False)
+        assert result.record.adds_permissions is not read
+
+    @pytest.mark.asyncio
     async def test_folder_item(self):
         connector = _make_connector()
         connector.msgraph_client = MagicMock()

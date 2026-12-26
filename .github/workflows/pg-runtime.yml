@@ -130,6 +130,7 @@ on:
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
       # postgres/test_agent_save_overlap.py saves one agent twice at the same moment on the store
       - 'backend/python/tests/integration/graph_db/agent_save_overlap_support.py'
+      - 'backend/python/tests/integration/graph_db/limited_agent_save_overlap_support.py'
       - 'backend/python/app/modules/agents/service/agent_service.py'
       # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
       - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'

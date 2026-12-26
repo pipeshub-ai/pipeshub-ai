@@ -175,6 +175,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "POST", "/api/v1/entity/internal/project-access/end"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/project-access/give-back"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node opening a project: what the stored project gives teams that already have access to its files.
+    ("kb", "POST", "/api/v1/kb/{kb_id}/internal/team-level"): {"project-files:level"},
     # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
     ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},

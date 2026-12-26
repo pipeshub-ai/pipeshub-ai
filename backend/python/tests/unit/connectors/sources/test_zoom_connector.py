@@ -54,6 +54,7 @@ def _make_connector(
     dep.on_new_records = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.full_sync_running = MagicMock(return_value=False)
+    dep.get_access_limit = AsyncMock(return_value=None)
     dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.note_kept_records = MagicMock()
 
@@ -484,7 +485,7 @@ class TestZoomConnectorSyncFlow:
 
         connector._list_report_meetings.assert_not_awaited()
         connector._update_user_meeting_sync_point.assert_awaited_once_with(
-            "u1", today - timedelta(days=1)
+            "u1", today - timedelta(days=1), held=False
         )
 
     @pytest.mark.asyncio
@@ -693,7 +694,9 @@ class TestKeepMeetingsOlderThanTheReportRange:
 
         await connector._sync_meetings_for_user(ZoomUser(id="u1", email="u1@example.com"), today)
 
-        connector._keep_meetings_before.assert_awaited_once_with("u1", today - timedelta(days=180))
+        connector._keep_meetings_before.assert_awaited_once_with(
+            "u1", "u1@example.com", today - timedelta(days=180), set()
+        )
 
     @pytest.mark.asyncio
     async def test_keep_meetings_before_pages_through_the_group(self) -> None:
@@ -703,21 +706,30 @@ class TestKeepMeetingsOlderThanTheReportRange:
         boundary_ms = int(datetime(2026, 1, 1, 23, tzinfo=timezone.utc).timestamp() * 1000)
         recent_ms = int(datetime(2026, 1, 2, tzinfo=timezone.utc).timestamp() * 1000)
         processor = connector.data_entities_processor
+
+        def stored(name: str, ms: int | None) -> MagicMock:
+            return MagicMock(id=name, external_record_id=f"uuid-{name}", source_created_at=ms)
+
         processor.get_records_in_record_group = AsyncMock(side_effect=[
-            [MagicMock(id="a", source_created_at=old_ms), MagicMock(id="b", source_created_at=recent_ms)],
-            [MagicMock(id="c", source_created_at=boundary_ms), MagicMock(id="d", source_created_at=None)],
-            [MagicMock(id="e", source_created_at=old_ms)],
+            [stored("a", old_ms), stored("b", recent_ms)],
+            [stored("c", boundary_ms), stored("d", None)],
+            [stored("e", old_ms), stored("f", boundary_ms)],
+            [],
         ])
 
         with patch("app.connectors.sources.zoom.connector._STORED_MEETINGS_PAGE", 2):
-            await connector._keep_meetings_before("u1", read_from)
+            await connector._keep_meetings_before("u1", "u1@example.com", read_from, {"uuid-f"})
 
         assert [c.args for c in processor.get_records_in_record_group.await_args_list] == [
             ("zoom-conn-1", "u1", 2, None),
             ("zoom-conn-1", "u1", 2, "b"),
             ("zoom-conn-1", "u1", 2, "d"),
+            ("zoom-conn-1", "u1", 2, "f"),
         ]
-        processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
+        noted = processor.note_kept_records.call_args_list
+        assert [i for c in noted if not c.kwargs for i in c.args[1]] == ["a", "c", "e"], "not f, which the report listed"
+        assert not [i for c in noted if c.kwargs for i in c.args[1]], "nobody asked Zoom about them"
+        assert not [i for c in processor.note_records_grants_read.call_args_list for i in c.args[1]]
 
 
 # ============================================================================
@@ -876,6 +888,61 @@ class TestProcessOneMeetingAcl:
             ("host@example.com", PermissionType.OWNER),
             ("alt@example.com", PermissionType.READ),
         ])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "limited", "participants_ok", "replaces"), [
+        (404, True, True, True), (404, True, False, False), (404, False, True, False),
+        (429, True, True, False), (500, True, True, False), (400, True, True, False),
+    ])
+    async def test_a_meeting_zoom_no_longer_has_is_settled_by_who_took_part(
+        self, status: int, limited: bool, participants_ok: bool, replaces: bool
+    ) -> None:
+        """Only in a full sync of a limited connector: whom it invited can never be confirmed, so nothing else could."""
+        connector = _make_connector()
+        ds = _acl_datasource(participants_ok=participants_ok)
+        # As ZoomDataSource.meeting answers: the status is in the message only.
+        ds.meeting = AsyncMock(return_value=ZoomResponse(success=False, message=f"Failed with status {status}"))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
+        processor = connector.data_entities_processor
+        processor.full_sync_running.return_value = True
+        processor.get_access_limit.return_value = "CREATOR" if limited else None
+
+        rec, perms = await connector._process_one_meeting(
+            asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
+        )
+
+        assert rec.adds_permissions is not replaces
+        if replaces:
+            assert {p.email for p in perms} == {"host@example.com", "guest@example.com", "alt@example.com"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "code", "ended_hours_ago", "limited", "settled"), [
+        (404, 3001, 49, True, True), (400, 12702, 49, True, True),
+        (404, 3001, 47, True, False), (404, 3001, None, True, False), (404, 3001, 49, False, False),
+        (400, 4711, 49, True, False), (429, 429, 49, True, False), (500, 0, 49, True, False),
+    ])
+    async def test_a_meeting_whose_participants_zoom_no_longer_tells_is_settled_without_them(
+        self, status: int, code: int, ended_hours_ago: int | None, limited: bool, settled: bool
+    ) -> None:
+        """Not before the report is due, and not for a missing scope or a failure."""
+        connector = _make_connector()
+        ds = _acl_datasource(participants_ok=True)
+        ds.report_meeting_participants = AsyncMock(return_value=ZoomResponse(
+            success=False, status_code=status, data={"code": code}, message=f"Failed with status {status}"))
+        ds.meeting = AsyncMock(return_value=ZoomResponse(success=False, message="Failed with status 404"))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
+        connector.data_entities_processor.full_sync_running.return_value = True
+        connector.data_entities_processor.get_access_limit.return_value = "CREATOR" if limited else None
+        ended = datetime.now(timezone.utc) - timedelta(hours=ended_hours_ago) if ended_hours_ago else None
+
+        rec, perms = await connector._process_one_meeting(
+            asyncio.Semaphore(1),
+            ZoomMeetingReport(id=123, uuid="uuid-1", end_time=ended.strftime("%Y-%m-%dT%H:%M:%SZ") if ended else ""),
+            "host@example.com", "rg-1",
+        )
+
+        assert rec.adds_permissions is not settled
+        assert {p.email for p in perms} == {"host@example.com"}
 
     @pytest.mark.asyncio
     async def test_a_failed_meeting_detail_read_adds_the_grants_read(self) -> None:

@@ -22,7 +22,7 @@ def _container() -> tuple[MagicMock, AsyncMock]:
 async def _toggle(container: MagicMock, actor_id: str) -> None:
     await tell_owner_of_toggle(
         container, {"createdBy": "owner", "name": "Drive"},
-        actor_id=actor_id, org_id="org-1", toggle_type="sync", enabled=False,
+        connector_id="c-1", actor_id=actor_id, org_id="org-1", toggle_type="sync", enabled=False,
     )
 
 
@@ -39,6 +39,7 @@ async def test_owner_hears_only_of_someone_elses_toggle_and_only_unless_switched
     publish.assert_not_awaited()
     await _toggle(container, "admin")
     assert publish.await_args.kwargs["recipient_user_ids"] == ["owner"]
+    assert publish.await_args.kwargs["payload"] == {"connectorId": "c-1"}
 
     publish.side_effect = RuntimeError("down")
     await _toggle(container, "admin")

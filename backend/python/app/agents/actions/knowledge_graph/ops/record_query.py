@@ -369,13 +369,13 @@ async def execute_find_records(
     query.anchor_time(anchor)
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
-    # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
-    note_unnamed(state)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
     try:
         context = await load_entity_access_context(state)
+        # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
+        note_unnamed(state)
         refused, people = await resolve_person_names(state, context, query)
         if refused:
             return True, refused

@@ -5,6 +5,7 @@ import {
 import { isValidId } from '../../../libs/repositories/ids';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import type { Tx } from '../../../libs/repositories/uow';
 import {
   getProjectRepository,
   type ProjectPatch,
@@ -861,10 +862,14 @@ export class ProjectService {
    * Pulls the user from every project's `members` array in this org.
    * Their access to the projects' files ends separately, before it
    * (`ProjectFileAccessService.endForRemoval`).
+   * `inUnit` runs the removal, in a unit of work of the caller's; the versions move once it ended.
    */
   static async removeUserFromAllProjects(
     orgId: string,
     userId: string,
+    inUnit: (removal: (tx?: Tx) => Promise<string[]>) => Promise<string[]> = (
+      removal,
+    ) => removal(),
   ): Promise<void> {
     // Each removal commits on its own: one that committed before a later one failed still moves its project's version,
     // since a retry no longer finds that membership.
@@ -872,10 +877,13 @@ export class ProjectService {
     const removed: string[] = [];
     let memberOf: string[] | undefined;
     try {
-      memberOf = await getProjectRepository().removeUserFromAll(
-        orgId,
-        userId,
-        (id) => removed.push(id),
+      memberOf = await inUnit((tx) =>
+        getProjectRepository().removeUserFromAll(
+          orgId,
+          userId,
+          (id) => removed.push(id),
+          tx,
+        ),
       );
     } finally {
       await bumpAclVersions('project', orgId, memberOf ?? removed);

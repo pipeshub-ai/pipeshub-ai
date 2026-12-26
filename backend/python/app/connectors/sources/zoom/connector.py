@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse  # pyright: ignore[reportMissing
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     AppGroups,
+    CollectionNames,
     Connectors,
     MimeTypes,
     ProgressStatus,
@@ -119,11 +120,16 @@ ZOOM_TRANSCRIPT_LISTING_URL = "https://zoom.us/recording/meeting/transcript"
 
 _ZOOM_CODE_NO_AI_TRANSCRIPT = 3322
 _ZOOM_CODES_MEETING_NOT_FOUND = {3001, 3301}
+# "Can not access meeting a year ago", a 400 (https://developers.zoom.us/docs/api/meetings/).
+_ZOOM_CODE_MEETING_TOO_OLD = 12702
 
 # Maximum number of meetings processed concurrently within a single chunk.
 # Kept conservative to stay under Zoom's Heavy-rate endpoint limits
 # (GET /v2/report/meetings/{id}/participants is the bottleneck at ~10-20 req/s).
 _MEETING_CONCURRENCY = 8
+
+# Zoom's participant report comes some time after a meeting ends; until then "no such meeting" may only mean "not yet".
+_PARTICIPANT_REPORT_DELAY = timedelta(hours=48)
 
 # Stored meetings read per page when a full sync keeps those older than its report range.
 _STORED_MEETINGS_PAGE = 500
@@ -176,6 +182,14 @@ def _zoom_status(response: ZoomResponse) -> int | None:
 
 def _is_refusal(status: int | None) -> bool:
     return status is not None and 400 <= status < 500 and status not in (401, 408, 429)
+
+
+def _no_longer_told(response: ZoomResponse) -> bool:
+    """Whether Zoom answered that it has this meeting no more, which asking again does not change."""
+    code = response.data.get("code") if isinstance(response.data, dict) else None
+    return not response.success and (
+        _zoom_status(response) == HttpStatusCode.NOT_FOUND.value or code == _ZOOM_CODE_MEETING_TOO_OLD
+    )
 
 
 @ConnectorBuilder("Zoom")\
@@ -522,18 +536,14 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             len(chunks),
         )
 
-        if self.data_entities_processor.full_sync_running(self.connector_id):
-            await self._keep_meetings_before(user_id, date.fromisoformat(chunks[0][0]) if chunks else today)
-
-        if not chunks:
-            await self._update_user_meeting_sync_point(user_id, today - timedelta(days=1))
-            return
-
+        read_from = date.fromisoformat(chunks[0][0]) if chunks else today
+        listed: set[str] = set()
         sem = asyncio.Semaphore(_MEETING_CONCURRENCY)
         failed: list[str] = []
 
         for from_str, to_str in chunks:
             raw_meetings = await self._list_report_meetings(user_id, from_str, to_str)
+            listed.update(m.uuid.strip() for m in raw_meetings)
 
             results = await asyncio.gather(
                 *[
@@ -560,34 +570,99 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     user_id, len(chunk_records), from_str, to_str,
                 )
 
+        if self.data_entities_processor.full_sync_running(self.connector_id):
+            await self._keep_meetings_before(user_id, host_email, read_from, listed)
         await self._update_user_meeting_sync_point(user_id, today - timedelta(days=1), held=bool(failed))
 
-    async def _keep_meetings_before(self, user_id: str, read_from: date) -> None:
+    async def _keep_meetings_before(self, user_id: str, host_email: str, read_from: date, listed: set[str]) -> None:
         """Note kept the user's stored meetings that started before what this full sync lists.
 
         Zoom's report API lists one month per call and only within the last six months
-        (ZOOM_REPORT_MAX_HISTORY_DAYS), so an older meeting is unread, not gone. Its grants
-        cannot change once it is over, so they are kept as stored rather than dropped as a
-        reported window would drop them. The report's from/to dates may be in the account's
-        timezone, so the first day read is kept too: a meeting on it may not have been listed.
+        (ZOOM_REPORT_MAX_HISTORY_DAYS), so an older meeting is unread, not gone: it stays as stored.
+        The report's from/to dates may be in the account's timezone, so the first day read is kept too:
+        a meeting on it may not have been listed. Those in ``listed`` were, and were read there.
+
+        While a licence access limit is on, Zoom is asked who took part in each (``_settle_old_meeting``): no report
+        lists it again, so nothing else could confirm its grants. One Zoom did not answer for keeps them unconfirmed.
         """
         cut = datetime.combine(read_from + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
         cut_ms = int(cut.timestamp() * 1000)
         processor = self.data_entities_processor
-        kept: list[str] = []
+        settle = await self._settles_stored_grants()
+        sem = asyncio.Semaphore(_MEETING_CONCURRENCY)
         after: Optional[str] = None
         while True:
             page = await processor.get_records_in_record_group(
                 self.connector_id, user_id, _STORED_MEETINGS_PAGE, after
             )
-            kept.extend(
-                r.id for r in page
+            old = [
+                r for r in page
                 if isinstance(r.source_created_at, int) and r.source_created_at < cut_ms
-            )
+                and r.external_record_id not in listed
+            ]
+            settled = await asyncio.gather(
+                *(self._settle_old_meeting(sem, r, host_email, user_id) for r in old)
+            ) if settle else [False] * len(old)
+            confirmed = [r.id for r, ok in zip(old, settled, strict=True) if ok]
+            processor.note_kept_records(self.connector_id, [r.id for r, ok in zip(old, settled, strict=True) if not ok])
+            processor.note_kept_records(self.connector_id, confirmed, access_read=True)
+            processor.note_records_grants_read(self.connector_id, confirmed)
             if len(page) < _STORED_MEETINGS_PAGE:
                 break
             after = page[-1].id
-        processor.note_kept_records(self.connector_id, kept)
+
+    @staticmethod
+    def _report_is_due(end_time: str) -> bool:
+        ended = ZoomConnector._zoom_iso_to_ms(end_time)
+        return ended is not None and ended <= get_epoch_timestamp_in_ms() - _PARTICIPANT_REPORT_DELAY.total_seconds() * 1000
+
+    async def _settles_stored_grants(self) -> bool:
+        """Whether this run is a full sync that can lift the connector's licence access limit."""
+        processor = self.data_entities_processor
+        return (
+            processor.full_sync_running(self.connector_id)
+            and bool(await processor.get_access_limit(self.connector_id))
+            and not await processor.skips_permission_writes(self.connector_id)
+        )
+
+    async def _settle_old_meeting(
+        self, sem: asyncio.Semaphore, record: Record, host_email: str, host_user_id: str
+    ) -> bool:
+        """Replace an old meeting's grants by its host and those Zoom says took part, and say whether that was done.
+
+        Its invitees and alternative hosts cannot be asked for: Zoom gives them by meeting number, and a number names
+        its latest meeting. Once Zoom tells nothing about the meeting any more, the host alone keeps it, and later full
+        syncs need no call for it. After a rate limit the rest waits for the next full sync."""
+        processor = self.data_entities_processor
+        async with sem:
+            if self.run_state.rate_limited:
+                return False
+            try:
+                holders = await processor.get_users_with_permission_to_node(
+                    record.id, CollectionNames.RECORDS.value, raise_on_error=True
+                )
+                if {(h.email or "").lower() for h in holders} == {host_email}:
+                    # The lookup above names users only; someone invited without an account is among the persons here.
+                    persons, group_roles = await processor.get_roles_on_record(record.id)
+                    if not group_roles and set(persons) <= {host_email}:
+                        return True
+                perms, grants_read = await self._build_meeting_permissions(
+                    meeting_detail=None,
+                    encoded_uuid=self._encode_uuid(record.external_record_id),
+                    host_email=host_email,
+                    host_user_id=host_user_id,
+                    may_be_gone=True,
+                )
+                if not grants_read:
+                    return False
+                await processor.replace_record_grants(record, perms)
+                return True
+            except Exception as exc:
+                log_skipped_part(
+                    self.logger, exc, "Zoom: could not check who took part in the stored meeting %s: %s",
+                    record.external_record_id, exc,
+                )
+                return False
 
     # ============================================================================
     # Utilities
@@ -815,13 +890,16 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         encoded_uuid: str,
         raise_on_error: bool = False,
         read_so_far: Optional[list[ZoomParticipant]] = None,
+        *,
+        may_be_gone: bool = False,
     ) -> list[ZoomParticipant]:
         """GET /v2/report/meetings/{uuid}/participants — paginated.
 
         Sync builds permissions best-effort and must not abort on one bad
         meeting, so failures stop pagination silently unless *raise_on_error*.
         Pages are collected into *read_so_far* when given, so a caller still
-        has the pages read before a raise.
+        has the pages read before a raise. With *may_be_gone*, a meeting Zoom
+        no longer tells anything about has no participants, and that is no failure.
         """
         datasource = await self._get_fresh_datasource()
         participants: list[ZoomParticipant] = [] if read_so_far is None else read_so_far
@@ -833,6 +911,10 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 page_size=ZOOM_PAGE_SIZE,
                 next_page_token=next_page_token,
             )
+            if may_be_gone:
+                if next_page_token is None and _no_longer_told(res):
+                    return participants
+                self._noting_rate_limit(res)
             page = _page_items(res.data, "participants") if res.success else None
             if page is None:
                 if raise_on_error:
@@ -860,12 +942,17 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         return participants
 
     async def _get_meeting_detail(self, meeting_id: str) -> Optional[ZoomMeetingDetail]:
-        """GET /v2/meetings/{meetingId} — returns full meeting object or None."""
+        """GET /v2/meetings/{meetingId} — returns full meeting object or None.
+
+        While a full sync settles the stored grants (``_settles_stored_grants``), a meeting Zoom no longer has reads as
+        one without alternative hosts or invitees: it answers the same every time, so they could never be confirmed."""
         try:
             datasource = await self._get_fresh_datasource()
             resp = await datasource.meeting(meeting_id)
             if resp.success and isinstance(resp.data, dict):
                 return ZoomMeetingDetail.model_validate(resp.data)
+            if _no_longer_told(resp) and await self._settles_stored_grants():
+                return ZoomMeetingDetail()
             self.logger.debug(
                 "Zoom: meeting detail for %s unavailable — %s", meeting_id, resp.message
             )
@@ -1020,6 +1107,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     encoded_uuid=encoded_uuid,
                     host_email=host_email,
                     host_user_id=host_user_id,
+                    may_be_gone=self._report_is_due(meeting_obj.end_time) and await self._settles_stored_grants(),
                 )
                 if not grants_read or meeting_detail is None:
                     # Only some of the meeting's grants were read, so add them and

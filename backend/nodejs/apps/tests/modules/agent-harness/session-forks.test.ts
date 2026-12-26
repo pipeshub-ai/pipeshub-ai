@@ -1,3 +1,4 @@
+import { asOfItsOwner } from '../../../src/libs/repositories/conversation/chat-files';
 import { expect } from 'chai';
 import { PART_AUTHOR_FIELD, registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { sourceMessage } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
@@ -110,9 +111,37 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       message('user_query', senderId, 'q'),
       { ...message('bot_response', senderId, 'a'), fields: { sourcesRead } },
     ];
-    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']))[1]!.fields.sourcesRead;
+    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']), undefined, 'agent-1')[1]!.fields.sourcesRead;
     expect(read(null)).to.deep.equal({ recordIds: ['rec-1'], complete: true });
     expect(read(BOB)).to.deep.equal(sourcesRead);
+  });
+
+  it("a copy of another person's answer names the service agent its run read as, with what it read; the forker's own copy is as stored", () => {
+    const D = 'rec-of-the-agent';
+    const E = 'rec-of-another-agent';
+    const fields = {
+      sourcesRead: { recordIds: [D], complete: true, asAgent: true },
+      sourcesGiven: { recordIds: [], read: [E], asAgents: [{ agentKey: 'agent-2', recordIds: [E] }], complete: true },
+    };
+    const source = (senderId: string | null): ForkSourceMessage[] => [message('user_query', senderId, 'q'), { ...message('bot_response', senderId, 'a'), fields }];
+    const copied = (senderId: string | null, agentKey: string | null) => forkTranscript(source(senderId), BOB, OWNER, new Set(['1']), undefined, agentKey)[1]!.fields;
+    const theirs = copied(null, 'agent-1');
+    expect(theirs.sourcesRead, 'judged as the answer of its new owner').to.deep.equal({ recordIds: [D], complete: true });
+    expect(theirs.sourcesGiven).to.deep.equal({
+      recordIds: [E],
+      complete: true,
+      asAgents: [{ agentKey: 'agent-1', recordIds: [D] }, { agentKey: 'agent-2', recordIds: [E] }],
+    });
+    expect(copied(null, null).sourcesRead, 'no agent to ask about: the mark stays, and the copy is closed').to.deep.equal(fields.sourcesRead);
+    expect(copied(BOB, 'agent-1')).to.deep.include(fields);
+  });
+
+  it("a copy of another person's answer read as a service agent, with no word of what it was given, stays unconfirmed", () => {
+    const sourcesRead = { recordIds: ['rec-1'], complete: true, asAgent: true };
+    const source = [message('user_query', null, 'q'), { ...message('bot_response', null, 'a'), fields: { sourcesRead } }];
+    const copy = forkTranscript(source, BOB, OWNER, new Set(['1']), undefined, 'agent-1')[1]!.fields;
+    expect(copy.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+    expect(copy.sourcesGiven).to.deep.equal({ recordIds: [], complete: false, asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-1'] }] });
   });
 
   it("another person's question is copied without what it quotes; the forker's own keeps it", () => {
@@ -124,12 +153,30 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
 
   it('a question that is itself a copy keeps only a recorded author: its own fields can name who copied it', () => {
     const copied = (messageType: string, more: Record<string, unknown> = {}): ForkSourceMessage =>
-      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more });
+      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more }, []);
     const authors = (...source: ForkSourceMessage[]): unknown[] =>
       forkTranscript(source, OWNER, OWNER).map((m) => m.fields.metadata?.[PART_AUTHOR_FIELD]);
-    expect(authors(copied('user_query', { authorUserId: OWNER }))).to.deep.equal([undefined]);
+    expect(authors(copied('user_query', { authorUserId: OWNER })), 'noted as nobody\'s').to.deep.equal([null]);
     expect(authors(copied('user_query', { authorUserId: OWNER, metadata: { [PART_AUTHOR_FIELD]: BOB } }))).to.deep.equal([BOB]);
-    expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, undefined]);
+    expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, null]);
+  });
+
+  it("an older copy that notes nobody, read from a chat handed over, is credited to nobody; noted, or never handed over, it is as it was", () => {
+    const CAROL = 'carol';
+    const chat = { ownerId: OWNER, handedOver: [{ from: CAROL, seq: 9 }] };
+    const authors = (row: Record<string, unknown>, handedOver: boolean): unknown => {
+      const stored = { content: 'words', citations: [], copied: true, seq: 2, ...row };
+      const read = sourceMessage(asOfItsOwner(stored, handedOver ? chat : undefined, true));
+      return forkTranscript([read], read.senderId ?? OWNER, OWNER)[0]?.fields.metadata?.[PART_AUTHOR_FIELD] ?? null;
+    };
+    for (const messageType of ['user_query', 'bot_response']) {
+      expect(authors({ messageType }, true), messageType).to.equal(null);
+      expect(authors({ messageType, metadata: { modelVersion: '1' } }, true), messageType).to.equal(null);
+      expect(authors({ messageType, metadata: { [PART_AUTHOR_FIELD]: BOB } }, true), messageType).to.equal(BOB);
+      expect(authors({ messageType, copied: false }, true), 'not a copy: the earlier owner\'s').to.equal(CAROL);
+    }
+    expect(authors({ messageType: 'bot_response', requestedBy: BOB }, true)).to.equal(null);
+    expect(authors({ messageType: 'bot_response', requestedBy: BOB }, false)).to.equal(BOB);
   });
 
   it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {
@@ -294,13 +341,15 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
           content: m.content,
           citations: (m.citations ?? []).map((data) => ({ citationId: store.addCitation(data) })),
           fields: {
-            ...(typeof m.extra?.['confidence'] === 'string' ? { confidence: m.extra['confidence'] } : {}),
-            ...(m.extra?.['appliedFilters'] !== undefined ? { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> } : {}),
-            ...(m.extra?.['sourcesRead'] !== undefined ? { sourcesRead: m.extra['sourcesRead'] } : {}),
+            ...(typeof m.extra?.['confidence'] === 'string' && { confidence: m.extra['confidence'] }),
+            ...(m.extra?.['appliedFilters'] !== undefined && { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> }),
+            ...(m.extra?.['sourcesRead'] !== undefined && { sourcesRead: m.extra['sourcesRead'] }),
+            ...(m.extra?.['sourcesGiven'] !== undefined && { sourcesGiven: m.extra['sourcesGiven'] as never }),
           },
-          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
+          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }, []).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
+          ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),
         })),
       });
       return Promise.resolve(sessionId);
@@ -339,6 +388,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             content: m.content,
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
+            ranAction: m.fields.metadata?.['ranAction'],
             copied: m.copied === true,
             ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),

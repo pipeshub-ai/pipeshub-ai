@@ -415,6 +415,7 @@ export async function startAdminWriteWorld(options: AdminWriteWorldOptions): Pro
     .bind(AGENT_HARNESS_MEMORIES)
     .toConstantValue(
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store: new InMemoryMemoryStore(),
         settings: { read: async () => PERSONAL_MEMORY },
         access: new SharedCitationService(new InMemoryRecordReadAccess()),

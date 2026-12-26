@@ -24,8 +24,10 @@ from app.modules.parsers.markdown.markdown_to_blocks import (
     convert_markdown_to_blocks,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_metadata
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.services.parsing.interface import ParseResult
+from app.utils.cpu_offload import offload_if_large
 
 
 class MarkdownItParser:
@@ -77,6 +79,7 @@ class MarkdownItParser:
         caption_map: Dict[str, str] = {}
 
         urls_to_convert = [image["url"] for image in images]
+        base64_urls: list[str | None] = []
         if urls_to_convert:
             base64_urls = await ImageParser.urls_to_base64(
                 urls_to_convert, allow_remote_fetch=True  # file bytes, not a pushed blocks document
@@ -90,9 +93,15 @@ class MarkdownItParser:
             caption_map=caption_map or None,
             name=record_name,
         )
+        images_note = await offload_if_large(
+            unaddressed_images_metadata, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+        )
         return ParseResult(
             block_container=block_container,
-            metadata={"record_name": record_name},
+            metadata={
+                "record_name": record_name,
+                **images_note,
+            },
         )
 
     async def parse_to_blocks(

@@ -26,6 +26,7 @@ from app.utils.credential_refresh_log import EVENT_END
 from app.utils.encryption.encryption_service import EncryptionService
 from tests.support.eventually import until
 from tests.support.log_capture import logged_line
+from tests.support.settle import settle
 
 
 def _park(service, names: list[str]) -> dict[str, asyncio.Event]:
@@ -72,9 +73,7 @@ async def test_stop_cancels_background_loops(make, loops) -> None:
     await asyncio.sleep(0)  # let the loops reach their first await
     await service.stop()
 
-    await asyncio.wait_for(
-        asyncio.gather(*(e.wait() for e in cancelled.values())), timeout=1
-    )
+    await settle(asyncio.gather(*(e.wait() for e in cancelled.values())))
     assert service._background_tasks == []
 
 

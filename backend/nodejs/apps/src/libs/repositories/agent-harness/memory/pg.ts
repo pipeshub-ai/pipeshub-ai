@@ -201,6 +201,10 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     if (filter.statuses !== undefined)
       where.push(`status = ANY(${p.add([...filter.statuses])}::text[])`);
     if (filter.current === true) where.push('superseded_by IS NULL');
+    if (filter.fromNothing === true)
+      where.push(
+        `doc->'label'->'complete' = 'true'::jsonb AND doc->'label'->'sources' = '[]'::jsonb AND doc->'unnamedReads' = 'false'::jsonb`,
+      );
     if (filter.sessionOf !== undefined)
       where.push(
         filter.sessionOf === null

@@ -421,6 +421,7 @@ class TestAbstractMethodInventory:
         "validate_folder_in_kb",
         "create_kb_permissions",
         "count_kb_owners",
+        "set_project_files_team_level",
         "limit_project_files_access",
         "remove_kb_permission",
         "get_user_kb_permission",

@@ -2,10 +2,12 @@ import { expect } from 'chai';
 import { sourcesGivenAsRead } from '../../../src/modules/agent-harness/domain/admission';
 import { HistoryMovedError } from '../../../src/modules/agent-harness/domain/errors';
 import {
+  broughtSources,
   joinSourcesGiven,
   MAX_READ_GIVEN,
   MAX_SOURCES_GIVEN,
   parseSourcesGiven,
+  type SourcesGiven,
   sourcesGivenToOthers,
   sourcesGivenToRun,
   withPicksClosed,
@@ -30,6 +32,30 @@ describe('the sources of the earlier answers an answer was given', () => {
 
   it('one that is incomplete leaves the whole incomplete', () => {
     expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
+  });
+
+  it('a list cut only by older answers given as text says so while every part does, and is stored with it', () => {
+    const older: SourcesGiven = { recordIds: ['a'], readCut: true, olderText: true, complete: true };
+    const whole = { recordIds: ['b'], complete: true };
+    const both = joinSourcesGiven([older, whole, { recordIds: ['c'], readCut: true, allNamed: true, complete: true }]);
+    expect(both).to.deep.equal({ recordIds: ['a', 'b', 'c'], readCut: true, olderText: true, complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(both)))).to.deep.equal(both);
+    expect(withPicksClosed(both, [], ['kb'])).to.deep.equal({ ...both, unopened: ['kb'] });
+    for (const [why, given] of Object.entries({
+      'one cut for another reason': joinSourcesGiven([older, { recordIds: [], readCut: true, complete: true }]),
+      'one that is not whole': joinSourcesGiven([older, { recordIds: [], complete: false }]),
+      'more than are kept': joinSourcesGiven([older, { recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }]),
+      'more read than are kept': joinSourcesGiven([older, { recordIds: [], read: ids(MAX_READ_GIVEN + 1), complete: true }]),
+      'an answer left': withSourcesLeft(whole, older),
+      'a copy': sourcesGivenToOthers(older)!,
+    })) {
+      expect(given, why).to.not.have.property('olderText');
+      expect(given.readCut === true || !given.complete, why).to.equal(true);
+    }
+    // One written since is not given unchecked, whatever the list says of older ones.
+    expect(() => sourcesGivenAsRead({ sourcesGiven: older, sourcesGivenThrough: 1 } as never, [{ seq: 2 }])).to.throw(HistoryMovedError);
+    expect(sourcesGivenToOthers({ ...older, read: ['r'] }, true)).to.deep.equal({ ...older, recordIds: ['a', 'r'] });
+    expect(sourcesGivenToRun(older)).to.deep.equal({ recordIds: ['a'], complete: false });
   });
 
   it('past the cap the first are kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
@@ -103,6 +129,21 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(sourcesGivenToRun(many).complete).to.equal(false);
   });
 
+  it('keeps what a service agent read by agent, for the chat; a copy for someone else asks nothing of the agent', () => {
+    const joined = joinSourcesGiven([
+      { recordIds: [], read: ['a'], asAgents: [{ agentKey: 'g', recordIds: ['a'] }], complete: true },
+      { recordIds: [], read: ['a', 'b'], asAgents: [{ agentKey: 'g', recordIds: [], read: ['a', 'b'] }], complete: true },
+    ]);
+    expect(joined).to.deep.equal({ recordIds: [], read: ['a', 'b'], asAgents: [{ agentKey: 'g', recordIds: ['a'], read: ['b'] }], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(joined)))).to.deep.equal(joined);
+    expect(sourcesGivenToOthers(joined)).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
+    // One that can't be read is unknown, never none.
+    expect(parseSourcesGiven({ ...joined, asAgents: [{ recordIds: ['a'] }] })?.complete).to.equal(false);
+    // Too many to keep: the asker is judged by the chat's earlier answers.
+    const over = joinSourcesGiven([{ recordIds: [], asAgents: [{ agentKey: 'g', recordIds: ids(MAX_SOURCES_GIVEN + 1) }], complete: true }]);
+    expect(over).to.deep.equal({ recordIds: [], readCut: true, tooMany: true, complete: false });
+  });
+
   it('an answer written after they were found is not given unchecked; the ones before it change nothing', () => {
     const sourcesGiven = { recordIds: ['a'], read: ['b'], complete: true };
     const read = [{ seq: 1 }, { seq: 2 }];
@@ -113,6 +154,20 @@ describe('the sources of the earlier answers an answer was given', () => {
     // The pinned turns are what its run gets; a command from before the check said how far it read is left as it is.
     expect(by({ pinnedHistory: [], sourcesGivenThrough: 0 })).to.equal(sourcesGiven);
     expect(by({ sourcesGivenThrough: undefined })).to.equal(sourcesGiven);
+  });
+
+  it('a run told of its earlier answers in any way but a whole and empty list was brought sources', () => {
+    const brought = (sourcesGiven?: SourcesGiven) =>
+      broughtSources({ input: { query: 'q', attachments: [], recordIds: [] }, sourcesGiven } as unknown as Parameters<typeof broughtSources>[0]);
+    const none = { recordIds: [], complete: true };
+    expect(brought()).to.equal(false);
+    expect(brought(none)).to.equal(false);
+    expect(brought({ ...none, picked: ['kb'] }), 'a filter only narrows a search').to.equal(false);
+    // Enough for a reader to see the answer, not to say that it read nothing.
+    for (const less of [{ readCut: true, olderText: true }, { readCut: true, allNamed: true }, { readCut: true }, { complete: false, tooMany: true }] as const)
+      expect(brought({ ...none, ...less }), JSON.stringify(less)).to.equal(true);
+    for (const named of [{ recordIds: ['a'] }, { read: ['a'] }, { urls: ['https://a.test'] }])
+      expect(brought({ ...none, ...named }), JSON.stringify(named)).to.equal(true);
   });
 
   it('a copy for someone else is judged by all of it', () => {
