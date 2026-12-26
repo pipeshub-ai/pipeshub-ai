@@ -94,31 +94,37 @@ async def write_source(source: Source, size: int) -> None:
 
 
 class Counted(NamedTuple):
-    """What a query says beside its rows. ``groups``: the sizes of the groups, the largest first."""
+    """What a query says beside its rows. ``groups``: each group's key and size, the largest first."""
 
     total: int
     value: float | None = None
-    groups: tuple[int, ...] = ()
+    groups: tuple[tuple[str, int], ...] = ()
+
+
+def ranked(sizes: Iterable[tuple[str, int]]) -> tuple[tuple[str, int], ...]:
+    return tuple(sorted(sizes, key=lambda group: (-group[1], group[0])))
 
 
 def counted(result: RecordQueryResult) -> Counted:
-    return Counted(result.total, result.value, tuple(sorted((g.count for g in result.groups), reverse=True)))
+    # A tracker's own spelling of a status ("Done") is the seeded one ("DONE").
+    return Counted(result.total, result.value, ranked((g.key.casefold(), g.count) for g in result.groups))
 
 
-def wanted(size: int) -> dict[str, Counted]:
-    """What each query must count, from the rule the tickets are written by."""
+def wanted(size: int, person: Callable[[str], str]) -> dict[str, Counted]:
+    """What each query must count, from the rule the tickets are written by, with every group there is, also those past the
+    ``MAX_GROUPS`` an answer shows. ``person``: the id a name is stored under."""
     held = [(container, who(n), facts(n)) for container, (how_many, who) in seeding(size).items() for n in range(how_many)]
     mine = [f for _, who, f in held if who == READER]
     team = [(who, f) for container, who, f in held if container == "team"]
     open_ones = [f for f in mine if f.status != "DONE"]
 
-    def groups(keys: Iterable[str | None]) -> tuple[int, ...]:
-        return tuple(n for _, n in Counter(k for k in keys if k).most_common(MAX_GROUPS))
+    def groups(keys: Iterable[str | None]) -> tuple[tuple[str, int], ...]:
+        return ranked(Counter(k.casefold() for k in keys if k).items())
 
     def count(how_many: int, keys: Iterable[str | None] = ()) -> Counted:
         return Counted(how_many, float(how_many), groups(keys))
 
-    team_open = [who for who, f in team if f.status != "DONE"]
+    team_open = [person(who) for who, f in team if f.status != "DONE"]
     return {
         "my open": count(len(open_ones)), "my overdue": count(sum(f.due_in < 0 for f in open_ones)),
         "mine by status": count(len(mine), (f.status for f in mine)),
@@ -126,7 +132,7 @@ def wanted(size: int) -> dict[str, Counted]:
         "team's open by assignee": count(len(team_open), team_open),
         "team's points by priority": Counted(len(team), sum(f.points for _, f in team), groups(f.priority for _, f in team)),
         "all by status": count(size, (f.status for *_, f in held)), "all by label": count(size, (f.label for *_, f in held)),
-        "all by assignee": count(size, (who for _, who, _ in held)),
+        "all by assignee": count(size, (who and person(who) for _, who, _ in held)),
     }
 
 
@@ -164,12 +170,18 @@ async def load_page(source: Source, queries: dict[str, dict[str, Any]]) -> tuple
 
 
 def possible(got: Counted, want: Counted, *, whole: bool) -> bool:
-    """A run that stopped decided some of the tickets, none of them in two groups: its total, its sum, and its largest,
-    second largest, ... group are at most those of the whole source."""
+    """Whether the source can give this answer. One that finished shows the largest groups, each under its own key; which of
+    equal ones it shows last is its own choice. A run that stopped decided some of the tickets, none of them in two groups:
+    its total, its sum and each of its groups are at most those of the whole source."""
+    holds, shown = dict(want.groups), dict(got.groups)
+    if len(shown) != len(got.groups):
+        return False
     if whole:
-        return got == want
-    return (got.total <= want.total and (got.value or 0) <= want.value and sum(got.groups) <= got.total
-            and len(got.groups) <= len(want.groups) and all(n <= most for n, most in zip(got.groups, want.groups, strict=False)))
+        largest = [n for _, n in want.groups[:MAX_GROUPS]]
+        return (got[:2] == want[:2] and [n for _, n in got.groups] == largest
+                and all(holds.get(key) == n for key, n in got.groups))
+    return (got.total <= want.total and (got.value or 0) <= want.value and sum(shown.values()) <= got.total
+            and all(n <= holds.get(key, 0) for key, n in got.groups))
 
 
 def summary(got: list[tuple[float, RecordQueryResult]], want: Counted) -> dict[str, Any]:
@@ -190,7 +202,7 @@ def not_measured(numbers: dict[str, Any]) -> list[str]:
 
 
 async def measure(source: Source, size: int, *, runs: int) -> dict[str, Any]:
-    page, want = page_queries(source), wanted(size)
+    page, want = page_queries(source), wanted(size, source.person)
     await load_page(source, page)
     pages = [await load_page(source, page) for _ in range(runs)]
     out: dict[str, Any] = {

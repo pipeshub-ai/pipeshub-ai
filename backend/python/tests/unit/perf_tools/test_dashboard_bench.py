@@ -18,7 +18,7 @@ from app.config.constants.arangodb import CollectionNames as C
 from app.core import org_context
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import SCAN_CAP
-from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.model import MAX_GROUPS, RecordQuery
 from tests.perf.dashboards import tiles
 from tests.perf.dashboards.big_source import CLOCK, Source, spread
 from tests.unit.modules.retrieval.record_query_reference import world as w
@@ -198,9 +198,8 @@ def test_every_query_is_read_at_the_same_clock(monkeypatch: pytest.MonkeyPatch, 
 
 def _page_run(held: int, *, wrong: dict[str, Any] | None = None, whole: bool = True) -> Any:  # noqa: ANN401
     """Every query counts what the seeding gives, but those in ``wrong``: they count what is said there."""
-    seeded = tiles.wanted(held)
-
     async def run(_graph: Any, org: str, _user: str, args: dict[str, Any], deadline: float) -> tuple[float, Any]:  # noqa: ANN401
+        seeded = tiles.wanted(held, Source(AsyncMock(), org).person)
         checking = deadline > tiles.SLOW_TILE_DEADLINE
         if checking:
             counted = tiles.Counted(held if args == tiles.COUNT_ALL else tiles.ASSIGNED)
@@ -209,7 +208,8 @@ def _page_run(held: int, *, wrong: dict[str, Any] | None = None, whole: bool = T
             name = next(n for n, q in asked.items() if q == args)
             counted = (wrong or {}).get(name, seeded[name])
         total = min(counted.total, SCAN_CAP)
-        groups = [SimpleNamespace(count=n * total // counted.total if counted.total else n) for n in counted.groups]
+        groups = [SimpleNamespace(key=key, count=n * total // counted.total if counted.total else n)
+                  for key, n in counted.groups[:MAX_GROUPS]]
         return 1.0, SimpleNamespace(total=total, value=counted.value, groups=groups,
                                     checked_all=total < SCAN_CAP and (checking or whole))
     return run
@@ -221,19 +221,22 @@ def page_bench(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     size it is told."""
     def bench(*argv: str, held: int, found: int | None = None, **how: Any) -> int:  # noqa: ANN401
         @contextlib.asynccontextmanager
-        async def a_store(_: str) -> AsyncIterator[AsyncMock]:
+        async def a_store(store: str) -> AsyncIterator[AsyncMock]:
+            bench.opened.append(store)
             yield AsyncMock(**{"count_nodes_by_filters.return_value": held})
 
         run = _page_run(held if found is None else found, **how)
         for name, value in {"run": run, "open_store": a_store, "require_store": lambda _: None, "write_source": AsyncMock()}.items():
             monkeypatch.setattr(tiles, name, value)
         return tiles.main(["--store", "neo4j", "--runs", "2", *argv])
+    bench.opened = []
     return bench
 
 
 @pytest.mark.parametrize("size", [1_000, 100_000])
 def test_a_page_source_of_the_size_asked_for_is_measured(page_bench: Any, size: int) -> None:  # noqa: ANN401
     assert page_bench("--sizes", str(size), held=size) == 0
+    assert page_bench.opened == ["neo4j"]
     assert page_bench("--sizes", str(size), "--reuse", f"org-bench-{size}-0a1b2c3d4e", held=size) == 0
 
 
@@ -265,10 +268,15 @@ def test_a_number_of_runs_below_1_is_refused_before_the_store_is_opened(
         page_bench("--runs", runs, held=1_000)
     assert stopped.value.code == 2
     assert "--runs" in capsys.readouterr().err
+    assert page_bench.opened == []
     tiles.write_source.assert_not_awaited()
 
 
 NOTHING = tiles.Counted(0)
+
+
+def _groups(**sizes: int) -> tuple[tuple[str, int], ...]:
+    return tiles.ranked(sizes.items())
 
 
 def test_a_page_bench_whose_queries_count_nothing_exits_1_and_names_them(
@@ -283,10 +291,12 @@ def test_a_page_bench_whose_queries_count_nothing_exits_1_and_names_them(
 
 @pytest.mark.parametrize(("name", "wrong"), [
     ("my overdue", tiles.Counted(375, 375.0)),  # every open one: due dates read as times, or at another clock
-    ("all by assignee", tiles.Counted(1_001, 1_001.0, (500, 67, 67, 66))),
-    ("mine by status", tiles.Counted(500, 500.0, (126, 125, 125, 124))),
-    ("team's points by priority", tiles.Counted(200, 699.0, (67, 67, 66))),
-])
+    ("all by assignee", tiles.Counted(1_001, 1_001.0)),
+    ("mine by status", tiles.Counted(500, 500.0, _groups(open=126, in_progress=125, done=125, blocked=124))),
+    ("mine by status", tiles.Counted(500, 500.0, _groups(open=125, in_progress=125, done=125, closed=125))),
+    ("team's points by priority", tiles.Counted(200, 699.0, _groups(low=67, medium=67, high=66))),
+    ("team's points by priority", tiles.Counted(200, 700.0, _groups(low=67, medium=66, high=67))),
+], ids=["a number", "a total", "a group's size", "a key nothing was seeded with", "a sum", "two keys swapped"])
 def test_a_finished_query_that_counts_another_number_than_the_seeding_exits_1(
     page_bench: Any, capsys: pytest.CaptureFixture[str], name: str, wrong: Any,  # noqa: ANN401
 ) -> None:
@@ -294,7 +304,17 @@ def test_a_finished_query_that_counts_another_number_than_the_seeding_exits_1(
     assert page_bench("--sizes", "1000", held=1_000, wrong={name: wrong}) == 1
     said = capsys.readouterr().out
     assert f"not measured: 1000 tickets: {name}" in said
-    assert str(tiles.wanted(1_000)[name]) in said
+    assert f"the source holds {tiles.wanted(1_000, str)[name]}"[:50] in said
+
+
+# 40 labels of the same size, of which an answer shows 20: any 20 of them are right.
+@pytest.mark.parametrize(("labels", "right"), [
+    (range(20), True), (range(20, 40), True), (range(19), False), ([*range(19), 40], False), ([*range(19), 0], False),
+], ids=["the first", "the last", "one too few", "one that is not there", "one twice"])
+def test_which_of_equal_groups_an_answer_shows_is_its_own_choice(labels: Any, *, right: bool) -> None:  # noqa: ANN401
+    want = tiles.wanted(1_000, str)["all by label"]
+    got = want._replace(groups=tuple((f"label-{n}", 25) for n in labels))
+    assert tiles.possible(got, want, whole=True) is right
 
 
 def test_a_stopped_query_may_count_less_than_the_seeding_and_never_more(page_bench: Any) -> None:  # noqa: ANN401
@@ -313,14 +333,16 @@ def test_a_source_larger_than_one_scan_is_measured(monkeypatch: pytest.MonkeyPat
 
 # Of 500 tickets, 125 in each of four statuses; of 200, 700 points in groups of 67, 67 and 66.
 @pytest.mark.parametrize(("name", "said", "ends"), [
-    ("mine by status", tiles.Counted(300, 300.0, (125, 125, 50)), 0),
-    ("mine by status", tiles.Counted(500, 500.0, (126, 125, 125, 124)), 1),
-    ("mine by status", tiles.Counted(500, 500.0, (125, 125, 125, 124, 1)), 1),
-    ("mine by status", tiles.Counted(10, 10.0, (125, 125, 125, 125)), 1),
-    ("team's points by priority", tiles.Counted(100, 350.0, (67, 33)), 0),
-    ("team's points by priority", tiles.Counted(100, 701.0, (67, 33)), 1),
-    ("team's points by priority", tiles.Counted(134, 400.0, (67, 67)), 0),
-], ids=["fewer", "a group too large", "a group too many", "more in the groups than counted", "a smaller sum", "a sum too large", "two whole groups"])
+    ("mine by status", tiles.Counted(300, 300.0, _groups(open=125, done=125, blocked=50)), 0),
+    ("mine by status", tiles.Counted(500, 500.0, _groups(open=126, in_progress=125, done=125, blocked=124)), 1),
+    ("mine by status", tiles.Counted(500, 500.0, _groups(open=125, in_progress=125, done=125, blocked=124, closed=1)), 1),
+    ("mine by status", tiles.Counted(10, 10.0, _groups(open=125, in_progress=125, done=125, blocked=125)), 1),
+    ("team's points by priority", tiles.Counted(100, 350.0, _groups(low=67, high=33)), 0),
+    ("team's points by priority", tiles.Counted(100, 701.0, _groups(low=67, high=33)), 1),
+    ("team's points by priority", tiles.Counted(134, 400.0, _groups(low=67, medium=67)), 0),
+    ("team's points by priority", tiles.Counted(134, 400.0, _groups(low=67, high=67)), 1),
+], ids=["fewer", "a group too large", "a group too many", "more in the groups than counted", "a smaller sum", "a sum too large", "two whole groups",
+        "a size only another group has"])
 def test_a_stopped_query_has_no_group_and_no_sum_the_source_cannot_give(
     page_bench: Any, name: str, said: Any, ends: int,  # noqa: ANN401
 ) -> None:
