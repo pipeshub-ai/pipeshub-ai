@@ -148,7 +148,10 @@ function watchSlots(): void {
 export function applyCompareToRequest(slotId: string, request: StreamChatRequest, displayQuery: string): boolean {
   if (request.agentId) return false;
   // A Compare left on from another chat never runs in one others read: the send is answered as usual.
-  if (chatOpenToOthers(useChatStore.getState().slots[slotId])) return false;
+  const slot = useChatStore.getState().slots[slotId];
+  if (chatOpenToOthers(slot)) return false;
+  // The second answer lives in a chat of its own, which would outlive a temporary one.
+  if (slot?.isTemporaryChat || slot?.openedTemporaryChat) return false;
   const models = getActiveCompareModels();
   if (!models) return false;
   const [primary, second] = models;

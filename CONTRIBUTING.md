@@ -218,7 +218,7 @@ npm ci
 PORT=3001 npm run dev
 ```
 
-Open `http://localhost:3001`. On Windows PowerShell, use `Copy-Item` instead of `cp` and `$env:PORT = '3001'`.
+Open `http://localhost:3001`. Creating the first account asks for a setup token: set `PIPESHUB_SETUP_TOKEN` in `backend/.env`, or copy the one the API logs when it first starts. On Windows PowerShell, use `Copy-Item` instead of `cp` and `$env:PORT = '3001'`.
 
 ### Health check
 

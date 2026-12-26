@@ -11,6 +11,9 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
 - ``NO_RECORD_WRITE``: write no record and no type row.
+- ``DOES_NOT_BUMP``: write a record's resolved values, an output of the record index: they must NOT bump, or the feed hands the
+  record back and the projection loops. Each has a real-store recipe that proves ``attrRev`` and ``changedAt`` unchanged
+  (``tests/integration/graph_db/test_projection_feed_real_backends.py``), and the Neo4j scan allowlists its statement.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ STORE_BUMPED = frozenset("""
     update_queued_duplicates_status upsert_record_under_parent write_attempt_start execute_query
     unlink_nodes_missed_by_full_sync copy_document_relationships page_records_for_vector_membership_backfill
     stage_state_followers_cas
+    attach_link_keys finish_key_probe replace_record_refs
 """.split())
 
 NOT_A_NODE_PROPERTY_WRITE = frozenset("""
@@ -53,6 +57,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
 """.split())
 
 NO_RECORD_WRITE = frozenset("""
+    materialise_links set_link_eligibility
     add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded
     backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
     batch_upsert_app_roles batch_upsert_app_users batch_upsert_node_relations batch_upsert_orgs batch_upsert_people
@@ -65,7 +70,8 @@ NO_RECORD_WRITE = frozenset("""
     delete_kb_hub_app delete_org_data_page delete_orphan_named_entities delete_parent_child_edge_to_record
     delete_sync_points_by_connector_id delete_team_member_edges delete_unlinked_taxonomy_nodes disconnect
     drop_record_group_walk_index drop_redundant_group_edges ensure_all_team_with_users ensure_pipeline_schema
-    ensure_record_change_index ensure_record_group_walk_index ensure_schema ensure_team_app_edge external_memberships_kept
+    ensure_record_change_index ensure_record_group_walk_index ensure_schema ensure_team_app_edge explain_graph
+    external_memberships_kept
     kb_exists kh_scope_enabled kh_scope_forget kh_scope_mark_changed kh_scope_mark_stale kh_scope_reset_syncing
     kh_scope_restamp_stale kh_scope_stamp kh_scope_sync_ended lock_external_app_memberships lock_grant_apps
     log_scope_deletion migrate_agent_hub_knowledge migrate_person_to_user name_knowledge_hub_parents organization_exists
@@ -82,7 +88,12 @@ NO_RECORD_WRITE = frozenset("""
     upsert_person_by_email upsert_person_by_source_key
 """.split())
 
+DOES_NOT_BUMP = frozenset("""
+    write_resolved_values
+""".split())
+
 BUCKETS = {
     "NODE_WRITERS": NODE_WRITERS, "RECORD_WRITERS": RECORD_WRITERS, "STORE_BUMPED": STORE_BUMPED,
     "NOT_A_NODE_PROPERTY_WRITE": NOT_A_NODE_PROPERTY_WRITE, "NO_RECORD_WRITE": NO_RECORD_WRITE,
+    "DOES_NOT_BUMP": DOES_NOT_BUMP,
 }

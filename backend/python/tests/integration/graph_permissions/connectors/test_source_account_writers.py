@@ -177,6 +177,24 @@ async def test_a_mail_thread_owned_by_a_linked_account_is_the_users(world: World
     assert await world.backend.provider.get_record_by_conversation_index(world.connector_id, mail.conversation_index, "t1", ORG, ids["cal"]) is None
 
 
+async def test_credentials_moved_to_another_account_remove_the_link_and_what_it_read(world: World) -> None:
+    await scenario.enable(world.processor, world.connector_id)
+    records = await world.write()
+    await scenario.credentials_moved_unlink(world.processor, world.connector_id, world.creator, world.readers, records)
+
+
+async def test_the_linked_account_lookup_answers_only_for_this_connectors_account_under_its_key(world: World) -> None:
+    await scenario.enable(world.processor, world.connector_id)
+    await world.write()
+    await scenario.linked_account_edges(world.processor, world.backend.provider, world.connector_id, ORG, world.users, world.creator)
+
+
+async def test_the_linked_account_id_is_read_from_the_source_account_the_sign_in_names(world: World) -> None:
+    await scenario.enable(world.processor, world.connector_id)
+    await world.write()
+    await scenario.linked_account_reads(world.processor, world.backend.provider, world.connector_id, ORG, world.users, world.creator)
+
+
 async def test_the_authenticator_link_survives_every_relink_of_its_pair(world: World) -> None:
     await scenario.enable(world.processor, world.connector_id)
     await world.write()

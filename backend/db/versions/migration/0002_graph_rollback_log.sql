@@ -47,6 +47,12 @@ SELECT kernel.exempt_trigger('migration.rollback_log_guard()', 'refuses a rollba
 CREATE TRIGGER rollback_log_guard BEFORE INSERT ON migration.graph_rollback_log FOR EACH ROW EXECUTE FUNCTION migration.rollback_log_guard();
 ALTER TABLE migration.graph_rollback_log ENABLE ALWAYS TRIGGER rollback_log_guard;
 
+-- Outside the kernel schema no function names a kernel table (catalog check 97), so the read is the kernel's own; the owner alone may call it.
+-- VOLATILE, so that it sees a window that committed while the statement waited.
+CREATE FUNCTION kernel.a_restore_window_is_open() RETURNS boolean LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS
+  $fn$ SELECT EXISTS (SELECT 1 FROM kernel.restore_window) $fn$;
+REVOKE ALL ON FUNCTION kernel.a_restore_window_is_open() FROM PUBLIC;
+
 -- Every change of the control is a barrier. It takes SHARE ROW EXCLUSIVE on both graph tables (and so on every leaf), which conflicts with the
 -- ROW EXCLUSIVE every writer holds until it ends: the change waits for every transaction that has written the graph, and a writer that comes
 -- after it waits for its commit and then reads the new state (READ COMMITTED: each statement of the log trigger takes a new snapshot). The lock is
@@ -78,7 +84,7 @@ BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'graph rollback control: change it at READ COMMITTED' USING ERRCODE = '25000';
   END IF;
-  IF EXISTS (SELECT 1 FROM kernel.restore_window) THEN
+  IF kernel.a_restore_window_is_open() THEN
     RAISE EXCEPTION 'graph rollback control: a restore window is open; close it first' USING ERRCODE = '55000';
   END IF;
   LOOP

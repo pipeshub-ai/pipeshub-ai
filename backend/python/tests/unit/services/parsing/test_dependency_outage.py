@@ -9,11 +9,16 @@ the service answered.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
+from app.modules.indexing.rate_limit_deferral import (
+    provider_rate_limit_wait,
+    provider_refusal_wait,
+)
 from app.services.base_client import (
     ServiceBackpressureError,
     ServiceCallError,
@@ -23,6 +28,9 @@ from app.services.parsing.client import ParsingClient, ParsingClientError
 from app.services.parsing.interface import ParseErrorCode
 from app.services.parsing.outage import dependency_outage
 from tests.support.scripted_http import Script, install, response
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def dependency_unavailable_wait(exc: BaseException) -> float | None:
@@ -215,6 +223,24 @@ async def test_a_424_after_an_earlier_delivered_answer_of_the_call_is_counted() 
             earlier_delivered=True,
         )
     assert raised.value.waits_for_service is False and dependency_unavailable_wait(raised.value) is None
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+@pytest.mark.parametrize(("details", "wait"), [
+    ({"sent": True, "rate_limited": True, "retry_after": 120}, provider_rate_limit_wait),
+    ({"sent": False, "retry_after": 120}, provider_refusal_wait),
+])
+async def test_a_model_provider_that_cannot_serve_is_waited_for_unless_an_earlier_answer_was_delivered(
+    details: dict, wait: Callable[[BaseException], float | None], earlier: bool,
+) -> None:
+    client = _client()
+    script = Script(response(424, {}, _body("PARSE_BACKPRESSURE", **details)))
+    with install(client, script), _no_sleep(), pytest.raises(ParsingClientError) as raised:
+        await client._parse_once(
+            b"d", "a.csv", "text/csv", "csv", None, None, skip_table_enrichment=False, file_path=None, extra_fields={},
+            earlier_delivered=earlier,
+        )
+    assert wait(raised.value) == (None if earlier else 120)
 
 
 @pytest.mark.parametrize("earlier", [True, False])

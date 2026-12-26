@@ -24,6 +24,7 @@ vi.mock('@/lib/api', async () => ({
 }));
 
 import { ChatResponse } from '../chat-response';
+import { buildCitationMapsFromStreaming } from '../response-tabs/citations';
 import { useChatStore } from '@/chat/store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
@@ -242,6 +243,125 @@ describe('UXINT-5: waiting states', () => {
     );
     expect(screen.queryByTestId('steering-queued')).toBeNull();
     expect(screen.getByTestId('steering-message')).toBeTruthy();
+  });
+
+  it('UXW-4b: every answer of a run that took messages reads in order, none of it folded away', () => {
+    slot();
+    renderAnswer({
+      answer: '103',
+      persistedParts: [
+        tool('c1', 'Search'),
+        { type: 'text', content: 'The essay.\n\n---\nConfidence: High', runId: RUN },
+        { type: 'user_input', content: '2 plus 100?', messageSeq: 1, runId: RUN },
+        { type: 'text', content: '102', runId: RUN },
+        { type: 'user_input', content: '3 plus 100?', messageSeq: 2, runId: RUN },
+        { type: 'text', content: '103', isFinal: true, runId: RUN },
+      ],
+    });
+    const earlier = screen.getByTestId('earlier-replies');
+    expect(earlier.closest('[inert]')).toBeNull();
+    const text = document.body.textContent ?? '';
+    const at = ['The essay.', '2 plus 100?', '102', '3 plus 100?', '103'].map((words) => text.indexOf(words));
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(at[0]).toBeGreaterThan(-1);
+    expect(text.split('The essay.')).toHaveLength(2);
+    expect(text).not.toContain('Confidence: High');
+  });
+
+  it('UXW-4d: finished answers stay when the answer to the last message fails', () => {
+    slot();
+    renderAnswer({
+      answer: 'The model did not answer.',
+      failed: true,
+      persistedParts: [
+        { type: 'text', content: 'The essay.', runId: RUN },
+        { type: 'user_input', content: '2 plus 100?', messageSeq: 1, runId: RUN },
+      ],
+    });
+    const earlier = screen.getByTestId('earlier-replies');
+    expect(earlier.textContent).toContain('The essay.');
+    expect(earlier.textContent).toContain('2 plus 100?');
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('The model did not answer.')).toBeGreaterThan(text.indexOf('2 plus 100?'));
+  });
+
+  describe('UXW-4c: an earlier answer shows its citations as the last one does', () => {
+    const source = (n: number, name = `Doc ${n}`) => ({
+      content: name,
+      chunkIndex: n,
+      citationType: 'vectordb|document',
+      metadata: { recordId: `r${n}`, recordName: name, connector: 'DRIVE', recordType: 'FILE', webUrl: `https://drive.test/${n}` },
+    }) as unknown as NonNullable<MessagePart['citations']>[number];
+    const asked: MessagePart = { type: 'user_input', content: 'and B?', messageSeq: 1, runId: RUN };
+    const chips = (within: Element) => [...within.querySelectorAll('.citation-pill')].map((chip) => chip.getAttribute('aria-label'));
+
+    it('saved: with the numbers and sources of the message', () => {
+      slot();
+      renderAnswer({
+        answer: 'B is two [2](/record/r2/preview#blockIndex=0).',
+        citationMaps: buildCitationMapsFromStreaming([source(1), source(2)]),
+        persistedParts: [
+          { type: 'text', content: 'A is one [1](/record/r1/preview#blockIndex=0), or [x](https://a.test/x).', runId: RUN },
+          asked,
+          { type: 'text', content: 'B is two [2](/record/r2/preview#blockIndex=0).', isFinal: true, runId: RUN },
+        ],
+      });
+      const earlier = screen.getByTestId('earlier-replies');
+      expect(chips(earlier)).toEqual(['Citation 1: Doc 1']);
+      expect(earlier.querySelector('a[href^="/record/"]')).toBeNull();
+      expect(chips(document.body)).toEqual(['Citation 1: Doc 1', 'Citation 2: Doc 2']);
+    });
+
+    it('a withheld one says why, above the failure', () => {
+      slot();
+      renderAnswer({
+        answer: 'This run took too long.',
+        failed: true,
+        persistedParts: [
+          { type: 'text', content: 'server words', answerHidden: { redacted: true, reason: 'access_check_unavailable' }, runId: RUN },
+          asked,
+          { type: 'text', content: 'This run took too long.', isFinal: true, runId: RUN },
+        ],
+      });
+      const earlier = screen.getByTestId('earlier-replies');
+      expect(earlier.textContent).toContain("We couldn't check your access");
+      expect(earlier.textContent).not.toContain('server words');
+      expect(earlier.textContent).toContain('and B?');
+      expect(document.body.textContent).toContain('This run took too long.');
+    });
+
+    it('live: with its own sources, while the next answer numbers its own from 1', () => {
+      slot({ isStreaming: true });
+      renderAnswer({
+        isStreaming: true,
+        streamingContent: 'B is two [1](/record/r2/preview#blockIndex=0) so far.',
+        streamingCitationMaps: buildCitationMapsFromStreaming([source(1, 'Doc B')]),
+        streamingParts: [
+          { type: 'text', content: 'A is one [1](/record/r1/preview#blockIndex=0).', citations: [source(1, 'Doc A')], settled: true, runId: RUN },
+          asked,
+          { type: 'text', content: 'B is two [source](ref4) so far.', runId: RUN },
+        ],
+      });
+      expect(chips(screen.getByTestId('earlier-replies'))).toEqual(['Citation 1: Doc A']);
+    });
+
+    it('with no sources known, no marker is left in the words, nor the next answer’s source put on them', () => {
+      slot({ isStreaming: true });
+      renderAnswer({
+        isStreaming: true,
+        streamingContent: 'B is two.',
+        streamingCitationMaps: buildCitationMapsFromStreaming([source(1, 'Doc B')]),
+        streamingParts: [
+          { type: 'text', content: 'A is one [source](ref3), and [1](/record/r1/preview#blockIndex=0) [the plan](ref4).', settled: true, runId: RUN },
+          asked,
+          { type: 'text', content: 'B is two.', runId: RUN },
+        ],
+      });
+      const earlier = screen.getByTestId('earlier-replies');
+      expect(chips(earlier)).toEqual([]);
+      expect(earlier.textContent).toContain('the plan');
+      expect(earlier.textContent).not.toMatch(/ref\d|source|\[/);
+    });
   });
 
   it('UXW-5: a new run on the slot drops the old run’s waiting state and queued messages', () => {

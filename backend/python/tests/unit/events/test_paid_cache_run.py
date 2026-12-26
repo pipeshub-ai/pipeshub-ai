@@ -158,7 +158,7 @@ async def _paid(key: CacheKey) -> None:
 async def test_the_default_in_process_pipeline_writes_the_same_manifest_and_queues_the_sweep(
     store: MemoryResultStore,
 ) -> None:
-    """QA-S7a-6: the default deployment (``USE_PARSING_SERVICE`` off) stores paid results too."""
+    """The default deployment (``USE_PARSING_SERVICE`` off) stores paid results too."""
     key = CacheKey(ORG, REC, "image_description", 1, "m", "p", "q", "i")
     ep = _processor(MagicMock())
     _in_process(ep, lambda: _paid(key))

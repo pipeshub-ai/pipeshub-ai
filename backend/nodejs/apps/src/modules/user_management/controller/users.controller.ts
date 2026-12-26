@@ -50,6 +50,7 @@ import type {
 import { getGroupRepository } from '../../../libs/repositories/group';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getActivityRepository } from '../../../libs/repositories/activity';
+import { OWNER_DEACTIVATED } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import {
   assertRasterImage,
@@ -102,6 +103,7 @@ import {
   EntitiesEventProducer,
   Event,
   EventType,
+  UserAddedEvent,
   UserUpdatedEvent,
   SyncAction,
 } from '../services/entity_events.service';
@@ -138,7 +140,7 @@ import {
   saveStartingCredential,
 } from '../services/starting-password.service';
 import {
-  clearRemovedSampleAccount,
+  releaseRemovedSampleAddress,
   isDemoAccountEmail,
 } from '../services/demo-accounts.service';
 
@@ -173,9 +175,13 @@ import {
   handOverUserApps,
   revokeUserAccess,
   revokeUserSessions,
+  undoHandOver,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
-import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import {
+  ProjectFileAccessService,
+  type TakenAccess,
+} from '../services/project-file-access.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -259,6 +265,17 @@ export const USER_REACTIVATE_NOT_FINISHED =
 
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
+
+/** What an invite finds at an address. The same tests as `processInvites`: a started erasure refuses the invite. */
+const inviteAddressStatus = (
+  user: UserDto,
+): 'member' | 'invited' | 'removed' | 'erasing' => {
+  if (user.isDeleted) {
+    return user.purge?.requestedAt === undefined ? 'removed' : 'erasing';
+  }
+  return user.hasLoggedIn ? 'member' : 'invited';
+};
+
 export const USER_BEING_PURGED =
   'This account is being permanently deleted; try again later.';
 export const USER_PROMOTED_DURING_DELETE =
@@ -805,7 +822,7 @@ export class UserController {
       await revokeUserSessions(orgId, userId, 'user_deactivated');
       await (
         this.tokenRevoker ?? oauthUserTokenRevoker
-      ).revokeEveryTokenForUser(userId);
+      ).revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
       return (
         (await this.deactivation?.deactivate(orgId, userId, byUserId)) ?? {
           cancelledRuns: 0,
@@ -1036,14 +1053,14 @@ export class UserController {
           'email_taken',
         );
       }
-      // Before the removed sample account is cleared: a refused or failed check must leave it for a later invite to restore.
+      // Before the removed sample account gives up its address: a refused or failed check must leave it for a later invite to restore.
       await assertSeatFor();
       if (isDemoAccountEmail(email)) {
-        // The cleanup hard-deletes a removed sample account, so a create the
-        // cap will refuse must not get this far. The locked check at the
-        // write stays the one that counts.
+        // A removed sample account that gives up its address can no longer be
+        // restored by an invite, so a create the cap will refuse must not get
+        // this far. The locked check at the write stays the one that counts.
         if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
-        await clearRemovedSampleAccount(email, orgId);
+        await releaseRemovedSampleAddress(email, orgId);
       }
 
       // Persist the account and its credential before anything that is hard
@@ -2013,29 +2030,6 @@ export class UserController {
     );
   }
 
-  /**
-   * The deleted user's KB permission on each project they are a member of. It waits on the connectors service, so
-   * the delete runs it before it changes anything of its own; the memberships are pulled later
-   * (`ProjectService.removeUserFromAllProjects`), so a failed revocation leaves them for the retry to find.
-   */
-  protected async revokeDeletedUserProjectAccess(
-    req: AuthenticatedUserRequest,
-    orgId: string,
-    userId: string,
-  ): Promise<void> {
-    const projectsWithLinkedKb =
-      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
-    for (const project of projectsWithLinkedKb) {
-      await ProjectKnowledgeBaseService.revokePrincipalPermission(
-        this.config,
-        req.headers as Record<string, string>,
-        project,
-        userId,
-        'user',
-      );
-    }
-  }
-
   private async handOverConversations(
     orgId: string,
     userId: string,
@@ -2056,6 +2050,8 @@ export class UserController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
+    // Gives back what has been taken or moved so far, for a failure after it.
+    let undo: (() => Promise<void>) | undefined;
     try {
       if (!req.user) {
         throw new UnauthorizedError('Unauthorized to delete the user');
@@ -2131,7 +2127,16 @@ export class UserController {
 
       // The steps that wait on the connectors service come next, before anything of theirs changes: when that service
       // is down or hung the delete fails here and the account is left as it was, not live and half stripped.
-      await this.revokeDeletedUserProjectAccess(req, orgId, userId);
+      // Their own access to project files; on a service token, as the administrator may have no say over a project.
+      let taken: TakenAccess[] | undefined;
+      const { config } = this;
+      undo = () =>
+        ProjectFileAccessService.giveBack(config, orgId, userId, taken);
+      taken = await ProjectFileAccessService.endForRemoval(
+        config,
+        orgId,
+        userId,
+      );
       // Their own toolset and MCP instances (main #4324) with the sign-ins and rules stored for them.
       await this.personalInstances?.eraseUser(orgId, userId);
 
@@ -2141,18 +2146,23 @@ export class UserController {
 
       await getGroupRepository().removeFromAll(orgId, userId);
 
-      // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
-      const { heirUserId, handedOverProjects } = await deactivateUser(
-        orgId,
-        userId,
-        {
-          actorUserId: idOf(actorIdRaw),
-          reason: 'delete',
-          deleteData,
-        },
-      );
+      // Restored before and not everything came back: that is finished first, or it would stay with the earlier heir.
+      if (!user.isDeleted && user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(orgId, user);
+        if (failure) throw failure;
+      }
 
-      await ProjectService.removeUserFromAllProjects(orgId, userId);
+      // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
+      const handOver = await deactivateUser(orgId, userId, {
+        actorUserId: idOf(actorIdRaw),
+        reason: 'delete',
+        deleteData,
+      });
+      undo = async () => {
+        await undoHandOver(orgId, userId, handOver);
+        await ProjectFileAccessService.giveBack(config, orgId, userId, taken);
+      };
+      const { heirUserId, handedOverProjects, heirProjectRoles } = handOver;
 
       // Before the user is marked deleted, so a failed erasure leaves the
       // user deletable and a retry reaches the keys again.
@@ -2183,6 +2193,7 @@ export class UserController {
         onlyLive: true,
         heirUserId,
         handedOverProjects,
+        heirProjectRoles,
         deleteData,
       });
       if (!removed) {
@@ -2193,6 +2204,18 @@ export class UserController {
           new BadRequestError(USER_PROMOTED_DURING_DELETE),
           'not_member',
         );
+      }
+      // Theirs to get back by a restore from here on.
+      undo = undefined;
+      // Only now, as nothing puts them back in a project when a removal fails. Left in one, a removed account cannot use it.
+      try {
+        await ProjectService.removeUserFromAllProjects(orgId, userId);
+      } catch (error) {
+        this.logger.error('A removed account is still listed in projects', {
+          orgId,
+          userId,
+          error,
+        });
       }
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
@@ -2226,6 +2249,7 @@ export class UserController {
 
       res.json({ message: 'User deleted successfully', ...deletedUserFields });
     } catch (error) {
+      await undo?.();
       auditUserRefusal('user.delete', error, {
         target: req.params.id as string,
         targetIsUser: true,
@@ -2359,8 +2383,9 @@ export class UserController {
       if (!req.user) {
         throw new NotFoundError('User not found');
       }
-      const org = await getOrgRepository().getLive(req.user.orgId as string);
-      const user = await getUserRepository().getForEdit(req.user.orgId, id);
+      const orgId = req.user.orgId;
+      const org = await getOrgRepository().getLive(orgId as string);
+      const user = await getUserRepository().getForEdit(orgId, id);
       if (!user) {
         throw new NotFoundError('User not found');
       }
@@ -2375,11 +2400,14 @@ export class UserController {
           'This account is deactivated. Reactivate it before you send the invite again.',
         );
       }
+      if (user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(orgId as string, user);
+        if (failure) throw failure;
+      }
 
       const email = user?.email;
       const inviter = req.user?.fullName as string | undefined;
       const userId = req.user?.userId;
-      const orgId = req.user?.orgId;
       const authToken = fetchConfigJwtGenerator(
         userId as string,
         orgId as string,
@@ -2585,9 +2613,11 @@ export class UserController {
   }
 
   /**
-   * Says which of the given addresses already belong to this organisation, so
-   * the invite form can warn before anything is sent. Addresses that would get
-   * a fresh invite are left out of the answer. Sends nothing and changes nothing.
+   * Says which of the given addresses already have an account in this
+   * organisation, removed ones included (an invite brings those back), so the
+   * invite form can warn before anything is sent. Addresses that would get a
+   * new account are left out of the answer. Removed accounts are named to an
+   * administrator only. Sends nothing and changes nothing.
    */
   async checkInviteStatus(
     req: AuthenticatedUserRequest,
@@ -2608,6 +2638,11 @@ export class UserController {
         );
       }
       const orgId = await this.resolveInviteCheckOrgId(req);
+      // Asked whatever is found, so the time an answer takes says nothing about an address.
+      const seesRemoved = await isUserOrgAdmin(
+        String(req.user.userId),
+        String(currentOrgContext().orgId),
+      );
       const candidates = this.normalizeEmails(
         emails.filter((email): email is string => typeof email === 'string'),
       ).filter((email) => isValidEmail(email) && !isServiceAccountEmail(email));
@@ -2616,14 +2651,15 @@ export class UserController {
         candidates.length === 0
           ? []
           : (await getUserRepository().listByEmails(orgId, candidates)).filter(
-              // A removed account is not here; a service account is not a person, so it is not "already here".
-              (user) => !user.isDeleted && user.kind !== 'service',
+              // A service account is not a person, so it is not "already here".
+              (user) =>
+                user.kind !== 'service' && (!user.isDeleted || seesRemoved),
             );
 
       res.status(200).json({
         existing: existing.map((user) => ({
           email: user.email,
-          status: user.hasLoggedIn ? 'member' : 'invited',
+          status: inviteAddressStatus(user),
         })),
       });
     } catch (error) {
@@ -2870,6 +2906,7 @@ export class UserController {
     const foundGroups = hasGroups
       ? await foundGroupIds(groupIds, (id) => groups.get(orgId, id))
       : new Set<string>();
+    const readAt = Date.now();
     const found = (await users.listByEmails(orgId, emails)).filter(
       (user) => user.kind !== 'service',
     );
@@ -2931,6 +2968,18 @@ export class UserController {
     // Its erasure has started: restoring it now would race the purge (the restore also skips such an account).
     if (deletedUsers.some((user) => user.purge?.requestedAt !== undefined)) {
       throw new ConflictError(USER_BEING_PURGED);
+    }
+
+    // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
+    // nobody is restored and the invite can be sent again.
+    for (const removed of deletedUsers) {
+      await ProjectFileAccessService.endForRestore(
+        this.config,
+        orgId,
+        removed._id,
+        removed.purge,
+        readAt,
+      );
     }
 
     if (deletedUsers.length > 0) {
@@ -3011,10 +3060,15 @@ export class UserController {
     for (const restored of restoredUsers) {
       auditUserChange('user.restore', restored._id, 'invite');
     }
-    // What the delete handed to the heir comes back; the connectors service does the same for the graph on userAdded.
-    for (const removed of deletedUsers) {
-      if (restoredUsers.some((u) => u._id === removed._id))
-        await giveBackProjects(orgId, removed._id, removed.purge);
+    // Nothing that can fail stands between the restore and this, and one person's failure keeps nobody else from theirs;
+    // the first one is thrown once everything else is done. A restore an earlier invite could not finish is finished here.
+    let failed: Error | undefined;
+    for (const user of [
+      ...restoredUsers,
+      ...activeUsers.filter((u) => u.purge?.restoredAt !== undefined),
+    ]) {
+      const failure = await this.finishRestore(orgId, user);
+      failed ??= failure;
     }
 
     for (let i = 0; i < existingUsers.length; ++i) {
@@ -3148,20 +3202,6 @@ export class UserController {
           'User ID missing while inviting restored user. Please ensure user restoration was successful.',
         );
       }
-      const event: Event = {
-        eventType: EventType.NewUserEvent,
-        timestamp: Date.now(),
-        payload: {
-          orgId: orgId,
-          userId: userId,
-          email,
-          syncAction: SyncAction.Immediate,
-          restored: deletedUsers.some((u) => u._id === userId),
-        },
-      };
-      await this.eventService.start();
-      await this.eventService.publishEvent(event);
-
       const statusCode = await this.sendInviteMail(
         email,
         userId,
@@ -3179,6 +3219,8 @@ export class UserController {
       }
     }
 
+    if (failed) throw failed;
+
     return {
       invited: newUsers.length,
       restored: restoredUsers.length,
@@ -3189,6 +3231,68 @@ export class UserController {
       refused,
       refusedReason: refused.length > 0 ? seats.refusal.admin : undefined,
     };
+  }
+
+  /**
+   * What the delete handed to the heir comes back to the restored person, and the connectors service does the same for the
+   * graph on userAdded. Until all of it is written the account keeps what is to be given back (`purge.restoredAt`), so the
+   * next invite, resent invite or removal of the person runs this again. Returns the first error instead of throwing it.
+   */
+  private async finishRestore(
+    orgId: string,
+    { _id: userId, email, purge }: UserDto,
+  ): Promise<Error | undefined> {
+    if (!userId || !email) return undefined;
+    const restoredAt = purge?.restoredAt;
+    let failed: Error | undefined;
+    const report = (message: string, error: unknown): void => {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.logger.error(message, {
+        userId,
+        heirUserId: purge?.heirUserId,
+        projectIds: purge?.handedOverProjects,
+        error: failure.name,
+      });
+      failed ??= failure;
+    };
+    let returned: Partial<UserAddedEvent>;
+    try {
+      const returnedCollections = await giveBackProjects(orgId, userId, purge);
+      returned = { returnedCollections };
+      if (returnedCollections.length > 0 && purge?.heirUserId)
+        returned.heirUserId = purge.heirUserId;
+    } catch (error) {
+      report('Projects not given back to the restored user', error);
+      returned = { projectsToFollow: true };
+    }
+    try {
+      await this.eventService.start();
+      await this.eventService.publishEvent({
+        eventType: EventType.NewUserEvent,
+        timestamp: Date.now(),
+        payload: {
+          orgId,
+          userId,
+          email,
+          syncAction: SyncAction.Immediate,
+          restored: true,
+          ...returned,
+        },
+      });
+      if (!failed && restoredAt !== undefined)
+        await getUserRepository().setOpenRestore(
+          orgId,
+          userId,
+          restoredAt,
+          null,
+        );
+    } catch (error) {
+      report(
+        'Restored user not announced; what was handed over is not given back',
+        error,
+      );
+    }
+    return failed;
   }
 
   /**
@@ -3255,9 +3359,14 @@ export class UserController {
         },
         usersMails: [email],
         subject,
-        templateData: isPasswordAuthEnabled
-          ? { invitee, orgName }
-          : { invitee, orgName, link: `${this.config.frontendUrl}/sign-in` },
+        templateData: {
+          invitee,
+          orgName,
+          ...(rejoin && { rejoin }),
+          ...(!isPasswordAuthEnabled && {
+            link: `${this.config.frontendUrl}/sign-in`,
+          }),
+        },
         ...(isPasswordAuthEnabled && {
           passwordResetLinkFor: { userId, orgId: orgId, email },
         }),

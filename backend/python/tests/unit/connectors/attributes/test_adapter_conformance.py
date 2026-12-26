@@ -50,8 +50,9 @@ def test_the_suite_fails_an_adapter_broken_against_that_check(check: str) -> Non
 
 
 def test_every_check_has_a_broken_adapter_or_cannot_be_broken_through_the_kit() -> None:
-    # Keys, origins, claim methods and coverage are written only by the kit: an adapter has no way to get them wrong.
-    unbreakable = {"source_scoped_only", "coverage_for_every_key"}
+    # Keys, origins, claim methods, coverage and the catalog save are written only by the kit: an adapter has no way to
+    # get them wrong.
+    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write"}
     assert set(BROKEN) | unbreakable == set(CHECKS)
 
 

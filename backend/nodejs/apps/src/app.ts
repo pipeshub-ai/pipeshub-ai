@@ -60,6 +60,7 @@ import {
 } from './libs/services/oauth-token-service.provider';
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
+import { pageForItsDataAddress } from './libs/middlewares/page-data-address.middleware';
 import { precompressedStatic } from './libs/middlewares/precompressed-static.middleware';
 import {
   HEADER_CHANNEL,
@@ -110,7 +111,20 @@ import { MigrationService } from './modules/configuration_manager/services/migra
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import { getOrgRepository } from './libs/repositories/org';
+import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
+import { withDeadline } from './modules/storage/utils/call-deadline';
 import { enforceDataEdition } from './libs/config/data-edition';
+import {
+  etcdCopiedEarlier,
+  etcdCopy,
+  etcdNotCopied,
+  recordEtcdCopy,
+  recordStores,
+  declinesEtcd,
+  checkStores,
+  StoreRecordRefused,
+} from './libs/config/store-record';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
@@ -199,7 +213,14 @@ import { createApiDocsRouter } from './modules/api-docs/docs.routes';
 import { CrawlingManagerContainer } from './modules/crawling_manager/container/cm_container';
 import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_routes';
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
-import { checkAndMigrateIfNeeded } from './libs/keyValueStore/migration/kvStoreMigration.service';
+import {
+  checkAndMigrateIfNeeded,
+  copyOutsideNamespaceWarning,
+  MIGRATION_FLAG_KEY,
+  unreadableOutsideNamespaceWarning,
+  KVStoreMigrationService,
+  type CopiedOutside,
+} from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
 import { createTeamsRouter } from './modules/user_management/routes/teams.routes';
 import { OAuthProviderContainer } from './modules/oauth_provider/container/oauth.provider.container';
@@ -344,6 +365,7 @@ import {
   closeAllRedisProviders,
   getPreparedRedisProvider,
 } from './libs/services/redis/connectionProviderFactory';
+import type { IRedisConnectionProvider } from './libs/services/redis/connectionProvider.interface';
 
 /**
  * How long a stopping process waits for the requests it accepted, unless
@@ -382,6 +404,9 @@ export function shareUserDeactivation(from: Container, to: Container): void {
     from.get(PRINCIPAL_DEACTIVATION),
   );
 }
+
+/** How long start-up waits for each step of preparing the setup token. */
+const SETUP_TOKEN_STARTUP_DEADLINE_MS = 2_000;
 
 export class Application {
   private app: Express;
@@ -467,6 +492,21 @@ export class Application {
     this.janitor.start();
   }
 
+  /**
+   * The process's Redis provider, ready to open clients. Everything that reaches Redis during start-up comes through
+   * here first: before it, a mode that only `REDIS_PROVIDER_MODULE` registers is unknown.
+   */
+  private async startupRedisProvider(): Promise<IRedisConnectionProvider> {
+    // Import REDIS_PROVIDER_MODULE (R10): nothing else in this process does, and a mode it registers is resolved
+    // by every RedisService, RedisDistributedKeyValueStore and streams client.
+    await RedisConnectionProviderFactory.ensureProviderModuleLoaded();
+
+    // Resolve rotating credentials (F1) before the first client is built. Node has two fingerprints (environment
+    // config for the KV store, stored config for services), so a provider's `prepare()` must prime a process-level
+    // credential cache, not per-instance state, for one call to cover both.
+    return getPreparedRedisProvider();
+  }
+
   async initialize(): Promise<void> {
     try {
       // Initialize Logger
@@ -476,21 +516,7 @@ export class Application {
       // Before any container: plug-ins listen for what start-up announces.
       await loadPlugins();
 
-      // Import REDIS_PROVIDER_MODULE (R10) before any container -- and
-      // therefore any RedisService/RedisDistributedKeyValueStore/streams
-      // client -- resolves REDIS_MODE against the provider registry. An EE
-      // `memorydb` module that self-registers on import is otherwise never
-      // loaded, since nothing else in this process imports it.
-      await RedisConnectionProviderFactory.ensureProviderModuleLoaded();
-
-      // Resolve rotating credentials (F1) -- e.g. an EE MemoryDB provider's
-      // IAM token -- before `loadConfigurationManagerConfig()` below builds
-      // the bootstrap KV store's Redis client. Node ends up with two
-      // fingerprints (env config for the KV store, KV-stored config for
-      // services), so `prepare()` on the EE provider must prime a
-      // process-level credential cache rather than per-instance state for
-      // one call to cover both.
-      await checkRedisEvictionPolicy(await getPreparedRedisProvider());
+      await checkRedisEvictionPolicy(await this.startupRedisProvider());
 
       // Loads configuration
       const configurationManagerConfig = loadConfigurationManagerConfig();
@@ -662,6 +688,7 @@ export class Application {
       // Initialize API Documentation
       this.apiDocsContainer = await ApiDocsContainer.initialize();
 
+      this.configureSecurityHeaders(appConfig);
       // Slack events proxy must be mounted before body-parsing middleware
       // so the raw request body is forwarded intact for signature verification
       this.setupSlackEventsProxy();
@@ -714,6 +741,7 @@ export class Application {
       // Serve static frontend files\
       const publicDir = path.join(__dirname, 'public');
       const staticAssetPrefix = `${path.sep}_next${path.sep}static${path.sep}`;
+      this.app.use(pageForItsDataAddress());
       this.app.use(precompressedStatic(publicDir));
       this.app.use(
         express.static(publicDir, {
@@ -888,13 +916,8 @@ export class Application {
     };
   }
 
-  private configureMiddleware(appConfig: AppConfig): void {
-    // Unset means trust no proxy: req.ip is the socket address.
-    if (appConfig.trustProxy.warning) {
-      this.logger.warn(appConfig.trustProxy.warning);
-    }
-    this.app.set('trust proxy', appConfig.trustProxy.value);
-
+  // Before the raw-body routes as well, so their replies carry the headers too.
+  private configureSecurityHeaders(appConfig: AppConfig): void {
     this.headerPolicy = securityHeaderPolicy(
       process.env,
       editionBoot.cspSources,
@@ -913,6 +936,15 @@ export class Application {
       );
     }
     this.app.use(...securityHeaders(this.headerPolicy));
+  }
+
+  private configureMiddleware(appConfig: AppConfig): void {
+    // Unset means trust no proxy: req.ip is the socket address.
+    if (appConfig.trustProxy.warning) {
+      this.logger.warn(appConfig.trustProxy.warning);
+    }
+    this.app.set('trust proxy', appConfig.trustProxy.value);
+
     // Before the shared body parsers: reports arrive as application/csp-report or application/reports+json.
     this.app.use(createCspReportRouter(this.logger));
 
@@ -1086,6 +1118,11 @@ export class Application {
     // guard; each request answers 404 while the org's Labs scheduled runs is off.
     this.app.use(SCHEDULES_PREFIX, createScheduleRouter(this.esAgentContainer));
     this.app.use(TRIGGERS_PREFIX, createTriggerRouter(this.esAgentContainer));
+    // Ahead of the guard too: a publication can be listed and revoked whatever the harness switch says.
+    this.app.use(
+      PUBLICATIONS_PREFIX,
+      createPublicationRouter(this.esAgentContainer, { existingOnly: true }),
+    );
     this.app.use(AGENT_HARNESS_API_PREFIX, harnessNamespaceWhileOff());
     this.app.use(AGENT_HARNESS_INTERNAL_PREFIX, internalRoutesElsewhere());
     if (internalListenerWanted()) {
@@ -1434,11 +1471,36 @@ export class Application {
     })();
   }
 
+  // A new install prints or points at its setup token. Only a preset token that could never be accepted stops
+  // start-up. A count or a store that fails or is slow does not: org creation still demands the token, and makes it
+  // if this could not.
+  private async announceSetupToken(): Promise<void> {
+    const bounded = <T>(work: Promise<T>): Promise<T> =>
+      withDeadline(work, SETUP_TOKEN_STARTUP_DEADLINE_MS, 'setup token');
+    let setupTokens: SetupTokenService;
+    try {
+      if ((await bounded(getOrgRepository().countLive())) > 0) return;
+      setupTokens =
+        this.entityManagerContainer.get<SetupTokenService>('SetupTokenService');
+    } catch (error) {
+      this.logger.warn('Could not prepare the setup token', { error });
+      return;
+    }
+    setupTokens.assertPresetUsable();
+    try {
+      await bounded(setupTokens.announce());
+    } catch (error) {
+      this.logger.warn('Could not prepare the setup token', { error });
+    }
+  }
+
   async start(): Promise<void> {
     try {
       // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
       // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
       await ensureSessionClock().catch(() => undefined);
+      // Before the server listens, so a sign-up never arrives ahead of the token it needs.
+      await this.announceSetupToken();
       // Before the server listens: records that the session-end records are being rewritten (the wait is bounded, and a failure never stops start-up).
       // A record held for retry is dropped, not written, once its organisation has been erased.
       setHeldRecordGuard(erasedByNow);
@@ -1675,6 +1737,7 @@ export class Application {
   }
 
   async runMigration(): Promise<void> {
+    await this.recordStores();
     // Migrations can take a while (the scheduled-jobs backfill enumerates
     // every org). Defer the body so callers (the startup IIFE) return
     // immediately and the server keeps accepting traffic. Failures here
@@ -1734,6 +1797,15 @@ export class Application {
     }
   }
 
+  /** Keeps the store record (libs/config/store-record.ts) once an organisation exists. A failure is only logged. */
+  async recordStores(): Promise<void> {
+    const warning = await recordStores(
+      process.env,
+      async () => (await getOrgRepository().countLive()) > 0,
+    );
+    if (warning) Logger.getInstance(loggerConfig).warn(warning);
+  }
+
   /**
    * Run migration from etcd to Redis BEFORE loading app config.
    * This ensures secrets exist in Redis before we try to read them.
@@ -1742,20 +1814,18 @@ export class Application {
   async preInitMigration(): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
+    // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
+    const stores = checkStores(process.env);
+    if (stores.warning) logger.warn(stores.warning);
+    if (stores.refusal) throw new StoreRecordRefused(stores.refusal);
     const configurationManagerConfig = loadConfigurationManagerConfig();
 
-    if (
-      configurationManagerConfig.storeType !== StoreType.Redis ||
-      !process.env.ETCD_URL
-    ) {
-      logger.debug(
-        'KV store is not Redis or etcd not available, skipping pre-init migration check',
-      );
+    if (configurationManagerConfig.storeType !== StoreType.Redis) {
+      logger.debug('KV store is not Redis, skipping pre-init migration check');
       return;
     }
 
-    logger.info('Checking KV store migration status before loading config...');
-    const migrationResult = await checkAndMigrateIfNeeded({
+    const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
         port: configurationManagerConfig.storeConfig.port,
@@ -1771,6 +1841,71 @@ export class Application {
         keyPrefix: configurationManagerConfig.redisConfig.keyPrefix,
         tls: configurationManagerConfig.redisConfig.tls,
       },
+    };
+    const migration = new KVStoreMigrationService(migrationConfig);
+    // only an install with a namespace can have had its copy made outside it
+    const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
+    const sayOutside = (found: CopiedOutside): void => {
+      if (found === true) logger.warn(copyOutsideNamespaceWarning(migration));
+      if (found === 'unknown')
+        logger.warn(unreadableOutsideNamespaceWarning(migration));
+    };
+
+    // Said on Redis before the record says it (recordStores, once the app is up): a start that dies in between, or a
+    // copy made without the namespace, must not lead a later start to copy etcd after all.
+    if (declinesEtcd(process.env)) {
+      try {
+        await this.startupRedisProvider();
+        await migration.markCompleted();
+      } catch (error) {
+        throw new StoreRecordRefused(
+          [
+            `PIPESHUB_STORES_CHANGE accepts Redis as it is, but the key ${migration.redisNames().key(MIGRATION_FLAG_KEY)},`,
+            `which says so, could not be written: ${(error as Error).message}.`,
+            'Nothing was changed. Make Redis reachable and writable, then start again with the code still set.',
+          ].join('\n'),
+        );
+      }
+      return;
+    }
+
+    const copy = etcdCopy(process.env);
+    // Once the record names Redis nothing is copied into it: the app only says where an earlier copy may lie.
+    if (copy === 'never' || !process.env.ETCD_URL) {
+      logger.debug('No copy to make, skipping pre-init migration check');
+      if (namespaced) {
+        try {
+          await this.startupRedisProvider();
+          sayOutside(await migration.copiedOutsideNamespace());
+        } catch (error) {
+          logger.warn('Could not look for a copy outside the namespace', {
+            error: (error as Error).message,
+          });
+        }
+      }
+      return;
+    }
+
+    logger.info('Checking KV store migration status before loading config...');
+    // initialize() has not run yet, and the copy's first read already needs the provider
+    await this.startupRedisProvider();
+    const outside = namespaced
+      ? await migration.copiedOutsideNamespace()
+      : false;
+    // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
+    // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
+    if (
+      copy === 'allowed' &&
+      outside !== false &&
+      (await migration.isRedisInUse())
+    ) {
+      sayOutside(outside);
+      return;
+    }
+    // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
+    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
+      // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
+      markEmpty: copy !== 'required' && outside === false,
     });
 
     if (migrationResult !== null) {
@@ -1779,6 +1914,10 @@ export class Application {
           migratedKeys: migrationResult.migratedKeys.length,
         });
       } else {
+        // the operator's to resolve, so it is shown as its own instructions, like the store record's refusal, and
+        // only there: index.ts prints what is thrown
+        if (migrationResult.conflicts)
+          throw new StoreRecordRefused(migrationResult.error ?? '');
         logger.error('KV store migration failed', {
           error: migrationResult.error,
           failedKeys: migrationResult.failedKeys,
@@ -1789,6 +1928,23 @@ export class Application {
       logger.info(
         'KV store migration not needed (already completed or etcd not available)',
       );
+    }
+
+    if ((migrationResult?.migratedKeys.length ?? 0) === 0) sayOutside(outside);
+
+    if (copy === 'required') {
+      // the only way the record moves off etcd by itself, whoever copied or set the flag
+      if (
+        !(await migration.holdsExactlyEtcd()) &&
+        // read again: another replica may have moved the record, and saved settings since
+        etcdCopy(process.env) !== 'never'
+      ) {
+        throw (await migration.isMigrationCompleted())
+          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
+          : etcdNotCopied(process.env);
+      }
+      const warning = recordEtcdCopy(process.env);
+      if (warning) logger.warn(warning);
     }
   }
 

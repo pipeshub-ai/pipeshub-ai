@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,6 +17,7 @@ from app.models import entities
 from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import coverage as cov
 from app.services.graph_db import attr_rev
+from tests.support.log_capture import failure_line
 from tests.unit.connectors.sources import test_jira_cloud_restricted_comments as rc
 from tests.unit.connectors.sources.test_jira_cloud_connector import _make_mock_response
 from tests.unit.connectors.sources.test_jira_cloud_custom_attributes import (
@@ -79,8 +81,7 @@ async def test_a_failed_chunk_write_leaves_the_issue_changed_and_on_the_retry_li
     connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=ConnectionError("down"))
     connector._settle_after_dependents["ext-t1"] = 1_700_000_000_000
     await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8}, stored=5)])
-    assert any(r.getMessage() == "jira.claims.chunk_failed" for r in caplog.records)
-    assert "down" not in caplog.text
+    failure_line(caplog.records, "jira.claims.chunk_failed", "unavailable", logging.WARNING, "down", handler="write_first_chunk")
     assert "ext-t1" not in connector._settle_after_dependents
     assert "ext-t1" in connector._issues_to_retry
     assert connector._claims_unwritten

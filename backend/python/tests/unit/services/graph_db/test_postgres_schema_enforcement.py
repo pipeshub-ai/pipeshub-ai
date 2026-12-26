@@ -261,6 +261,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
     **dict.fromkeys(["delete_nodes_if", "delete_org_data_page", "delete_edges_of_nodes", "delete_dangling_edges"], "none"),
+    "write_resolved_values": "none",             # the rv column, outside doc, which the schema judges; ResolvedValuesRow checks its names and types
     **dict.fromkeys(["copy_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key
@@ -269,6 +270,8 @@ CLASSIFICATION: dict[str, str] = {
     "batch_upsert_app_users": "delegates",       # builds users and edges, then calls batch_upsert_nodes and batch_create_edges
     # the legacy migrations write what is already stored and constants (no caller payload); they validate what they build anyway
     **dict.fromkeys(["migrate_legacy_kb_to_app", "migrate_agent_hub_knowledge", "migrate_legacy_relation_edge"], "none"),
+    # Link facts: digests, tokens and edges the provider derives from what a save already stored.
+    **dict.fromkeys(["replace_record_refs", "attach_link_keys", "set_link_eligibility", "materialise_links", "finish_key_probe"], "none"),
     "migrate_person_to_user": "none",            # moves a person's stored edges onto a user
     # a note on stored permission edges (principal ids the reaper may remove), set on trash and cleared on restore: no caller payload
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),

@@ -35,6 +35,7 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg.reader import seeks
+from app.services.graph_db.postgres.link_keys import _hard_delete_marks
 from app.services.graph_db.postgres.records import _TYPE_COLLS
 from app.services.graph_db.taxonomy import RECORD_ENRICHMENT_EDGE_COLLECTIONS
 from app.utils import error_class
@@ -63,6 +64,8 @@ async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
     # commits, so the reads below (statements of their own, with fresh snapshots) see what it wrote instead of leaving it without an owner.
     await tx.execute("""/* pipeshub:graph.records_remove_lock_records */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
         ORDER BY id FOR UPDATE""", org, ids)
+    # A token on each key the records live at, and their link state and key edges gone, in this unit.
+    await _hard_delete_marks(tx, org, ids)
     extra = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_blocks */ SELECT id FROM graph.nodes
         WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])""", org, ids)]
     linked = [r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_types */ SELECT e.to_id FROM graph.edges e
@@ -224,14 +227,16 @@ class HierarchyMixin(PgBase):
                                                   org, colls, from_collection, from_id, to_collection, kind), transaction, write=True)
 
     async def delete_edges_by_relationship_types(self, from_id: str, from_collection: str, collection: str, relationship_types: list[str],
-                                                 transaction: str | None = None, *, raise_on_error: bool = False) -> int:
+                                                 transaction: str | None = None, *, raise_on_error: bool = False,
+                                                 keep_address_matched: bool = False) -> int:
         """``nodeRelations`` is the hierarchy and the links, ``recordLinks`` the links only (Neo4j's ``NODE_RELATION|RECORD_LINK`` and ``RECORD_LINK``)."""
         org = current_org_id()
         colls, kind = _edge_scope(collection)
         try:
             return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_relationship_types */ WITH d AS (DELETE FROM graph.edges e WHERE e.org_id = $1
-                AND e.coll = ANY($2::text[]) AND e.from_coll = $3 AND e.from_id = $4 AND e.doc->>'relationshipType' = ANY($5::text[]) AND ($6::int = 0 OR ($6::int = 1 AND e.ekey = '') OR ($6::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> ''))) RETURNING 1)
-                SELECT count(*) FROM d""", org, colls, from_collection, from_id, relationship_types, kind), transaction, write=True)
+                AND e.coll = ANY($2::text[]) AND e.from_coll = $3 AND e.from_id = $4 AND e.doc->>'relationshipType' = ANY($5::text[]) AND ($6::int = 0 OR ($6::int = 1 AND e.ekey = '') OR ($6::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+                AND (NOT $7::boolean OR NOT e.doc ? 'matchedBy') RETURNING 1)
+                SELECT count(*) FROM d""", org, colls, from_collection, from_id, relationship_types, kind, keep_address_matched), transaction, write=True)
         except Exception as e:
             if raise_on_error:
                 raise

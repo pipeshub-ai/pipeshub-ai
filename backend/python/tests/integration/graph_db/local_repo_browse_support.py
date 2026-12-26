@@ -17,7 +17,7 @@ from app.migrations.local_repo_browse_migration import migrate_org
 CONN = "rb-conn"
 ROOT, REPO, NESTED, OTHER = "rb-root", "rb-repo", "rb-nested-repo", "rb-other"
 TOP, UNDER, GONE, NESTED_TOP, OTHER_TOP = "rb-top", "rb-under", "rb-gone", "rb-nested-top", "rb-other-top"
-RECORDS, GROUPS = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+RECORDS, GROUPS, APPS = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value
 HIERARCHY, MEMBER = CollectionNames.NODE_RELATIONS.value, CollectionNames.BELONGS_TO.value
 
 
@@ -38,6 +38,7 @@ async def purge(provider: Any) -> None:  # noqa: ANN401
     """The world's nodes and their edges, so a run starts from nothing whatever an earlier one left."""
     await provider.delete_nodes_and_edges([TOP, UNDER, GONE, NESTED_TOP, OTHER_TOP], RECORDS)
     await provider.delete_nodes_and_edges([ROOT, REPO, NESTED, OTHER], GROUPS)
+    await provider.delete_nodes_and_edges([CONN], APPS)
 
 
 async def seed(provider: Any, org: str) -> None:  # noqa: ANN401
@@ -45,6 +46,9 @@ async def seed(provider: Any, org: str) -> None:  # noqa: ANN401
     def in_org(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [{**d, "orgId": org} for d in docs]
 
+    await provider.batch_upsert_nodes(in_org([{
+        "_key": CONN, "name": "Repositories", "type": Connectors.LOCAL_REPO.value, "appGroup": "Local", "scope": "team", "isActive": True,
+        "createdAtTimestamp": 1, "updatedAtTimestamp": 1}]), APPS)
     await provider.batch_upsert_nodes(in_org([
         group(ROOT, "folder:c1"), group(REPO, "folder:c1:.-code-repository"), group(NESTED, "folder:c1:sub-code-repository"),
         group(OTHER, "gh:7-code-repository", Connectors.GITHUB.value),

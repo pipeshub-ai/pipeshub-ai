@@ -116,6 +116,16 @@ class LLMUnavailableError(Exception):
         self.size_class = size_class
 
 
+def provider_cannot_serve_now(exc: BaseException) -> bool:
+    """An outage or a throttle, not the content's fault: nothing was sent, or the provider named a wait.
+
+    A call that went out and failed (a timeout, a 5xx) may be about what was sent, so it is not one.
+    """
+    return isinstance(exc, LLMUnavailableError) and (
+        exc.sent is False or getattr(exc, "rate_limited", False) is True
+    )
+
+
 # Provider SDKs name the same failures differently (openai, anthropic, httpx, google, botocore).
 _UNAVAILABLE_NAME_PARTS = ("Connect", "Timeout", "RateLimit", "Unavailable", "Overloaded", "Throttl", "InternalServer", "Disconnect")
 _TOO_MANY_REQUESTS = 429
@@ -168,6 +178,15 @@ async def _read_ai_models(config_service: ConfigurationService) -> dict[str, Any
         return await load_ai_models(config_service, raise_on_error=True)
     except Exception as e:  # each KV backend (Redis, etcd, PostgreSQL) raises its own type
         raise AISettingsUnavailableError(AI_SETTINGS_UNREADABLE) from e
+
+
+def embedding_identity(config: dict | None) -> str | None:
+    """``provider:model`` of an embedding config, the way the entity store and the memory index name what they embed with
+    (the first of a comma list)."""
+    if not config or not config.get("provider"):
+        return None
+    models = str((config.get("configuration") or {}).get("model") or "")
+    return f"{config['provider']}:{next((m.strip() for m in models.split(',') if m.strip()), '')}"
 
 
 def indexing_model_identity(ai_models: dict[str, Any], role: str = "indexing") -> str:

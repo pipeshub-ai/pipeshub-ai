@@ -4,7 +4,7 @@ Each chunk is an ordinary search under the same permission filter with one more 
 access check on its own. Here the answers are put together: the hits of all chunks ranked by score, the best ``limit`` kept, each record once, the flags
 joined. A chunk that failed (any status other than success or "nothing found") is returned as it is: a failure is never merged away. The one
 exception is a chunk storage could read none of the matches of (``storage_unavailable``): it is merged as a chunk with no passages that
-carries its incomplete flags, so the readable chunks still answer, and the merged answer is that outage only when every chunk was one.
+carries its incomplete flags, so the readable chunks still answer; when no chunk has a readable record, the merged answer is that outage.
 """
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 _FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete", STORAGE_INCOMPLETE_FLAG)
+# ``sparseOnly``: one part ranked by its words alone, so the merged ranking is never read as one by meaning. It says how an order was
+# made, so it goes with that order only: ``join_flags`` keeps the flag of the answer it returns, not of the one it replaces.
+_MERGED_FLAGS = (*_FLAGS, "sparseOnly")
 _NOTHING_FOUND = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
 
@@ -80,12 +83,12 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
     wins = [r for r in responses if _is_success(r)]
     if not wins:
         out = dict(next(r for r in responses if not is_storage_outage(r)))
-        for flag in _FLAGS:
+        for flag in _MERGED_FLAGS:
             if not out.get(flag) and (value := next((r[flag] for r in responses if r.get(flag)), None)):
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found" (SEC-184).
+        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found".
         return storage_outage(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []
@@ -116,7 +119,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
             omitted[rid] = omitted.get(rid, 0) + int(n)
     if omitted:
         out["omittedPassages"] = omitted
-    for flag in _FLAGS:
+    for flag in _MERGED_FLAGS:
         value = next((r[flag] for r in responses if r.get(flag)), None)     # every accepted answer, an empty chunk's too: its flag says what it could not search
         if value:
             out[flag] = value

@@ -148,7 +148,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(shards.estimates([new], {})[new], shards.HEAVY_SECONDS, "with nothing measured, a case is assumed slow")
 
     def test_a_new_heavy_test_in_a_file_that_holds_heavy_ones_is_estimated_as_heavy(self) -> None:
-        # review 41, R41-3: a new test in an existing file used to be estimated at the file's median (0.6-0.9 s), so a 600 s one passed `check`
+        # a new test in an existing file used to be estimated at the file's median (0.6-0.9 s), so a 600 s one passed `check`
         browse = f"{G}/test_kh_browse.py"
         known = [f"{browse}::test_quick[{n}]" for n in range(30)] + [f"{browse}::test_world"]
         durations = {**dict.fromkeys(known[:-1], 0.7), known[-1]: 300.0}
@@ -157,7 +157,7 @@ class PlanTest(unittest.TestCase):
         self.assertGreaterEqual(got, shards.HEAVY_SECONDS)
         self.assertLessEqual(got, shards.UNMEASURED_FILE_CAP_SECONDS)
         owner = shards.plan([*known, new], durations)
-        self.assertEqual(owner[new], shards.BASE_SHARD, "a new test of a pinned file stays pinned, whatever its estimate (R43-2); `report` flags it when it runs long")
+        self.assertEqual(owner[new], shards.BASE_SHARD, "a new test of a pinned file stays pinned, whatever its estimate; `report` flags it when it runs long")
 
     def test_new_files_are_spread_not_dropped_whole_into_one_shard(self) -> None:
         for count, each in ((12, 60.0), (20, 50.0)):                        # the counter-examples of review 36: 12 x 60 s and 20 x 50 s
@@ -678,8 +678,18 @@ class PlanCoverageTest(unittest.TestCase):
         steps = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"] if "tests/integration/pg_runtime" in s.get("run", "")]
         self.assertTrue(steps)
         for step in steps:
-            gate = re.fullmatch(r"\$\{\{ matrix\.shard == (\d+) \}\}", step.get("if", ""))
+            gate = re.search(r"(?:^\$\{\{|&&) matrix\.shard == (\d+) \}\}$", step.get("if", ""))
             self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
+
+    def test_a_red_test_step_does_not_keep_the_later_ones_from_running(self) -> None:
+        for job in ("python", "faults"):
+            steps = yaml.safe_load(WORKFLOW.read_text())["jobs"][job]["steps"]
+            setup = next(i for i, s in enumerate(steps) if s.get("id") == "installed")
+            tests = [i for i, s in enumerate(steps) if "-m pytest" in s.get("run", "")]
+            self.assertEqual(tests[0], setup + 1, "a set-up step after `installed` is not in the later steps' condition")
+            self.assertGreater(len(tests), 1)
+            for i in tests[1:]:
+                self.assertIn("!cancelled() && steps.installed.outcome == 'success'", steps[i].get("if", ""), steps[i]["name"])
 
     def test_the_graph_step_selects_exactly_what_the_plan_collects(self) -> None:
         """``SELECT`` is what ``check --collect`` collects with. The graph step's ``args`` must be exactly the suite, the same ``SELECT``, the plugin flags and

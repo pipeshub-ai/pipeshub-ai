@@ -66,7 +66,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         PROJECTION,
         ("'webUrl'",),
     ),
-    ('modules/record_rows/engine.py', 'compute_rows'): (
+    ('modules/record_rows/engine.py', '_compute_rows'): (
         PROJECTION,
         ("'webUrl'", "'webUrl'"),
     ),
@@ -122,11 +122,11 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         SHAPED,
         ('m.web_url', 'm.web_url'),
     ),
-    ('agents/actions/knowledge_graph/views.py', '_row_line'): (
+    ('agents/actions/knowledge_graph/views.py', '_row_parts'): (
         SHAPED,
         ('row.web_url', 'row.web_url'),
     ),
-    ('agents/actions/knowledge_graph/views.py', 'render_navigation_view_with_ids'): (
+    ('agents/actions/knowledge_graph/views.py', '_render_navigation'): (
         SHAPED,
         ('view.web_url', 'view.web_url'),
     ),

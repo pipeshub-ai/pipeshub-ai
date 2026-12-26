@@ -32,6 +32,7 @@ from tests.integration.graph_db.test_claim_writes_real_backends import (
     _ticket,
     store_with_claims,
 )
+from tests.integration.real_graph import org_document
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -45,7 +46,7 @@ APPS = CollectionNames.APPS.value
 
 @pytest.fixture
 async def arango(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str]]:
-    async with store_with_claims("arango", monkeypatch) as store:
+    async with store_with_claims("arango", monkeypatch) as store, org_document(*store):
         yield store
 
 
@@ -116,7 +117,9 @@ async def test_a_record_delete_in_a_callers_transaction_logs_with_it(arango, pri
     keys = await _tickets(provider, org, 1 if primitive == "delete_records_and_relations" else 2)
     since = _now() - 5_000
     await _in_transaction(provider, lambda txn: PRIMITIVES[primitive](provider, org, keys, txn), commit=commit)
-    assert await _gone(provider, keys) is commit
+    # Every node gone on a commit, every node still there on a rollback (``not _gone`` holds while any one is left).
+    kept = [await provider.get_document(k, RECORDS) is not None for k in keys]
+    assert kept == [not commit] * len(keys)
     logged = _logged(await _rows(provider, org, since))
     assert (logged >= set(keys)) if commit else not (logged & set(keys))
 

@@ -28,7 +28,7 @@ export function DeleteConfirmDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={t('dialog.areYouSure')}
-      message={`${t('workspace.archivedChats.deleteConfirmMessage')} ${t('chat.deleteChatArtifactsNote')}`}
+      message={`${t('workspace.archivedChats.deleteConfirmMessage')} ${t('chat.deleteChatArtifactsNote')} ${t('chat.deleteChatSkillsNote')}`}
       confirmLabel={t('action.delete')}
       cancelLabel={t('action.cancel')}
       confirmVariant="danger"

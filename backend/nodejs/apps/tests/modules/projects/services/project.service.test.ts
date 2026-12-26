@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { getProjectRepository } from '../../../../src/libs/repositories/project';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
@@ -182,6 +183,41 @@ describe('ProjectService', () => {
         ],
       });
       expect(ProjectService.computeRole(project, MEMBER_ID, ORG_ID, [teamId])).to.equal('editor');
+    });
+  });
+
+  describe('a save compared with what was read, when another save lands in between', () => {
+    /** What the store holds at each read; every save but the last of these meets a newer version. */
+    const stored = (...states: Array<Record<string, unknown>>) => {
+      const docs = states.map((state, i) => {
+        const doc = new Project({ orgId: ORG_ID, userId: OWNER_ID, name: 'P', ...state });
+        const save = sinon.stub(doc, 'save');
+        if (i < states.length - 1) save.rejects(new mongoose.Error.VersionError(doc, 0, ['tools']));
+        else save.resolves(doc);
+        return doc;
+      });
+      const find = sinon.stub(Project, 'findOne');
+      docs.forEach((doc, i) => find.onCall(i).resolves(doc as never));
+      return { docs, find };
+    };
+    const save = () => new MongoProjectRepository().update(OWNER_ID, { tools: ['b'] }, { tools: ['a'] });
+
+    it('is tried again when the other one changed something else', async () => {
+      const { find } = stored({ tools: ['a'] }, { tools: ['a'], knowledgeScope: { kb: ['kb-1'] } });
+
+      const saved = await save();
+
+      expect(find.callCount).to.equal(2);
+      expect(saved?.tools).to.deep.equal(['b']);
+      expect(saved?.knowledgeScope?.kb).to.deep.equal(['kb-1']);
+    });
+
+    it('is refused when the other one changed the same list', async () => {
+      const { docs } = stored({ tools: ['a'] }, { tools: ['theirs'] });
+
+      await expectRejection(save(), ConflictError, /changed while you were saving/);
+
+      expect((docs[1]!.save as sinon.SinonStub).called).to.equal(false);
     });
   });
 

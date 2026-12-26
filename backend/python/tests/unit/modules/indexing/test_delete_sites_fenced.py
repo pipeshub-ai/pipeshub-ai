@@ -348,7 +348,7 @@ async def test_renewals_that_keep_failing_cancel_the_delete_in_flight(db, manage
 
 
 async def test_a_lease_store_error_at_the_confirm_is_asked_once_more(db, manager, monkeypatch) -> None:
-    """QA-S7e-29: one error from the lease store at a delete's confirm does not hand the delivery back; the confirm is asked again."""
+    """One error from the lease store at a delete's confirm does not hand the delivery back; the confirm is asked again."""
     monkeypatch.setattr(leases_mod, "_MIN_RENEW_S", 60.0)  # the renewer stays out of the way: only the confirm asks the store
     monkeypatch.setattr(leases_mod, "messaging_env", SimpleNamespace(concurrency_lease_seconds=180.0, record_lease_wait_seconds=1.0))
     store = make_store(db)

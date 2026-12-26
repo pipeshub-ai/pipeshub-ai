@@ -81,6 +81,7 @@ import { ArtifactEraser, SessionDataEraser } from '../../../../src/modules/agent
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema';
+import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { CLOSURE_REV, closureKey } from '../../../../src/modules/enterprise_search/services/conversation/privacy/closure';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
@@ -350,6 +351,10 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
     metadata: { orgId, mimeType: 'text/plain', recordId: `rec-${String(i)}`, recordName: 'r', origin: 'UPLOAD', extension: 'txt' },
   })));
   const citationIds = citations.map((c) => String(c._id));
+  await CitationVerificationModel.create(citationIds.map((citationId) => ({
+    _id: `${orgId}:${citationId}`, orgId, citationId, status: 'verified', verifiedRevision: 'r1', version: 1,
+    policy: { mode: 'on_event', maxAgeMs: null },
+  })));
   const answer = await ChatSessionMessage.create({
     sessionId: new Types.ObjectId(sessionId),
     orgId: new Types.ObjectId(orgId),

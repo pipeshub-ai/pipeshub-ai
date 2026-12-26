@@ -1,5 +1,6 @@
-import { buildAssistantApiFilters, type ChatKnowledgeFilters } from '@/chat/types';
+import { buildAssistantApiFilters, type ChatKnowledgeFilters, type CollectionMeta } from '@/chat/types';
 import type { ProjectChatScope } from '@/chat/store';
+import { withoutClosedSources } from '@/chat/utils/open-scope';
 import { hasAnyFilter } from '@/chat/utils/tree-selection';
 
 /** The parts of the chat store a search reads its scope from. */
@@ -9,8 +10,12 @@ export interface SearchScopeState {
   slots: Record<string, { projectId?: string | null } | undefined>;
   projectScope: Pick<ProjectChatScope, 'projectId'> | null;
   projectKnowledgeScope: ChatKnowledgeFilters | null;
+  /** The project the pick was handed over or restored for, while its details have not loaded. */
+  projectKnowledgeScopeRestoredFor: string | null;
   /** The project in the page's URL: known before the project's details load, and after they fail to. */
   activeProjectId: string | null;
+  /** Says which picked sources the person can't open any more. */
+  collectionMetaCache?: Record<string, CollectionMeta>;
 }
 
 /** The scope fields of a `POST /api/v1/search` body. */
@@ -31,18 +36,23 @@ export interface SearchScopeFields {
  * sources never count against the request's id limit. Every source turned off is not nothing picked: it sends
  * `noSources`, so only the project's own files are searched. The narrowing is sent only with the project it was
  * picked in. The server checks the project and keeps the search inside it whatever is sent. Anywhere else the
- * composer's filters are sent, as before.
+ * composer's filters are sent, without the sources the person can't open; with none left, `runSearch` asks nothing.
  */
 export function searchScopeOf(state: SearchScopeState, agentId: string | null): SearchScopeFields {
   if (agentId) return { filters: buildAssistantApiFilters(state.settings.filters) };
-  const projectScope = state.projectScope;
+  // The project the pick was made in, also while its details have not loaded.
+  const projectScope = state.projectScope ?? { projectId: state.projectKnowledgeScopeRestoredFor };
   const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
-  const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
-  if (!projectId) return { filters: buildAssistantApiFilters(state.settings.filters) };
+  const projectId = slot?.projectId ?? state.projectScope?.projectId ?? state.activeProjectId ?? null;
+  if (!projectId) {
+    return { filters: buildAssistantApiFilters(withoutClosedSources(state.settings.filters, state.collectionMetaCache ?? {})) };
+  }
   const picked = projectScope?.projectId === projectId ? state.projectKnowledgeScope : null;
+  const filters = buildAssistantApiFilters(picked ?? { apps: [], kb: [] });
   return {
-    filters: buildAssistantApiFilters(picked ?? { apps: [], kb: [] }),
+    filters,
     projectId,
-    ...(picked && !hasAnyFilter(picked) ? { noSources: true as const } : {}),
+    // Also when all that is left on is a source the person can't open: that is not nothing picked.
+    ...(picked && !hasAnyFilter(filters) ? { noSources: true as const } : {}),
   };
 }

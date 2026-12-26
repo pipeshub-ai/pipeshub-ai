@@ -147,7 +147,7 @@ async def test_a_deleted_node_is_gone() -> None:
 
 
 async def test_a_stored_record_of_another_shape_is_unreachable_not_changed() -> None:
-    # QA-CIT3-4: a head-only read, or a format this version cannot parse, is not an empty record.
+    # a head-only read, or a format this version cannot parse, is not an empty record.
     for shape in ({"record": {"id": "x"}}, {"block_containers": None}, {"block_containers": {"blocks": None}}):
         source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), FakeReader({"vr-1": shape}), "org-a")
         [result] = await verify_citations([CITATION], source)
@@ -155,7 +155,7 @@ async def test_a_stored_record_of_another_shape_is_unreachable_not_changed() -> 
 
 
 async def test_a_sentence_edited_away_is_never_verified_on_the_blocks_of_the_new_run() -> None:
-    """QA-CIT3-r2-1 S1/S2: the record is COMPLETED with the new blocks while its reconciliation metadata may still be
+    """The record is COMPLETED with the new blocks while its reconciliation metadata may still be
     the previous run's (the indexer saves it after COMPLETED, and a failed save is never redone). The verifier reads
     the stored blocks, never that metadata, so the old block's hash cannot verify the deleted sentence."""
     old = BlocksContainer(blocks=[
@@ -188,6 +188,22 @@ async def test_a_block_group_is_citable_by_its_hash() -> None:
     source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), reader, "org-a")
     [result] = await verify_citations([{**CITATION, "blockId": "g1"}], source)
     assert result.status == "verified"
+
+
+async def test_cit5_each_block_carries_its_position_and_a_backfill_finds_it_end_to_end() -> None:
+    from app.modules.citation_verifier.backfill import locate_blocks
+
+    reader = FakeReader({"vr-1": stored(
+        {"id": "b0", "index": 0, "type": "text", "data": "First.", "content_hash": None},
+        {"id": "b1", "index": 1, "type": "text", "data": TEXT, "content_hash": f"{SHA}:{'0' * 32}"},
+        {"id": "b2", "index": True, "type": "text", "data": "A flag is not a position."},
+    )})
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), reader, "org-a")
+    await source.state("rec-1")
+    assert [b.index for b in await source.blocks("rec-1")] == [0, 1, None]
+    legacy = {"citationId": "c1", "recordId": "rec-1", "blockNum": [2], "blockType": "text", "blockText": TEXT}
+    fresh = GraphRecordSource(FakeGraph({"rec-1": node()}), reader, "org-a")
+    assert await locate_blocks([legacy], fresh) == [{"citationId": "c1", "blockId": "b1", "blockHash": block_hash(SHA)}]
 
 
 class TestTheBlocksAreOfTheRevisionTheStateNamed:

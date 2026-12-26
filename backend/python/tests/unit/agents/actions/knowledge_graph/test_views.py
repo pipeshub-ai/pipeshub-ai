@@ -236,9 +236,11 @@ class TestEmptyListing:
         assert "still being prepared" in text and "no children" not in text.lower()
 
 
-class TestTruncation:
-    def test_very_long_output_is_capped(self):
-        rows = [_row(f"rec{i}", f"Record with a very long name that goes on and on {'x' * 80} #{i}", "record", "TICKET") for i in range(300)]
+class TestLongOutput:
+    def test_very_long_rows_are_shortened_to_the_cap_and_none_is_dropped(self) -> None:
+        rows = [_row(f"rec{i}", f"Record {i}", "record", "TICKET") for i in range(200)]
+        for row in rows:
+            row.web_url = "https://x.example/" + "u" * 500
         view = NavigationView(
             current=_ref("rg1", "Big Group", "recordGroup"),
             breadcrumbs=[],
@@ -250,8 +252,9 @@ class TestTruncation:
             connector=None,
         )
         text = render_navigation_view(view, page=1)
-        assert len(text.encode("utf-8")) <= 25_200  # _MAX_RESPONSE_BYTES + truncation line
-        assert "truncated" in text.lower()
+        assert len(text.encode("utf-8")) <= 25_000
+        assert all(f"record_id=rec{i}" in text for i in range(200))
+        assert "truncated" not in text.lower()
 
 
 class TestFlatDepthRendering:

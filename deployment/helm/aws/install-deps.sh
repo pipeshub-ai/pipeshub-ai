@@ -17,7 +17,7 @@ CHECK_ONLY=false
 ASSUME_YES=false
 
 MIN_EKSCTL=0.200.0
-MIN_HELM=3.11.0
+MIN_HELM=3.14.0
 
 # The versions installed, and their SHA-256 by platform. A checksum read from the
 # server the file comes from proves only the transfer; these prove the bytes. To

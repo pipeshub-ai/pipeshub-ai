@@ -106,7 +106,8 @@ class HelmRing(unittest.TestCase):
         return pod, next(c for c in pod["containers"] if c["name"] == "pipeshub-ai")
 
     def test_kh4_the_root_key_is_a_0400_file_by_default_and_a_variable_on_request(self) -> None:
-        pod, app = self._app()
+        reads_the_file = ("--set", "image.tag=1.4.0")
+        pod, app = self._app(*reads_the_file)
         env = {e["name"]: e for e in app.get("env", [])}
         self.assertNotIn("SECRET_KEY", env)
         path = env["SECRET_KEY_FILE"]["value"]
@@ -118,7 +119,7 @@ class HelmRing(unittest.TestCase):
         self.assertEqual(volume["defaultMode"], 0o400)
         self.assertEqual(volume["items"], [{"key": "secret-key", "path": "secret-key"}])
 
-        pod, app = self._app("--set", "secretKeyAsFile=false")
+        pod, app = self._app(*reads_the_file, "--set", "secretKeyAsFile=false")
         env = {e["name"]: e for e in app.get("env", [])}
         self.assertNotIn("SECRET_KEY_FILE", env)
         self.assertEqual(env["SECRET_KEY"]["valueFrom"]["secretKeyRef"]["key"], "secret-key")

@@ -1,0 +1,19 @@
+{
+  "id": "pipeshub",
+  "name": "PipesHub",
+  "version": "1.3.0",
+  "description": "Enterprise search and AI agents with permission-aware answers.",
+  "logo": "pipeshub.svg",
+  "links": {
+    "github": "https://github.com/pipeshub-ai/pipeshub-ai",
+    "website": "https://www.pipeshub.com",
+    "docs": "https://docs.pipeshub.com"
+  },
+  "tags": [
+    "ai",
+    "search",
+    "rag",
+    "agents",
+    "mcp"
+  ]
+}

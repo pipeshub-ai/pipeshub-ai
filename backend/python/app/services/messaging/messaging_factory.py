@@ -173,7 +173,7 @@ def lane_topics_for(
 
 
 def _reject_namespaced_redis_streams() -> None:
-    """Refuse `REDIS_KEY_NAMESPACE` + `MESSAGE_BROKER=redis` (R9).
+    """Refuse `REDIS_KEY_NAMESPACE` + `MESSAGE_BROKER=redis`.
 
     The namespace isolates KV keys, caches, retry counters, leases and the
     BullMQ queue, but NOT Redis Streams: stream names round-trip through

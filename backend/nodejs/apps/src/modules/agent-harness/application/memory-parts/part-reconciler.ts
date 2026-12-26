@@ -23,6 +23,8 @@ export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
 const LEASE_NAME = 'memory-part-reconciler';
 const LEASE_MS = 10 * 60 * 1000;
 const PAGE = 100;
+/** A stop comes before the running answers are saved, so it takes no longer than this, whatever the store does. */
+const STOP_WAIT_MS = 2_000;
 
 export interface PartReconcileReport {
   sessions: number;
@@ -45,6 +47,7 @@ export class PartReconciler {
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<unknown> | null = null;
   private readonly asked = new Set<string>();
+  private stopping = false;
 
   constructor(
     private readonly deps: {
@@ -67,15 +70,37 @@ export class PartReconciler {
 
   start(intervalMs = PART_RECONCILE_INTERVAL_MS): void {
     if (this.timer) return;
+    this.stopping = false;
     this.timer = detachedInterval(() => void this.tick(), intervalMs);
     // Once now: a conversation restored while the process was down (the offline backup CLI) registers at this start.
     spawnDetached(() => void this.tick());
   }
 
+  /** The pass ends after the conversation it is at: what it leaves, the next pass brings in line. */
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    await this.running?.catch(() => undefined);
+    let timeUp: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.resolve(this.running)
+        .catch(() => undefined)
+        .then(() => this.giveUpLease()),
+      new Promise<void>((resolve) => {
+        timeUp = setTimeout(() => {
+          void this.giveUpLease();
+          resolve();
+        }, STOP_WAIT_MS);
+      }),
+    ]).finally(() => clearTimeout(timeUp));
+  }
+
+  /** A call, so that a check after an await is not taken for the one before it. */
+  private isStopping(): boolean {
+    return this.stopping;
+  }
+
+  private async giveUpLease(): Promise<void> {
     await this.deps.lease
       .release(LEASE_NAME, this.deps.holderId)
       .catch(() => undefined);
@@ -88,7 +113,7 @@ export class PartReconciler {
   }
 
   async tick(only?: readonly string[]): Promise<PartReconcileReport | null> {
-    if (this.running) return null;
+    if (this.running || this.stopping) return null;
     const pass = (async () => {
       if (
         !(await this.deps.lease.tryAcquire(
@@ -98,6 +123,11 @@ export class PartReconciler {
         ))
       )
         return null;
+      // Taken only after the stop had given it up: nobody else would release it.
+      if (this.isStopping()) {
+        await this.giveUpLease();
+        return null;
+      }
       const orgs = only ?? (await this.deps.orgs());
       const total: PartReconcileReport = {
         sessions: 0,
@@ -121,6 +151,7 @@ export class PartReconciler {
           },
         );
       for (const orgId of orgs) {
+        if (this.isStopping()) return total;
         this.asked.delete(orgId);
         try {
           const r = await forEnumeratedOrg(
@@ -141,11 +172,14 @@ export class PartReconciler {
             }),
           );
         }
+        // A stop inside the org's parts ends the pass here: its chat nodes are a traversal of their own, left to the next pass.
+        if (this.isStopping()) return total;
         // Apart from the parts: a registry that cannot be reached does not keep a deleted chat's node.
         await forEnumeratedOrg(orgId, 'memory-chat-nodes-reconcile', () =>
           this.reconcileChatNodes(orgId),
         );
       }
+      if (this.isStopping()) return total;
       this.deps.logger.info(
         'memory_parts.reconciled',
         harnessLogMeta('memory_parts.reconciled', { ...total }),
@@ -173,6 +207,7 @@ export class PartReconciler {
     const live = new Set(active);
     let erased = 0;
     for (const orgId of await this.deps.registry.orgs()) {
+      if (this.stopping) break;
       if (live.has(orgId)) continue;
       try {
         const deleted = await forEnumeratedOrg(
@@ -239,14 +274,20 @@ export class PartReconciler {
         after,
         PAGE,
       );
-      for (const id of page) await sync(id);
+      for (const id of page) {
+        if (this.stopping) return report;
+        await sync(id);
+      }
       const last = page.at(-1);
       if (page.length < PAGE || last === undefined) break;
       after = last;
     }
     for (let after: string | null = null; ;) {
       const page = await this.deps.registry.sessionsAfter(orgId, after, PAGE);
-      for (const id of page) await sync(id);
+      for (const id of page) {
+        if (this.stopping) return report;
+        await sync(id);
+      }
       const last = page.at(-1);
       if (page.length < PAGE || last === undefined) break;
       after = last;
@@ -261,7 +302,7 @@ export class PartReconciler {
     let failure: { error: unknown } | undefined;
     let r: Awaited<ReturnType<typeof chatNodes.reconcileOrg>> | undefined;
     try {
-      r = await chatNodes.reconcileOrg(orgId);
+      r = await chatNodes.reconcileOrg(orgId, () => this.isStopping());
     } catch (error) {
       failure = { error };
     }
@@ -274,10 +315,12 @@ export class PartReconciler {
       failure ??= { error };
     }
     if (failure === undefined) {
-      this.deps.logger.info(
-        'memory_chat_nodes.reconciled',
-        harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
-      );
+      // A stopped pass wrote only part of the org: nothing is reported as reconciled.
+      if (r != null)
+        this.deps.logger.info(
+          'memory_chat_nodes.reconciled',
+          harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
+        );
       return;
     }
     const { error } = failure;
