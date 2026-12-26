@@ -4,9 +4,10 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { FakeAIBackend, InMemoryChatStore } from '../controller/chat-test-harness'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
-import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { configureVisibility, resetVisibility, rowAuthorOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import {
   historyForModel,
+  messageActor,
   newReadable,
   redactConversationFor,
   redactMessagesFor,
@@ -207,7 +208,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
   })
 
   it('leaves the history sent to the model as it was: there the label decides (#7345)', async () => {
-    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), [question(), answer()], knownFor())
+    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), ASKER, [question(), answer()], knownFor())
 
     expect(hiddenOf(out[1])).to.deep.equal(LOST)
   })
@@ -216,8 +217,8 @@ describe("the per-record view of a service agent's answer, read by its asker", (
 describe("the history sent to a person's model, each answer by its own asker", () => {
   const read = { recordIds: [AGENT_READ], complete: true, asAgent: true }
   const plain = question({ appliedFilters: undefined })
-  const given = async (over: Record<string, unknown>, opens: string[] = [], owner?: string) =>
-    (await historyForModel(appConfig, viewerOf(ASKER, ORG), [plain, answer({ provenance: undefined, sourcesRead: read, ...over })], knownFor(opens), owner))[1]!
+  const given = async (over: Record<string, unknown>, opens: string[] = [], owner = ASKER) =>
+    (await historyForModel(appConfig, viewerOf(ASKER, ORG), owner, [plain, answer({ provenance: undefined, sourcesRead: read, ...over })], knownFor(opens)))[1]!
 
   for (const [how, citations] of [['cites', citing(AGENT_READ)], ['read and does not cite', []]] as const)
     for (const by of ['requestedBy', 'senderId'])
@@ -227,21 +228,30 @@ describe("the history sent to a person's model, each answer by its own asker", (
         expect(hiddenOf(out)).to.deep.equal(LOST)
       })
 
-  it("takes a row that names nobody, or was copied, for the chat owner's, whoever asks now", async () => {
-    for (const over of [{ requestedBy: undefined }, { copied: true, requestedBy: ASKER }])
-      expect((await given(over, [], OTHER)).content, JSON.stringify(over)).to.equal('')
+  it("takes a row that names nobody for the chat owner's, whoever asks now", async () => {
+    expect((await given({ requestedBy: undefined }, [], OTHER)).content).to.equal('')
     expect((await given({}, [], OTHER)).content, 'their own answer in it').to.not.equal('')
   })
 
-  it("goes by a copy's note of who said it: another person's or nobody's is left out, the person's own stays", async () => {
-    const copy = (partAuthorId?: string | null) => ({ copied: true, requestedBy: undefined, ...(partAuthorId !== undefined && { metadata: { partAuthorId } }) })
-    for (const noted of [OTHER, null]) {
-      expect((await given(copy(noted))).content, String(noted)).to.equal('')
-      expect((await given(copy(noted), [AGENT_READ])).content, `${String(noted)}, with a record they can open`).to.not.equal('')
+  it("leaves out what the page leaves out, and goes by a row's note of who said it too: another person's or nobody's", async () => {
+    const appearance = async (over: Record<string, unknown>, owner: string) => {
+      const row = answer({ provenance: undefined, sourcesRead: read, ...over })
+      const [, seen] = await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), [plain, row], (m) => rowAuthorOf(m as never, messageActor(m, owner)), { known: knownFor() })
+      return hiddenOf(seen) === undefined
     }
-    expect((await given({ requestedBy: undefined, metadata: { partAuthorId: OTHER } })).content, 'a row noted when the chat was handed over').to.equal('')
-    for (const noted of [ASKER, undefined])
-      expect((await given(copy(noted))).content, String(noted)).to.not.equal('')
+    const notes = [undefined, null, ASKER, OTHER]
+    for (const citations of [[], citing(AGENT_READ)])
+      for (const requestedBy of [undefined, ASKER, OTHER])
+        for (const copied of [undefined, true])
+          for (const owner of [ASKER, OTHER])
+            for (const noted of notes) {
+              const over = { citations, requestedBy, copied, ...(noted !== undefined && { metadata: { partAuthorId: noted } }) }
+              const what = JSON.stringify({ over, owner })
+              const told = (await given(over, [], owner)).content !== ''
+              const page = await appearance(over, owner)
+              if (noted === undefined || noted === ASKER) expect(told, what).to.equal(page)
+              else expect(told, what).to.equal(false)
+            }
   })
 
   it("keeps another person's answer whose every record this person can open", async () => {
@@ -249,7 +259,7 @@ describe("the history sent to a person's model, each answer by its own asker", (
   })
 
   it("keeps the person's own answer for what the agent read, cited or not, and one that names nobody", async () => {
-    for (const over of [{ citations: citing(AGENT_READ) }, {}, { requestedBy: undefined }, { copied: true, requestedBy: OTHER }])
+    for (const over of [{ citations: citing(AGENT_READ) }, {}, { requestedBy: undefined }, { copied: true, requestedBy: undefined }])
       expect((await given(over)).content, JSON.stringify(over)).to.not.equal('')
   })
 })

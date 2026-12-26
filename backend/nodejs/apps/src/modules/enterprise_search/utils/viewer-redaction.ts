@@ -63,10 +63,7 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import {
-  writerOf,
-  type RowAuthorship,
-} from '../../../libs/repositories/conversation/chat-files';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -2297,12 +2294,24 @@ export const shownWithTurn = async (
 /** The turn-start check is on the way to the first token: it gives up sooner and fails closed. */
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
+/** Whose turn the page takes a row of `ownerId`'s chat for: who wrote or asked for it, else its sender, else the owner's. */
+const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
+  rowAuthorOf(m as ReaderRow, messageActor(m, ownerId)) ?? ownerId;
+
 /**
- * Who asked for a row of the history of `ownerId`'s chat. A copy goes by its note of who said it (`PART_AUTHOR_FIELD`):
- * null says that is not known, so it is nobody's (''). A copy with no note, made before copies kept one, is the owner's.
+ * Who asked for a row, as the history sent to `viewerId`'s model takes it: whom the page takes it for, but never the
+ * viewer where its sender, or the note a row keeps of who said it (`PART_AUTHOR_FIELD`), is someone else. A note of
+ * null says that is not known, so the row is nobody's ('').
  */
-const askerOf = (m: ViewerMessage, ownerId: string): string => {
-  const { metadata, ...row } = m as RowAuthorship & { metadata?: unknown };
+const askerOf = (
+  m: ViewerMessage,
+  viewerId: string,
+  ownerId: string,
+): string => {
+  const { senderId, metadata } = m as {
+    senderId?: unknown;
+    metadata?: unknown;
+  };
   const noted = (
     metadata instanceof Map
       ? metadata.get(PART_AUTHOR_FIELD)
@@ -2310,8 +2319,13 @@ const askerOf = (m: ViewerMessage, ownerId: string): string => {
           PART_AUTHOR_FIELD
         ]
   ) as string | null | undefined;
-  if (row.copied === true && noted !== undefined) return noted ?? '';
-  return writerOf(row) ?? noted ?? ownerId;
+  return (
+    [
+      idOfValue(senderId),
+      noted === null ? '' : noted,
+      askerOnPage(m, ownerId),
+    ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
+  );
 };
 
 /**
@@ -2324,16 +2338,16 @@ const askerOf = (m: ViewerMessage, ownerId: string): string => {
 export const historyForModel = async <M extends ViewerMessage>(
   appConfig: AppConfig,
   viewer: Viewer,
+  ownerId: string,
   messages: M[],
   known?: Readable,
-  ownerId: string = viewer.userId,
 ): Promise<M[]> =>
   (
     await redactMessagesFor(appConfig, viewer, messages, () => viewer.userId, {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
       agentReadsCount: true,
-      askedBy: (m) => askerOf(m, ownerId),
+      askedBy: (m) => askerOf(m, viewer.userId, ownerId),
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined
@@ -2405,8 +2419,7 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
           appConfig,
           viewer,
           list,
-          // Whose turn a row is: who wrote or asked for it, else its sender, else the owner's.
-          (m) => rowAuthorOf(m as ReaderRow, messageActor(m, ownerId)),
+          (m) => askerOnPage(m, ownerId),
           {
             known,
             run: conversation.messages as object[],

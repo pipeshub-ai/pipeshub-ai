@@ -120,7 +120,7 @@ describe("what a token limited to some knowledge reads of its owner's past", () 
     expect(hidden.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
     expect(hidden.content).to.not.include('HERON')
 
-    const [, told] = await asCaller(LIMIT, () => historyForModel(appConfig, CAROL, [question, answer()] as any[]))
+    const [, told] = await asCaller(LIMIT, () => historyForModel(appConfig, CAROL, CAROL.userId, [question, answer()] as any[]))
     expect((told as any).content).to.equal('')
   })
 

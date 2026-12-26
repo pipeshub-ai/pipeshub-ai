@@ -235,9 +235,9 @@ export const historyForSender = async <M extends IMessage>(
   const filtered = await historyForModel(
     deps.appConfig as AppConfig,
     viewerOf(senderId, orgId),
+    String(turn.conversation.userId),
     rows,
     known,
-    String(turn.conversation.userId),
   );
   return includableRows(
     {

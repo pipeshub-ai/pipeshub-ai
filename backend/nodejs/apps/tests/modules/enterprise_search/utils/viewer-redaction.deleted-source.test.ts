@@ -160,7 +160,7 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
     })
 
     it('counts as a lost source for what a model is told', async () => {
-      const told = await historyForModel(appConfig, viewerOf(DANA, ORG), [asked, reply], settled(true))
+      const told = await historyForModel(appConfig, viewerOf(DANA, ORG), DANA, [asked, reply], settled(true))
       expect(told[1]?.content).to.equal('')
     })
   })

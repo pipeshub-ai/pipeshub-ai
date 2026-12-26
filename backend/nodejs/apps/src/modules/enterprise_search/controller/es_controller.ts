@@ -3366,9 +3366,9 @@ async function regenerateAnswersInternal(
         await historyForModel(
           appConfig,
           viewerOf(userId, orgId),
+          String(existingConversation.userId),
           regenHistory,
           accessMemo,
-          String(existingConversation.userId),
         ),
         {
           appConfig,

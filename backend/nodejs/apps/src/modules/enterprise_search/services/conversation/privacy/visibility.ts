@@ -7666,7 +7666,8 @@ export const namedByAsker = (filters: unknown): unknown => {
  * row the filter left: the sender's own answers a service agent's run wrote whose label the reader check, judged now,
  * let through by itself (`basis: 'label'`), and that the filter, run again without the agent's own knowledge in their
  * turn's questions' filters (`namedByAsker`), leaves whole; and the cards of a turn whose every emptied answer is one of
- * them.
+ * them. Another person's answer goes as stored wherever its label lets the sender see it, as the page shows it to them:
+ * what of it reaches the model is decided after (`includableRows`).
  *
  * Such a run reads knowledge and calls tools as the agent's own identity, and what it read goes to the people who can
  * use the agent: its label names the agent, which the check asks the sender may still use, and, checked for each
@@ -7704,25 +7705,30 @@ async function unemptiedServiceAnswers<R extends object>(
   const answers = asRows.flatMap((row, i) =>
     isLabelledType(row) && emptied(row) ? [i] : [],
   );
-  const byLabel = new Set(
-    answers.filter((i) => {
-      const row = asRows[i] as ReaderRow & Plain;
-      const id = idOf(row._id);
-      const verdict = id === undefined ? undefined : verdicts.get(id);
-      const before = storedAt(i) as ReaderRow | undefined;
-      const judged = id === undefined ? undefined : stored.get(id);
-      return (
-        before !== undefined &&
-        judged !== undefined &&
-        // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
-        versionOf(before) === versionOf(judged) &&
-        verdict?.verdict === 'visible' &&
-        verdict.basis === 'label' &&
-        rowAuthorOf(row, ownerId) === reader.userId &&
-        writtenByServiceAgent(judged)
-      );
-    }),
-  );
+  // Whose label, judged now, lets the sender see them by itself.
+  const shown = answers.filter((i) => {
+    const row = asRows[i] as ReaderRow & Plain;
+    const id = idOf(row._id);
+    const verdict = id === undefined ? undefined : verdicts.get(id);
+    const before = storedAt(i) as ReaderRow | undefined;
+    const judged = id === undefined ? undefined : stored.get(id);
+    return (
+      before !== undefined &&
+      judged !== undefined &&
+      // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
+      versionOf(before) === versionOf(judged) &&
+      verdict?.verdict === 'visible' &&
+      verdict.basis === 'label'
+    );
+  });
+  const byLabel = new Set<number>();
+  for (const i of shown) {
+    const row = asRows[i] as ReaderRow & Plain;
+    if (rowAuthorOf(row, ownerId) !== reader.userId)
+      out.set(rows[i] as R, storedAt(i) as R);
+    else if (writtenByServiceAgent(stored.get(idOf(row._id) ?? '')))
+      byLabel.add(i);
+  }
   if (byLabel.size === 0) return out;
   const appConfig = opts.appConfig ?? appConfigOf?.();
   if (appConfig === undefined) return out;
@@ -7730,13 +7736,13 @@ async function unemptiedServiceAnswers<R extends object>(
   const withoutQuestionFilters = await historyForModel(
     appConfig,
     viewerOf(reader.userId, reader.orgId),
+    ownerId ?? '',
     unfiltered.map((m) =>
       (m as Plain).messageType === 'user_query'
         ? { ...m, appliedFilters: namedByAsker((m as Plain).appliedFilters) }
         : m,
     ) as ViewerMessage[],
     opts.known,
-    ownerId,
   );
   const turns = turnsOf(asRows);
   /** Each turn with an emptied answer: whether every such answer of it goes as stored. */
