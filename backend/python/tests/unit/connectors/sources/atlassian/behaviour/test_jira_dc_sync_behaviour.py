@@ -4370,3 +4370,52 @@ class TestTheConnectorsAccountLosesProductAccess:
         assert sorted(u.source_user_id for u in db.withdrawn_users) == sorted(u["key"] for u in many)
         (notice,) = [n for n in notes.sent if "removed users without Jira access" in n["title"]]
         assert "12 of 13 linked Jira users no longer have Jira product access" in notice["message"]
+
+    async def test_an_unconfirmed_read_that_left_the_connectors_account_out_makes_no_new_link_for_it(
+        self, jira, db, store, search,
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("alice-key",))
+        connector, _ = await make_connector(db, store)
+        registered: list[str | None] = []
+        original = connector.register_authenticated_source_user
+
+        async def spy(email: str | None, source_user_id: str | None, **kwargs: object) -> None:
+            registered.append(source_user_id)
+            await original(email, source_user_id, **kwargs)
+
+        connector.register_authenticated_source_user = spy
+
+        # /myself shows a Jira role the product group does not: the read is unread.
+        await connector.run_sync()
+
+        assert "carol-key" not in {u.source_user_id for u in db.app_users}
+        assert registered == []
+
+    async def test_a_confirming_role_read_that_fails_leaves_project_grants_to_the_first_read(
+        self, jira, db, store, search,
+    ) -> None:
+        connector, _ = await self._licensed(jira, db, store, search)
+        before = acl_summary(db.record_group_permissions["10000"])
+        dc_product_group(jira, tuple(k for k in LICENSED if k != "carol-key"))
+        jira.on("GET", f"{API}/myself", dc_myself())
+        role = [{"key": "jira-software", "groups": ["jira-software-users"]}]
+        answers = [json_response(role), json_response({"errorMessages": ["forbidden"]}, status=403)]
+        jira.on("GET", f"{API}/applicationrole", lambda r: answers.pop(0) if len(answers) > 1 else answers[0])
+
+        await connector.run_sync()
+
+        assert db.withdrawn_users == [], "unconfirmed: nobody withdrawn"
+        assert acl_summary(db.record_group_permissions["10000"]) == before
+
+    async def test_a_link_pass_whose_authenticator_unlink_fails_still_tells_the_owner(self, jira, db, store, search) -> None:
+        connector, notes = await self._licensed(jira, db, store, search)
+        dc_lose_product_access(jira, myself=dc_myself())
+        connector.data_entities_processor.unlink_authenticator = AsyncMock(side_effect=RuntimeError("store down"))
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_and_groups()
+
+        (notice,) = notes.sent
+        assert "Jira product access" in notice["message"]

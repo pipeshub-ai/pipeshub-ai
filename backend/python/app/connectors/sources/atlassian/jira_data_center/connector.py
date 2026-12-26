@@ -514,6 +514,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     _enforces_issue_security: bool = True
 
     user_link_steps = ("_link_users_and_groups",)
+    # What a read of the application roles sets: a confirming read is adopted only when it agrees.
+    _ROLE_READ_STATE = (
+        "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
+        "_projects_naming_unread_roles",
+    )
+
     _SYNC_STATE = (
         "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
@@ -645,6 +651,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._licensed_keys: set[str] | None = None
         # Set when this run's product access read was confirmed and drops more linked accounts than go at once.
         self._product_access_mass_drop: bool = False
+        # Set when a first product access read left the connector's own account out and could not be confirmed: its
+        # stored links stay, and no new one is made for it on that uncertain read.
+        self._own_access_unconfirmed: bool = False
         # Linked accounts before this run's product access withdrawal, and how many it took out (for its log line).
         self._linked_before: int = 0
         self._withdrawn_count: int = 0
@@ -1232,9 +1241,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 await self._withdraw_unlisted_app_users(jira_users)
             await self._stop_if_account_unlicensed()
             await self._tell_mass_withdrawal()
-            await self.register_authenticated_source_user(
-                own_email, own_key, listing=self._user_listing,
-            )
+            if not self._own_access_unconfirmed:
+                # Otherwise a read that left the account out, unconfirmed, would make a link it may not have.
+                await self.register_authenticated_source_user(
+                    own_email, own_key, listing=self._user_listing,
+                )
 
             # Fetch and sync user groups (returns mapping for role resolution). Saving a
             # group replaces its members, so on an unfinished user read a group whose
@@ -2431,13 +2442,16 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """
         self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
         self._product_access_mass_drop = False
+        self._own_access_unconfirmed = False
         self._withdrawn_count, self._linked_before = 0, len(self._stored_app_users)
         # On a version whose REST API was not checked, product access is not taken from it.
         licensed = await self._read_licensed_keys() if self._dc_profile.supported else None
         self._licensed_keys = await self._confirmed_licensed_keys(licensed) if licensed is not None else None
         eligible = self._licensed_keys
         if eligible is None:
-            eligible = {u.source_user_id for u in self._stored_app_users} | {self._own_key}
+            eligible = {u.source_user_id for u in self._stored_app_users}
+            if not self._own_access_unconfirmed:
+                eligible.add(self._own_key)
             self.logger.warning("Jira product access could not be read: linking no new Jira user this sync")
         kept = [u for u in jira_users if u.source_user_id in eligible]
         if len(kept) < len(jira_users):
@@ -2458,11 +2472,16 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._product_access_mass_drop = me in licensed if me else False
         holds_role = await self._own_application_roles() if me else None
         again: set[str] | None = None
+        first_read = {name: getattr(self, name) for name in self._ROLE_READ_STATE}
         if holds_role is not None and holds_role == (me in licensed):
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
             again = await self._read_licensed_keys()
         if again == licensed:
             return licensed
+        # A confirming read that failed or disagreed decides nothing, project grants included: the first read stands.
+        for name, value in first_read.items():
+            setattr(self, name, value)
+        self._own_access_unconfirmed = bool(me) and me not in licensed
         self._product_access_mass_drop = False
         self._kept_unread_access = True
         log_event(
@@ -2497,7 +2516,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         first; records stay."""
         if not self._own_account_unlicensed():
             return
-        await self.data_entities_processor.unlink_authenticator(self.connector_id)
+        try:
+            await self.data_entities_processor.unlink_authenticator(self.connector_id)
+        except Exception as e:
+            # The error below still tells the owner; the next pass unlinks again.
+            error_class.log_failure(
+                self.logger, "jira.product_access.authenticator_unlink_failed", e, connector_id=self.connector_id)
         log_event(
             self.logger, "jira.product_access.connector_account_unlicensed", level=logging.WARNING,
             connector_id=self.connector_id, linked_count=self._linked_before, withdrawn_count=self._withdrawn_count,

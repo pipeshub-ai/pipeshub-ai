@@ -1465,6 +1465,7 @@ class TestJiraDataCenterSyncOrder:
         conn._withdraw_unlisted_app_users = step("withdraw")
         conn._own_account_unlicensed = MagicMock(return_value=False)
         conn._tell_mass_withdrawal = AsyncMock()
+        conn._own_access_unconfirmed = False
         conn.register_authenticated_source_user = step("register", error=_AtlassianStop())
         return conn
 

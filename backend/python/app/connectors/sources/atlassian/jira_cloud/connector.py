@@ -226,6 +226,7 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
@@ -646,6 +647,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._licensed_account_ids: set[str] | None = None
         # Set when this run's product access read was confirmed and drops more linked accounts than go at once.
         self._product_access_mass_drop: bool = False
+        # Set when a first product access read left the connector's own account out and could not be confirmed: its
+        # stored links stay, and no new one is made for it on that uncertain read.
+        self._own_access_unconfirmed: bool = False
         # True when this sync kept stored groups, roles, a lead, a project or its issues after
         # a read that may pass on a later run (408, 429, 5xx, a transport error);
         # full_sync_coverage() then reports the read as incomplete.
@@ -2521,6 +2525,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         "_licensed_account_ids", "_app_roles_read",
     )
     user_link_steps = ("_link_users_groups_and_roles",)
+    # What a read of the application roles sets: a confirming read is adopted only when it agrees.
+    _ROLE_READ_STATE = (
+        "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
+        "_projects_naming_unread_roles",
+    )
+
 
     async def _link_users_groups_and_roles(self) -> None:
         """Sync steps 4-6 without the project grants and issues: users, groups, project and lead roles.
@@ -3103,11 +3113,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         """
         self._licensed_account_ids = None
         self._product_access_mass_drop = False
+        self._own_access_unconfirmed = False
         licensed = await self._read_licensed_ids(app_roles_mapping)
         if licensed is not None:
             licensed = await self._confirmed_licensed_ids(licensed)
         if licensed is None:
-            keep = {u.source_user_id for u in self._stored_app_users} | {self._authenticated_jira_account_id}
+            keep = {u.source_user_id for u in self._stored_app_users}
+            if not self._own_access_unconfirmed:
+                keep.add(self._authenticated_jira_account_id)
             self.logger.warning("⚠️ Jira product access could not be read; linking no new Jira user this sync")
             return [u for u in jira_users if u.source_user_id in keep]
         kept = [u for u in jira_users if u.source_user_id in licensed]
@@ -3131,12 +3144,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._product_access_mass_drop = me in licensed if me else False
         holds_role = await self._own_application_roles() if me else None
         again: set[str] | None = None
+        first_read = {name: getattr(self, name) for name in self._ROLE_READ_STATE}
         if holds_role is not None and holds_role == (me in licensed):
-            # Kept for the project grants too: the same licensed set can come from a role whose groups changed.
+            # Kept for the project grants too when it agrees: the same set can come from a role whose groups changed.
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
             again = await self._read_licensed_ids(self._app_roles_mapping)
         if again == licensed:
             return licensed
+        # A confirming read that failed or disagreed decides nothing, project grants included: the first read stands.
+        for name, value in first_read.items():
+            setattr(self, name, value)
+        self._own_access_unconfirmed = bool(me) and me not in licensed
         self._product_access_mass_drop = False
         self._kept_unread_access = True
         log_event(
@@ -3348,7 +3366,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
             return
         if decision == "unlink":
-            await self.data_entities_processor.unlink_authenticator(self.connector_id)
+            try:
+                await self.data_entities_processor.unlink_authenticator(self.connector_id)
+            except Exception as e:
+                if not self._own_account_unlicensed():
+                    raise
+                # The stop that follows still tells the owner; the next pass unlinks again.
+                error_class.log_failure(
+                    self.logger, "jira.product_access.authenticator_unlink_failed", e, connector_id=self.connector_id)
         # Never links: a listing that shows the authenticator records them listed and removes their link.
         await self.drop_authenticator_link_if_listed(self._user_listing)
 
@@ -3366,6 +3391,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Atlassian products" (User schema, https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-users/);
             # one without it is no answer either.
             return "keep"
+        if self._own_access_unconfirmed:
+            return "keep"  # a read that left it out, unconfirmed: neither removes the link nor makes one
         if me in self._shown_inactive_ids:
             return "unlink"
         if licensed is not None:
