@@ -4,6 +4,7 @@ import { ObjectId } from 'mongodb'
 import { importActivityDocs } from '../../../src/libs/repositories/activity/pg-import'
 import { importAuthConfigDocs } from '../../../src/libs/repositories/org-auth-config/pg-import'
 import { importOrgDocs, orgLogoRow, orgRow } from '../../../src/libs/repositories/org/pg-import'
+import { PgProjectRepository } from '../../../src/libs/repositories/project/pg'
 import { importPictureDocs } from '../../../src/libs/repositories/picture/pg-import'
 import { importResetLinkDocs } from '../../../src/libs/repositories/reset-link/pg-import'
 import { importSearchDocs } from '../../../src/libs/repositories/semantic-search/pg-import'
@@ -165,6 +166,17 @@ describe('docstore-migrate source preparation', () => {
     expect([...rep.skipped.keys()]).to.deep.equal([
       'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
     ])
+  })
+
+  it("a project's access version is not copied, and the move says so: the store it goes to refuses a change that needs one", async () => {
+    const m = MAPPINGS.find((x) => x.collection === 'projects')!
+    const rep = new SourceReport()
+    const doc = prepareSource(m, { _id: I, orgId: O, userId: U, name: 'Launch', aclVersion: 3 }, rep) as R
+    expect(doc).to.include({ name: 'Launch' }).and.not.have.property('aclVersion')
+    expect(rep.applied.get('dropped aclVersion')).to.equal(1)
+    const store = new PgProjectRepository({} as never)
+    expect(store.refusesAclVersions).to.equal(true)
+    expect(await refused(store.bumpAclVersion())).to.contain('Access versions are not kept')
   })
 
   it('a report adds up and prints as JSON', () => {

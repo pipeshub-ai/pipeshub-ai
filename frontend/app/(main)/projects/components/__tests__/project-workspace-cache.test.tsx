@@ -282,6 +282,29 @@ describe('a refused project change', () => {
     expect(h.update.mock.calls[2][1].removeSources).toEqual(['hidden-a']);
   });
 
+  it('shows what is saved now when an edit made while the reload was on its way fails', async () => {
+    h.update.mockRejectedValueOnce({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    let failed = (_: object) => {};
+    h.update.mockImplementationOnce(() => new Promise((_, reject) => { failed = reject; }));
+    const reader = readCache();
+    await renderWorkspace();
+    let reloaded = (_: object) => {};
+    h.get.mockImplementationOnce(() => new Promise((resolve) => { reloaded = resolve; }));
+    h.get.mockResolvedValue({ ...PROJECT, tools: ['slack.send'] });
+    const asked = h.get.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 1));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(2));
+    await act(async () => reloaded({ ...PROJECT, tools: ['slack.send'] }));
+    expect(reader.result.current?.tools).toEqual(['jira.search']);
+
+    await act(async () => failed({ type: 'SERVER_ERROR', statusCode: 500, message: 'x' }));
+
+    await waitFor(() => expect(reader.result.current?.tools).toEqual(['slack.send']));
+  });
+
   it('keeps a rename saved while the reload was on its way, and shows the lists as they are saved now', async () => {
     h.update.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
     const reader = readCache();

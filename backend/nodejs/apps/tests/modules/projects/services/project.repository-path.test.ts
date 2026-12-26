@@ -91,12 +91,18 @@ describe('ProjectService and the project access adapter under DOC_STORE=postgres
     expect(chats.countByProject.firstCall.args).to.deep.equal([ORG, OWNER, [p._id], visible]);
   });
 
-  it('a visibility change bumps the project through the repository', async () => {
+  it('a visibility change moves the access version in the same write, so a save that fails has done neither', async () => {
     const p = live();
     projects.getLive.resolves(p as never);
     projects.update.resolves({ ...p, visibility: 'org' } as never);
+    projects.bumpAclVersion.rejects(new Error('a second write'));
     await ProjectService.update(ORG, OWNER, p._id, { visibility: 'org' });
-    expect(projects.bumpAclVersion.firstCall.args).to.deep.equal([ORG, [p._id]]);
+    expect(projects.update.firstCall.args).to.deep.equal([p._id, { visibility: 'org' }, undefined, true]);
+    expect(projects.bumpAclVersion.called).to.equal(false);
+
+    projects.update.resetHistory();
+    await ProjectService.update(ORG, OWNER, p._id, { name: 'Renamed' });
+    expect(projects.update.firstCall.args, 'a change of nothing else leaves it').to.deep.equal([p._id, { name: 'Renamed' }]);
   });
 
   it('a delete soft-deletes the project\'s chats, then bumps those the write took, then the project', async () => {
