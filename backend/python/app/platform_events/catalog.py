@@ -70,6 +70,7 @@ FIELDS: dict[str, str] = {
     "error_class": "class of the failure, from the closed set of app.utils.error_class; None when it succeeded",
     "error_code": "class name of the error",
     "event_type": "event type of the broker message",
+    "expected": "whether the caller said beforehand that this answer is a normal one for the request, such as a cache miss",
     "external_references": "references to names no file in the repo defines",
     "files_without_facts": "files whose stored facts could not be read",
     "fresh_until": "time.monotonic() of this process past which the count is too old to serve; None with no count",
@@ -821,7 +822,7 @@ _event(
 )
 _event(
     "message.consumed",
-    "One delivery of a broker message ended: success, skipped (acknowledged without work), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
+    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
     "broker",
     "topic",
     "message_type",
@@ -1794,6 +1795,7 @@ _event(
     "status_class",
     "duration_seconds",
     "library",
+    "expected",
 )
 _event(
     "db.pool.sampled",

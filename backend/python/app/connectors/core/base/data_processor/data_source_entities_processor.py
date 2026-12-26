@@ -2185,13 +2185,17 @@ class DataSourceEntitiesProcessor:
             return False
         known_limited.add(connector_id)
         if not full_sync:
-            ensure_written(
-                await graph.update_node(
-                    connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
-                ),
-                f"the full sync owed by limited connector {connector_id}",
-            )
+            await self.owe_full_sync(connector_id)
         return full_sync
+
+    async def owe_full_sync(self, connector_id: str) -> None:
+        """Make the connector's next sync a full one, also when a full one is running now. A failed write raises."""
+        ensure_written(
+            await self.data_store_provider.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+            ),
+            f"the full sync owed by connector {connector_id}",
+        )
 
     async def lift_access_limit(self, connector_id: str, permission_model: PermissionModel) -> bool:
         """After the full sync ``apply_licence_gate`` allowed ran to the end: clear the limit and put
