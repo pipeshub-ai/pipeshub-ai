@@ -38,6 +38,7 @@ export interface ContentDocuments {
   updated_at: Date;
   write_seq: Generated<string>;
   writers: Generated<unknown>;
+  gcs: unknown;
 }
 
 export interface ContentProjectMembers {

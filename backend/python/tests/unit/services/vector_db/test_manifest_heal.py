@@ -497,6 +497,50 @@ class TestHeal:
         assert _line(caplog, "vector.manifest_heal.empty", logging.DEBUG)["collection"] == "records"
 
 
+async def _with_memory(registry):  # noqa: ANN202
+    """A memory collection beside the records one, as a store with one space per org keeps it: its entry names no
+    model on purpose (the model is each org's space's), and its points carry no record or block id."""
+    vdb = registry._vector_db_service
+    await vdb.create_collection("memory", CollectionConfig(embedding_size=DIM))
+    await vdb.upsert_points("memory", [
+        VectorPoint(id=f"m{i:07d}", dense_vector=_unit(f"memory {i}"),
+                    payload={"page_content": f"memory {i}", "metadata": {"orgId": ORG, "partitionKey": "p", "ownerId": "u"}})
+        for i in range(50)
+    ])
+    await registry.manifest_store.record(ManagedCollection("memory", "memory", DIM, "single"))
+    scroll, scanned = vdb.scroll, []
+
+    async def watched(collection, *args, **kwargs):  # noqa: ANN202
+        scanned.append(collection)
+        return await scroll(collection, *args, **kwargs)
+
+    vdb.scroll = watched
+    return scanned
+
+
+class TestMemoryCollectionIsNotALostLabel:
+    async def test_the_heal_leaves_it_alone(self, caplog) -> None:
+        caplog.set_level(logging.DEBUG, logger="tests.manifest_heal")
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        scanned = await _with_memory(registry)
+        assert await _heal(registry) == ["records"]
+        assert "memory" not in scanned
+        assert_not_logged(caplog.records, "vector.manifest_heal.refused")
+
+    async def test_the_command_does_not_list_it_or_write_it_even_forced(self) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)], model=M3)
+        scanned = await _with_memory(registry)
+        code, shown = await _repair(registry)
+        assert code == 0 and "memory" not in shown
+        out = io.StringIO()
+        code = await repair(
+            registry, Configured(_Embedder(M3), "default", M3, False), [ORG], collection="memory", model=M3, force=True,
+            sparse=False, logger=logging.getLogger("tests.manifest_heal"), out=out,
+        )
+        assert code == 1 and "memory" not in scanned
+        assert (await registry.manifest_store.get("memory", fresh=True)).embedding_model is None
+
+
 class TestHealAtStartup:
     @pytest.fixture(autouse=True)
     def _setup(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -538,6 +582,27 @@ class TestHealAtStartup:
         registry = await _registry([_point(i, LARGE) for i in range(100)])
         assert await heal_at_startup(registry, MagicMock(), self._graph(), logging.getLogger("tests.manifest_heal")) == []
         assert len(self.embedder.calls) == 1
+
+    async def test_a_retry_probes_only_what_was_skipped(self) -> None:
+        from app.services.vector_db.manifest_repair import heal_at_startup
+
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        vdb = registry._vector_db_service
+        await vdb.create_collection("records_b", CollectionConfig(embedding_size=DIM))
+        await vdb.upsert_points("records_b", [_point(i, LARGE, text=f"other chunk {i}") for i in range(100)])
+        await registry.manifest_store.record(ManagedCollection("records_b", "records", DIM, "single"))
+        scroll, failed = vdb.scroll, []
+
+        async def records_down_once(collection, *args, **kwargs):  # noqa: ANN202
+            if collection == "records" and not failed:
+                failed.append(1)
+                raise ConnectionError("the vector store did not answer")
+            return await scroll(collection, *args, **kwargs)
+
+        vdb.scroll = records_down_once
+        assert await heal_at_startup(registry, MagicMock(), self._graph(), logging.getLogger("tests.manifest_heal")) == ["records"]
+        # records_b was refused (another model's vectors) on the first try: the retry does not embed its chunks again.
+        assert sum(call[0].startswith("other chunk") for call in self.embedder.calls) == 1
 
     async def test_retries_are_bounded(self) -> None:
         from app.services.vector_db.manifest_repair import heal_at_startup
@@ -664,6 +729,52 @@ class TestRecordOnlyIfStill:
         store._read = writer_after_the_read
         assert await store.record(ManagedCollection("records", "records", DIM, "single", M3), only_if_still=unnamed) is False
         assert await config.get_config(self.OWN) == fresh
+
+
+class TestCommandEntry:
+    @pytest.mark.parametrize(
+        "argv", [["--apply"], ["--model", M3], ["--force"], ["--force", "--apply"], ["--force", "--model", M3]],
+        ids=["apply without model", "model without apply", "force alone", "force without model", "force without apply"],
+    )
+    async def test_a_bad_combination_is_refused_before_any_store_is_opened(self, argv, monkeypatch) -> None:
+        from app.containers.query import QueryAppContainer
+        from app.services.vector_db.manifest_repair import _main
+
+        monkeypatch.setattr(QueryAppContainer, "init", MagicMock(side_effect=AssertionError("no store is opened")))
+        assert await _main(argv) == 2
+
+    @pytest.mark.parametrize(
+        ("attrs", "expected"),
+        [
+            ({"model_name": M3}, M3), ({"model": M3}, M3), ({"model_id": M3}, M3), ({}, "unknown"),
+            ({"model_name": M3, "model": LARGE}, M3), ({"model": M3, "model_id": LARGE}, M3),
+        ],
+        ids=["model_name", "model", "model_id (Bedrock)", "names none", "model_name before model", "model before model_id"],
+    )
+    async def test_the_configured_model_is_named_as_the_index_write_path_names_it(self, attrs, expected, monkeypatch) -> None:
+        # vectorstore.py (_build_embedding_model): model_name, else model, else model_id, else "unknown".
+        from app.services.vector_db import manifest_repair
+
+        client = type("Client", (), attrs)()
+        entry = {"provider": "openAICompatible", "isDefault": True, "isMultimodal": True, "configuration": {"model": M3}}
+        config = MagicMock()
+        config.get_config = AsyncMock(return_value={"embedding": [{"provider": "other", "configuration": {}}, entry]})
+        built = AsyncMock(return_value=client)
+        monkeypatch.setattr("app.utils.llm.build_embeddings", built)
+        configured = await manifest_repair.configured_embedder(config)
+        assert (configured.model, configured.provider, configured.multimodal) == (expected, "openAICompatible", True)
+        assert built.await_args.args[1] is entry  # the default entry, as indexing and search pick it
+
+    async def test_with_no_saved_entry_it_is_the_built_in_model(self, monkeypatch) -> None:
+        from app.services.vector_db import manifest_repair
+
+        config = MagicMock()
+        config.get_config = AsyncMock(return_value={})
+        built = AsyncMock(return_value=type("Client", (), {"model_name": M3})())
+        monkeypatch.setattr("app.utils.llm.build_embeddings", built)
+        configured = await manifest_repair.configured_embedder(config)
+        assert (configured.model, configured.provider, configured.multimodal) == (M3, None, False)
+        assert built.await_args.args[1] is None
 
 
 class TestRepairCommand:

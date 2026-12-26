@@ -10,6 +10,7 @@
  */
 import { randomBytes } from 'crypto';
 import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { pgAuditLinksIdle } from '../../../../src/libs/repositories/agent-harness/audit/pg';
 import { inPgDurableTransaction } from '../../../../src/libs/repositories/agent-harness/durable-transaction/pg';
 import type { Tx } from '../../../../src/libs/repositories/uow';
 import {
@@ -43,8 +44,28 @@ export const scopedStore = <T extends object>(store: T, orgArgs: OrgArgs = {}): 
 export const transactAs = <T>(work: (tx: Tx) => Promise<T>, orgId: string): Promise<T> =>
   inOrg(orgId, () => inPgDurableTransaction(work));
 
-/** Empties every harness table (a superuser session, outside the row policies). */
+/** Longer than any audit link here takes, and well under the suites' 180 s, so the hook fails with its own message. */
+const AUDIT_LINKS_IDLE_MS = 30_000;
+
+/** Waits until no audit link of an earlier test is waiting or under way in this process; an error when that never comes. */
+async function auditLinksEnded(): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`an audit link was still under way ${AUDIT_LINKS_IDLE_MS} ms after the harness tables' reset began`)),
+      AUDIT_LINKS_IDLE_MS,
+    );
+  });
+  await Promise.race([pgAuditLinksIdle(), late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Empties every harness table (a superuser session, outside the row policies). A write's audit entries are linked in a
+ * unit of their own about a second after its commit: the reset waits for those units, which take the same tables' locks
+ * in another order than the one TRUNCATE does.
+ */
 export async function resetHarnessPg(stack: PgStack): Promise<void> {
+  await auditLinksEnded();
   await stack.admin(async (c) => {
     const { rows } = await c.query<{ name: string }>(
       `SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname = 'harness'`,

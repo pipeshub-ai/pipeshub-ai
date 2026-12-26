@@ -15,7 +15,7 @@ import { runFailureWords } from './run-failure-words';
 import { i18n } from '@/lib/i18n';
 import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
@@ -225,6 +225,49 @@ export function resolveAssistantFiltersForChatSubmit(
   return resolveAssistantFiltersFromSlot(slot, settings);
 }
 
+type ComposerPicks = Pick<
+  ReturnType<typeof useChatStore.getState>,
+  | 'projectScope'
+  | 'projectKnowledgeScope'
+  | 'projectKnowledgeScopeRestoredFor'
+  | 'projectStreamTools'
+  | 'universalAgentStreamTools'
+  | 'universalAgentToolCatalogFullNames'
+  | 'agentStreamTools'
+  | 'agentToolCatalogFullNames'
+  | 'agentKnowledgeScope'
+  | 'agentKnowledgeDefaults'
+>;
+
+/**
+ * What the composer had picked when a question was sent, if its chat, agent or project was left before it could go
+ * out: leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open.
+ */
+function picksLeftBehind(
+  slotId: string,
+  asked: ReturnType<typeof useChatStore.getState>,
+  agentId: string | null
+): ComposerPicks | undefined {
+  const now = useChatStore.getState();
+  const projectOf = (state: ComposerPicks) => state.projectScope?.projectId ?? state.projectKnowledgeScopeRestoredFor;
+  const project = projectOf(asked);
+  const slot = now.slots[slotId];
+  const sameAgent = !slot || (effectiveAgentIdForSlot(slot) ?? null) === agentId;
+  if (now.activeSlotId === slotId && sameAgent && (!project || projectOf(now) === project)) return undefined;
+  return {
+    projectScope: asked.projectScope,
+    projectKnowledgeScope: asked.projectKnowledgeScope,
+    projectKnowledgeScopeRestoredFor: asked.projectKnowledgeScopeRestoredFor,
+    projectStreamTools: asked.projectStreamTools,
+    universalAgentStreamTools: asked.universalAgentStreamTools,
+    universalAgentToolCatalogFullNames: asked.universalAgentToolCatalogFullNames,
+    agentStreamTools: asked.agentStreamTools,
+    agentToolCatalogFullNames: asked.agentToolCatalogFullNames,
+    agentKnowledgeScope: asked.agentKnowledgeScope,
+    agentKnowledgeDefaults: asked.agentKnowledgeDefaults,
+  };
+}
+
 /** The agent a slot talks to: the thread's own, else the one in the URL. */
 function effectiveAgentIdForSlot(slot: ChatSlot): string | undefined {
   const urlParams =
@@ -264,11 +307,18 @@ export function buildStreamChatRequestForSlot(
   /**
    * `agentMode`: send as agent mode whatever the composer is set to, as an approval answer is. `mentionIds`: the
    * sources the question names, when there is no `outgoingMessage` to say so (a queued question). `resend`: the scope
-   * a stored question is asked again with, instead of the composer's.
+   * a stored question is asked again with, instead of the composer's. `picks`: used instead of what is picked now.
+   * `agentId`: who the question was sent to (null: the assistant), when the address may have changed since.
    */
-  options?: { agentMode?: boolean; mentionIds?: readonly string[]; resend?: AppliedFilters }
+  options?: {
+    agentMode?: boolean;
+    mentionIds?: readonly string[];
+    resend?: AppliedFilters;
+    picks?: ComposerPicks;
+    agentId?: string | null;
+  }
 ): StreamChatRequest | null {
-  const currentState = useChatStore.getState();
+  const currentState = { ...useChatStore.getState(), ...options?.picks };
   const currentSlot = currentState.slots[slotId];
   if (!currentSlot) return null;
 
@@ -278,7 +328,8 @@ export function buildStreamChatRequestForSlot(
     outgoingMessage
   );
 
-  const effectiveAgentId = effectiveAgentIdForSlot(currentSlot);
+  const effectiveAgentId =
+    options?.agentId === undefined ? effectiveAgentIdForSlot(currentSlot) : (options.agentId ?? undefined);
 
   const isUniversalAgentMode =
     !effectiveAgentId &&
@@ -301,9 +352,7 @@ export function buildStreamChatRequestForSlot(
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? projectScope || (pickAhead && currentState.projectStreamTools)
-        ? currentState.projectStreamTools
-        : currentState.universalAgentStreamTools
+      ? assistantStreamTools(currentState, projectIdForCaps)
       : null;
 
   const toolCatalog = effectiveAgentId
@@ -434,8 +483,8 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
-          // Picked for the chat as well: a reopened chat goes on with it.
-          ...(mentionIds.has(id) && ownPicks[key]?.includes(id) ? { picked: true } : {}),
+          // Picked for the chat as well: a reopened chat goes on with it. Said either way, as older rows did not.
+          ...(mentionIds.has(id) ? { picked: ownPicks[key]?.includes(id) ?? false } : {}),
         };
       });
 
@@ -1495,6 +1544,9 @@ export function buildExternalStoreConfig(
         return;
       }
 
+      // Who it is sent to, before the waits below: the address may name another agent, or none, by then.
+      const agentId = effectiveAgentIdForSlot(currentSlot) ?? null;
+
       // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one;
       // and whether a new chat is temporary stays as it was when it was sent.
       const waiting = (sendPending: boolean) => {
@@ -1533,7 +1585,7 @@ export function buildExternalStoreConfig(
 
       // A message sent before the page's model list arrives would go out with no
       // model and be rejected; wait for the list, as regenerate does.
-      const modelCtxKey = ctxKeyFromAgent(effectiveAgentIdForSlot(currentSlot) ?? null);
+      const modelCtxKey = ctxKeyFromAgent(agentId);
       if (!getEffectiveModel(modelCtxKey)) {
         await fetchModelsForContext(modelCtxKey).catch((error: unknown) => {
           console.warn('[runtime] Failed to fetch models before sending:', error);
@@ -1543,7 +1595,10 @@ export function buildExternalStoreConfig(
       waiting(false);
       if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
 
-      const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
+      const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message, undefined, {
+        picks: picksLeftBehind(targetSlotId, currentState, agentId),
+        agentId,
+      });
       if (!request) return;
 
       if (msgAttachments) {

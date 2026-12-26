@@ -24,7 +24,7 @@ describe('storage/utils/replicas', () => {
   it('explains the problem with more than one replica', () => {
     const problem = localStorageReplicaProblem({ PIPESHUB_APP_MAX_REPLICAS: '2' })
     expect(problem).to.contain('up to 2 app replicas')
-    expect(problem).to.contain('S3 or Azure Blob')
+    expect(problem).to.contain('S3, Azure Blob or Google Cloud Storage')
   })
 
   for (const [what, stored] of [

@@ -116,6 +116,14 @@ async def test_an_error_chunk_raises_as_the_sdk_stream_raises() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_chunk_that_is_not_utf8_fails_the_stream() -> None:
+    body = _sse([_chunk({"content": "MARK"})]).replace(b"MARK", b"\xed\xa0\x80")
+    transport = _transport(lambda _r: httpx.Response(200, content=body, headers={"content-type": "text/event-stream"}))
+    with pytest.raises(Exception, match="utf-8"):
+        await _events(transport, sdk=False)
+
+
+@pytest.mark.asyncio
 async def test_a_refused_request_raises_before_any_chunk() -> None:
     refused = _transport(lambda _r: httpx.Response(500, json={"error": {"message": "boom", "type": "server_error"}}))
     stream = refused.stream([UserMessage(content="hi")])

@@ -52,7 +52,7 @@ from app.core.org_context import (
 )
 from app.edition_config import resolve_llm_for_search
 from app.exceptions.fastapi_responses import Status
-from app.models.blocks import BlockSubType, BlockType
+from app.models.blocks import BlockType
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
 from app.modules.retrieval.allowed_scope import is_record_level
@@ -102,6 +102,7 @@ from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.paid_cache.keys import model_identity
+from app.utils.block_headings import heading_level, is_heading_block
 from app.utils.email_domain import domain_from_email
 from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.opik import get_llm_invoke_config
@@ -687,7 +688,6 @@ async def _unindexed_matches(
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
                 source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
-            None,
             graph_provider,
             org_id=org_id,
             user_id=user_id,
@@ -1104,21 +1104,18 @@ _EMPTY_RETRIEVAL_STATUSES = {
 }
 
 
-# A passage that is one Markdown heading and nothing else, e.g. "# New Hire Guide".
-_HEADING_ONLY = re.compile(r"#{1,6}[ \t]+\S[^\n]*")
-
-
 def _is_heading_only(hit: dict[str, Any]) -> bool:
-    """A heading block of its document, or a passage that is one Markdown heading line."""
+    """A heading block of its document, or a passage that is one Markdown heading line.
+
+    Hit flattening gives every stored heading the heading sub-type (``hit_sub_type``),
+    whichever way its parser marked it.
+    """
     text = hit.get("content")
     if not isinstance(text, str) or "\n" in text.strip():
         return False
-    if hit.get("block_sub_type") == BlockSubType.HEADING.value:
-        return True
-    # "# configuration" in a code block is a comment, not a heading.
-    if hit.get("block_type") not in (None, BlockType.TEXT.value):
-        return False
-    return _HEADING_ONLY.fullmatch(text.strip()) is not None
+    # A hit with no block type is passage text: the Markdown arm reads it as a text block.
+    shape = {"sub_type": hit.get("block_sub_type"), "type": hit.get("block_type") or BlockType.TEXT.value}
+    return is_heading_block(shape, text)
 
 
 def _chunk_id(hit: dict[str, Any], md: dict[str, Any]) -> str:
@@ -1193,36 +1190,25 @@ def _block_text(block: Any) -> str | None:  # noqa: ANN401
     return data.strip() if isinstance(data, str) and data.strip() else None
 
 
-def _markdown_heading_level(text: str) -> int | None:
-    """The level of a one-line Markdown heading ("## Setup" is 2), else None."""
-    stripped = text.strip()
-    if _HEADING_ONLY.fullmatch(stripped) is None:
-        return None
-    return len(stripped) - len(stripped.lstrip("#"))
-
-
 def _section_opening(blocks: list[Any], index: int) -> list[str]:
     """The text after the heading at ``index``: the first text block under it or the
     first rows of a table, through any sub-headings. Nothing when no such text follows.
 
-    A heading block records no level, so a following heading is read as a sub-heading
-    only when both are Markdown headings and it is deeper ("## Setup" under "# Guide").
-    Any other heading may be a peer ("# Employees" after "# Contractors") and ends the
-    section: its text belongs to another one.
+    A following heading is read as a sub-heading only when both headings have a level and it is
+    deeper ("## Setup" under "# Guide"). The level is the block's ``heading_level`` when the
+    parser stored one, else its Markdown mark. Any other heading may be a peer ("# Employees"
+    after "# Contractors") and ends the section: its text belongs to another one.
     """
     texts: list[str] = []
     in_rows = False
-    level = _markdown_heading_level(_block_text(blocks[index]) or "") if index < len(blocks) else None
+    level = heading_level(blocks[index], _block_text(blocks[index]) or "") if index < len(blocks) else None
     for block in blocks[index + 1 : index + 1 + _HEADING_FOLLOW_BLOCKS]:
         text = _block_text(block)
         is_row = isinstance(block, dict) and block.get("type") == BlockType.TABLE_ROW.value
         if text is None or (in_rows and not is_row):
             break
-        is_heading = not is_row and (
-            block.get("sub_type") == BlockSubType.HEADING.value or _markdown_heading_level(text) is not None
-        )
-        if is_heading:
-            deeper = _markdown_heading_level(text)
+        if not is_row and is_heading_block(block, text):
+            deeper = heading_level(block, text)
             if level is None or deeper is None or deeper <= level:
                 break
             level = deeper

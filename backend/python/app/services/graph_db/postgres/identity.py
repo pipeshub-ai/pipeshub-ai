@@ -53,6 +53,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -1126,10 +1127,11 @@ class IdentityMixin(PgBase):
                 "createdAtTimestamp": t.get("createdAtTimestamp"), "updatedAtTimestamp": t.get("updatedAtTimestamp"), "members": members, "memberCount": count,
                 "canEdit": owner, "canDelete": owner and org is not None and t.get("id") != f"all_{org}", "canManageMembers": owner}
 
-    @_soft(lambda: ([], 0))
+    @_soft(lambda: ([], 0), flag=True)
     async def get_user_teams(self, user_key: str, search: str | None = None, page: int = 1, limit: int = 100, created_by: str | None = None,
                              created_after: int | None = None, created_before: int | None = None, transaction: str | None = None, *,
-                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False) -> tuple[list[dict], int]:
+                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False,
+                             raise_on_error: bool = False) -> tuple[list[dict], int]:
         """The user's teams; for an organisation administrator (with ``org_id``), every team of the organisation."""
         everyone = bool(is_org_admin and org_id)
         if everyone and not self._mine(org_id):
@@ -1313,6 +1315,7 @@ class IdentityMixin(PgBase):
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(self, user_id: str, org_id: str, email: str) -> dict | None:
         """Sets the login user's email and merges into them the connector stubs that hold it: their edges move over (the stronger permission role wins,
         edges between the two and ones the login has are left as they are) and the stubs go, all in one transaction. A second real login with the

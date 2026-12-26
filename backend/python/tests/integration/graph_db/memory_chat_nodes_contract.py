@@ -39,7 +39,7 @@ async def assert_chat_nodes_are_memory_items(provider: IGraphDBProvider, org: st
         assert await graph.put_chat_nodes(org, [ChatNode(a, 1000, 2000), ChatNode(b, 1001, None), ChatNode(c), ChatNode(c)]) == 3
     with for_org(other, job="test"):
         await graph.put_chat_nodes(other, [ChatNode(f"chat:{run}z", 5, 6)])
-        # Another org writing an id this org holds takes nothing of this org's node (QA-C34-2).
+        # Another org writing an id this org holds takes nothing of this org's node.
         await graph.put_chat_nodes(other, [ChatNode(a, 7, 8)])
         assert await graph.chat_node_ids(other) == sorted([a, f"chat:{run}z"])
 

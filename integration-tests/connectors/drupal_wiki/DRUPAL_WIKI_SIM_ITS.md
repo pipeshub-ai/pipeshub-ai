@@ -44,12 +44,16 @@ and none in the wiki. The rules encoded are the wiki's, not the connector's:
   workspace, the system space, news drafts or the desktop.
 
 MISSING, STALE, DUPLICATE, PARENT, MISSING-GROUP, STALE-GROUP, `LEAK:<rule>`, `DENIED:<rule>` and SIM_UNMODELED fail a
-test, except the differences named in `KNOWN_GAPS` (sim_world.py) or in a call's `known=`: each names the open pull
-request that fixes it, and the call fails once the gap no longer shows, so the entry goes when the pull request lands.
+test. A difference an open pull request fixes can be named, narrowed to its exact case, in `KNOWN_GAPS` (sim_world.py) or
+in a call's `known=`, whose call fails once the gap no longer shows; there is none now. Three cases without a pull request
+are strict `xfail`s in the variants file. A space that is gone counts as gone once its record group is marked
+`isDeletedAtSource`: the node stays until the trash is purged.
 
 A sync whose reads were refused or failed must not report `succeeded`, must leave every record and every grant as it was,
 and must give nobody a read the wiki does not (`assert_kept_not_overshared`); the next sync must match the wiki. A fault
-that never fired fails the test. `integration-tests/unit/test_drupal_wiki_sim_compare.py` runs the comparison on a small
+that never fired fails the test. A refusal is different, because nobody can then be shown to have access: when the wiki
+refuses the member query, private pages stay stored and nobody reads them (TC-DWSIM-VAR-001 and -002), and when it
+refuses one group (403), that group gives no read (TC-DWSIM-FAIL-001). Access returns once the wiki answers. `integration-tests/unit/test_drupal_wiki_sim_compare.py` runs the comparison on a small
 hand-written oracle, with a planted over-share, a missing grant, a missing, stale, duplicated and misfiled record each
 required to be caught.
 
@@ -59,7 +63,6 @@ Each test file's docstring lists its cases (TC-DWSIM-ACL, -AUTH, -CONT, -DEL, -F
 
 ## Not covered here
 
-The 30-day bound on access kept while the wiki refuses its member query follows the connector's own clock, which this
-suite cannot move: `backend/python/tests/unit/connectors/sources/test_drupal_wiki_connector.py` covers it. Attachments
+Attachments
 with no `fileName` exist only in the simulator's generated worlds, which this suite does not start. The wiki's
 write API, webhooks and page locks are not used by the connector.

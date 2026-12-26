@@ -116,6 +116,16 @@ class LLMUnavailableError(Exception):
         self.size_class = size_class
 
 
+def provider_cannot_serve_now(exc: BaseException) -> bool:
+    """An outage or a throttle, not the content's fault: nothing was sent, or the provider named a wait.
+
+    A call that went out and failed (a timeout, a 5xx) may be about what was sent, so it is not one.
+    """
+    return isinstance(exc, LLMUnavailableError) and (
+        exc.sent is False or getattr(exc, "rate_limited", False) is True
+    )
+
+
 # Provider SDKs name the same failures differently (openai, anthropic, httpx, google, botocore).
 _UNAVAILABLE_NAME_PARTS = ("Connect", "Timeout", "RateLimit", "Unavailable", "Overloaded", "Throttl", "InternalServer", "Disconnect")
 _TOO_MANY_REQUESTS = 429

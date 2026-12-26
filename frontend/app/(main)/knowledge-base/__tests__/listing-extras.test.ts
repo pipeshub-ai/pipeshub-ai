@@ -11,7 +11,7 @@ const SORT = { field: 'updatedAt', order: 'desc' } as const;
 const PAGE = { cursor: null, limit: 50 } as never;
 
 describe('T-B3-BAG: the extra parameters an edition registers', () => {
-  it('never accept a name the listing uses itself, or a malformed one (R2-1)', () => {
+  it('never accept a name the listing uses itself, or a malformed one', () => {
     expect(usableExtraKeys(KEYS)).toEqual(['groupIds', 'groupMode']);
     expect(usableExtraKeys()).toEqual([]);
   });
