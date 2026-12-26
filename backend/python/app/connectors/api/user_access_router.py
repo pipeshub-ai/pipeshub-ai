@@ -428,15 +428,17 @@ async def _authorization_url(
         url = await provider.start_authorization(owner="user")
     finally:
         await provider.close()
-    await config_service.update_config(
-        sign_in_path(connector_id, user_id),
-        lambda stored: {**stored, "startedAt": started_at, "browser": _browser_mark(browser_key)}
-        if isinstance(stored, dict) else NO_CHANGE,
-        keep_in_cache=False,
-    )
     parts = urlparse(url)
     query = parse_qs(parts.query)
-    query["state"] = [_encode_sign_in_state(query["state"][0], connector_id, user_id if link_user else None)]
+    started = query["state"][0]
+    await config_service.update_config(
+        sign_in_path(connector_id, user_id),
+        # Only on the sign-in of this state: a newer one of the same person may have taken its place meanwhile.
+        lambda stored: {**stored, "startedAt": started_at, "browser": _browser_mark(browser_key)}
+        if isinstance(stored, dict) and (stored.get("oauth") or {}).get("state") == started else NO_CHANGE,
+        keep_in_cache=False,
+    )
+    query["state"] = [_encode_sign_in_state(started, connector_id, user_id if link_user else None)]
     return urlunparse(parts._replace(query=urlencode(query, doseq=True)))
 
 

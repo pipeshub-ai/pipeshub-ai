@@ -388,7 +388,7 @@ export function InviteUsersSidebar({
           addToast({
             variant: 'warning',
             title: t('workspace.users.invite.noSeatsTitle'),
-            description: t('workspace.users.invite.noSeatsDescription'),
+            description: result.refusedReason ?? t('workspace.users.invite.noSeatsDescription'),
             duration: 10000,
           });
           setInviteEmails(

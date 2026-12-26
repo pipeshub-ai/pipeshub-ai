@@ -305,7 +305,7 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
           config?.emailKey ??
           'nameID',
         samlPlatform: config?.samlPlatform ?? '',
-        enableJit: config?.enableJit ?? false,
+        enableJit: config?.enableJit ?? true,
       };
     },
 

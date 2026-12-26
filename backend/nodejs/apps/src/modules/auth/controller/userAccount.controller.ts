@@ -930,8 +930,9 @@ export class UserAccountController {
         hashedPassword,
         ipAddress,
       );
-      if (provenByMail) await getCredentialRepository().clearBlock(userId, orgId);
       onPasswordSaved?.({ hadPassword: !!userCredentialData?.hashedPassword });
+      if (provenByMail)
+        await getCredentialRepository().clearBlock(userId, orgId);
 
       await getActivityRepository().record({
         orgId: orgId,

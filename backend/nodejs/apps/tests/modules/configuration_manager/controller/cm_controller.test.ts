@@ -5744,6 +5744,23 @@ describe('ConfigurationManager Controller', () => {
     // The Azure AD fallback is the community sign-in lists' rename (azureAd -> microsoft).
     useCommunitySignInLists()
 
+    it('keeps the stored just-in-time choice when a save does not name one', async () => {
+      const saved = async (handlerOf: typeof setGoogleAuthConfig, path: string, body: Record<string, unknown>, stored: boolean) => {
+        mockEncService.encrypt.resetHistory()
+        const record = `encrypted:${JSON.stringify({ clientId: 'old', tenantId: 'old', enableJit: stored })}`
+        const kvs = createMockKeyValueStore({ get: sinon.stub().callsFake(async (p: string) => (p === path ? record : null)) })
+        const next = createMockNext()
+        await handlerOf(kvs)(createMockRequest({ body }), createMockResponse(), next)
+        expect(next.called).to.be.false
+        return JSON.parse(mockEncService.encrypt.firstCall.args[0]).enableJit
+      }
+      for (const stored of [true, false]) {
+        expect(await saved(setGoogleAuthConfig, '/services/auth/google', { clientId: 'g' }, stored)).to.equal(stored)
+        expect(await saved(setMicrosoftAuthConfig, '/services/auth/microsoft', { clientId: 'm', tenantId: 't' }, stored)).to.equal(stored)
+      }
+      expect(await saved(setGoogleAuthConfig, '/services/auth/google', { clientId: 'g', enableJit: false }, true)).to.equal(false)
+    })
+
     it('leaves just-in-time sign-up off for Microsoft when the admin does not say', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setMicrosoftAuthConfig(kvs)

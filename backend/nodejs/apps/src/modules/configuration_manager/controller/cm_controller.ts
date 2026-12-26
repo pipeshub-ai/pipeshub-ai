@@ -2007,6 +2007,19 @@ export const getMicrosoftAuthConfig =
     }
   };
 
+/**
+ * The just-in-time choice of the stored sign-in configuration, for a save that does not name one. Off for a new one:
+ * with it, whoever the provider app admits becomes a member. Off too when the stored record cannot be read.
+ */
+const storedJit = async (read: () => Promise<unknown>): Promise<boolean> => {
+  try {
+    const stored = (await read()) as { enableJit?: unknown } | null | undefined;
+    return stored?.enableJit === true;
+  } catch {
+    return false;
+  }
+};
+
 export const setMicrosoftAuthConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -2037,7 +2050,17 @@ export const setMicrosoftAuthConfig =
         keyValueStoreService,
         configCipher(),
         configPaths.auth.microsoft,
-        { clientId, tenantId, authority, enableJit: enableJit ?? false },
+        {
+          clientId,
+          tenantId,
+          authority,
+          enableJit:
+            enableJit ??
+            (await storedJit(
+              async () =>
+                (await readMicrosoftAuthConfig(keyValueStoreService)).config,
+            )),
+        },
       );
 
       if (await changed())
@@ -2105,7 +2128,19 @@ export const setGoogleAuthConfig =
         keyValueStoreService,
         configCipher(),
         configPaths.auth.google,
-        { clientId, enableJit: enableJit ?? false },
+        {
+          clientId,
+          enableJit:
+            enableJit ??
+            (await storedJit(async () => {
+              const stored = await keyValueStoreService.get<string>(
+                configPaths.auth.google,
+              );
+              return stored
+                ? (JSON.parse(configCipher().decrypt(stored)) as unknown)
+                : null;
+            })),
+        },
       );
 
       if (await changed())

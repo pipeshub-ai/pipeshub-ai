@@ -43981,10 +43981,8 @@ paths:
       summary: Unblock a user in organization
       description: |
         Unblock a previously blocked user. Sets `isBlocked: false` and resets
-        `wrongCredentialCount` to `0` on the user's `UserCredentials` document. Where one address can
-        belong to several organizations, the lock protects all of them: `403` when the person is also a
-        member of another one. The lock ends by itself, or when they set a new password from the emailed
-        reset link.
+        `wrongCredentialCount` to `0` on the user's `UserCredentials` document.
+        The lock also ends by itself, or when they set a new password from the emailed reset link.
 
         If the `UserCredentials` record is not found (user not blocked or doesn't exist in this
         org), the controller throws a `BadRequestError` — returns `400`, not `404`.

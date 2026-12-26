@@ -318,6 +318,20 @@ describe('sending invites', () => {
     expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
   });
 
+  it('gives the reason the server names for an address it left out', async () => {
+    usersApi.inviteUsers.mockResolvedValue({
+      queued: false, invited: 1, reinvited: 0, restored: 0, alreadyActive: 0,
+      refused: ['b@x.com'],
+      refusedReason: 'Only an admin can bring back a person who was removed.',
+    });
+    openPanel(tags(['a@x.com', true], ['b@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(2));
+    expect(toasts().map((toast) => toast.description)).toContain('Only an admin can bring back a person who was removed.');
+  });
+
   it('will not send while an invalid address is listed', () => {
     openPanel(tags(['a@x.com', true], ['"user@example.com")', false]));
 
