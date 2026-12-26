@@ -1558,7 +1558,7 @@ def test_a_build_that_publishes_while_the_sync_state_is_computed_is_not_reported
 
     monkeypatch.setattr(local_repos, "_status_of_sync", sync_state)
     monkeypatch.setattr(repo, "commit_status", commit_status)
-    out = asyncio.run(local_repos._status(SimpleNamespace(), repo))
+    out = asyncio.run(local_repos._status(SimpleNamespace(state=SimpleNamespace(user={})), repo))
     assert out["state"] == "syncing"
 
 
