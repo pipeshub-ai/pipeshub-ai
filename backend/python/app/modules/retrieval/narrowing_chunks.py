@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 _FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete", STORAGE_INCOMPLETE_FLAG)
+# ``sparseOnly``: one part ranked by its words alone, so the merged ranking is never read as one by meaning. It says how an order was
+# made, so it goes with that order only: ``join_flags`` keeps the flag of the answer it returns, not of the one it replaces.
+_MERGED_FLAGS = (*_FLAGS, "sparseOnly")
 _NOTHING_FOUND = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
 
@@ -82,7 +85,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
     wins = [r for r in responses if _is_success(r)]
     if not wins:
         out = dict(next(r for r in responses if not is_storage_outage(r)))
-        for flag in _FLAGS:
+        for flag in _MERGED_FLAGS:
             if not out.get(flag) and (value := next((r[flag] for r in responses if r.get(flag)), None)):
                 out[flag] = value
         if incomplete:
@@ -118,7 +121,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
             omitted[rid] = omitted.get(rid, 0) + int(n)
     if omitted:
         out["omittedPassages"] = omitted
-    for flag in _FLAGS:
+    for flag in _MERGED_FLAGS:
         value = next((r[flag] for r in responses if r.get(flag)), None)     # every accepted answer, an empty chunk's too: its flag says what it could not search
         if value:
             out[flag] = value
@@ -232,6 +235,8 @@ def _placed(own: dict[str, Any], joint: dict[str, Any], published: set[str], lim
     omitted = {**(joint.get("omittedPassages") or {}), **(own.get("omittedPassages") or {})}
     if omitted:
         out["omittedPassages"] = {key: n for key, n in omitted.items() if key in order}
+    if joint.get("sparseOnly"):
+        out["sparseOnly"] = joint["sparseOnly"]  # its places come from the words alone, so the order is not one by meaning
     return out
 
 

@@ -1,0 +1,175 @@
+{
+  "description": "Every place that creates a key-value store key only if nobody has. 'generated' names a key that a service makes for itself when it starts and for which either store's value serves: the copy from etcd adds it where Redis lacks it, and a difference in it, or its being in Redis alone, stops nothing (kvStoreMigration.service.ts, GENERATED_KEYS). A pod on Redis can make one before the copy runs. Every other place says why its key is not such a key. A new call must be listed. Test: backend/python/tests/cohesion/test_generated_keys.py.",
+  "creates": [
+    {
+      "file": "backend/python/app/agents/agent_loop/tool_approvals.py",
+      "key": "claim_path",
+      "why": "one-time claim with an expiry"
+    },
+    {
+      "file": "backend/python/app/agents/agent_loop/tool_approvals.py",
+      "key": "get_mcp_tool_approval_claim_path(approval_id)",
+      "why": "one-time claim with an expiry"
+    },
+    {
+      "file": "backend/python/app/agents/openapi/store.py",
+      "key": "get_oauth_state_claim_path(state)",
+      "why": "one-time claim with an expiry"
+    },
+    {
+      "file": "backend/python/app/api/routes/mcp_servers.py",
+      "key": "get_mcp_oauth_state_path(state)",
+      "why": "sign-in state with an expiry"
+    },
+    {
+      "file": "backend/python/app/api/routes/mcp_servers.py",
+      "key": "claim_path",
+      "why": "one-time claim with an expiry"
+    },
+    {
+      "file": "backend/python/app/api/routes/mcp_servers.py",
+      "key": "shared_path",
+      "why": "a client registration made on a person's request; two are different clients"
+    },
+    {
+      "file": "backend/python/app/connectors/core/base/connector/listed_authenticators.py",
+      "key": "listed_authenticator_key(connector_id, user_key)",
+      "why": "written when a person signs in"
+    },
+    {
+      "file": "backend/python/app/connectors/core/base/token_service/oauth_service.py",
+      "key": "_code_claim_path(self.credentials_path, code)",
+      "why": "one-time claim with an expiry"
+    },
+    {
+      "file": "backend/python/app/connectors/services/connector_intents.py",
+      "key": "self.prefix(org_id, connector_id) + uuid4().hex",
+      "why": "work still to do: a new name each time"
+    },
+    {
+      "file": "backend/python/app/connectors/services/connector_intents.py",
+      "key": "f'{prefix}{_SETTLED}{intent[UNSCOPED_AT]}'",
+      "why": "work already done"
+    },
+    {
+      "file": "backend/python/app/connectors/services/conversation_redaction_intents.py",
+      "key": "key",
+      "why": "work still to do"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/box/governor.py",
+      "key": "self.state_key",
+      "why": "what a sync has met, not made at start"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/box/governor.py",
+      "key": "f'{self.root}/budget_notices/{month}/{name}'",
+      "why": "a notice already sent"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/gitlab/leavers.py",
+      "key": "path",
+      "why": "a step a sync has done"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/localKB/handlers/delete_lease.py",
+      "key": "lease_key(kb_id)",
+      "why": "lease with an expiry"
+    },
+    {
+      "file": "backend/python/app/harness/credentials/vault.py",
+      "key": "KEYRING_PATH",
+      "why": "Made at start or on first use, but not either store's: it encrypts the stored credentials, and those saved on etcd open only with etcd's keyring."
+    },
+    {
+      "file": "backend/python/app/modules/attributes/catalog_store.py",
+      "key": "key",
+      "why": "indexed data"
+    },
+    {
+      "file": "backend/python/app/modules/attributes/catalog_store.py",
+      "key": "key",
+      "why": "indexed data"
+    },
+    {
+      "file": "backend/python/app/modules/memory_index/watermarks.py",
+      "key": "self._deleting_key(collection, org_id, partition)",
+      "why": "a deletion under way"
+    },
+    {
+      "file": "backend/python/app/modules/record_metadata/schemas.py",
+      "key": "by_hash",
+      "why": "indexed data"
+    },
+    {
+      "file": "backend/python/app/services/llm_gateway/fleet_breaker.py",
+      "key": "INSTALL_HMAC_KEY_PATH",
+      "generated": "/services/indexing/spendGuard/hmacKey"
+    },
+    {
+      "file": "backend/python/app/modules/record_metadata/schemas.py",
+      "key": "schema_key(connector_id, candidate)",
+      "why": "indexed data"
+    },
+    {
+      "file": "backend/python/app/services/permissions/generation.py",
+      "key": "f'{GENERATION_DIR}{n}'",
+      "why": "Made at start, but not either store's: stamped permission data is trusted only at the current generation; another value trusts or distrusts the wrong stamps."
+    },
+    {
+      "file": "backend/python/app/services/permissions/generation.py",
+      "key": "key",
+      "why": "Made at start, but not either store's: stamped permission data is trusted only at the current generation; another value trusts or distrusts the wrong stamps."
+    },
+    {
+      "file": "backend/python/app/services/sandbox_alerts/cooldown.py",
+      "key": "key",
+      "why": "cooldown with an expiry"
+    },
+    {
+      "file": "backend/python/app/services/sandbox_alerts/cooldown.py",
+      "key": "key",
+      "why": "cooldown with an expiry"
+    },
+    {
+      "file": "backend/python/app/services/vector_db/collection_epoch.py",
+      "key": "key",
+      "why": "Not either store's: it says which write of a collection is current; another value serves or discards the wrong vectors."
+    },
+    {
+      "file": "backend/python/app/services/vector_db/collection_manifest.py",
+      "key": "key",
+      "why": "Not either store's: it lists the vector collections the install manages; another value hides or misdescribes stored vectors."
+    },
+    {
+      "file": "backend/python/app/services/vector_db/collection_pin.py",
+      "key": "self.key(collection, org)",
+      "why": "Not either store's: it fixes the layout a collection was written with; another value misreads stored vectors."
+    },
+    {
+      "file": "backend/python/app/services/vector_db/layout_autotune/rebuild_gate.py",
+      "key": "REBUILD_CLAIM_KEY",
+      "why": "claim with an expiry"
+    },
+    {
+      "file": "backend/python/app/services/vector_db/strategy_resolver.py",
+      "key": "STRATEGY_CONFIG_KEY",
+      "why": "Made at start, but not either store's: it names the collections that hold the stored vectors, and another value leaves them unread."
+    },
+    {
+      "file": "backend/python/app/utils/cluster_refresh_lock.py",
+      "key": "key",
+      "why": "lock with an expiry"
+    },
+    {
+      "file": "backend/nodejs/apps/src/modules/configuration_manager/services/migrations/sign_in_methods_removal.migration.ts",
+      "key": "configPaths.auth.microsoft",
+      "why": "carries an administrator's setting over: a difference must stop the copy"
+    },
+    {
+      "file": "backend/nodejs/apps/src/modules/storage/controllers/storage.controller.ts",
+      "key": "key",
+      "why": "Made on first use, but not either store's: it signs links to stored files, and another value invalidates the links already issued."
+    }
+  ]
+}

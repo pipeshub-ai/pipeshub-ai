@@ -9,6 +9,7 @@ the enumerated record ids and skips the per-hit check and every scope).
 
 from __future__ import annotations
 
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -423,6 +424,33 @@ async def test_a_notice_both_searches_carry_is_said_once() -> None:
     notice = {"connector": "X", "state": "syncing"}
     answer, _ = await _searches({**_answer("a"), "accessNotices": [notice]}, {**_answer("a", "p"), "accessNotices": [dict(notice)]})
     assert answer["accessNotices"] == [notice]
+
+
+async def test_places_found_by_words_alone_are_not_said_to_be_ranked_by_meaning() -> None:
+    joint = {**_answer("p", "a"), "sparseOnly": True}
+    answer, _ = await _searches(_answer("a"), joint)
+    assert _order(answer) == ["p0", "a0"] and answer["sparseOnly"] is True
+
+
+async def test_both_searches_share_one_wait_for_the_question_vector() -> None:
+    service = _service(_graph()[0])
+    ends: list[float | None] = []
+
+    async def once(*_: Any, _published_apart: Any = None, dense_by: float | None = None, **__: Any) -> dict[str, Any]:  # noqa: ANN401
+        ends.append(dense_by)
+        if _published_apart is not None:
+            _published_apart.update({"p": ("r-p", MagicMock())})
+        return _answer("a")
+
+    service._search_with_filters_once = once
+    before = time.monotonic()
+    await service.search_with_filters(["q"], sw.USER, sw.ORG, {}, dense_wait_seconds=2.0)
+    assert ends[0] is None
+    assert ends[1] is not None
+    assert before + 2.0 <= ends[1] <= time.monotonic() + 2.0
+    ends.clear()
+    await service.search_with_filters(["q"], sw.USER, sw.ORG, {}, dense_wait_seconds=2.0, dense_by=before)
+    assert ends == [before, before], "never past the caller's own moment"
 
 
 async def test_a_search_on_a_callers_behalf_stays_one_bounded_search() -> None:
