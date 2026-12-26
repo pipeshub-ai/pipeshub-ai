@@ -33,7 +33,6 @@ pytestmark = pytest.mark.timeout(600)  # the poison-event and lease tests wait o
 
 C = ProgressStatus.COMPLETED.value
 BROKERS = ["postgres", "redis", *(["kafka"] if os.environ.get("KAFKA_IT_BOOTSTRAP") else [])]
-STREAM_BROKERS = pytest.mark.parametrize("rig", BROKERS[1:], indirect=True)  # not PostgreSQL: the test says why
 
 
 @pytest.fixture
@@ -296,9 +295,7 @@ async def test_7_poison_event_does_not_block_its_connectors_other_records(rig, w
     await until_async(rig.drained_or_dead, 60, "broker drained (dead letters allowed)")
 
 
-@STREAM_BROKERS
 async def test_8_events_without_org_or_connector_are_delivered(rig, w: World) -> None:
-    """PostgreSQL dead-letters an index event without orgId after 3 attempts (record.py KeyError 'orgId'); not a fairness regression."""
     await rig.start(w)
     r1, r2 = "recev-r1", "recev-r2"
     w.put(r1, "v1")
@@ -311,13 +308,27 @@ async def test_8_events_without_org_or_connector_are_delivered(rig, w: World) ->
     await rig.publish(NEW, p1)
     await rig.publish(NEW, p2)
     await rig.publish(UPDATE, w.payload(r1, "withorg"))
-    await until(lambda: all(w.finished[t] >= 1 or len(w.raised[t]) >= 3 for t in ("noorg", "noconn", "withorg")), 60, lambda: f"{dict(w.raised)} seen={w.seen}")
-    print(f"case 8 [{rig.kind}] raised={dict(w.raised)} noorg-keys={sorted(w.seen['noorg'])}")
+    if rig.kind != "postgres":
+        await until(lambda: all(w.finished[t] >= 1 or len(w.raised[t]) >= 3 for t in ("noorg", "noconn", "withorg")), 60, lambda: f"{dict(w.raised)} seen={w.seen}")
+    print(f"case 8 [{rig.kind}] raised={dict(w.raised)} noorg-keys={sorted(w.seen.get('noorg', {}))}")
+    if rig.kind == "postgres":
+        # The PostgreSQL broker signs every event for an organisation and the handler builds its JWT from payload["orgId"], so an event
+        # with no orgId is refused (dead-lettered after its attempts), never handled: nothing is written for any org on its behalf. Accepting
+        # it would mean acting for an unknown org, so this is the intended fail-closed behaviour, not a gap to close.
+        # the later update of r1 is claimed behind the refused event (same record key), so it completes only once that one is dead
+        await until_async(rig.drained, 240, "the event with no orgId is dead-lettered after its attempts")
+        print(f"case 8 [postgres] after drain: raised={dict(w.raised)} finished={dict(w.finished)} entered={dict(w.entered)}")
+        assert w.raised["noorg"], "the event with no orgId was never refused"
+        assert w.finished["noorg"] == 0, "an event with no orgId was handled"
+        # Refused means dead-lettered: an event that was acked and dropped would also be unhandled, so count the dead delivery.
+        assert (await rig.counts()).get("dead") == 1, await rig.counts()
+        assert w.finished["noconn"] >= 1 and w.finished["withorg"] >= 1, dict(w.raised)
+        assert w.status(r1) == C and w.status(r2) == C  # r1 by its later update that names the org, r2 by the event that has one
+        return
     assert w.finished["noorg"] >= 1 and w.finished["noconn"] >= 1 and w.finished["withorg"] >= 1, dict(w.raised)
     assert w.status(r1) == C and w.status(r2) == C
 
 
-@STREAM_BROKERS
 @pytest.mark.parametrize("stubborn", [False, True], ids=["cancellable", "stubborn"])
 async def test_4_run_stalls_past_its_lease_then_fails_while_run_2_completes(rig, w: World, stubborn: bool) -> None:
     """Run 1 (update A, forced) stalls and its record lease is lost at the next renewal; update B takes the lease and completes the
@@ -343,6 +354,13 @@ async def test_4_run_stalls_past_its_lease_then_fails_while_run_2_completes(rig,
             # a run stuck where a cancel cannot reach keeps its in-process claim: run 2 must wait (no overlap), not run beside it
             await asyncio.sleep(8)
             print(f"case 4 [{rig.kind}/stubborn] after 8s with u1 stuck: u2 entered={w.entered.get('u2', 0)} overlaps={w.overlaps}")
+            assert not w.overlaps
+        elif rig.kind == "postgres":
+            # KNOWN PG GAP, head-of-line blocking under a cancelled delivery: the PostgreSQL claim is key-ordered, so run 2's delivery
+            # waits behind run 1's own (cancelled, then redelivered) one and cannot complete while run 1 is stuck; Redis lets it through.
+            # This is not parity and has no fix yet. Until it has, what must hold is the end
+            # state once run 1 is out of the way (below): never two runs at once, and no stale FAILED over the newer COMPLETED.
+            await asyncio.sleep(3)
             assert not w.overlaps
         else:
             await until(lambda: w.finished["u2"] >= 1, 40, lambda: f"run 2 {dict(w.raised)} entered={dict(w.entered)}")

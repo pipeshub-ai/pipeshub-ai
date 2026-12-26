@@ -1104,24 +1104,27 @@ class OpenAITransport(LLMTransport):
         return AssistantMessage(content=text, tool_calls=tool_calls or None)  # pyright: ignore[reportArgumentType]
 
     def _record_usage(
-        self, input_tokens: int, output_tokens: int, cache_read: int, cache_write: int = 0, *, reasoning: int = 0
+        self, input_tokens: int, output_tokens: int, cache_read: int | None, cache_write: int = 0, *, reasoning: int = 0
     ) -> TokenUsage:
         """Bump the cumulative counters and build the per-call TokenUsage.
 
         Shared by both API shapes: the Responses API names every usage field
         differently, so only the extraction differs, never the accounting.
+        ``cache_read`` None: the server sent no cached-token count (many
+        OpenAI-compatible servers), so the cache counts are unknown.
         """
         self.total_input_tokens += input_tokens
         self.total_output_tokens += output_tokens
         self.total_llm_calls += 1
-        self.total_cache_read_tokens += cache_read
+        self.total_cache_read_tokens += cache_read or 0
         self.total_cache_write_tokens += cache_write
         return TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            cache_read_tokens=cache_read,
+            cache_read_tokens=cache_read or 0,
             cache_write_tokens=cache_write,
             reasoning_tokens=reasoning,
+            cache_reported=cache_read is not None,
         )
 
     @staticmethod
@@ -1145,12 +1148,12 @@ class OpenAITransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         input_tokens = _int_field(usage, "prompt_tokens")
         output_tokens = _int_field(usage, "completion_tokens")
         details = getattr(usage, "prompt_tokens_details", None)
-        cached = _int_field(details, "cached_tokens")
+        cached = _int_field(details, "cached_tokens") if isinstance(getattr(details, "cached_tokens", None), int) else None
         written = _int_field(details, "cache_write_tokens")
         reasoning = _int_field(getattr(usage, "completion_tokens_details", None), "reasoning_tokens")
 

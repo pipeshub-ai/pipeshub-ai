@@ -48,6 +48,7 @@ from app.models.source_dates import (
 )
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.attributes.claims import encode_map
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
 from app.services.graph_db import attr_rev
 from app.utils.jinja_templates import one_line
@@ -649,6 +650,10 @@ class Record(StampedOnce):
     # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
     # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
     _version_time_written: bool = PrivateAttr(default=False)
+    # Set by the link write path (``prepare_record_links``) on the record it prepared: the link digests are written
+    # only then. A record that was only read from the store carries the digests it read, and putting them back could
+    # undo a save that committed new link facts after the read.
+    _link_digests_written: bool = PrivateAttr(default=False)
 
     @field_validator("stated_document_at")
     @classmethod
@@ -680,6 +685,10 @@ class Record(StampedOnce):
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
+    # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
+    # no link fact. Internal: never returned by an API.
+    link_keys_digest: str | None = Field(default=None, description="Digest of the link keys the record lives at")
+    link_refs_digest: str | None = Field(default=None, description="Digest of the references the record stores")
 
     # Processing flags
     is_vlm_ocr_processed: bool | None = Field(default=False, description="Flag indicating if VLM OCR processing has been used to process the record")
@@ -770,6 +779,9 @@ class Record(StampedOnce):
     def mark_version_time_written(self) -> None:
         self._version_time_written = True
 
+    def mark_link_digests_written(self) -> None:
+        self._link_digests_written = True
+
     def _format_person(self, name: str | None, email: str | None) -> str:
         """Helper to format a person with name and/or email"""
         if name and email:
@@ -825,11 +837,14 @@ class Record(StampedOnce):
 
         if self.edition_fields:
             # Imported here: that module imports this one.
-            from app.connectors.core.base.source_metadata import source_metadata
+            from app.connectors.core.base.source_metadata import (
+                shown_edition_fields,
+                source_metadata,
+            )
 
             # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
             # NEL as well, which ``str.splitlines`` breaks a line on.
-            reader_lines = source_metadata().context_lines(self.edition_fields)
+            reader_lines = source_metadata().context_lines(shown_edition_fields(self.edition_fields, self.org_id))
             lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
@@ -933,6 +948,13 @@ class Record(StampedOnce):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # Omitted unless the link write path prepared this record and set them, so every other writer leaves the
+        # stored digests (Neo4j `SET n +=`), including one that read them before a newer save.
+        if self._link_digests_written:
+            if self.link_keys_digest is not None:
+                base["linkKeysDigest"] = self.link_keys_digest
+            if self.link_refs_digest is not None:
+                base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
             if writes_claims(self.connector_name):
@@ -940,7 +962,8 @@ class Record(StampedOnce):
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
                 base["sourceVersion"] = self.source_version if self.source_version is not None else self.source_updated_at
             else:
-                base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
+                # The claim writer's encoding: the stores' attribute prune reads this text as the reader compares it.
+                base["sourceAttributes"] = encode_map(self.source_attributes)
         return base
 
     @staticmethod
@@ -1053,6 +1076,8 @@ class Record(StampedOnce):
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
+            link_keys_digest=arango_base_record.get("linkKeysDigest"),
+            link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
@@ -2433,34 +2458,41 @@ class DealRecord(Record):
         )
 
     @staticmethod
-    async def fetch_sold_in_edges_with_products_to_deal(graph_provider: Any, record_id: str) -> list[dict[str, Any]]:
-        """Load soldIn edges to this deal and resolve each edge's _from product document."""
+    async def fetch_sold_in_edges_with_products_to_deal(
+        graph_provider: Any,  # noqa: ANN401
+        record_id: str,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]],
+    ) -> list[dict[str, Any]]:
+        """Load the soldIn edges to this deal whose product ``readable_ids`` keeps, each with its product document.
+
+        All products are asked for at once, before any of their documents is read."""
         node_id = f"{CollectionNames.RECORDS.value}/{record_id}"
         sold_in_edges = await graph_provider.get_edges_to_node(
             node_id=node_id,
             edge_collection=CollectionNames.SOLD_IN.value,
         )
 
-        relations: list[dict[str, Any]] = []
+        products: list[tuple[dict[str, Any], str]] = []
         for edge in sold_in_edges:
-            from_ref = edge.get("_from")
-            if not from_ref:
-                from_collection = edge.get("from_collection")
-                from_id = edge.get("from_id")
-                if from_collection and from_id:
-                    from_ref = f"{from_collection}/{from_id}"
+            from_ref = edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id') or ''}"
+            from_collection, _, from_key = from_ref.partition("/")
+            if from_collection == CollectionNames.RECORDS.value and from_key:
+                products.append((edge, from_key))
+        if not products:
+            return []
+        readable = await readable_ids({key for _, key in products})
 
-            product_doc = None
-            if from_ref and "/" in from_ref:
-                from_collection, from_key = from_ref.split("/", 1)
-                if from_collection == CollectionNames.RECORDS.value and from_key:
-                    try:
-                        product_doc = await graph_provider.get_document(
-                            document_key=from_key,
-                            collection=CollectionNames.RECORDS.value,
-                        )
-                    except (ValueError, TypeError, AttributeError):
-                        product_doc = None
+        relations: list[dict[str, Any]] = []
+        for edge, from_key in products:
+            if from_key not in readable:
+                continue
+            try:
+                product_doc = await graph_provider.get_document(
+                    document_key=from_key,
+                    collection=CollectionNames.RECORDS.value,
+                )
+            except (ValueError, TypeError, AttributeError):
+                product_doc = None
             relations.append({"edge": edge, "product": product_doc})
 
         return relations
@@ -2494,11 +2526,9 @@ class DealRecord(Record):
 
     def _sold_in_edges_products_to_llm_lines(self, relations: list[dict[str, Any]]) -> list[str]:
         """Format soldIn edge + product data for LLM context.
-        Each individual line item is emitted as its own numbered instance."""
-        lines: list[str] = ["Products in this deal:"]
-        if not relations:
-            lines.append("* No products in this deal.")
-            return lines
+        Each individual line item is emitted as its own numbered instance.
+        Without a line item there is no section, whatever the reason."""
+        lines: list[str] = []
 
         counter = 1
         for relation in relations:
@@ -2546,7 +2576,7 @@ class DealRecord(Record):
                 lines.append(f"* [{counter}] " + ("; ".join(parts) if parts else "(no attributes)"))
                 counter += 1
 
-        return lines
+        return ["Products in this deal:", *lines] if lines else []
 
     def to_llm_context(
         self,
@@ -2592,12 +2622,17 @@ class DealRecord(Record):
         self,
         frontend_url: str | None = None,
         graph_provider: Any = None,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]] | None = None,
     ) -> str:
         """
         Returns full deal LLM context including graph-edge data (sales deal
         relationships and sold-in product links).  Callers that have a
         graph_provider should use this method; callers without one can fall
         back to the synchronous to_llm_context().
+
+        ``readable_ids`` gives, of a set of record ids, those the reader can
+        open: only these products are listed. Without it, or when it fails,
+        no product is.
         """
         base_context = self.to_llm_context(frontend_url=frontend_url)
         if not graph_provider:
@@ -2612,12 +2647,14 @@ class DealRecord(Record):
         except (ValueError, TypeError, AttributeError):
             pass
 
-        try:
-            sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(graph_provider, self.id)
-            if sold_in_relations is not None:
+        if readable_ids is not None:
+            try:
+                sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(
+                    graph_provider, self.id, readable_ids,
+                )
                 lines.extend(self._sold_in_edges_products_to_llm_lines(sold_in_relations))
-        except (ValueError, TypeError, AttributeError):
-            pass
+            except Exception as exc:  # the deal is still read, without its products
+                _logger.warning("Products of deal %s left out: %s", self.id, type(exc).__name__)
 
         return "\n".join(lines)
 

@@ -93,7 +93,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, citedEarlierReplies, earlierReplies, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -109,8 +109,8 @@ import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTu
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
 import { toast } from '@/lib/store/toast-store';
-import { checkSources } from '../../utils/check-sources';
-import { isPlainChat, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
+import { askedAgainHere, checkSources } from '../../utils/check-sources';
+import { isPlainChat, nothingOpenIn, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
 import { resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
@@ -341,6 +341,39 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
       return 'chat.answerHidden.lostReader';
   }
 }
+
+/** An answer the run gave before its last one, its chips scoped to it: the last answer holds the same numbers. */
+const EarlierAnswer = React.memo(function EarlierAnswer({
+  cited,
+  hidden,
+  citationCallbacks,
+  rowKey,
+}: {
+  cited: CitedAnswer | undefined;
+  /** Why the answer is hidden from its asker, when it is. */
+  hidden?: HiddenReason;
+  citationCallbacks?: CitationCallbacks;
+  rowKey: string | null;
+}) {
+  const { t } = useTranslation();
+  const callbacks = useMemo<CitationCallbacks | undefined>(() => {
+    const onPreview = citationCallbacks?.onPreview;
+    return onPreview ? { ...citationCallbacks, onPreview: (citation) => onPreview(citation, cited?.citationMaps) } : citationCallbacks;
+  }, [citationCallbacks, cited?.citationMaps]);
+  if (hidden) {
+    return (
+      <Text size="2" color="gray" data-testid="earlier-answer-hidden">
+        {t(hiddenNoticeKey(hidden, false))}
+      </Text>
+    );
+  }
+  if (!cited) return null;
+  return (
+    <CitationMessageRowKeyContext.Provider value={rowKey}>
+      <AnswerContent content={cited.text} citationMaps={cited.citationMaps} citationCallbacks={callbacks} />
+    </CitationMessageRowKeyContext.Provider>
+  );
+});
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -879,6 +912,17 @@ export const ChatResponse = React.memo(function ChatResponse({
     [effectiveParts, isStreaming],
   );
   const hasVisibleActivity = visibleActivityParts.length > 0;
+  // Kept while its parts are the same ones: the parts change with every flush of the answer being written.
+  const earlierRef = useRef<MessagePart[]>([]);
+  const earlier = useMemo(() => {
+    const next = earlierReplies(effectiveParts ?? []);
+    const last = earlierRef.current;
+    if (next.length !== last.length || next.some((part, index) => part !== last[index])) earlierRef.current = next;
+    return earlierRef.current;
+  }, [effectiveParts]);
+  // While the next answer streams, the streamed citations are that answer's: the row's own are the saved ones.
+  const earlierMaps = isStreaming ? citationMaps : effectiveCitationMaps;
+  const earlierCited = useMemo(() => citedEarlierReplies(earlier, earlierMaps), [earlier, earlierMaps]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1138,9 +1182,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
   // Only the newest answer can be redone in its place: an older failed one of the viewer's is asked again as a new message.
   const canAskAgain = !isLastMessage && !columnMode && ext.allowRegenerate && !cannotRun(streamError);
-  const retry = () => {
+  const retry = async () => {
+    if (checkingSources) return;
     const slotId = answerSlotIdNow(scopedSlotId);
-    const slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
+    let slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
     // The newest answer the server stored as stopped or failed is asked again in its place, as Regenerate does: the
     // question shows once, for everyone, and the new answer takes the old one's place. A failure only this tab holds
     // (not stored, or not read back yet) is asked anew.
@@ -1160,8 +1205,17 @@ export const ChatResponse = React.memo(function ChatResponse({
       return;
     }
     // Nothing the question can be asked in: said before its failed copy goes.
-    const state = useChatStore.getState();
+    let state = useChatStore.getState();
     if (slotId && isPlainChat(state, slotId)) {
+      const asked = appliedFilters && hasAnyFilter(appliedFilters) ? appliedFilters : state.settings.filters;
+      if (state.settings.queryMode !== 'web-search' && nothingOpenIn(asked, state.collectionMetaCache)) {
+        setCheckingSources(true);
+        const here = await askedAgainHere(asked, slotId);
+        setCheckingSources(false);
+        if (!here) return;
+        state = useChatStore.getState();
+        slot = state.slots[slotId];
+      }
       if (appliedFilters && hasAnyFilter(appliedFilters)) {
         if (!openTurnScope(appliedFilters)) return;
       } else if (picksAreClosed(state)) {
@@ -1312,6 +1366,24 @@ export const ChatResponse = React.memo(function ChatResponse({
         isStreaming={isStreaming}
       />
     );
+    // Above the last answer, or above the notice that it failed: these are finished.
+    const earlierAnswers = earlier.length > 0 && (
+      <Flex direction="column" gap="3" mb="4" data-testid="earlier-replies">
+        {earlier.map((part, index) =>
+          part.type === 'user_input' ? (
+            <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
+          ) : (
+            <EarlierAnswer
+              key={`reply-${index}`}
+              cited={earlierCited.get(index)}
+              hidden={part.answerHidden?.reason}
+              citationCallbacks={citationCallbacks}
+              rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
+            />
+          ),
+        )}
+      </Flex>
+    );
     switch (activeTab) {
       case 'answer':
         if (answerFailed) {
@@ -1321,6 +1393,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {earlierAnswers}
               {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
                 message={regenFailure?.text ?? cutOffNotice ?? answer}
@@ -1411,7 +1484,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                 visible above (not just a lone isFinal part that the
                 timeline itself filtered out) and content to show below
                 (answer text or the ask_user_question card). */}
-            {hasVisibleActivity && (answerShown || toolApproval || approvalReceipts.length > 0) && (
+            {hasVisibleActivity && (answerShown || earlier.length > 0 || toolApproval || approvalReceipts.length > 0) && (
               <Box
                 className="agent-activity-enter"
                 style={{
@@ -1429,6 +1502,8 @@ export const ChatResponse = React.memo(function ChatResponse({
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
             ) : null}
+
+            {earlierAnswers}
 
             {ext.answerExtras}
 
