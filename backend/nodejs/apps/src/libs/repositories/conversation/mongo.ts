@@ -2789,7 +2789,7 @@ export class MongoConversationRepository implements ConversationRepository {
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
+    content: string | null,
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,

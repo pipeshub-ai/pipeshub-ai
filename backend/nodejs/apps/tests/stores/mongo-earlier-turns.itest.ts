@@ -1,11 +1,13 @@
 /**
- * What the model is told of a chat's earlier turns, over a real MongoDB replica set.
+ * What the model is told of a chat's earlier turns, over a real MongoDB.
  *
- *   MONGO_IT_URI=mongodb://localhost:27017/?replicaSet=rs0
+ *   MONGO_IT_URI=mongodb://localhost:27017/?replicaSet=rs0 REPLICA_SET_AVAILABLE=true
+ *   MONGO_IT_URI=mongodb://localhost:27017                 REPLICA_SET_AVAILABLE=false
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
+import { isReplicaSet } from '../../src/libs/utils/replica-set';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoConversationRepository } from '../../src/libs/repositories/conversation/mongo';
 import { setConversationRepository } from '../../src/libs/repositories/conversation';
@@ -32,5 +34,5 @@ describe('the earlier turns a model is told of, on MongoDB', function () {
     }
   });
 
-  describeEarlierTurnsContract({ repo, newId: () => new mongoose.Types.ObjectId().toHexString() });
+  describeEarlierTurnsContract({ repo, newId: () => new mongoose.Types.ObjectId().toHexString(), transactional: isReplicaSet() });
 });

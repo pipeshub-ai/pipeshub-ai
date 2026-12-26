@@ -22,9 +22,7 @@ import {
   searchDegradedMeta,
   handleRegenerationStreamData,
   handleRegenerationSuccess,
-  updateMessageById,
   updateUserQueryContent,
-  buildAIFailureResponseMessage,
   editedTitles,
   isOwnersTurn,
   retireMessagesById,
@@ -53,6 +51,7 @@ import {
   type ConversationListPart,
   type EditionRowFilter,
   type EditionSessionFilter,
+  type FilePutBy,
   type ConversationRepository,
   type QuestionWriter,
   type SessionScope,
@@ -314,7 +313,7 @@ import {
   sentRunId,
   TurnRewrite,
   TurnRun,
-  stampTurnRow,
+  turnWrite,
 } from '../services/conversation/turn/turn-run';
 import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
@@ -2846,8 +2845,8 @@ async function regenerateAnswersInternal(
     answer?: TurnAnswerHooks;
     /** Set once the request is accepted: what the new answer's own unit writes beside it (`rewriteTurn`). */
     rewriteTurn?: TurnRewrite;
-    /** Takes an edited title off the chat in memory: the edit was not saved. */
-    undoTitle?: () => void;
+    /** Takes back what a turn whose save failed had changed beside its answer. */
+    undoRewrite?: () => Promise<void>;
   } = {};
   const endResponse = (): void => {
     res.end();
@@ -2924,7 +2923,7 @@ async function regenerateAnswersInternal(
       streamRun.end(ending);
     } catch (err: unknown) {
       streamRun.end({ kind: 'failed', error: err });
-      live.undoTitle?.();
+      await live.undoRewrite?.();
     }
     await gate.settle(
       kept ? 'failed' : existingConversation ? 'stopped' : 'unstarted',
@@ -3479,22 +3478,12 @@ async function regenerateAnswersInternal(
         turnRun.requestedBy,
       );
     };
-    const changeQuestion = async (tx: Tx | null): Promise<void> => {
-      if (!existingConversation || !messageId) return;
+    const changeQuestion = async (
+      tx: Tx | null,
+      files = editedAttachments,
+    ): Promise<void> => {
+      if (!existingConversation) return;
       const { _id, orgId: chatOrgId } = existingConversation;
-      if (editedQuery && !atomic) {
-        // A standalone MongoDB writes these one by one, so the old answer goes before its question changes.
-        await updateMessageById(
-          messageId,
-          chatOrgId,
-          stampTurnRow(
-            buildAIFailureResponseMessage(CHAT_ERROR_MESSAGES.saveFailed),
-            turnRun,
-          ),
-          tx,
-        );
-      }
-      if (!atomic) await retireReplaced(tx);
       if (editedQuery) {
         const edited = await updateUserQueryContent(
           shownQuestion._id,
@@ -3502,10 +3491,7 @@ async function regenerateAnswersInternal(
           _id,
           chatOrgId,
           tx,
-          editedAttachments && {
-            attachments: editedAttachments,
-            putBy: String(userId),
-          },
+          files && { attachments: files, putBy: String(userId) },
           asksNow,
         );
         if (!edited) {
@@ -3533,26 +3519,114 @@ async function regenerateAnswersInternal(
         throw new InternalServerError('Failed to save the replacement answers');
       }
     };
+    // A standalone MongoDB writes one row after the other, and any of them can be the last. The question names the files
+    // of the old answer and of the new one while either may be stored, and the old rows go once the new answer is there.
+    const storedFiles = shownQuestion.attachments ?? [];
+    const filesOfBoth = editedAttachments && [
+      ...storedFiles,
+      ...editedAttachments.filter(
+        (file) => !storedFiles.some((had) => had.recordId === file.recordId),
+      ),
+    ];
+    /** The question's files only: its words stay as they are stored, whatever changed them since they were read. */
+    const setQuestionFiles = async (
+      tx: Tx | null,
+      attachments: IChatAttachmentRef[],
+      putBy: string | FilePutBy[],
+    ): Promise<void> => {
+      if (!existingConversation) return;
+      const { _id, orgId: chatOrgId } = existingConversation;
+      if (
+        !(await updateUserQueryContent(
+          shownQuestion._id,
+          null,
+          _id,
+          chatOrgId,
+          tx,
+          { attachments, putBy },
+        ))
+      )
+        throw new InternalServerError('Failed to save the edited question');
+    };
+    const answerRev = async (tx: Tx | null): Promise<unknown> => {
+      const row = await getConversationRepository().findMessage(
+        String(existingConversation?._id),
+        String(existingConversation?.orgId),
+        String(messageId),
+        tx ?? undefined,
+      );
+      return row?.changeRev;
+    };
+    /** What the question's files and the answer were before the question was given the new answer's files as well. */
+    let filesAdded: { putBy: FilePutBy[]; answerRev: unknown } | undefined;
+    const addNewFiles = async (tx: Tx | null): Promise<void> => {
+      if (!existingConversation || !filesOfBoth) return;
+      if (filesOfBoth.length === storedFiles.length) return;
+      const before = {
+        putBy: await getConversationRepository().whoPutQuestionFiles(
+          String(existingConversation.orgId),
+          String(existingConversation._id),
+          String(shownQuestion._id),
+          tx ?? undefined,
+        ),
+        answerRev: await answerRev(tx),
+      };
+      // Set first: a write that is reported as failed may have been stored.
+      filesAdded = before;
+      await setQuestionFiles(tx, filesOfBoth, String(userId));
+    };
+    const changeQuestionAfterAnswer = async (tx: Tx | null): Promise<void> => {
+      const rowsGo = replacedTurnIds.length > 0;
+      // Another person's question changes what it was asked with too, so the rows judged by it go before it does.
+      if (asked !== undefined) await retireReplaced(tx);
+      await changeQuestion(tx, rowsGo ? filesOfBoth : editedAttachments);
+      if (asked === undefined) await retireReplaced(tx);
+      if (
+        rowsGo &&
+        editedAttachments &&
+        filesOfBoth?.length !== editedAttachments.length
+      )
+        await setQuestionFiles(tx, editedAttachments, String(userId));
+    };
     /**
      * What a turn asked again changes beside its answer: the edited question or the card's changed answers, and the rows
-     * they replace. Written in the answer's own unit, both or neither: every answer is judged by the files and sources
-     * its question names, so none may stand beside a question that lacks what it used.
+     * they replace. Written in the answer's own unit, both or neither where the store has transactions: every answer is
+     * judged by the files and sources its question names, so none may stand beside a question that lacks what it used.
      */
     const rewriteTurn: TurnRewrite = {
-      before: changeQuestion,
+      before: (tx) => (atomic ? changeQuestion(tx) : addNewFiles(tx)),
       // Where the unit is atomic, the rows go in the order a redaction of the chat takes them (`redactRecordText`): the
       // question and the answers by their place, then the cards. Otherwise each could wait for the other.
-      after: async (tx) => {
-        if (atomic) await retireReplaced(tx, (id) => replacedCards.has(id));
-      },
+      after: (tx) =>
+        atomic
+          ? retireReplaced(tx, (id) => replacedCards.has(id))
+          : changeQuestionAfterAnswer(tx),
     };
-    const undoTitle = (): void => {
+    /** After a failed save: the title in memory, and the question's own files unless the new answer is stored after all. */
+    const undoRewrite = async (): Promise<void> => {
       if (!existingConversation) return;
       existingConversation.title = originalTitle;
       editedTitles.delete(existingConversation);
+      const added = filesAdded;
+      if (!added) return;
+      filesAdded = undefined;
+      try {
+        await turnWrite(turnRun, session, async (tx) => {
+          if ((await answerRev(tx)) === added.answerRev)
+            await setQuestionFiles(tx, storedFiles, added.putBy);
+        });
+      } catch (err: unknown) {
+        logger.error(
+          "Failed to take an unsaved edit's files off its question",
+          {
+            requestId,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        );
+      }
     };
     live.rewriteTurn = rewriteTurn;
-    live.undoTitle = undoTitle;
+    live.undoRewrite = undoRewrite;
 
     // For the assistant (non-agent-key) path, detect universal agent mode from chatMode
     // so the regenerate request is routed to the correct backend endpoint and carries tools.
@@ -3919,7 +3993,7 @@ async function regenerateAnswersInternal(
           streamRun.end({ kind: 'failed', error: dbError });
           const dbMessage =
             dbError instanceof Error ? dbError.message : String(dbError);
-          undoTitle();
+          await undoRewrite();
 
           const errorMessage =
             causeCode(dbError) === 'ECONNREFUSED'

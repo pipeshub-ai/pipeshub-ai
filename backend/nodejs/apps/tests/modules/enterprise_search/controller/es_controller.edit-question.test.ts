@@ -1199,19 +1199,20 @@ describe('es_controller editing the last question', () => {
         expect(rowsOf(run).slice(-2)).to.deep.equal([`user_query: ${options.answers ?? options.edit}`, 'bot_response: Two things.'])
       })
 
-      it(`leaves no old answer beside ${what} when the store refuses the new one`, async () => {
+      it(`leaves the turn of ${what} as it was when the store refuses the new answer`, async () => {
         const run = await start(options)
+        const [rows, files] = [rowsOf(run), lastQuestionFiles(run)]
         const repo = getConversationRepository()
         const replace = repo.replaceMessage.bind(repo)
-        sinon.stub(repo, 'replaceMessage').callsFake((id, org, row, ...rest) =>
+        const refused = sinon.stub(repo, 'replaceMessage').callsFake((id, org, row, ...rest) =>
           row.content === 'Two things.' ? Promise.reject(new Error('database is down')) : replace(id, org, row, ...rest),
         )
         run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
         await end(run)
-        // Without transactions the question is changed by now; with them nothing is (the store contracts).
-        expect(rowsOf(run).join('\n')).to.not.contain('Two things.')
-        if (options.edit) expect(rowsOf(run).join('\n')).to.not.contain('An older answer.')
-        expect(run.answer()?.messageType).to.equal('error')
+        expect(refused.called).to.equal(true)
+        expect(rowsOf(run)).to.deep.equal(rows)
+        expect(lastQuestionFiles(run)).to.deep.equal(files)
+        expect(run.conversation().title).to.equal(FIRST_QUESTION)
         expect(run.conversation().status).to.equal('Failed')
         expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1)
       })

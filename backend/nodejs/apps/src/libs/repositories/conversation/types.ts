@@ -1616,12 +1616,13 @@ export interface ConversationRepository {
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
    * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
+   * `content` null leaves the words as they are stored.
    */
   updateUserQueryContent(
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
+    content: string | null,
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
