@@ -4324,6 +4324,8 @@ async def _assistant_api_toolset_tools(
 
 #: The user may hold no role on a published collection, so the source list does not show its name.
 PUBLISHED_COLLECTION_LABEL = "Published collection"
+#: Each publication's container is read on its own; a turn does not wait longer than this for all of them.
+PUBLISHED_COLLECTIONS_SECONDS = 5.0
 
 
 async def get_assistant_agent(
@@ -4497,7 +4499,10 @@ async def get_assistant_agent(
             listed = {source["connectorId"] for source in knowledge_sources}
             # A search admits a published record only when its source is in the scope. Collections only: the code tools take
             # the assistant's apps as apps the user can open.
-            published = await KnowledgePublications(graph_provider, config_service).collections_for(user_id, org_id)
+            published = await asyncio.wait_for(
+                KnowledgePublications(graph_provider, config_service).collections_for(user_id, org_id),
+                timeout=PUBLISHED_COLLECTIONS_SECONDS,
+            )
             knowledge_sources.extend(
                 {
                     "connectorId": collection_id,

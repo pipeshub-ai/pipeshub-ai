@@ -3,6 +3,7 @@ does. The publications are real, over the in-memory directory; the graph is a ta
 
 from __future__ import annotations
 
+import asyncio
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -148,6 +149,12 @@ async def test_a_published_part_of_a_collection_does_not_add_the_collection(grap
 
 async def test_a_failed_read_keeps_the_persons_own_sources(graph, publications) -> None:
     publications.enabled = AsyncMock(side_effect=RuntimeError("store unreachable"))
+    assert _ids(await _knowledge(graph)) == ["own-kb"]
+
+
+async def test_a_slow_read_does_not_hold_the_turn(graph, publications, monkeypatch) -> None:
+    monkeypatch.setattr(agent_routes, "PUBLISHED_COLLECTIONS_SECONDS", 0.01, raising=False)
+    publications.collections_for = lambda *_: asyncio.sleep(2, result=["pub-kb"])
     assert _ids(await _knowledge(graph)) == ["own-kb"]
 
 
