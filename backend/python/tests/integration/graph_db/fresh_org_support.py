@@ -536,6 +536,52 @@ async def an_heir_who_cannot_act_gets_nothing(graph: Any, org_id: str, state: di
             await graph.delete_nodes_and_edges([team], teams)
 
 
+async def an_owner_removed_first_passes_the_files_on(graph: Any, org_id: str, only_shared: bool) -> None:  # noqa: ANN401
+    """The owner of a project was removed, and that was handled, before the removal of the person whose files it has. That
+    one was announced earlier and still names them. The files reach the project's next owner with the owner's own purge."""
+    run = uuid.uuid4().hex[:10]
+    users, apps, permission = CollectionNames.USERS.value, CollectionNames.APPS.value, CollectionNames.PERMISSION.value
+    keys = {name: f"{name}-{run}" for name in ("gone", "owner", "next")}
+    uid = {name: f"uid-{key}" for name, key in keys.items()}
+    files = f"files-{run}"
+
+    async def holds() -> tuple[str, list[str]]:
+        """Who created the collection, and everyone with a role on it."""
+        held = [n for n, key in keys.items() if await graph.get_edge(key, users, files, apps, permission, raise_on_error=True)]
+        by = (await graph.get_document(files, apps, raise_on_error=True))["createdBy"]
+        return next(n for n, u in uid.items() if u == by), held
+
+    async def passes_on(name: str, owners: dict[str, str]) -> int:
+        return (await transfer_user_ownership(
+            graph, org_id, user_key=keys[name], user_id=uid[name], heir_user_id=uid["next"], only_shared=only_shared,
+            project_owners=owners,
+        )).kbs
+
+    with bind(OrgContext(org_id, None, "job", "job:test", "t")):
+        await graph.batch_upsert_nodes([{
+            "id": key, "userId": uid[name], "orgId": org_id, "email": f"{key}@example.com", "fullName": name, "firstName": "",
+            "middleName": "", "lastName": "", "designation": "", "businessPhones": [], "isActive": name == "next", "kind": "human",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        } for name, key in keys.items()], users)
+        await graph.batch_upsert_nodes([{
+            "id": files, "name": f"project:{run}", "type": Connectors.KNOWLEDGE_BASE.value, "orgId": org_id, "appGroup": "Local Storage",
+            "scope": "personal", "isActive": True, "isHidden": True, "createdBy": uid["gone"],
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }], apps)
+        try:
+            await graph.batch_create_edges([{
+                "from_id": keys["gone"], "from_collection": users, "to_id": files, "to_collection": apps, "type": "USER", "role": "OWNER",
+                "externalPermissionId": "", "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "lastUpdatedTimestampAtSource": 1,
+            }], permission)
+            assert (await passes_on("owner", {files: uid["next"]}), await holds()) == (0, ("gone", ["gone"]))
+            assert (await passes_on("gone", {files: uid["owner"]}), await holds()) == (1, ("owner", ["owner"]))
+            # The owner's purge: first what goes to others, then what is deleted.
+            assert (await passes_on("owner", {files: uid["next"]}), await holds()) == (1, ("next", ["next"]))
+            assert (await private_items(graph, org_id, uid["owner"], keys["owner"]))["kbs"][1] == []
+        finally:
+            await graph.delete_nodes_and_edges([files], apps)
+
+
 # What a removed person's collection can be: a normal one; the hidden one of a project, made before the removal; and
 # one the heir made, or was made an owner of, while the project was theirs.
 GIVEN_BACK = ("collection", "project", "project, made by the heir", "project, made by an editor")

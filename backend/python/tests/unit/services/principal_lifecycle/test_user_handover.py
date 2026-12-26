@@ -16,6 +16,7 @@ from app.services.principal_lifecycle.user_handover import (
     handover_key,
     record_handover,
 )
+from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from app.services.principal_lifecycle.user_transfer import (
     HeirNotFoundError,
     transfer_user_ownership,
@@ -714,6 +715,29 @@ async def test_the_files_of_a_project_stay_with_its_owner_whose_account_is_off_u
     # Their own purge passes the project on, and its files with it.
     await transfer_user_ownership(g, ORG, user_key="hk", user_id="admin1", heir_user_id="admin2", project_owners={"kb-p": "admin2"})
     assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("admin2", "OWNER", None)
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+async def test_an_owner_removed_first_passes_the_files_on_with_their_own_purge(monkeypatch: pytest.MonkeyPatch, delete_data: bool) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    # admin1, whose project it is by now, is removed first. Its files are still with u1.
+    g.docs["users"]["hk"]["isActive"] = False
+    await _delete_with(monkeypatch, g, kv, userId="admin1", email="a1@test.local", heirUserId="admin2", deleteData=delete_data)
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "u1"
+    # u1's removal was announced before that, and still names admin1.
+    await _delete_with(monkeypatch, g, kv, projectCollections=OF_ADMIN1, deleteData=delete_data)
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin1"
+
+    deps = PurgeDeps(
+        graph=g, config_service=kv, producer=AsyncMock(), blobs=AsyncMock(), erase_user_kv=AsyncMock(), logger=MagicMock(),
+        delete_kb=AsyncMock(return_value={"success": True}),
+    )  # type: ignore[arg-type]
+    purged = await purge_user(
+        deps, ORG, "admin1", "hk", "admin2", dry_run=False, delete_data=delete_data, project_owners={"kb-p": "admin2"},
+    )
+    assert (purged["state"], g.docs["apps"]["kb-p"]["createdBy"]) == ("done", "admin2")
+    assert (_role(g, "jk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "uk", "kb-p")) == ("OWNER", None, None)
+    assert "kb-p" not in [c.args[0] for c in deps.delete_kb.await_args_list]
 
 
 async def test_an_older_sender_names_no_project_owner_and_all_goes_to_the_heir(monkeypatch: pytest.MonkeyPatch) -> None:
