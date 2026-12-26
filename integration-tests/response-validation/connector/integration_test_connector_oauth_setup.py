@@ -482,31 +482,27 @@ class TestCreateAndDeleteOAuthApp:
         assert resp.status_code == 401, resp.text
         assert_error_response_matches_openapi_operation(resp.json(), _CREATE_OAUTH_CONFIG, 401)
 
-    def test_create_oauth_config_documents_and_needs_exactly_connector_write(
+    def test_create_oauth_config_refuses_a_token_that_holds_the_scope(
         self,
         oauth_configs_api: ConnectorOAuthConfigsClient,
         scoped_token: Callable[[Sequence[str]], str],
     ) -> None:
-        assert operation_oauth2_scopes(_CREATE_OAUTH_CONFIG) == ["connector:write"]
+        """Credentials are set in an interactive session only; the spec offers no OAuth scope for it."""
+        assert operation_oauth2_scopes(_CREATE_OAUTH_CONFIG) == []
 
-        def create(scope: str, name: str) -> Any:
-            headers = {"Authorization": f"Bearer {scoped_token([scope])}"}
-            body = {
+        name = f"connector-spec-it-jira-app-{uuid4().hex[:8]}"
+        refused = oauth_configs_api.create_config(
+            "Jira",
+            {
                 "oauthInstanceName": name,
                 "config": {"clientId": JIRA_DUMMY_CLIENT_ID, "clientSecret": "dummy"},
-            }
-            return oauth_configs_api.create_config("Jira", body, auth=False, headers=headers)
-
-        refused = create("connector:read", f"connector-spec-it-jira-app-{uuid4().hex[:8]}")
+            },
+            auth=False,
+            headers={"Authorization": f"Bearer {scoped_token(['connector:write'])}"},
+        )
         assert refused.status_code == 403, refused.text
         assert_error_response_matches_openapi_operation(refused.json(), _CREATE_OAUTH_CONFIG, 403)
-
-        created = create("connector:write", f"connector-spec-it-jira-app-{uuid4().hex[:8]}")
-        try:
-            assert created.status_code == 200, created.text
-        finally:
-            if created.status_code == 200:
-                oauth_configs_api.delete_config("Jira", created.json()["oauthConfig"]["_id"])
+        assert name not in oauth_configs_api.list_configs("Jira").text, "the refused app was saved"
 
     def test_delete_oauth_config_matches_spec(
         self, oauth_configs_api: ConnectorOAuthConfigsClient
@@ -598,26 +594,24 @@ class TestCreateAndDeleteOAuthApp:
         assert resp.status_code == 401, resp.text
         assert_error_response_matches_openapi_operation(resp.json(), _DELETE_OAUTH_CONFIG, 401)
 
-    def test_delete_oauth_config_documents_and_needs_exactly_connector_delete(
+    def test_delete_oauth_config_refuses_a_token_that_holds_the_scope(
         self,
         oauth_configs_api: ConnectorOAuthConfigsClient,
         throwaway_jira_app: dict[str, Any],
         scoped_token: Callable[[Sequence[str]], str],
     ) -> None:
-        assert operation_oauth2_scopes(_DELETE_OAUTH_CONFIG) == ["connector:delete"]
+        assert operation_oauth2_scopes(_DELETE_OAUTH_CONFIG) == []
 
-        def delete(scope: str) -> Any:
-            headers = {"Authorization": f"Bearer {scoped_token([scope])}"}
-            return oauth_configs_api.delete_config(
-                "Jira", throwaway_jira_app["id"], auth=False, headers=headers
-            )
-
-        refused = delete("connector:write")
+        refused = oauth_configs_api.delete_config(
+            "Jira",
+            throwaway_jira_app["id"],
+            auth=False,
+            headers={"Authorization": f"Bearer {scoped_token(['connector:delete'])}"},
+        )
         assert refused.status_code == 403, refused.text
         assert_error_response_matches_openapi_operation(refused.json(), _DELETE_OAUTH_CONFIG, 403)
-
-        allowed = delete("connector:delete")
-        assert allowed.status_code == 200, allowed.text
+        kept = oauth_configs_api.get_config("Jira", throwaway_jira_app["id"])
+        assert kept.status_code == 200, f"the refused delete removed the app: {kept.text}"
 
 
 @pytest.mark.integration

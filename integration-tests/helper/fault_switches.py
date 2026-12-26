@@ -31,7 +31,7 @@ _PROVIDER_HOSTS = (
     "generativelanguage.googleapis.com",
     "api.groq.com",
 )
-_ENDPOINT_VARS = ("TEST_AZURE_OPENAI_ENDPOINT",)
+_ENDPOINT_VARS = ("TEST_AZURE_OPENAI_ENDPOINT", "TEST_OPENAI_COMPATIBLE_ENDPOINT")
 _HOST_NAME = re.compile(r"^[A-Za-z0-9.-]+$")
 
 # Matches the indexing service's own command line, not this shell's: the

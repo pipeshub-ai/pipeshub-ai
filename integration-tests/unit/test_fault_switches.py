@@ -50,6 +50,11 @@ def test_provider_hosts_add_the_configured_azure_endpoint_once() -> None:
     assert ai_provider_hosts({"TEST_AZURE_OPENAI_ENDPOINT": "acme-ai.openai.azure.com"}) == expected
 
 
+def test_provider_hosts_add_the_configured_openai_compatible_endpoint() -> None:
+    expected = [*PUBLIC_PROVIDERS, "gateway.example.com"]
+    assert ai_provider_hosts({"TEST_OPENAI_COMPATIBLE_ENDPOINT": "https://gateway.example.com/v1"}) == expected
+
+
 def test_blocking_refuses_bad_host_names() -> None:
     with pytest.raises(ValueError):
         block_hosts_script(["api.openai.com; rm -rf /"])

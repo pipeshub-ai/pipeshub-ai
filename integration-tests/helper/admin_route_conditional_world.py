@@ -73,6 +73,7 @@ _GONE_POLL_SEC = 2.0
 MCP_FLAG = "ENABLE_MCP"
 SKILLS_FLAG = "ENABLE_SKILLS"
 PUBLICATIONS_FLAG = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+GRAPH_VIEW_FLAG = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
 _PUBLICATIONS = "/api/v1/agent-harness/publications"
 SCOPED_SECRET_ENV = "SCOPED_JWT_SECRET"
 # The gateway gives a skills call 30 seconds. Listing skills in a new org loads
@@ -683,18 +684,21 @@ class World:
             lambda: self._json(ADMIN, "DELETE", f"{_SERVICE_ACCOUNTS}/{account_id}",
                                "Deleting the test service account", ok=(200, 204, 404)),
         )
-        self._await_in_the_directory(email)
+        all_team = f"all_{self.value('org')}"
+        self._await_listed(f"{_USERS}/graph/list?includeServiceAccounts=true&limit=100", email, "the directory")
+        # It joins the team in a later step than the directory.
+        self._await_listed(f"{_TEAMS}/{all_team}/users?limit=100", email, "the All team")
         # The team every account joins on the way in. Its key is built from the
         # org id rather than looked up, which is also what the graph does
         # (`_get_or_create_all_team_and_add_user`).
         return {
             "service_account": account_id,
             "service_account_email": email,
-            "all_team": f"all_{self.value('org')}",
+            "all_team": all_team,
         }
 
-    def _await_in_the_directory(self, email: str) -> None:
-        """Wait until the new account reaches the graph the directory reads.
+    def _await_listed(self, path: str, email: str, where: str) -> None:
+        """Wait until the new account is on the list of people ``path`` answers.
 
         Creating one writes to Mongo and publishes an event the connector
         service consumes, so it is not in `GET /users/graph/list` the moment the
@@ -704,9 +708,7 @@ class World:
         deadline = time.monotonic() + _DIRECTORY_READY_TIMEOUT_SEC
         while True:
             listed = self._json(
-                ADMIN, "GET",
-                f"{_USERS}/graph/list?includeServiceAccounts=true&limit=100"
-                f"&search={quote(email)}",
+                ADMIN, "GET", f"{path}&search={quote(email)}",
                 "Looking for the test service account", ok=(200,),
             )
             if any(
@@ -716,7 +718,7 @@ class World:
                 return
             if time.monotonic() >= deadline:
                 raise RuntimeError(
-                    f"The test service account never reached the directory: {email}"
+                    f"The test service account never reached {where}: {email}"
                 )
             time.sleep(_DIRECTORY_READY_POLL_SEC)
 
@@ -778,6 +780,8 @@ class World:
         return team_id
 
     def _build_teams(self) -> dict[str, str]:
+        # The graph routes answer 403 to everyone while the graph is off, and their cases are about this team.
+        self._switch_on(GRAPH_VIEW_FLAG)
         # A team a member made and owns, which the other member has no role on.
         name = self._unique_name("team")
         return {"creator_team": self._create_team(CREATOR, "the member's test team", name), "creator_team_name": name}
