@@ -4,8 +4,11 @@ It reuses the helpers of ``test_data_explorer_routes.py`` and the fixture of ``t
 """
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -25,6 +28,7 @@ from tests.unit.api.routes.test_data_explorer_routes import (
 from tests.unit.api.routes.test_local_repos import (
     KEY,
     put_files,
+    sha,
     world,  # noqa: F401 - the fixture
 )
 from tests.unit.modules.data_explorer.fakes import world as graph_world
@@ -198,3 +202,122 @@ def test_a_limit_that_names_the_repository_connector_changes_it(repo_c1) -> None
         res = c.request(method, f"{url}{path}", json=body)
         assert res.status_code in (200, 202), (method, path, res.text)
     local_repos.delete_connector_instance.assert_awaited_once()
+
+
+# The key is registered again for another connector between a call's check and what it does.
+IN_LIMIT = {**LIMIT, "apps": ["c1"]}
+
+
+def _register_again(world) -> None:  # noqa: F811
+    """Another repository, of the connector c2, under KEY."""
+    repo = store.Repo("org1", "u1", KEY)
+    repo.destroy()
+    repo.save_meta(name="other", connectorId="c2")
+    world.registry.instances["c2"] = {"createdBy": "u1", "name": "other", "status": None, "isActive": False}
+
+
+def _after_the_check(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]) -> None:
+    """Run ``then`` once the first check of the call has answered."""
+    check, pending = local_repos._outside_limit, [then]
+
+    async def checked(repo, visible):
+        outside = await check(repo, visible)
+        if pending:
+            pending.pop()()
+        return outside
+
+    monkeypatch.setattr(local_repos, "_outside_limit", checked)
+
+
+def _the_other_repository_is_untouched() -> None:
+    meta = store.Repo("org1", "u1", KEY).meta()
+    assert (meta["name"], meta["connectorId"], meta["generation"]) == ("other", "c2", 0)
+
+
+def test_a_limited_register_changes_only_the_repository_it_checked(repo_c1, monkeypatch: pytest.MonkeyPatch) -> None:
+    toggled = repo_c1.toggle.await_count
+    _after_the_check(monkeypatch, lambda: _register_again(repo_c1))
+    refused = _limited_client(repo_c1, IN_LIMIT).put(f"/api/v1/local-repos/{KEY}", json={"name": "renamed"})
+    assert (refused.status_code, refused.json()) == (403, {"detail": CANNOT_ADD_SOURCE_MESSAGE})
+    assert repo_c1.toggle.await_count == toggled and _nothing_was_called()
+    _the_other_repository_is_untouched()
+
+
+def test_a_limited_delete_removes_only_the_repository_it_checked(repo_c1, monkeypatch: pytest.MonkeyPatch) -> None:
+    _after_the_check(monkeypatch, lambda: _register_again(repo_c1))
+    assert _limited_client(repo_c1, IN_LIMIT).delete(f"/api/v1/local-repos/{KEY}").status_code == 404
+    assert _nothing_was_called()
+    _the_other_repository_is_untouched()
+
+
+@pytest.mark.parametrize("limited", [True, False], ids=["limit", "no limit"])
+def test_a_delete_leaves_the_files_of_a_repository_registered_while_it_ran(repo_c1, limited: bool) -> None:
+    async def deleted(*_a: object) -> None:
+        _register_again(repo_c1)
+
+    local_repos.delete_connector_instance.side_effect = deleted
+    c = _limited_client(repo_c1, IN_LIMIT) if limited else repo_c1.c
+    assert c.delete(f"/api/v1/local-repos/{KEY}").status_code == 202
+    assert [call.args[0] for call in local_repos.delete_connector_instance.await_args_list] == ["c1"]
+    _the_other_repository_is_untouched()
+
+
+def test_a_limited_delete_leaves_a_folder_that_names_no_connector_any_more(repo_c1, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = store.Repo("org1", "u1", KEY).dir
+    _after_the_check(monkeypatch, (folder / "repo.json").unlink)
+    assert _limited_client(repo_c1, IN_LIMIT).delete(f"/api/v1/local-repos/{KEY}").status_code == 404
+    assert folder.exists() and _nothing_was_called()
+
+
+@pytest.mark.parametrize("path", ["", f"/{KEY}"], ids=["list", "status"])
+@pytest.mark.parametrize("when", ["after the check", "after the metadata was read"])
+def test_a_limited_status_is_only_of_the_repository_it_checked(repo_c1, monkeypatch: pytest.MonkeyPatch, path: str, when: str) -> None:
+    if when == "after the check":
+        _after_the_check(monkeypatch, lambda: _register_again(repo_c1))
+    else:
+        count, pending = store.Repo.file_count, [1]
+
+        def counted(repo) -> int:
+            if pending:
+                pending.pop()
+                _register_again(repo_c1)
+            return count(repo)
+
+        monkeypatch.setattr(store.Repo, "file_count", counted)
+    res = _limited_client(repo_c1, IN_LIMIT).get(f"/api/v1/local-repos{path}")
+    assert (res.status_code, res.json()) == ((404, {"detail": "Repository not found"}) if path else (200, {"repos": []}))
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [
+    ("POST", "/manifest", {"files": [], "complete": True}),
+    ("PUT", "/files", {"files": [{"path": "a.py", "sha256": sha("x = 1"), "content": "x = 1"}]}),
+    ("POST", "/commit", {}),
+], ids=["manifest", "files", "commit"])
+async def test_a_limited_push_reaches_only_the_repository_it_checked(repo_c1, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: dict) -> None:
+    url, again = f"/api/v1/local-repos/{KEY}", []
+
+    async def register_again(owner: httpx.AsyncClient) -> None:
+        await asyncio.to_thread(store.Repo("org1", "u1", KEY).destroy)
+        assert (await owner.put(url, json={"name": "other"})).json()["connectorId"] == "c2"
+        res = await owner.put(f"{url}/files", json={"files": [{"path": "b.py", "sha256": sha("y = 2"), "content": "y = 2"}]})
+        assert res.json()["stored"] == ["b.py"]
+
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(repo_c1.app), base_url="http://t") as owner,
+        httpx.AsyncClient(transport=httpx.ASGITransport(_limited_client(repo_c1, IN_LIMIT).app), base_url="http://t") as limited,
+    ):
+        check = local_repos._outside_limit
+
+        async def checked(repo, visible):
+            outside = await check(repo, visible)
+            if visible is not None and not again:
+                again.append(asyncio.create_task(register_again(owner)))
+                await asyncio.wait(again, timeout=1)  # done by now, unless it waits for this call
+            return outside
+
+        monkeypatch.setattr(local_repos, "_outside_limit", checked)
+        res = await limited.request(method, f"{url}{path}", json=body)
+        await again[0]
+    assert res.status_code == 404, res.text
+    assert _paths_of(KEY) == ["b.py"]
+    _the_other_repository_is_untouched()

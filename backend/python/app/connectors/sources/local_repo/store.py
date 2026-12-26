@@ -2821,7 +2821,7 @@ class Repo:
         ``only_connector_id``: remove it only while it still belongs to that connector. A delete that runs later (the connector's deletion is an
         event) must not take the files of a repository that was registered again under the same key in the meantime."""
         with self._lock:
-            if only_connector_id is not None and self.meta().get("connectorId") != only_connector_id:
+            if only_connector_id is not None and read_json_object(self.dir / "repo.json").get("connectorId") != only_connector_id:
                 logger.info("local repo: a repository now belongs to another connector; its files are left", extra={"repo_key": self.key})
                 return False
             with _builds_guard:
