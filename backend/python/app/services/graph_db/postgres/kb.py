@@ -7,6 +7,7 @@ org is an error and never an answer such as "not found"); every statement is a l
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
@@ -43,6 +44,7 @@ _KB = Connectors.KNOWLEDGE_BASE.value
 _ROLES = list(TEAM_GRANT_ROLES)
 _SORTS = {"name": 1, "createdAtTimestamp": 2, "updatedAtTimestamp": 3, "userRole": 4}
 _UPLOADS_PAGE = 1000          # the most a vetted read takes at once
+_NAMED_MOST = 100             # the most records of one id that graph.records_by_external_ids hands back
 
 
 class KbMixin(PgBase):
@@ -364,20 +366,23 @@ class KbMixin(PgBase):
                     WHERE te.org_id = r.org_id AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
             FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY(ARRAY(SELECT id FROM w WHERE mine)) AND r.doc->>'origin' = $5
               AND ($4::text[] IS NULL OR r.doc->>'externalRecordId' = ANY($4::text[]))""", org, connector_id, under_record_ids, among, "UPLOAD"), transaction)
-        elif among is not None:
+        crowded: set[str] = set()
+        if under_record_ids is None and among is not None:
             named = [x for x in dict.fromkeys(among) if is_storage_document_id(x)]
             for i in range(0, len(named), _UPLOADS_PAGE):
                 rows += await self._q(lambda tx, page=named[i:i + _UPLOADS_PAGE]: tx.fetch("""/* pipeshub:graph.uploaded_documents_named */ SELECT r.doc->>'origin' AS origin,
                    r.external_id AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
                     WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
                    FROM graph.records_by_external_ids($2, $3) r""", org, connector_id, page), transaction)
-        else:
+            # Of an id with that many records the upload may be one not handed back, and a file no record is found for is deleted: the connector is read whole for it.
+            crowded = {ext for ext, n in Counter(r["ext"] for r in rows).items() if n >= _NAMED_MOST}
+        if under_record_ids is None and (among is None or crowded):
             after = ""
             while page := await self._q(lambda tx, after=after: tx.fetch("""/* pipeshub:graph.uploaded_documents_of_connector */ SELECT r.node_id AS id, r.doc->>'origin' AS origin,
                    r.doc->>'externalRecordId' AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
                     WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
                    FROM graph.records_page_by_connector($2, $3, $4) r""", org, connector_id, after, _UPLOADS_PAGE), transaction):
-                rows += page
+                rows += [r for r in page if among is None or r["ext"] in crowded]
                 after = max(r["id"] for r in page)
         ids = (uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"}) for r in rows)
         return list(dict.fromkeys(i for i in ids if i))

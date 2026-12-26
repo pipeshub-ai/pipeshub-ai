@@ -536,14 +536,14 @@ async def test_beside_waiting_changes_everything_below_a_changed_record_is_the_c
         await p.batch_create_edges([edge(k, "records", "g2", "recordGroups") for k in "sk"], "belongsTo")
         await p.batch_create_edges([edge("s", "records", "f2", "records"), edge("k", "records", "s", "records")], "inheritPermissions")
     await _change(p, pg_db, org, deeper)
-    listed, _ = await _beside(p, org, monkeypatch)
-    assert await listed("u1", None, "f2") == ["c", "d", "k", "s+"]
-    with ctx(org):
-        await p.batch_delete_edges([edge("s", "records", "f2", "records")], "inheritPermissions")
-    assert await listed("u1", "kg", "f2") == ["c", "d"]
-    monkeypatch.setattr(kh_listing, "WAITING_MAX", 1)      # s and k are two
-    assert await listed("u1", "marks", "f2") == ["c", "d"]
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        listed, _ = await _beside(p, org, m)
+        assert await listed("u1", None, "f2") == ["c", "d", "k", "s+"]
+        with ctx(org):
+            await p.batch_delete_edges([edge("s", "records", "f2", "records")], "inheritPermissions")
+        assert await listed("u1", "kg", "f2") == ["c", "d"]
+        m.setattr(kh_listing, "WAITING_MAX", 1)      # s and k are two
+        assert await listed("u1", "marks", "f2") == ["c", "d"]
     listed, _ = await _beside(p, org, monkeypatch)
     with ctx(org):
         await p.batch_create_edges([edge("s", "records", "f2", "records")], "inheritPermissions")

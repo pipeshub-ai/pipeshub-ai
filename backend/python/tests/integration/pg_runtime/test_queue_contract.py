@@ -325,6 +325,19 @@ async def test_pg_a_sweep_removes_what_this_queue_acked_by_id_and_searches_the_b
     assert searched == ["sweepdead", "sweepmessages"] and await left() == [one_group.message_id, waiting.message_id]
 
 
+async def test_pg_a_group_that_replays_gets_what_the_last_group_before_it_had_acked(pg) -> None:
+    await pg.queue.ensure_group(pg.topic, "old", from_start=False)
+    await pg.queue.sweep()
+    await send(pg, 1)
+    (d,) = await pg.queue.claim("old", [pg.topic], "c", 10, 30.0)
+    assert await pg.queue.ack("old", d)
+    async with (await pg.runtime.db()).runtime_uow(write=True) as tx:
+        await tx.execute("/* pipeshub:test.gone */ DELETE FROM platform.queue_groups WHERE topic = $1", pg.topic)
+    await pg.queue.sweep()
+    await pg.queue.ensure_group(pg.topic, "new", from_start=True)
+    assert [x.message_id for x in await pg.queue.claim("new", [pg.topic], "c", 10, 30.0)] == [d.message_id]
+
+
 async def test_pg_what_a_failed_sweep_left_is_the_next_sweeps(pg, monkeypatch) -> None:
     from app.services.messaging.postgres import queue as module
 

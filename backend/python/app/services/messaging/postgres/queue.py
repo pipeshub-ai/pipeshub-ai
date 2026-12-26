@@ -149,7 +149,8 @@ FROM unnest($2::text[], $3::bigint[], $4::int[]) AS x(topic, message_id, attempt
 WHERE d.group_id = $1 AND d.topic = x.topic AND d.message_id = x.message_id AND d.attempts = x.attempts AND d.status = 'claimed'"""
 _SWEEP_FINISHED = """/* pipeshub:queue.sweepfinished */
 DELETE FROM platform.queue_messages m WHERE m.id = ANY($1::bigint[])
-  AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)"""
+  AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)
+  AND EXISTS (SELECT 1 FROM platform.queue_groups g WHERE g.topic = m.topic)"""      # of a topic with no group the search keeps it a while, for a new group that replays
 # These two find their rows by reading both tables, the backlog included: see ``PgQueue.sweep`` for how often.
 _SWEEP_MESSAGES = """/* pipeshub:queue.sweepmessages */
 DELETE FROM platform.queue_messages WHERE id IN (

@@ -30,6 +30,7 @@ from app.services.graph_db.postgres.kg.model import (
 )
 from app.services.graph_db.postgres.kg.project import decode, grant_only, project
 from app.services.graph_db.postgres.kg.writers import KgWriter
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection
@@ -171,7 +172,7 @@ async def drain(db: KernelDB, org: str, *, limit: int = PAGE, app_ids: Collectio
     if failed and not taken:
         raise failed[0]
     for x in failed:
-        logger.warning("kg drain: a connector's page failed and is tried again (%s: %s)", type(x).__name__, x)
+        error_class.log_failure(logger, "graph.provider.step_failed", x, include_error_text=False, level=logging.WARNING, op="kg_drain", step="page")
     return taken
 
 

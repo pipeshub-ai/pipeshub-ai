@@ -107,7 +107,8 @@ const SQL = {
                   RETURNING group_id, topic)
     DELETE FROM platform.queue_deliveries d USING gone WHERE d.group_id = gone.group_id AND d.topic = gone.topic`,
   sweepFinished: `/* pipeshub:queue.sweepfinished */ DELETE FROM platform.queue_messages m WHERE m.id = ANY($1::bigint[])
-      AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)`,
+      AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)
+      AND EXISTS (SELECT 1 FROM platform.queue_groups g WHERE g.topic = m.topic)`, // of a topic with no group the search keeps it a while, for a new group that replays
   // These two find their rows by reading both tables, the backlog included: see sweepFinished() for how often.
   sweepDead: `/* pipeshub:queue.sweepdead */ DELETE FROM platform.queue_deliveries WHERE (group_id, topic, message_id) IN (
       SELECT group_id, topic, message_id FROM platform.queue_deliveries

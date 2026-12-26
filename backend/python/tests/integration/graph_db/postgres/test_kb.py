@@ -559,6 +559,16 @@ async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_ro
         assert await g("kb1") == []
 
 
+async def test_an_upload_is_found_behind_more_records_of_its_id_than_one_read_hands_back(w: World) -> None:
+    """Its file is deleted when no record of it is found."""
+    shared, single, none = "a" * 24, "b" * 24, "c" * 24
+    await kb(w)
+    rec = {"recordName": "r", "connectorId": "kb1", "origin": "CONNECTOR", "externalRecordId": shared}
+    await w.nodes("records", *({**rec, "_key": f"r{i:03d}"} for i in range(kb_module._NAMED_MOST + 20)), {**rec, "_key": "up", "origin": UPLOAD},
+                  {**rec, "_key": "one", "origin": UPLOAD, "externalRecordId": single}, {**rec, "_key": "unasked", "origin": UPLOAD, "externalRecordId": "d" * 24})
+    assert sorted(await w.p.get_uploaded_document_ids("kb1", among=[shared, single, none])) == [shared, single]
+
+
 # ---- no org ---------------------------------------------------------------------------------------------------------------------------------
 
 NAMES = sorted(n for n, f in vars(KbMixin).items() if not n.startswith("__") and callable(f) and n not in ("_fetch_kb_name", "_kb_writer"))
