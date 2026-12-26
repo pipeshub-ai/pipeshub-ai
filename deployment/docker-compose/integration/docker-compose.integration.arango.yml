@@ -46,12 +46,12 @@ services:
           soft: -1
           hard: -1
     ports:
-      - "8091:8091"
-      - "8081:8081"
-      - "8088:8088"
+      - "127.0.0.1:8091:8091"
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8088:8088"
       - "${APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
-      - "3020:3020"
-      - "8001:8000"
+      - "127.0.0.1:3020:3020"
+      - "127.0.0.1:8001:8000"
     deploy:
       resources:
         limits:
@@ -416,7 +416,7 @@ services:
     # The base file attaches its own network; this file uses the default one.
     networks: !reset null
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     environment:
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-password}
 
@@ -691,7 +691,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     command: >
@@ -712,8 +712,8 @@ services:
     image: axllent/mailpit:v1.30.6@sha256:7f33095f80e901f6ad08028f06ca284aa58fe84942be5496008d041d3b9f4d4d
     restart: always
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
@@ -770,7 +770,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "8529:8529"
+      - "127.0.0.1:8529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-your_password}
       # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
@@ -797,7 +797,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "2181:2181"
+      - "127.0.0.1:2181:2181"
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
@@ -818,8 +818,8 @@ services:
     depends_on:
       - zookeeper
     ports:
-      - "9092:9092"
-      - "29092:29092"
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:29092:29092"
     environment:
       - KAFKA_BROKER_ID=1
       - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
@@ -846,8 +846,8 @@ services:
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     stop_grace_period: 120s
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
     # Refuses a Qdrant release this volume cannot be opened with, and records the one that opens it
     # (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh).
     command:

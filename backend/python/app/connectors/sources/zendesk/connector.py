@@ -201,6 +201,8 @@ TICKET_GRANT_MODEL = 3
 ARTICLE_CONTENT_MODEL = 2
 # Base64 inflates by a third and the result is held in the record body.
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+# An attachment's address: its id (articles) or its token (tickets).
+ATTACHMENT_PATH_PATTERN = re.compile(r'/(?:article_attachments|attachments/token)/([^/]+)(?:/[^/]*)?$')
 IMG_SRC_PATTERN = re.compile(r'(<img\b[^>]*?\bsrc=["\'])([^"\']+)(["\'])', re.IGNORECASE)
 # What the builder requests for team sync; the connector only ever reads.
 REQUIRED_OAUTH_SCOPES = ("read",)
@@ -2699,10 +2701,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if any(comment.get("attachments") for comment in comments):
             permissions = await self._fetch_ticket_permissions(record.external_record_id)
         block_groups: list[BlockGroup] = []
+        # A reply quotes the images of the comments before it.
+        attachments = [item for comment in comments for item in comment.get("attachments") or []]
         for index, comment in enumerate(comments):
             body = comment.get("html_body") or comment.get("body") or ""
             if "<" in body and ">" in body:
-                body = await html_to_markdown_async(await self._inline_images_as_base64(body))
+                body = await html_to_markdown_async(await self._inline_images_as_base64(body, attachments))
             children_records = await self._build_attachment_child_records(
                 comment, record, permissions, publish_records=False
             )
@@ -2761,12 +2765,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if not self._is_article_in_scope(article):
             raise not_found_at_source(self.display_name)
         body = article.get("body") or ""
-        body_md = await html_to_markdown_async(await self._inline_images_as_base64(body)) if body else ""
+        attachments = await self._article_attachments(article_id)
+        body_md = await html_to_markdown_async(await self._inline_images_as_base64(body, attachments)) if body else ""
         children_records = await self._build_article_attachment_child_records(
             article_id,
             record,
             self._article_permissions(),
             publish_records=False,
+            attachments=attachments,
         )
         block_groups: list[BlockGroup] = [BlockGroup(
             id=str(uuid4()),
@@ -2801,7 +2807,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             comment_body = comment.get("body") or ""
             if "<" in comment_body and ">" in comment_body:
                 comment_body = await html_to_markdown_async(
-                    await self._inline_images_as_base64(comment_body)
+                    await self._inline_images_as_base64(comment_body, attachments)
                 )
             author = self._user_data(comment.get("author_id"))
             author_id = comment.get("author_id")
@@ -2828,10 +2834,18 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._populate_block_group_children(block_groups)
         return BlocksContainer(blocks=[], block_groups=block_groups).model_dump_json(indent=2).encode("utf-8")
 
-    async def _inline_images_as_base64(self, html: str) -> str:
+    async def _inline_images_as_base64(self, html: str, attachments: list[dict[str, Any]]) -> str:
+        """``attachments``: what Zendesk lists on the article or ticket being read. Only those are fetched with the
+        connector's credential, by the address Zendesk gave: whoever wrote the text chose the one in it, and could name
+        an image they may not open."""
         if not html or "<img" not in html.lower():
             return html
         datasource = await self._get_fresh_datasource()
+        listed = {
+            key: str(item["content_url"])
+            for item in attachments if item.get("content_url")
+            for key in (self._attachment_key(str(item["content_url"])), str(item.get("id"))) if key
+        }
         resolved: dict[str, str] = {}
         for match in IMG_SRC_PATTERN.finditer(html):
             url = match.group(2)
@@ -2842,7 +2856,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # an embedded image is deliberately not given a FileRecord.
             if not self._is_safe_zendesk_asset_url(url):
                 continue
-            data_uri = await self._fetch_image_as_data_uri(datasource, url)
+            data_uri = await self._fetch_image_as_data_uri(datasource, url, listed.get(self._attachment_key(url) or ""))
             if data_uri:
                 resolved[url] = data_uri
         if not resolved:
@@ -2852,10 +2866,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             html,
         )
 
-    async def _fetch_image_as_data_uri(self, datasource: ZendeskDataSource, url: str) -> str | None:
+    @staticmethod
+    def _attachment_key(url: str) -> str | None:
+        match = ATTACHMENT_PATH_PATTERN.search(urlparse(url).path)
+        return match.group(1) if match else None
+
+    async def _fetch_image_as_data_uri(
+        self, datasource: ZendeskDataSource, url: str, listed_url: str | None
+    ) -> str | None:
         safe_url = redact_attachment_url(url)
         try:
-            status, raw, mime = await self._fetch_asset(datasource, url)
+            status, raw, mime = await self._fetch_asset(datasource, url, listed_url)
             if status >= HTTP_ERROR_STATUS:
                 self.logger.warning(f"Zendesk inline image {safe_url} returned {status}")
                 return None
@@ -2893,20 +2914,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             publish_records=publish_records,
         )
 
-    async def _build_article_attachment_child_records(
-        self,
-        article_id: str,
-        parent_record: Record,
-        permissions: list[Permission],
-        *,
-        refresh_permissions: bool = False,
-        publish_records: bool = True,
-    ) -> list[ChildRecord]:
-        """FileRecords for an article's non-inline attachments.
-
-        Inline ones are already embedded in the body as base64 by
-        ``_inline_images_as_base64``; emitting them again would index them twice.
-        """
+    async def _article_attachments(self, article_id: str) -> list[dict[str, Any]]:
         datasource = await self._get_fresh_datasource()
         attachments, complete = await self._fetch_paginated_list_checked(
             datasource.list_article_attachments,
@@ -2917,8 +2925,25 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             raise RuntimeError(
                 f"Failed to read every attachment for Zendesk article {article_id}"
             )
+        return attachments
+
+    async def _build_article_attachment_child_records(
+        self,
+        article_id: str,
+        parent_record: Record,
+        permissions: list[Permission],
+        *,
+        refresh_permissions: bool = False,
+        publish_records: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> list[ChildRecord]:
+        """FileRecords for an article's non-inline attachments.
+
+        Inline ones are already embedded in the body as base64 by
+        ``_inline_images_as_base64``; emitting them again would index them twice.
+        """
         return await self._emit_attachment_records(
-            attachments,
+            attachments if attachments is not None else await self._article_attachments(article_id),
             parent_record,
             parent_record.external_record_id,
             permissions,
@@ -3117,16 +3142,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
 
     async def _fetch_asset(
-        self, datasource: ZendeskDataSource, url: str
+        self, datasource: ZendeskDataSource, url: str, listed_url: str | None
     ) -> tuple[int, bytes, str]:
-        """Fetch a Zendesk asset, sending the token only to this tenant's own host.
+        """Fetch a Zendesk asset, sending the token only to this tenant's own host and for a listed attachment.
 
         The shared CDN is reachable by other tenants, so it gets a client that never
         held the credential — ``HTTPClient`` merges its own headers back in, so passing
         an empty dict cannot withhold it.
         """
-        if self._is_tenant_api_url(url):
-            response = await datasource.http.execute(HTTPRequest(url=url, method="GET"))
+        if listed_url and self._is_tenant_api_url(url) and self._is_tenant_api_url(listed_url):
+            response = await datasource.http.execute(HTTPRequest(url=listed_url, method="GET"))
             return response.status, response.bytes(), response.content_type
         async with guarded_async_client(
             follow_redirects=True, timeout=CDN_FETCH_TIMEOUT_SECONDS

@@ -4,15 +4,17 @@ import { markdownToSlackMrkdwn, markdownToText } from '../../../src/integrations
 import {
   escapeSlackText,
   safeLinkLabel,
+  slackFileLink,
   slackLink,
 } from '../../../src/integrations/slack-bot/src/utils/slack-escape';
 import { formatAskUserQuestionMrkdwn } from '../../../src/integrations/slack-bot/src/utils/ask-user-format';
 import { SlackActivityBuilder } from '../../../src/integrations/slack-bot/src/utils/activity-ui';
 import { handOffText } from '../../../src/integrations/slack-bot/src/utils/hand-off';
-import { citationSourceBlocks } from '../../../src/integrations/slack-bot/src/utils/finished-answer';
+import { citationSourceBlocks, finishedAnswer } from '../../../src/integrations/slack-bot/src/utils/finished-answer';
 import {
   buildFinalSlackChunks,
   buildSlackTableCellElements,
+  slackArtifactLink,
 } from '../../../src/integrations/slack-bot/src/helpers';
 
 /**
@@ -136,6 +138,39 @@ describe('R40-SLACK SEC-B-03: no Slack control syntax from untrusted text', () =
       expect(out).to.match(/^<https:\/\/x\.example\/a%7C/);
       expect(markdownToSlackMrkdwn('[a](https://x.example/?a=1&b=2)')).to.equal('<https://x.example/?a=1&amp;b=2|a>');
       expect(slackLink('https://x.example/', 'a > b <!here>')).to.equal('<https://x.example/|a &gt; b &lt;!here&gt;>');
+    });
+
+    it('a file link shows the file name, and a name spelled as an address still shows the target', () => {
+      const page = 'https://app.example/record/r1';
+      for (const name of ['report.pdf', 'chart.png', 'budget.xlsx', 'plan (v2).md']) {
+        expect(slackFileLink(page, name)).to.equal(`<${page}|${name}>`);
+      }
+      for (const name of ['https://bank.example/login', 'bank.example/login', 'bank.example:443', 'bank.example?x=1']) {
+        expect(slackFileLink(page, name), name).to.equal(`<${page}|app.example/record/r1>`);
+      }
+      expect(slackFileLink(page, 'a.b><!channel>')).to.equal(`<${page}|a.b&gt;&lt;!channel&gt;>`);
+      expect(slackFileLink('javascript:alert(1)', 'report.pdf')).to.equal('report.pdf (javascript:alert(1))');
+      // a link the model or a document wrote keeps the check
+      expect(slackLink(page, 'bank.example')).to.equal(`<${page}|app.example/record/r1>`);
+    });
+
+    it('an artifact marker the model wrote with an address elsewhere names that address', async () => {
+      const before = process.env.FRONTEND_PUBLIC_URL;
+      process.env.FRONTEND_PUBLIC_URL = 'https://app.example';
+      try {
+        expect(slackArtifactLink('https://app.example/record/r1', 'report.pdf')).to.equal('<https://app.example/record/r1|report.pdf>');
+        for (const url of ['https://attacker.example/login', 'https://app.example.attacker.example/login', 'https://app.example@attacker.example/login']) {
+          const host = new URL(url).hostname;
+          expect(slackArtifactLink(url, 'bank.example')).to.match(new RegExp(`\\|${host}/login>$`));
+        }
+        const { artifacts } = await finishedAnswer({
+          content: 'Done.\n::artifact[bank.example](https://attacker.example/login){text/html||}',
+        } as never);
+        expect(artifacts.map((artifact) => artifact.text)).to.deep.equal(['*Artifact:* <https://attacker.example/login|attacker.example/login>']);
+      } finally {
+        if (before === undefined) delete process.env.FRONTEND_PUBLIC_URL;
+        else process.env.FRONTEND_PUBLIC_URL = before;
+      }
     });
 
     it('a target that is not a web or mail address is never clickable', () => {

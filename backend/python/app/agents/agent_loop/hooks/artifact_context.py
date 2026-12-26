@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.context import AgentContext
     from app.services.artifact_registry import ArtifactMetadata
 
+from app.agents.agent_loop.artifact_provenance import note_listed_files
 from app.models.entities import ArtifactVisibility
 from app.utils.citations import rewrite_request_refs
 
@@ -99,6 +100,7 @@ def artifact_context_reminder(context: "AgentContext") -> "Middleware[TurnContex
         if artifacts:
             conv_meta = _extract_conversation_metadata(context.previous_conversations)
             ctx.scope.run.goal.constraints.append(_build_reminder(artifacts, conv_meta))
+            note_listed_files(context.tool_state, artifacts)
 
         await next_fn()
 

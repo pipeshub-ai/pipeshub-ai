@@ -8301,7 +8301,8 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
-    "accountTypeCheck"
+    "accountTypeCheck",
+    "<anonymous>"
    ]
   },
   {
@@ -8324,7 +8325,8 @@
     "requireScopes",
     "<anonymous>",
     "accountTypeCheck",
-    "validateRequest"
+    "validateRequest",
+    "<anonymous>"
    ]
   },
   {
@@ -8346,7 +8348,8 @@
     "<anonymous>",
     "accountTypeCheck",
     "<anonymous>",
-    "guard"
+    "guard",
+    "<anonymous>"
    ]
   },
   {

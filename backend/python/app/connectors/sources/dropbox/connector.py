@@ -39,6 +39,8 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
+    members_with_grants,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
@@ -600,6 +602,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 new_permissions=new_permissions,
                 external_record_id=entry.id
             )
+        except ReindexSuperseded:
+            raise
         except Exception as ex:
             log_unexpected(self.logger, f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {type(ex).__name__}", ex)
             self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", error_kind(ex))
@@ -2444,31 +2448,39 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self.logger.error("Dropbox client not initialized. Call init() first.")
                 raise Exception("Dropbox client not initialized. Call init() first.")
 
-            # Check records at source for updates
-            org_id = self.data_entities_processor.org_id
-            updated: list[RecordUpdate] = []
-            non_updated_records = []
+            def is_external(email: str) -> bool:
+                # A connector that has not listed the team since it started cannot tell outsiders apart.
+                return bool(self._team_emails) and email.lower() not in self._team_emails
 
-            for record in records:
-                try:
-                    update = await self._check_and_fetch_updated_record(org_id, record)
-                    if update is not None:
-                        updated.append(update)
-                    if update is None or not update.content_changed:
-                        # Unchanged content raises no index event when written, so it is re-indexed here.
-                        non_updated_records.append(record)
-                except Exception as e:
-                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
-                    continue
+            # A grant saved here brings its membership with it, as a sync gives it: without it a first share made by a
+            # reindex is unreachable until the next sync, and a sync's reaper may drop the membership it already had.
+            with members_with_grants(is_external):
+                # Check records at source for updates
+                org_id = self.data_entities_processor.org_id
+                updated: list[RecordUpdate] = []
+                non_updated_records = []
 
-            # Write records that changed at source; their content events re-index them.
-            if updated:
-                await self._write_updates(updated, "reindex")
-                await self._grant_external_membership([p for u in updated for p in (u.new_permissions or [])])
-                # A folder that moved is stored at its new path now, so no later listing sees the move: the
-                # paths below it are rewritten here.
-                await self._repath_moved_folders()
-                self.logger.debug(f"Updated {len(updated)} records in DB that changed at source")
+                for record in records:
+                    try:
+                        update = await self._check_and_fetch_updated_record(org_id, record)
+                        if update is not None:
+                            updated.append(update)
+                        if update is None or not update.content_changed:
+                            # Unchanged content raises no index event when written, so it is re-indexed here.
+                            non_updated_records.append(record)
+                    except ReindexSuperseded:
+                        raise
+                    except Exception as e:
+                        log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
+                        continue
+
+                # Write records that changed at source; their content events re-index them.
+                if updated:
+                    await self._write_updates(updated, "reindex")
+                    # A folder that moved is stored at its new path now, so no later listing sees the move: the
+                    # paths below it are rewritten here.
+                    await self._repath_moved_folders()
+                    self.logger.debug(f"Updated {len(updated)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
@@ -2478,23 +2490,6 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox reindex: {type(e).__name__}", e)
             raise
-
-    async def _grant_external_membership(self, permissions: list[Permission]) -> None:
-        """App membership for the people outside the team that a reindex just granted, as a sync gives it.
-
-        Without it a first share made by a reindex is unreachable until the next sync, and a sync's reaper that
-        runs while the grant is written may drop the membership it already had. Non-fatal, like the sync's.
-        """
-        if not self._team_emails:
-            # A connector that has not listed the team since it started cannot tell outsiders apart.
-            return
-        emails = self._external_grant_emails(permissions)
-        if not emails:
-            return
-        try:
-            await self.data_entities_processor.on_external_app_users(sorted(emails), self.connector_id)
-        except Exception as e:
-            log_unexpected(self.logger, f"Could not give app membership to people outside the team: {type(e).__name__}", e)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
@@ -2576,6 +2571,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             record_update.record.id = record.id
             return record_update
 
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_unexpected(self.logger, f"Error checking Dropbox record {record.id} at source: {type(e).__name__}", e)
             return None

@@ -225,7 +225,8 @@ def _queue_write(reason: str) -> "Iterator[None]":
         raise
 
 
-# How the delivery being settled in this task ended, for its ``message.consumed`` event. Set where the queue write is asked for.
+# How the delivery being settled in this task ended, for its ``message.consumed`` event. Set where the queue write is asked for;
+# ``requeued`` (handed back to wait, no attempt used) only once the write was made.
 _settled: ContextVar["list[str] | None"] = ContextVar("pg_delivery_settled", default=None)
 
 
@@ -689,6 +690,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 else:
                     nacked = await self._nack(d, delay, str(e), refund=True, reissue=True)
             if nacked:
+                _note_settled("requeued")
                 timing.note(disposition="retry")
             else:
                 timing.note(disposition="retry", reason="claim_lost")
@@ -790,7 +792,8 @@ class PgMessagingConsumer(IMessagingConsumer):
         delay = delays[0] if n == 1 else delays[0] * 10
         delay = _within_lifetime(delay)
         self._handback_log["precision"] = self._handback_log.get("precision", 0) + 1
-        await self._nack(d, delay, "waiting for the embedding precision", refund=True, reissue=True)
+        if await self._nack(d, delay, "waiting for the embedding precision", refund=True, reissue=True):
+            _note_settled("requeued")
         return True
 
     async def _nack_through_outage(self, d: Delivery, delay: float, error: str) -> bool:

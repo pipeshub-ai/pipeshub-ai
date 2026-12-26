@@ -133,8 +133,14 @@ class TestResolveStorageVersion:
     def test_accepts_the_native_list_form(self) -> None:
         assert resolve_storage_version(3, self._VERSIONS, 1) == 0
 
-    def test_current_version_needs_no_mapping(self) -> None:
-        assert resolve_storage_version(2, serialize_artifact_versions(self._VERSIONS), 2) is None
+    def test_the_current_version_is_read_by_its_own_index(self) -> None:
+        assert resolve_storage_version(2, serialize_artifact_versions(self._VERSIONS), 2) == 1
+
+    def test_the_only_version_of_a_file_needs_no_mapping(self) -> None:
+        assert resolve_storage_version(1, None, 1) is None
+
+    def test_no_version_named_is_whatever_is_current(self) -> None:
+        assert resolve_storage_version(2, self._VERSIONS, None) is None
 
     def test_unmapped_version_raises(self) -> None:
         with pytest.raises(VersionMappingNotFoundError):
