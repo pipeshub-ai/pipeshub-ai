@@ -423,7 +423,9 @@ export class ProjectKnowledgeBaseService {
    * `gives` limits what is added, so that access somebody else is just taking
    * away is not given again by a call that has nothing to do with it: the
    * organization's only when its sharing is saved, and nothing at all in the
-   * background or after a removal.
+   * background or after a removal. Only what this call took away itself is
+   * given back when the project, read again, gives it: the save that gave it
+   * meanwhile found it there and sent nothing.
    *
    * When it fails, what the project doesn't give is taken away in the
    * background, see `project-access-mark.ts`.
@@ -462,8 +464,11 @@ export class ProjectKnowledgeBaseService {
   ): Promise<void> {
     let kbId: string | undefined;
     const taken = { users: 0, teams: 0, lowered: 0 };
-    // Not given twice: the list leaves out the grant of a deactivated user.
-    const given = new Set<string>();
+    // What each was given last. The same is not given twice, as the list leaves out the grant of a deactivated
+    // user; one lowered or closed since is due again when the project gives it again.
+    const given = new Map<string, KbRole>();
+    // Whose access this call closed or lowered.
+    const reduced = new Set<string>();
     // Given by this call, taken back when it can't finish. `raised` had access before.
     const added = {
       userIds: new Set<string>(),
@@ -526,14 +531,15 @@ export class ProjectKnowledgeBaseService {
         );
         const open = [...users].filter(
           ([id, role]) =>
-            gives !== 'nothing' &&
+            (gives !== 'nothing' || reduced.has(id)) &&
             above(id, role) < 0 &&
-            !given.has(`${id}:${role}`),
+            given.get(id) !== role,
         );
         const openTeams = [...teams].filter(
           (id) =>
-            gives !== 'nothing' &&
-            (gives === 'all' || id !== allOrgTeamId(stored.orgId)) &&
+            (gives === 'all' ||
+              reduced.has(id) ||
+              (gives === 'members' && id !== allOrgTeamId(stored.orgId))) &&
             !has.teams.has(id) &&
             !given.has(id),
         );
@@ -560,7 +566,7 @@ export class ProjectKnowledgeBaseService {
             ids,
             role,
           );
-          ids.forEach((id) => given.add(`${id}:${role}`));
+          ids.forEach((id) => given.set(id, role));
         };
         // The owner first: a collection keeps one. Then less access before more.
         try {
@@ -570,7 +576,7 @@ export class ProjectKnowledgeBaseService {
           // The connector service doesn't know them yet, as while an account is restored. They get it
           // there, or at the next sync; the others' access is still taken away.
           ownerRefused = error;
-          given.add(`${stored.userId}:OWNER`);
+          given.set(stored.userId, 'OWNER');
           logger.warn(
             'A project owner got no access to the project files yet',
             {
@@ -581,21 +587,33 @@ export class ProjectKnowledgeBaseService {
           );
         }
         const wasOwner = (id: string): boolean => has.users.get(id) === 'OWNER';
+        const closed = (ids: string[]): void => {
+          for (const id of ids) {
+            given.delete(id);
+            reduced.add(id);
+          }
+        };
         const take = async (userIds: string[]): Promise<void> => {
           await this.revokeGrants(appConfig, headers, linked, {
             userIds,
             teamIds: [],
           });
+          closed(userIds);
         };
-        const setReader = (ids: string[]): Promise<void> =>
-          this.grantUsers(
+        const setRole = async (ids: string[], role: KbRole): Promise<void> => {
+          await this.grantUsers(
             appConfig,
             headers,
             project._id,
             linked,
             ids,
-            'READER',
+            role,
           );
+          for (const id of ids) {
+            given.set(id, role);
+            reduced.add(id);
+          }
+        };
         await each(
           close.userIds.filter((id) => !wasOwner(id)),
           take,
@@ -605,10 +623,11 @@ export class ProjectKnowledgeBaseService {
             userIds: [],
             teamIds: ids,
           });
+          closed(ids);
         });
         await each(
           lower.map(([id]) => id).filter((id) => !wasOwner(id)),
-          setReader,
+          (ids) => setRole(ids, 'READER'),
         );
         // Former owners last and alone, and only once another owner stands: the collection keeps one.
         for (const id of close.userIds.filter(wasOwner)) {
@@ -618,16 +637,7 @@ export class ProjectKnowledgeBaseService {
         for (const [id, role] of lower.filter(([who]) => wasOwner(who))) {
           if (ownerRefused) left.set(id, ownerRefused);
           else {
-            await each([id], (ids) =>
-              this.grantUsers(
-                appConfig,
-                headers,
-                project._id,
-                linked,
-                ids,
-                role,
-              ),
-            );
+            await each([id], (ids) => setRole(ids, role));
           }
         }
         const done = (ids: string[]): number =>
@@ -640,7 +650,7 @@ export class ProjectKnowledgeBaseService {
         for (const id of openTeams) {
           added.teamIds.add(id);
           await this.grantTeam(appConfig, headers, project._id, linked, id);
-          given.add(id);
+          given.set(id, 'READER');
         }
       }
       const [refusal] = left.values();

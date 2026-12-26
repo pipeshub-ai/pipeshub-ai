@@ -842,6 +842,58 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
     });
 
+    for (const gives of ['all', 'nothing'] as const) {
+      it(`gives back what it took from a person and a team that a save names again meanwhile (gives ${gives})`, async () => {
+        const [person, team] = [userMember('editor'), teamMember('viewer')];
+        users.set(person.id, 'WRITER');
+        teams.add(team.id);
+        // The save finds both still there, so it sends nothing.
+        after = { method: HttpMethod.DELETE, run: () => { stored = project({ members: [person.member, team.member] }); } };
+
+        await sync(OWNER_ID, gives);
+
+        expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [person.id]: 'WRITER' }, teams: [team.id] });
+      });
+
+      it(`raises a person it lowered again when a save makes them an editor meanwhile (gives ${gives})`, async () => {
+        const person = userMember('viewer');
+        users.set(person.id, 'WRITER');
+        stored = project({ members: [person.member] });
+        after = { method: HttpMethod.POST, run: () => { stored = project({ members: [{ ...person.member, role: 'editor' }] }); } };
+
+        await sync(OWNER_ID, gives);
+
+        expect(users.get(person.id)).to.equal('WRITER');
+      });
+    }
+
+    it('gives nobody else anything after a removal', async () => {
+      const [gone, other] = [userMember('viewer'), userMember('viewer')];
+      users.set(gone.id, 'READER');
+      after = { method: HttpMethod.DELETE, run: () => { stored = project({ members: [other.member] }); } };
+
+      await sync(OWNER_ID, 'nothing');
+
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+    });
+
+    it('gives a person their access again who was given it, removed and added again while it runs', async () => {
+      const person = userMember('viewer');
+      const named = project({ members: [person.member] });
+      stored = named;
+      after = {
+        method: HttpMethod.POST,
+        run: () => {
+          stored = project();
+          after = { method: HttpMethod.DELETE, run: () => { stored = named; } };
+        },
+      };
+
+      await sync();
+
+      expect(users.get(person.id)).to.equal('READER');
+    });
+
     it('takes back what it added when the project cannot be read again', async () => {
       const added = userMember('viewer');
       const team = teamMember('viewer');
