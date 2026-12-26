@@ -6,17 +6,14 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
+import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
-import {
-  allItRead,
-  filesBehindEarlier,
-  withoutReadAsAgent,
-} from './sources-read';
+import { allItRead, filesBehindEarlier } from './sources-read';
 import type { StoredAnswer } from './started-actions';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD } from './memory-parts';
@@ -54,8 +51,11 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
-  /** What the answer's run read: the copy's reader check judges it by this list, as the original's does. */
+  /** What its run read, and whether that is all of it. */
+  label?: unknown;
   sourcesRead?: unknown;
+  /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
+  sourcesGiven?: SourcesGiven;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
@@ -110,7 +110,20 @@ export interface ForkedMessage {
    * credential, whoever owns the session. Never stored.
    */
   passed?: boolean;
+  /**
+   * The forker's own answer that the chat's page hides from them: its citations are all kept, so that the copy hides
+   * it for what it cites as the page does. Never stored.
+   */
+  hidden?: boolean;
 }
+
+/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
+const readByOther = (sourcesRead: unknown): unknown => {
+  if (typeof sourcesRead !== 'object' || sourcesRead === null)
+    return sourcesRead;
+  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
+  return read;
+};
 
 /**
  * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
@@ -136,27 +149,28 @@ const stubPair = (
 };
 
 /**
- * The fields another participant's message is copied with. The people filter its asker chose (ids and names) stays only
- * with the asker's own copy, and what its run read as a service agent was read so for that asker, not for the forker.
+ * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
+ * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
+ * all that the earlier turns it was given had read.
  */
-function withoutSendersOwn(
+function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
 ): ForkedMessageFields {
-  const { appliedFilters, sourcesRead } = message.fields;
+  const senderId = message.senderId ?? ownerId;
+  const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   return {
     ...message.fields,
     ...(appliedFilters !== undefined && {
-      appliedFilters: appliedFiltersFor(
-        appliedFilters,
-        message.senderId ?? ownerId,
-        forkerId,
-      ),
+      appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
     }),
-    ...(sourcesRead !== undefined && {
-      sourcesRead: withoutReadAsAgent(sourcesRead),
-    }),
+    ...(sourcesGiven !== undefined &&
+      senderId !== forkerId && {
+        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
+      }),
+    ...(sourcesRead !== undefined &&
+      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
   };
 }
 
@@ -184,6 +198,12 @@ function earlierFor(
 
 /** Before an answer's index: what is checked is its earlier replies, not the answer (`foreignAnswers`). */
 const EARLIER = 'earlier:';
+
+const earlierOfAnswer = (index: string): string => `${EARLIER}${index}`;
+
+/** The answer a checked id is about, itself or its earlier replies: the chat's page decides both as one. */
+export const answerOfChecked = (id: string): string =>
+  id.startsWith(EARLIER) ? id.slice(EARLIER.length) : id;
 
 /** Every record an answer's earlier replies may repeat; undefined when that is not known in full. */
 function behindEarlier(message: ForkSourceMessage): string[] | undefined {
@@ -235,7 +255,7 @@ export function foreignEarlier(
       ? []
       : [
           {
-            id: `${EARLIER}${String(index)}`,
+            id: earlierOfAnswer(String(index)),
             label: {
               complete: true,
               sources: ids.map((recordId) => ({
@@ -316,7 +336,7 @@ export function forkTranscript(
     turns,
     ({ message, index, answer }) =>
       own(message) ? !left.has(String(index)) : passing.has(String(answer)),
-    ({ message, answer }) => ({
+    ({ message, index, answer }) => ({
       messageType: message.messageType as ForkMessageType,
       // Another person's question goes without the excerpt it quotes: only its author reads that.
       content:
@@ -325,22 +345,25 @@ export function forkTranscript(
           : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: withPartAuthor(
-        own(message)
-          ? message.fields
-          : withFilesBehind(
-              withoutSendersOwn(message, forkerId, ownerId),
-              message,
-              passing.has(`${EARLIER}${String(answer)}`),
-            ),
+        withFilesBehind(
+          copiedFields(message, forkerId, ownerId),
+          message,
+          passing.has(earlierOfAnswer(String(answer))),
+        ),
         saidByOf(message, ownerId),
       ),
       ...(message.messageType === 'bot_response' &&
         message.earlier !== undefined &&
-        (own(message) || passing.has(`${EARLIER}${String(answer)}`)) && {
+        (own(message) || passing.has(earlierOfAnswer(String(answer)))) && {
           earlier: earlierFor(message, forkerId, ownerId),
         }),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
+      ...(own(message) &&
+      message.messageType === 'bot_response' &&
+      shown?.has(String(index)) === false
+        ? { hidden: true }
+        : {}),
     }),
     stubPair,
   );

@@ -8,6 +8,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
+import { sourcesGivenToOthers } from '../../agent-harness/domain/sources-given';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -380,14 +381,20 @@ function withOwnAuthor(
   authorId: string | undefined,
   source: ReaderRow,
 ): IMessage {
+  // Another person's answer: its copy is judged by all that the earlier turns it was given had read.
   if (authorId === undefined)
-    return message.sourcesRead == null
+    return message.sourcesRead == null && message.sourcesGiven == null
       ? message
       : {
           ...message,
-          sourcesRead: withoutReadAsAgent(
-            message.sourcesRead,
-          ) as IMessage['sourcesRead'],
+          ...(message.sourcesRead != null && {
+            sourcesRead: withoutReadAsAgent(
+              message.sourcesRead,
+            ) as IMessage['sourcesRead'],
+          }),
+          ...(message.sourcesGiven != null && {
+            sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
+          }),
         };
   // A question that is a former owner's, or an older copy's that says nobody's, reads as the owner's without an author
   // too, and naming one would claim its words.
@@ -521,7 +528,7 @@ export async function* messagesUpTo(
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       sessionId,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       tx,
     );
     const kept = rows.filter((r) => r.dto.seq <= lastSeq);
@@ -910,6 +917,8 @@ export async function copySessionUpToMessage(
           maxSeq: forkPoint.seq,
           limit: FORK_COPY_BATCH_SIZE,
           rowFilter,
+          // What its run read, and whether that is all of it, holds for the copy too.
+          withLabels: true,
         },
         unit,
       );
@@ -1656,7 +1665,7 @@ export async function replaceTurnWithBranch(
   for (let skip = keep; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       branch._id,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       unit,
     );
     if (rows.length > 0) {

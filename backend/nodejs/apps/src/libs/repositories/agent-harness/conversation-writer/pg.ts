@@ -38,7 +38,7 @@ import type { StoredAnswer } from '../../../../modules/agent-harness/domain/star
 import { isAnswerRow, withAsker } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
-import { runFailureFields, withHostFields } from './mongo';
+import { failureSources, runFailureFields, withHostFields } from './mongo';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 
 type DurableRun = Pick<
@@ -210,14 +210,14 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         tx,
         accounted,
         [
-          withHostFields(
-            run,
-            buildAIFailureResponseMessage(
+          withHostFields(run, {
+            ...buildAIFailureResponseMessage(
               transcript.message,
               transcript.parts as IMessagePart[] | undefined,
               runFailureFields(run.runId, transcript),
             ),
-          ),
+            ...failureSources(run, transcript),
+          }),
         ],
         failed(transcript.message, transcript.code),
       );
@@ -294,6 +294,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ...(label !== undefined ? { label } : {}),
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
+        // What the earlier answers its run was given used: it is judged by them too.
+        ...(run.sourcesGiven !== undefined
+          ? { sourcesGiven: run.sourcesGiven }
+          : {}),
       });
       // A turn whose host pinned it: the host's fields, as its own routes store them.
       Object.assign(

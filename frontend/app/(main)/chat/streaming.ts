@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -2585,6 +2585,11 @@ export async function streamRegenerateForSlot(
   const threadAgentId = slotAgentId ?? agentIdFromUrl;
 
   const regenCtxKey = ctxKeyFromAgent(threadAgentId ?? null);
+  // The tools picked when the regenerate was asked: leaving the chat while the models load clears the pick, and none
+  // picked means all of them.
+  const { agentStreamTools: agentToolsSel, projectScope } = useChatStore.getState();
+  const regenProjectId = slot.projectId ?? projectScope?.projectId ?? null;
+  const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
   let resolvedModel: ModelOverride | null =
     modelOverride ?? getEffectiveModel(regenCtxKey);
   if (!resolvedModel) {
@@ -3020,9 +3025,6 @@ export async function streamRegenerateForSlot(
     if (threadAgentId) {
       const { chatMode } = buildStreamRequestModeFields(store.settings, true);
       const agentApiChatMode = streamChatModeToAgentApiChatMode(chatMode);
-      // Read agent tools from the store at regen time so the correct tool set
-      // is used even when the user changed the selection between turns.
-      const agentToolsSel = useChatStore.getState().agentStreamTools;
       // `null` → everything selected: omit `tools` entirely (`undefined`)
       // rather than exploding the full catalog — an exploded list both
       // defeats the backend's "no filter = every configured toolset"
@@ -3059,17 +3061,14 @@ export async function streamRegenerateForSlot(
       );
     } else {
       const { chatMode } = buildStreamRequestModeFields(store.settings, false);
-      // Universal agent mode: read current tool selection at regen time
       const isUniversalAgent = store.settings.queryMode === 'agent';
-      const universalToolsSel = useChatStore.getState().universalAgentStreamTools;
       // null → "all tools": left out, as a normal send does. A list without a web_search entry turns
       // web search off, and the catalog has none. Array → explicit subset.
       // Strip instanceId prefix from internal keys before putting on the wire.
       const regenStreamTools =
-        isUniversalAgent && universalToolsSel !== null
-          ? [...new Set([...universalToolsSel].map(stripInstancePrefix))]
+        isUniversalAgent && toolsSel !== null
+          ? [...new Set(toolsSel.map(stripInstancePrefix))]
           : undefined;
-      const regenProjectId = slot.projectId ?? useChatStore.getState().projectScope?.projectId ?? null;
       const regenCaps = regenProjectId
         ? projectAgentCapabilities(useChatStore.getState().scopedAgentCapabilities, regenProjectId)
         : store.settings.agentCapabilities;

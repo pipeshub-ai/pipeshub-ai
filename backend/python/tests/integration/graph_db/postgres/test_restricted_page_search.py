@@ -1,9 +1,10 @@
 """PostgreSQL: the same cases as ``tests/integration/graph_db/test_restricted_page_search_real_backends.py``. Needs a
 migrated database: PG_CORE_URL, PG_POOLER=none.
 
-PIN, not a regression test: PostgreSQL's enumeration already applies a page's own access rule
-(``restricted_page_support.ENUMERATION_ADMITS_RESTRICTED``), so the restricted-page cases here pass with or without the
-reader check and pin that the answer stays identical if the enumeration changes. The delegated case's ``checked``
+PIN, not a regression test: the enumeration applies a page's own access rule, on PostgreSQL as on the other stores
+(``restricted_page_support.ENUMERATION_ADMITS_RESTRICTED``), so the restricted-page search cases pass with or without the
+reader check and pin that the answer stays identical if the enumeration changes. The delegated case hands the page to the
+check by its id, so it fails without that check. Its ``checked``
 assertion, the generated worlds and the copies of one content (a copy's department, type, connector or author never
 decides through another copy) hold on every store.
 """

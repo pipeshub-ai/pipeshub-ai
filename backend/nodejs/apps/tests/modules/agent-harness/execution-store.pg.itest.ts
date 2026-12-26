@@ -41,7 +41,8 @@ import { AuditedJournalStore } from '../../../src/modules/agent-harness/applicat
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { ChildRunService } from '../../../src/modules/agent-harness/application/child-run-service';
 import { AdmissionQuotas } from '../../../src/modules/agent-harness/domain/admission-quotas';
-import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
+import { HarnessConflictError, HistoryUncheckedError } from '../../../src/modules/agent-harness/domain/errors';
 import {
   HarnessRun,
   StoreClock,
@@ -1053,6 +1054,7 @@ for (const bin of pgBins()) {
           query: string,
           pinnedHistory?: Array<Record<string, unknown>>,
           turnRows?: TurnRowFields,
+          senderHistory?: SenderHistoryCheck,
         ) => {
           const outcome = await new RunAdmissionService({
             store: backend.admissionStore,
@@ -1060,6 +1062,7 @@ for (const bin of pgBins()) {
             clock,
             agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
             modelAccess: testModelAccess(),
+            senderHistory: () => senderHistory,
           }).submit({
             orgId,
             actorId: owner,
@@ -1108,6 +1111,33 @@ for (const bin of pgBins()) {
           await answer(first.run, 'One.');
           return first.sessionId;
         };
+
+        it('an answer written after the check of the history is checked before the run is given it', async () => {
+          const given = { recordIds: ['rec-1'], complete: true };
+          const turns = [{ role: 'user_query', content: 'first' }];
+          const sessionId = await firstTurn();
+          // The first check read the chat before the answer was there.
+          let asked = 0;
+          const { run } = await send(sessionId, 'next', undefined, undefined, async () => {
+            asked += 1;
+            return asked === 1 ? { given: { recordIds: [], complete: true }, through: 0 } : { withheld: { turns, key: 'k' }, given, through: 2 };
+          });
+          expect(asked).to.equal(2);
+          const stored = await backend.executionStore.get(orgId, run.runId);
+          expect(await admittedHistory(backend, run)).to.deep.equal(turns);
+          expect(stored?.sourcesGiven).to.deep.equal(given);
+
+          // Never checked: nothing is written.
+          const { sessionId: other, run: first } = await send(undefined, 'other');
+          await answer(first, 'One.');
+          const before = (await messages(other)).length;
+          let refused: unknown;
+          await send(other, 'never', undefined, undefined, async () => ({ given, through: 0 })).catch((error: unknown) => {
+            refused = error;
+          });
+          expect(refused).to.be.instanceOf(HistoryUncheckedError);
+          expect(await messages(other)).to.have.length(before);
+        });
 
         it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
           const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });
