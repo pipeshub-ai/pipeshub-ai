@@ -722,9 +722,9 @@ class Processor:
 
             self.logger.debug(f"PDF processing completed for record: {recordId}, using external Docling service")
             return
-        except (IndexingError, NonRetryableError):
-            # A deliberate stop (a table model call refused for good) is not a Docling failure: reported as one after
-            # PARSING_COMPLETE, it became a retryable error and the classifier never saw the stop.
+        except (IndexingError, NonRetryableError, LLMUnavailableError):
+            # A deliberate stop (a table model call refused for good, or one the record waits to repeat) is not a Docling
+            # failure: reported as one after PARSING_COMPLETE, it became a counted error and the classifier never saw the stop.
             raise
         except Exception as e:
             # Swallowed (the PdfPlumber path runs next), so logged here once; docling's text can quote the file name.

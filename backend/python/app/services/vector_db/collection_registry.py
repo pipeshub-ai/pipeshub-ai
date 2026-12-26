@@ -110,9 +110,15 @@ class UnnamedAssessment:
     epoch_model: str | None
     epoch_conflict: bool
 
-    @property
-    def restorable(self) -> bool:
-        return self.probe is not None and self.probe.verdict is Verdict.PASS and not self.epoch_conflict
+
+def lost_label(entry: ManagedCollection) -> bool:
+    """Whether ``entry`` is a records collection whose entry names no model: what the heal and the repair command restore.
+
+    Records only. The memory collection names no model on purpose where the store keeps one embedding space per org
+    (``MemoryIndex``: the model is each org's space's), and its points carry no record or block id to sample by; adoption,
+    which wrote the entries that lost their model, adopts records collections only.
+    """
+    return entry.collection_type == CollectionType.RECORDS.value and not entry.embedding_model
 
 
 @dataclass
@@ -136,9 +142,7 @@ def _heal_refusal(found: UnnamedAssessment, org_ids: list[str]) -> str | None:
         return "no_orgs"
     if found.epoch_conflict:
         return "epoch_binds_another_model"
-    if probe.scan_capped:
-        return "scan_capped"
-    if probe.verdict is not Verdict.PASS:
+    if probe.verdict is not Verdict.PASS:  # a capped scan is inconclusive with reason scan_capped
         return probe.reason or probe.verdict.value
     return None
 
@@ -447,14 +451,22 @@ class CollectionRegistry:
         dimension = await self._existing_dimension(name)
         if dimension is None:
             return
-        await self._manifest_store.record(
+        # Only if still absent: the empty manifest that led here may have been a read that failed (a non-strict list
+        # answers a store failure as empty), and replacing the entry with this one, which names no model, made every
+        # search of a Private install refuse the collection as built by another model.
+        added = await self._manifest_store.record(
             ManagedCollection(
                 name=name,
                 collection_type=collection_type.value,
                 embedding_dimension=dimension,
                 strategy_name=self.strategy_name,
-            )
+            ),
+            only_if_absent=True,
         )
+        if not added:
+            # The entry was there after all: the empty manifest that led here was a read that failed or was stale.
+            self._logger.debug("Collection '%s' is already in the manifest; adoption left its entry as it is", name)
+            return
         self._logger.info(
             "Adopted pre-existing collection '%s' (dimension %s) into the manifest",
             name,
@@ -659,7 +671,9 @@ class CollectionRegistry:
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
         # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
         # model would relabel vectors of the old one: the write is refused instead.
-        stored = existing.embedding_model if existing else None
+        # An entry that cannot be read but names its model counts as that model's.
+        known = existing or self._manifest_store.kept().get(name)
+        stored = known.embedding_model if known else None
         if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise (EmbedderLabelMissingError if existing is not None and not stored else EmbedderMismatchError)(name)
         epochs = self._pins().epochs
@@ -675,9 +689,18 @@ class CollectionRegistry:
         # another (check_writer_model); a token never changes its model, so a batch whose epoch is still current when
         # it is confirmed was written for the model recorded here.
         ticket = await epochs.begin_reset(name, ctx.embedding_model) if relabel or rebind else None
-        await self._manifest_store.record(self._manifest_entry(name, ctx, embedding_size, ctx.embedding_model))
+        entry = self._manifest_entry(name, ctx, embedding_size, ctx.embedding_model)
         if ticket is None:
+            # No epoch orders this write against another writer's, so it adds the entry or replaces the one judged above.
+            # One recorded since, maybe for another model, is judged like any other.
+            # A stored value that names no model leaves nothing to judge, so it is replaced like an absent one.
+            written = known != entry and await self._manifest_store.record(
+                entry, only_if_absent=known is None, over_malformed=True, only_if_still=known
+            )
+            if not written and await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True) != entry:
+                await self._record_in_manifest(name, ctx, embedding_size)
             return
+        await self._manifest_store.record(entry)
         if relabel:
             await epochs.confirm_reset(ticket)
         token, model = await epochs.current_with_model(name)
@@ -711,7 +734,9 @@ class CollectionRegistry:
         if fence is not None and fence.model is not None and not same_embedder(fence.model, model):
             raise EmbedderMismatchError(name)
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-        if existing is not None and existing.embedding_model and not same_embedder(existing.embedding_model, model):
+        existing = existing or self._manifest_store.kept().get(name)
+        stored = existing.embedding_model if existing else None
+        if stored and not same_embedder(stored, model):
             raise EmbedderMismatchError(name)
 
     async def _holds_points(self, name: str) -> bool:
@@ -954,7 +979,7 @@ class CollectionRegistry:
             report.unreadable = True
             return report
         for entry in managed:
-            if entry.embedding_model or (only is not None and entry.name not in only):
+            if not lost_label(entry) or (only is not None and entry.name not in only):
                 continue
             try:
                 found = await self.assess_unnamed_entry(
@@ -1068,6 +1093,8 @@ class CollectionRegistry:
         """
         # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
         managed = await self._manifest_store.list(raise_if_unreadable=True)
+        # An unreadable entry that names its model is still a collection to search, and to compare models with.
+        managed += self._manifest_store.kept().values()
         if ctx.collection_type in FIXED_NAME_TYPES:
             candidates = [sanitize_collection_name(self._strategy.fixed_collection_name(ctx.collection_type))]
         else:

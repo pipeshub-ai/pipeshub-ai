@@ -68,7 +68,7 @@ async def _agent(p, org: str, name: str, owner: str, *, shared_with_org: bool = 
     key = f"{org}-{name}"
     assert await p.batch_upsert_nodes([{
         "_key": key, "name": name, "description": "d", "startMessage": "s", "systemPrompt": "p",
-        "models": [], "createdBy": owner, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "isDeleted": False,
+        "models": [], "createdBy": owner, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "isDeleted": False, "orgId": org,
     }], _AGENTS)
     await _grant(p, owner, _USERS, key, "USER", "OWNER")
     if shared_with_org:
