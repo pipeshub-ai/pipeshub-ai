@@ -15,7 +15,6 @@ from typing import Any
 Word = dict[str, Any]
 
 LEADER_MIN_DOTS = 4  # three dots stay: they are a real ellipsis
-_LEADER_RE = re.compile(r"(?:\s*\.){%d,}\s*$" % LEADER_MIN_DOTS)
 # "Table 1-13.", "Table B2", "Table T.N.4.6.": a caption row opens with the word and an identifier that has a digit.
 CAPTION_RE = re.compile(r"^\s*Table\s+(?:[A-Z]{1,3}[.\-]){0,3}[A-Z]?\d")
 MARK_RE = re.compile(r"^\(?\d{1,2}\)?$|^[*†‡§#]{1,3}$")
@@ -30,9 +29,19 @@ def has_content(text: str) -> bool:
     return any(ch.isalnum() for ch in text)
 
 
+def is_content_word(text: str) -> bool:
+    """A letter or a digit, or a sign that changes a value (a dot leader is neither)."""
+    return has_content(text) or text.strip() in _VALUE_SIGNS
+
+
 def strip_leader(text: str) -> str:
     """Remove a trailing run of four or more dots (spaces between them allowed); a cell of leaders alone becomes empty."""
-    return _LEADER_RE.sub("", text)
+    # One scan back from the end: a regex for this rescans the dot run from every start, quadratic in its length.
+    end, dots = len(text), 0
+    while end and (text[end - 1] == "." or text[end - 1].isspace()):
+        dots += text[end - 1] == "."
+        end -= 1
+    return text[:end] if dots >= LEADER_MIN_DOTS else text
 
 
 def collapse_space(text: str) -> str:
@@ -231,6 +240,7 @@ def split_rows_at_rules(
 
 # A word of these alone still changes a value when it is lost (a minus or a bracket before an amount, a percent sign).
 _VALUE_SIGNS = frozenset({"-", "+", "\u2212", "\u2013", "(", ")", "%"})
+VALUE_SIGN_CHARS = frozenset("".join(_VALUE_SIGNS))
 
 
 def unassigned_content(words: list[Word], emitted_ids: set[int], dropped_ids: set[int]) -> list[int]:
@@ -239,7 +249,7 @@ def unassigned_content(words: list[Word], emitted_ids: set[int], dropped_ids: se
     return [
         i for i, w in enumerate(words)
         if i not in emitted_ids and i not in dropped_ids
-        and (has_content(str(w["text"])) or str(w["text"]).strip() in _VALUE_SIGNS)
+        and is_content_word(str(w["text"]))
     ]
 
 

@@ -313,7 +313,7 @@ class PDFPlumberOpenCVProcessor:
         record-indexing one, the service is known to be unavailable, or no parse service token could be minted (the
         parse is then the evidence result). The token is minted here, just before the parse, and lives as long as the
         record may: the worker stops sending at its cutoff, inside the record's budget."""
-        if not table_model:
+        if not table_model or not record_id:
             return None
         try:
             from app.modules.parsers.pdf import table_hybrid_emit

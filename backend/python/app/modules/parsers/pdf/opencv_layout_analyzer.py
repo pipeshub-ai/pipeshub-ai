@@ -1677,7 +1677,8 @@ def _extract_layout_regions(
     tail = {
         "page": page, "page_w": page_w, "page_h": page_h, "all_words": all_words, "suppressed_boxes": suppressed_boxes,
         "model_boxes": model_boxes, "stripe_frames": stripe_frames, "get_raster": _get_raster,
-        "exclusive_words": table_emitter is not None,
+        # Only a page that holds a model grid owns words as hybrid does; with none it is the evidence page.
+        "exclusive_words": table_emitter is not None and bool(table_emitter.page_swaps()),
     }
     ordered = _page_tail(table_regions=table_regions, **tail)
     # The model grids must have come through the page pass whole, each in its own box; if not, this page is the evidence

@@ -375,3 +375,18 @@ async def test_the_uploaded_parts_are_closed_before_the_tables_run(wired) -> Non
     with patch.object(UploadFile, "close", recording_close), patch.object(mod.table_model, "run_tables", run_tables):
         r = await post(2)
     assert r.status_code == 200 and seen_closed == [["c0.png", "c1.png"]]
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+async def test_the_member_budget_is_charged_for_the_threads_a_table_runs_with(threads: int) -> None:
+    from app.capacity.budget_policy import DOCLING_WEIGHT
+
+    demands: list[object] = []
+
+    async def recording_reserve(permit, demand, *, deadline_s=None, cancel=None) -> None:
+        demands.append(demand)
+
+    with patch.object(mod, "_resource_governor", FakeGovernor(CountingGate(8))), patch.object(mod, "reserve_or_adopt", recording_reserve):
+        async with mod._table_permit(5.0, threads) as granted:
+            assert granted == threads
+    assert [d.cpu for d in demands] == [max(DOCLING_WEIGHT, threads)]

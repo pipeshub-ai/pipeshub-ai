@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -24,6 +25,7 @@ from starlette.types import Message
 
 from app.api.middlewares.auth import authMiddleware, require_service_token
 from app.capacity.admission import docling_demand, parse_class, reserve_or_adopt
+from app.capacity.budget_policy import DOCLING_WEIGHT
 from app.capacity.member_budget import AdmissionTimeout, Permit
 from app.config.constants.service import TokenScopes
 from app.core.org_context import spawn_detached, spawn_in_request
@@ -478,7 +480,9 @@ async def _table_permit(wait_s: float, threads: int = 1) -> AsyncIterator[int]:
             cost = granted
         try:
             member_permit = await reserve_or_adopt(
-                None, docling_demand(parse_class(None)), deadline_s=max(0.0, wait - (time.monotonic() - start))
+                # charged for the threads the table runs with, not the fixed weight of a whole-document parse
+                None, dataclasses.replace(docling_demand(parse_class(None)), cpu=max(DOCLING_WEIGHT, granted)),
+                deadline_s=max(0.0, wait - (time.monotonic() - start)),
             )
         except AdmissionTimeout as exc:
             raise table_model.Busy from exc

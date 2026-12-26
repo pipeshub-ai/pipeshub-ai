@@ -178,3 +178,19 @@ async def test_a_latched_service_means_no_configuration(monkeypatch: pytest.Monk
         flow.set_coordinator(None)
     monkeypatch.setenv("PDF_TABLE_EXTRACTION", "evidence")
     assert await proc._hybrid_cfg("r", "q", table_model=True) is None
+
+
+async def test_a_parse_with_no_record_gets_no_model_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the parsing service's direct parse asks for the table model with no record: only record indexing may send tables
+    from app.modules.parsers.pdf import table_hybrid_flow as flow
+
+    monkeypatch.setenv("PDF_TABLE_EXTRACTION", "hybrid")
+    flow.set_coordinator(flow.ShadowCoordinator())
+    try:
+        proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), SecretsConfig())  # type: ignore[arg-type]
+        with for_org(TEST_ORG, job="test"):
+            assert await proc._hybrid_cfg("r", "q", table_model=True) is not None
+            assert await proc._hybrid_cfg(None, "q", table_model=True) is None
+            assert await proc._hybrid_cfg("", "q", table_model=True) is None
+    finally:
+        flow.set_coordinator(None)

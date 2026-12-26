@@ -64,7 +64,7 @@ LOG_DOC = "table hybrid emit document: "
 EVIDENCE_REASONS = (
     "prefilter", "budget", "deadline", "service_busy", "service_down", "unsupported", "version_mismatch", "mode_fast", "timeout",
     "error", "malformed", "invalid_input", "collect_error", "emit_error", "cap_hit", "box_no_table", "box_multi", "box_table_extra", "small_grid",
-    "word_loss", "tail_conflict",
+    "word_loss", "caption_overlap", "tail_conflict",
 )
 LOAD_REASONS = ("service_busy", "deadline", "timeout", "service_down", "error")
 
@@ -156,12 +156,12 @@ def bar_check(
 
 
 def table_extra_content(ev_bbox: tuple[float, ...], box: tuple[float, ...], words: list[dict[str, Any]]) -> bool:
-    """The evidence table holds a content word (letter or digit, not made up) outside the model box: a swap would push it
-    out of the table."""
+    """The evidence table holds a content word (a letter, a digit or a value sign; not made up) outside the model box: a
+    swap would push it out of the table."""
     from app.modules.parsers.pdf import opencv_layout_analyzer as ola
 
     return any(
-        ola._word_center_in_bbox(w, ev_bbox) and not ola._word_center_in_bbox(w, box) and tt.has_content(str(w["text"])) for w in words
+        ola._word_center_in_bbox(w, ev_bbox) and not ola._word_center_in_bbox(w, box) and tt.is_content_word(str(w["text"])) for w in words
     )
 
 
@@ -172,6 +172,17 @@ def evidence_content_excess(grid: list[list[str]] | None, words: list[dict[str, 
 
     have = collections.Counter(ch for row in (grid or []) for cell in row for ch in str(cell or "") if ch.isalnum())
     box = collections.Counter(ch for w in words for ch in str(w["text"]) if ch.isalnum())
+    return sum((have - box).values())
+
+
+def evidence_sign_excess(grid: list[list[str]] | None, words: list[dict[str, Any]]) -> int:
+    """Value signs (``-`` ``+`` ``(`` ``)`` ``%`` and the minus and en dashes) in the evidence table's grid that the box's
+    own words do not hold. One is enough to change a value, so it is not weighed against ``CONTENT_EXTRA_MIN``."""
+    import collections
+
+    signs = tt.VALUE_SIGN_CHARS
+    have = collections.Counter(ch for row in (grid or []) for cell in row for ch in str(cell or "") if ch in signs)
+    box = collections.Counter(ch for w in words for ch in str(w["text"]) if ch in signs)
     return sum((have - box).values())
 
 
@@ -364,6 +375,7 @@ class TableEmitter:
                 reason = "box_multi"
             elif table_extra_content(tuple(overlapping[0].bbox), box, words_all) or (
                 evidence_content_excess(overlapping[0].table_grid, words) >= CONTENT_EXTRA_MIN
+                or evidence_sign_excess(overlapping[0].table_grid, words) > 0
             ):
                 reason = "box_table_extra"
             if reason is not None:
@@ -576,6 +588,10 @@ class TableEmitter:
             return
         box = row["_box"]
         bbox = (box[0], max(box[1], em.bbox_top) if em.bbox_top is not None else box[1], box[2], box[3])
+        if bbox[1] > box[1] and any(not ola._word_center_in_bbox(words[i], bbox) for i in em.emitted_ids):
+            # a cell's word above the dropped caption's bottom would sit in the grid but outside the table's box
+            self._demote_row(row, "caption_overlap")
+            return
         region = ola.LayoutRegion(
             type=ola.LayoutRegionType.TABLE, bbox=bbox, text=ola._grid_to_text(em.grid), table_grid=em.grid, from_evidence=True, from_model_grid=True,
         )

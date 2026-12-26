@@ -2,6 +2,7 @@
 pass; nothing is indexed twice, and when it does not survive the page is the evidence result."""
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -13,6 +14,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
 )
+from tests.support.log_capture import logged_line
 from tests.support.table_emit import (
     BOX,
     FakeModelClient,
@@ -218,8 +220,10 @@ def test_a_grid_that_changed_in_the_page_pass_sends_the_page_back_to_the_evidenc
     monkeypatch.setattr(ola, "_resolve_overlaps", real)
     assert not [t for t in tables(hybrid) if t.from_model_grid]
     assert canonical(hybrid) == canonical(evidence)
-    text = "\n".join(r.getMessage() for r in caplog.records)
-    assert '"reason":"tail_conflict"' in text and '"tail_conflicts":5' in text
+    doc = logged_line(caplog.records, logging.INFO, emit.LOG_DOC)
+    assert json.loads(doc.getMessage().split(emit.LOG_DOC, 1)[1])["tail_conflicts"] == 5
+    rows = [json.loads(r.getMessage().split(emit.LOG_TABLE, 1)[1]) for r in caplog.records if r.getMessage().startswith(emit.LOG_TABLE)]
+    assert "tail_conflict" in {t["reason"] for t in rows}
 
 
 def test_a_second_table_in_the_box_page_is_not_changed_by_the_other_pages_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -341,3 +345,44 @@ def test_link_injection_keeps_the_span_slots_of_a_model_grid() -> None:
     r = model_region(grid=[["docs", None], ["c", "d"]])  # a cell spanning two columns: the slot it covers is None
     ola._inject_hyperlinks_into_region(r, [{"x0": 4, "x1": 26, "top": 4, "bottom": 16, "uri": "https://example.com/x"}], words)
     assert r.table_grid == [["docs (https://example.com/x)", None], ["c", "d"]]
+
+
+def test_a_page_with_no_model_grid_owns_words_as_evidence_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    # every request fails: no grid is swapped in, so the page is the evidence page, word ownership included
+    real_classify = ola._classify_text_blocks
+    flags: list[bool] = []
+
+    def classify(*a, exclusive_words: bool = False, **k):  # noqa: ANN202
+        flags.append(exclusive_words)
+        return real_classify(*a, exclusive_words=exclusive_words, **k)
+
+    monkeypatch.setattr(ola, "_classify_text_blocks", classify)
+    evidence = parse("evidence", monkeypatch)
+    flags.clear()
+    hybrid = parse("hybrid", monkeypatch, FakeModelClient(outcome="error"))
+    assert flags and not any(flags)
+    assert canonical(hybrid) == canonical(evidence)
+
+
+def test_a_grid_word_above_the_dropped_caption_keeps_the_evidence_table() -> None:
+    # moving the box's top below the caption would leave this body word in the grid but outside the table's box
+    ws = grid_words(BOX, rows=5, cols=3)
+    title = [{"text": t, "x0": 44 + 40 * i, "x1": 74 + 40 * i, "top": BOX[1] + 1, "bottom": BOX[1] + 9} for i, t in enumerate(["Table", "1-3.", "Results"])]
+    body = [w for w in ws if w["top"] > BOX[1] + 14]
+    high = dict(body[-1], top=BOX[1] + 1, bottom=BOX[1] + 5)  # its centre is above the caption's bottom
+    ws = [*body[:-1], high, *title]
+    def with_title(tokens):  # noqa: ANN202
+        rest = [t for t in tokens if t["text"] not in ("Table", "1-3.", "Results")]
+        head = [t["id"] for t in tokens if t["text"] in ("Table", "1-3.", "Results")]
+        nr, nc, cells = grid_cells(rest)
+        for c in cells:
+            c["r0"] += 1
+            c["r1"] += 1
+        return nr + 1, nc, [{"r0": 0, "r1": 1, "c0": 0, "c1": nc, "tokens": head}, *cells]
+
+    em = make_emitter(FakeModelClient({"p1:b0": with_title}))
+    out = run_page(em, ws)
+    row = em.rows[0]
+    assert row["caption_row_dropped"]
+    assert row["route"] == "evidence" and row["reason"] == "caption_overlap"
+    assert not [r for r in out if r.from_model_grid]
