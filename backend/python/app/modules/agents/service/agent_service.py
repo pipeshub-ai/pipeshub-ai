@@ -820,30 +820,13 @@ class AgentService:
         # After every validation, before the first other write.
         await self._before_update_write(agent, agent_id, actor, body)
 
-        # Handle shareWithOrg flag changes
+        # What takes the agent away from people is written first and what opens it to more people last, once what they must
+        # not see is off it: a save that stops halfway leaves the agent with fewer readers, never with more.
         if "shareWithOrg" in body:
             new_share_with_org = bool(body.get("shareWithOrg", False))
             current_share_with_org = bool(agent.get("shareWithOrg", False))
 
-            if new_share_with_org and not current_share_with_org:
-                # Turning ON org sharing: validate no toolsets exist or being added
-
-                # Create the org permission edge
-                time = get_epoch_timestamp_in_ms()
-                org_permission_edge = {
-                    "_from": f"{CollectionNames.ORGS.value}/{org_key}",
-                    "_to": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}",
-                    "role": "READER",
-                    "type": "ORG",
-                    "createdAtTimestamp": time,
-                    "updatedAtTimestamp": time,
-                }
-                await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value
-                )
-                self._add_log(shared_with_org=True)
-
-            elif not new_share_with_org and current_share_with_org:
+            if not new_share_with_org and current_share_with_org:
                 if sa_forces_org_sharing() and bool(agent.get("isServiceAccount", False)):
                     raise InvalidRequestError(
                         "Cannot disable org-wide sharing for a service account agent. "
@@ -868,11 +851,13 @@ class AgentService:
         if "webSearch" in body:
             body["webSearch"] = _parse_web_search(body.get("webSearch"))
 
-        # Update agent document
-        # Persist update (use original body to avoid changing storage format)
-        result = await graph_provider.update_agent(agent_id, body, user_key, org_key)
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to update agent")
+        async def write_document() -> None:
+            # Persist update (use original body to avoid changing storage format)
+            if not await graph_provider.update_agent(agent_id, body, user_key, org_key):
+                raise HTTPException(status_code=500, detail="Failed to update agent")
+
+        if not sharing_turned_on:
+            await write_document()
 
         # Update toolsets if provided in request (even if empty array - means delete all)
         if "toolsets" in body:
@@ -1206,6 +1191,23 @@ class AgentService:
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 raise
+
+        if sharing_turned_on:
+            await write_document()
+            if final_shared and not agent.get("shareWithOrg"):
+                time = get_epoch_timestamp_in_ms()
+                org_permission_edge = {
+                    "_from": f"{CollectionNames.ORGS.value}/{org_key}",
+                    "_to": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}",
+                    "role": "READER",
+                    "type": "ORG",
+                    "createdAtTimestamp": time,
+                    "updatedAtTimestamp": time,
+                }
+                await graph_provider.batch_create_edges(
+                    [org_permission_edge], CollectionNames.PERMISSION.value
+                )
+                self._add_log(shared_with_org=True)
 
         answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
         if tools_set_by_admin:

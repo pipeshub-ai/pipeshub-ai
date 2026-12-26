@@ -6596,23 +6596,6 @@
     {}
    ],
    [
-    "batch_create_edges",
-    [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
-    ],
-    {}
-   ],
-   [
     "update_agent",
     [
      "private",
@@ -6632,6 +6615,23 @@
      "private",
      "k-alice",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
     ],
     {}
    ],
@@ -8174,77 +8174,6 @@
     {}
    ],
    [
-    "batch_create_edges",
-    [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
-    ],
-    {}
-   ],
-   [
-    "update_agent",
-    [
-     "private",
-     {
-      "knowledge": [
-       {
-        "connectorId": "c9"
-       }
-      ],
-      "mcpServers": [
-       {
-        "allTools": true,
-        "instanceId": "mi",
-        "name": "gh"
-       }
-      ],
-      "models": [
-       {
-        "isReasoning": true,
-        "modelKey": "m",
-        "modelName": "n"
-       }
-      ],
-      "name": "All",
-      "shareWithOrg": true,
-      "skills": [
-       "mine"
-      ],
-      "toolsets": [
-       {
-        "name": "jira",
-        "tools": [
-         {
-          "name": "a"
-         }
-        ]
-       }
-      ]
-     },
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
-    "check_agent_permission",
-    [
-     "private",
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
     "begin_transaction",
     [
      "<collections>"
@@ -8594,6 +8523,77 @@
     "commit_transaction",
     [
      "txn-4"
+    ],
+    {}
+   ],
+   [
+    "update_agent",
+    [
+     "private",
+     {
+      "knowledge": [
+       {
+        "connectorId": "c9"
+       }
+      ],
+      "mcpServers": [
+       {
+        "allTools": true,
+        "instanceId": "mi",
+        "name": "gh"
+       }
+      ],
+      "models": [
+       {
+        "isReasoning": true,
+        "modelKey": "m",
+        "modelName": "n"
+       }
+      ],
+      "name": "All",
+      "shareWithOrg": true,
+      "skills": [
+       "mine"
+      ],
+      "toolsets": [
+       {
+        "name": "jira",
+        "tools": [
+         {
+          "name": "a"
+         }
+        ]
+       }
+      ]
+     },
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_agent_permission",
+    [
+     "private",
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
     ],
     {}
    ],
@@ -14533,23 +14533,6 @@
     {}
    ],
    [
-    "batch_create_edges",
-    [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
-    ],
-    {}
-   ],
-   [
     "update_agent",
     [
      "private",
@@ -14567,6 +14550,23 @@
      "private",
      "k-alice",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
     ],
     {}
    ],
