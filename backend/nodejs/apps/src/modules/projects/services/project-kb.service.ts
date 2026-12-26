@@ -213,6 +213,7 @@ export class ProjectKnowledgeBaseService {
     }
   }
 
+  /** False when there is no such team. */
   private static async grantTeam(
     appConfig: AppConfig,
     headers: Record<string, string>,
@@ -220,7 +221,7 @@ export class ProjectKnowledgeBaseService {
     kbId: string,
     teamId: string,
     role: TeamLevel,
-  ): Promise<void> {
+  ): Promise<boolean> {
     await markAccess(projectId);
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
@@ -236,7 +237,7 @@ export class ProjectKnowledgeBaseService {
         knowledgeBaseId: kbId,
         teamId,
       });
-      return;
+      return false;
     }
     if (response.statusCode !== 200 && response.statusCode !== 201) {
       throw handleBackendError(
@@ -244,6 +245,7 @@ export class ProjectKnowledgeBaseService {
         'sync project knowledge base team permissions',
       );
     }
+    return true;
   }
 
   /**
@@ -492,6 +494,9 @@ export class ProjectKnowledgeBaseService {
     const given = new Map<string, KbRole>();
     // Whose access this call closed or lowered.
     const reduced = new Set<string>();
+    // Teams not given a second time though the list lacks them: one that is deleted; and the organization, as a save to
+    // private closes the files to it before it is stored, and they must not open again under it.
+    const givenOnce = new Set<string>();
     // Given by this call, taken back when it can't finish. `raised` had access before.
     const added = {
       userIds: new Set<string>(),
@@ -570,11 +575,12 @@ export class ProjectKnowledgeBaseService {
             (gives === 'all' ||
               reduced.has(id) ||
               (gives === 'members' && id !== allOrgTeamId(stored.orgId))) &&
-            (!has.teams.has(id) ||
-              (level === 'WRITER' &&
+            (has.teams.has(id)
+              ? level === 'WRITER' &&
                 (has.teams.get(id) === 'READER' ||
-                  has.teams.get(id) === null))) &&
-            given.get(id) !== level,
+                  has.teams.get(id) === null) &&
+                given.get(id) !== level
+              : !givenOnce.has(id)),
         );
         if (
           [
@@ -628,6 +634,7 @@ export class ProjectKnowledgeBaseService {
         const closed = (ids: string[]): void => {
           for (const id of ids) {
             given.delete(id);
+            givenOnce.delete(id);
             reduced.add(id);
           }
         };
@@ -704,7 +711,7 @@ export class ProjectKnowledgeBaseService {
         await grant('WRITER');
         for (const [id, level] of openTeams) {
           (has.teams.has(id) ? added.raisedTeams : added.teamIds).add(id);
-          await this.grantTeam(
+          const exists = await this.grantTeam(
             appConfig,
             headers,
             project._id,
@@ -713,6 +720,7 @@ export class ProjectKnowledgeBaseService {
             level,
           );
           given.set(id, level);
+          if (!exists || id === allOrgTeamId(stored.orgId)) givenOnce.add(id);
         }
       }
       const [refusal] = left.values();

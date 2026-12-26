@@ -888,6 +888,25 @@ describe('ProjectKnowledgeBaseService', () => {
       });
     }
 
+    it('gives a team its access once more when an earlier removal of it arrives after the grant', async () => {
+      const team = teamMember('viewer');
+      stored = project({ members: [team.member] });
+      after = { method: HttpMethod.POST, run: () => { teams.delete(team.id); } };
+
+      await sync(OWNER_ID, 'members');
+
+      expect(state().teams).to.deep.equal([team.id]);
+    });
+
+    it('does not open the files to the organization a second time under a save that closes them before it is stored', async () => {
+      stored = project({ visibility: 'org' });
+      after = { method: HttpMethod.POST, run: () => { teams.delete(ALL); } };
+
+      await sync();
+
+      expect(state().teams).to.deep.equal([]);
+    });
+
     it('gives nobody else anything after a removal', async () => {
       const [gone, other] = [userMember('viewer'), userMember('viewer')];
       users.set(gone.id, 'READER');
