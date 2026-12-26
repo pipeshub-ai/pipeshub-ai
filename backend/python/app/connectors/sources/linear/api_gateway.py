@@ -194,9 +194,13 @@ class LinearGateway:
         *,
         page_size: int = 50,
         after: str | None = None,
+        explicit_end: bool = False,
     ) -> list[dict[str, Any]]:
+        """Every node of the connection at ``path``; ``explicit_end`` as in ``pages``."""
         collected: list[dict[str, Any]] = []
-        async for nodes, _, _ in self.pages(operation, path, variables, page_size=page_size, after=after):
+        async for nodes, _, _ in self.pages(
+            operation, path, variables, page_size=page_size, after=after, explicit_end=explicit_end
+        ):
             collected.extend(nodes)
         return collected
 

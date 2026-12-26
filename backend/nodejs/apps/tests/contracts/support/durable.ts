@@ -59,6 +59,13 @@ export const STEERED_SCENARIOS: Record<string, string> = {
 export const readJournal = (name: string): GoldenJournal =>
   JSON.parse(fs.readFileSync(path.join(JOURNALS_DIR, `${name}.journal.json`), 'utf8')) as GoldenJournal
 
+/** The journal's events up to and with its first of ``type``: a recording may gain an event before it, so tests cut by name. */
+export function eventsThrough(journal: GoldenJournal, type: string): JournalEvent[] {
+  const end = journal.events.findIndex((e) => e.type === type)
+  if (end < 0) throw new Error(`the journal has no ${type}`)
+  return journal.events.slice(0, end + 1)
+}
+
 /**
  * Each recorded message's deltas re-chunked into `pieces` deltas (as a slower
  * provider streams). Consecutive frames of one kind and model attempt are one
@@ -291,6 +298,21 @@ export function normalizeFrames(frames: AguiFrame[], opts: { goal?: string } = {
     }
     return normalizeValue(shaped, ids) as AguiFrame
   }).filter((frame) => !(frame.type === 'TEXT_MESSAGE_CONTENT' && frame.delta === ''))
+}
+
+/**
+ * The one difference in a closing state: the legacy relay leaves `parts` out of it unless everything the run read is
+ * known and open to the asker (`checked-relay.ts`). The durable run sends them, and the saved answer carries them on
+ * both. So they are taken off the durable closing state only where the legacy one has none; nothing else is let pass.
+ */
+export function withoutPartsLeftOut(durable: AguiFrame[], legacy: AguiFrame[]): AguiFrame[] {
+  const closing = (frames: AguiFrame[]) => frames.find((f) => (f.snapshot as { final?: boolean } | undefined)?.final === true)
+  const mine = closing(durable)
+  const theirs = closing(legacy)
+  if (mine === undefined || theirs === undefined || 'parts' in (theirs.snapshot as object)) return durable
+  const snapshot = { ...(mine.snapshot as Record<string, unknown>) }
+  delete snapshot['parts']
+  return durable.map((f) => (f === mine ? { ...f, snapshot } : f))
 }
 
 /** The `data:` objects of an SSE body (legacy frames have no `id:` line, durable ones do). */

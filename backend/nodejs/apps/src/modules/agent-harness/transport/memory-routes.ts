@@ -14,6 +14,7 @@ import { HarnessMemoryRefusedError } from '../domain/errors';
 import { MAX_MEMORY_CHARS, MEMORY_STATUSES } from '../domain/memory';
 import { passConflict } from './policy-revisions';
 import { transportError } from './errors';
+import { knowledgeLimited } from './request-identity';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 
 export const MEMORIES_PREFIX = '/api/v1/agent-harness/memories';
@@ -107,6 +108,7 @@ const viewer = (req: AuthenticatedUserRequest): MemoryViewer => {
       typeof req.headers.authorization === 'string'
         ? req.headers.authorization
         : undefined,
+    ...(knowledgeLimited(req) ? { knowledgeLimited: true as const } : {}),
     ...(typeof requestId === 'string' ? { requestId } : {}),
   };
 };

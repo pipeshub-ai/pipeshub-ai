@@ -199,7 +199,7 @@ class _Graph:
     def tier3(self) -> list[str]:
         return [rid for _, _, rid in self.access.asked_about]
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
         self.batches.append(list(record_ids))
         return {rid: self.records[rid] for rid in record_ids if rid in self.records}
 
@@ -652,3 +652,17 @@ async def test_the_batch_check_applies_the_chat_content_rule_as_authorize_does()
 
     assert await authorizer.decide(_make_actor(), sources) == ["denied", "readable", "readable"]
     assert await authorizer.readable(_make_actor(), ["edge-only", "reader", "doc"]) == {"reader", "doc"}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_read_that_fails_is_not_an_answer_of_no_records() -> None:
+    """The stores answer a failed batch read with nothing unless they are asked to raise."""
+
+    class Down:
+        async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return {}
+
+    with pytest.raises(ConnectionError):
+        await TieredRecordAuthorizer(Down()).readable(_make_actor(), ["r-1"])

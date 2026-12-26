@@ -493,7 +493,9 @@ describe('Enterprise Search Controller', () => {
     // The run reservation writes the session itself; these tests don't care. The real
     // reservation is covered in utils.persistence.test.ts and es_controller.streaming.test.ts.
     if (!(searchUtils.reserveRun as any).restore) {
-      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      sinon.stub(searchUtils, 'reserveRun').resolves({ sessionId: VALID_OID, runId: 'run-1', previousStatus: 'Complete' })
+      sinon.stub(searchUtils, 'releaseRun').resolves()
+      sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
     }
     // The run heartbeat is covered in utils.persistence.test.ts. These fake streams never close, so the real
     // one would keep a 60 s interval alive after the test and log into whichever test file runs next.
@@ -1549,7 +1551,8 @@ describe('Enterprise Search Controller', () => {
       })
       // The owner, not the viewer, is the grantor; the viewer's token is never forwarded.
       expect(serviceTokenClaims(artifactCall!)).to.include({ userId: VALID_OID, orgId: VALID_OID3 })
-      expect(artifactCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(artifactCall!.timeoutMs).to.be.within(2000, 3000)
       expect(artifactCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -1638,7 +1641,8 @@ describe('Enterprise Search Controller', () => {
         userId: VALID_OID,
         orgId: VALID_OID3,
       })
-      expect(attachmentCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(attachmentCall!.timeoutMs).to.be.within(2000, 3000)
       expect(attachmentCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -5622,6 +5626,34 @@ describe('Enterprise Search Controller', () => {
       expect(JSON.parse(savedSearch.records.get('rec1'))).to.deep.equal({ _key: 'rec1', recordName: 'Thread' })
       for (const call of insertMany.getCalls()) expect(JSON.stringify(call.args[0])).to.not.contain('Board Restructuring')
       expect(JSON.stringify(savedSearch)).to.not.contain('Board Restructuring')
+    })
+
+    it('saves the organization with every hit', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [
+            { content: 'a', chunkIndex: 0, metadata: { recordId: 'rec1', orgId: '' } },
+            { content: 'b', chunkIndex: 0, metadata: { recordId: 'rec2' } },
+          ],
+          records: [],
+        },
+      } as any)
+      const insertMany = sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
+        return this
+      })
+      const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      expect((insertMany.firstCall.args[0] as any[]).map((hit) => hit.metadata)).to.deep.equal([
+        { recordId: 'rec1', orgId: VALID_OID2 },
+        { recordId: 'rec2', orgId: VALID_OID2 },
+      ])
     })
 
     it('should handle search with records array in response', async () => {

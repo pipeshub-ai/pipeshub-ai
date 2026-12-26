@@ -31,6 +31,7 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from yarl import URL
 
 from app.services.graph_db.arango.arango_http_client import (
     ARANGO_ERROR_DOCUMENT_NOT_FOUND,
@@ -451,6 +452,30 @@ class TestCreateDatabase:
 # ---------------------------------------------------------------------------
 # Document operations
 # ---------------------------------------------------------------------------
+
+
+class TestADocumentsAddress:
+    @pytest.mark.parametrize("key", ["../users/abc", "abc?x=1", "abc#x", "a/b", "..", ".", "a b", "k" * 255, "clé"])
+    async def test_a_key_that_is_none_reaches_no_other_document(self, client: ArangoHTTPClient, key: str) -> None:
+        session = MagicMock()
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.get_document("records", key, raise_on_error=True) is None
+            for write in (
+                client.update_document("records", key, {}), client.delete_document("records", key),
+                client.patch_document_if_match("records", key, {}, "rev"),
+            ):
+                with pytest.raises(ValueError, match="not a document key"):
+                    await write
+        assert session.mock_calls == []
+
+    @pytest.mark.parametrize(("key", "path"), [
+        ("6b2f-08cf_9a", "6b2f-08cf_9a"), ("a:b@c.d+e=f", "a:b@c.d+e=f"), ("50%2Foff", "50%252Foff")])
+    async def test_a_key_is_addressed_as_it_is(self, client: ArangoHTTPClient, key: str, path: str) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"_key": key})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.get_document("records", key) == {"_key": key}
+        assert URL(session.get.call_args.args[0]).raw_path.endswith(f"/_api/document/records/{path}")
 
 
 class TestGetDocument:

@@ -129,6 +129,7 @@
       "quarantined": "Dieser Lauf ist wiederholt fehlgeschlagen und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "capabilityLost": "Ein Tool oder eine Verbindung, die dieser Agent benötigt, ist nicht mehr verfügbar. Versuchen Sie es erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "modelNoLongerConfigured": "Das KI-Modell, das diese Unterhaltung verwendet hat, ist nicht mehr eingerichtet. Senden Sie Ihre Nachricht erneut, um mit einem aktuellen Modell fortzufahren, oder bitten Sie Ihren Admin, die KI-Modelle zu prüfen.",
+      "historyChanged": "Eine frühere Antwort in diesem Chat ist für Sie nicht mehr verfügbar. Diese Aufgabe wurde daher beendet. Senden Sie Ihre Nachricht erneut, um sie ohne diese Antwort auszuführen.",
       "engineUnavailable": "Die Coding-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Es wurde nichts ausgeführt. Wenden Sie sich an Ihren Administrator.",
       "mcpUnavailable": "MCP-Server sind gerade nicht erreichbar. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "mcpToolWithdrawn_one": "{{servers}} bietet ein Tool, das diese Aufgabe verwendet hat, nicht mehr an, deshalb wurde die Aufgabe gestoppt. Senden Sie Ihre Nachricht erneut, um ohne das Tool fortzufahren, oder bitten Sie Ihren Admin, die Tools der App zu prüfen.",
@@ -1681,7 +1682,22 @@
         "noProjects": "Sie haben noch keine Projekte",
         "removeOption": "Kein Projekt",
         "moving": "Wird verschoben…",
-        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden"
+        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden",
+        "checkingReaders": "Es wird geprüft, wer diesen Chat lesen kann…",
+        "readersUnknown": "Es konnte nicht geprüft werden, wer diesen Chat lesen kann. Wenn die Personen im aktuellen Projekt ihn lesen können, können es danach auch alle, die {{project}} öffnen können.",
+        "staysPrivate": "Dieser Chat bleibt privat. Personen in {{project}} können ihn nur lesen, wenn Sie ihn mit ihnen geteilt haben.",
+        "opensToProject": "Alle, die {{project}} öffnen können, werden diesen Chat lesen können.",
+        "opensToOrganization": "Jede Person in Ihrer Organisation kann {{project}} öffnen. Daher werden alle diesen Chat lesen können."
+      },
+      "chatAccess": {
+        "label": "Personen in {{project}}",
+        "labelUnnamed": "Personen in diesem Projekt",
+        "private": "Kein Zugriff",
+        "project": "Kann ansehen",
+        "privateHint": "Sie können diesen Chat nur lesen, wenn er mit ihnen geteilt wird.",
+        "projectHint": "Alle, die das Projekt öffnen können, können diesen Chat lesen.",
+        "loadFailed": "Es konnte nicht geprüft werden, ob Personen im Projekt diesen Chat lesen können. Schließen Sie diesen Bereich und öffnen Sie ihn erneut.",
+        "saveFailed": "Es konnte nicht geändert werden, wer diesen Chat lesen kann"
       },
       "deleteDialog": {
         "title": "Dieses Projekt löschen?",
@@ -1927,6 +1943,7 @@
       "failed": "Die Nachricht konnte der laufenden Aufgabe nicht hinzugefügt werden. Senden Sie sie erneut, wenn die Aufgabe abgeschlossen ist.",
       "send": "Zur laufenden Aufgabe hinzufügen",
       "you": "Von Ihnen hinzugefügt",
+      "asker": "Von der Person hinzugefügt, die gefragt hat",
       "notTaken": "Die Aufgabe wurde beendet, bevor sie diese Nachricht verwenden konnte."
     },
     "continuePrivately": {
@@ -2058,7 +2075,7 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
-    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat oder eine andere Antwort begonnen hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
     "nothingOpen": {
       "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
       "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
@@ -2648,6 +2665,8 @@
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
         "noSeatsTitle": "Nicht alle wurden eingeladen",
         "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "noSeatsForDescription": "Für diese Adressen war kein Platz frei: {{emails}}. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "notRestoredDescription": "Diese Personen konnten gerade nicht wiederhergestellt werden: {{emails}}. Senden Sie in Kürze erneut.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -6048,7 +6067,8 @@
         "turnedOff": "E-Mail ausgeschaltet",
         "turnedOn": "E-Mail eingeschaltet",
         "deleted": "SMTP-Einstellungen gelöscht",
-        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut."
+        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut.",
+        "needsOtherSignIn": "Zuerst eine weitere Anmeldemethode hinzufügen"
       },
       "fields": {
         "host": "SMTP-Host *",
@@ -12193,6 +12213,8 @@
     "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
     "notImplemented": "Der Server unterstützt dies noch nicht.",
     "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "appSessionRenewed": "Ihre Sitzung wurde erneuert, deshalb wurde dies nicht gesendet. Bitte versuchen Sie es erneut.",
+    "appSessionSignInAgain": "Mit Ihrer aktuellen Sitzung ist das nicht möglich. Melden Sie sich ab, melden Sie sich erneut an und versuchen Sie es dann noch einmal.",
     "stream": {
       "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
       "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",

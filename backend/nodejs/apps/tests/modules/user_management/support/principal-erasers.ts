@@ -1,8 +1,8 @@
 /**
  * QA15-10 (C-14, P2.4b by behaviour): one recording eraser for each
  * principal store (PRINCIPAL_DATA_STORES) that lists a deletion path among
- * its callers, keyed by the property the path holds it in. Each hook checks,
- * when it is called, that the principal is not marked deleted yet.
+ * its callers, keyed by the property the path holds it in. Each hook records
+ * whether the principal is marked deleted when it is called.
  */
 import { PRINCIPAL_DATA_STORES } from '../../../../src/modules/agent-harness/domain/session-erasure';
 

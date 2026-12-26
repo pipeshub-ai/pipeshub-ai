@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.retrieval.record_query.engine import RESCAN_GROWTH
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+if TYPE_CHECKING:
+    from app.services.graph_db.common.record_query_rows import RecordCandidates
 
 
 def _provider(rows: list) -> ArangoHTTPProvider:
@@ -43,3 +49,52 @@ async def test_repeats_left_after_the_cap_are_removed_and_a_full_scan_says_it_wa
     assert [k.id for k in found.keys] == ["r2", "r1"] and found.capped
     query = p.execute_query.await_args.args[0]
     assert "COLLECT id = k.id, sort_ts = k.sort_ts" in query[query.index("LET keys"):]
+
+
+def _store(held: int, read: list[int]) -> tuple[ArangoHTTPProvider, Neo4jProvider]:
+    """Both providers over one store of ``held`` candidates that answers as the scan does: rows up to the bound
+    ``scan_cap``, and ArangoDB's ``capped`` true once a scan reached that bound. ``read`` counts the rows handed out."""
+    def rows(bound: int) -> list[dict[str, Any]]:
+        out = [{"id": f"r{i}", "sort_ts": held - i} for i in range(min(held, bound))]
+        read.append(len(out))
+        return out
+
+    async def aql(_query: str, bind_vars: dict[str, Any], **_kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return [{"keys": rows(bind_vars["scan_cap"]), "capped": held >= bind_vars["scan_cap"]}]
+
+    async def cypher(_query: str, parameters: dict[str, Any], **_kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return rows(parameters["scan_cap"])
+
+    arango = _provider([])
+    arango.execute_query = AsyncMock(side_effect=aql)
+    neo4j = Neo4jProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+    neo4j.client = MagicMock()
+    neo4j.client.execute_query = AsyncMock(side_effect=cypher)
+    return arango, neo4j
+
+
+async def _until_not_capped(provider: ArangoHTTPProvider | Neo4jProvider, cap: int) -> RecordCandidates:
+    # The engine's rule while it must decide every candidate (the holder probe): a capped scan is read again, bigger.
+    while True:
+        found = await provider.get_record_query_candidates("org", connector_ids=["c1"], pushdown=PEOPLE, scan_cap=cap)
+        if not found.capped:
+            return found
+        cap *= RESCAN_GROWTH
+
+
+@pytest.mark.parametrize("store", ["arango", "neo4j"])
+@pytest.mark.parametrize("held", [1, 4, 16])
+async def test_a_scope_that_fits_the_cap_is_scanned_once_and_each_candidate_read_once(store: str, held: int) -> None:
+    read: list[int] = []
+    provider = dict(zip(["arango", "neo4j"], _store(held, read), strict=True))[store]
+    found = await _until_not_capped(provider, held)
+    assert len(found.keys) == held
+    assert len(read) == 1, read
+
+
+@pytest.mark.parametrize("store", ["arango", "neo4j"])
+async def test_a_scope_past_the_cap_says_it_was_capped_and_keeps_only_the_cap(store: str) -> None:
+    provider = dict(zip(["arango", "neo4j"], _store(5, []), strict=True))[store]
+    found = await provider.get_record_query_candidates("org", connector_ids=["c1"], pushdown=PEOPLE, scan_cap=4)
+    assert found.capped
+    assert [k.id for k in found.keys] == ["r0", "r1", "r2", "r3"]

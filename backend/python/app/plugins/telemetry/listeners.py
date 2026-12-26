@@ -147,6 +147,7 @@ def handlers() -> dict[str, Handler]:
         "indexing.consumer.polled": _call(scheduling_metrics.refresh_record_waits),
         "document.indexed": _call(activity_metrics.record_document_indexed),
         "connector.sync.start_not_recorded": _call(activity_metrics.record_sync_start_not_recorded),
+        "connector.sync.start_refused": _call(activity_metrics.record_sync_start_refused),
         "graph.schema.not_ensured": _call(activity_metrics.record_graph_schema_not_ensured),
         "agent.model_call.started": prompt_cache_metrics.call_started,
         "agent.model_call.finished": prompt_cache_metrics.call_finished,

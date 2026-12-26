@@ -27,6 +27,8 @@ ARTIFACTS = CollectionNames.ARTIFACTS.value
 def _setup() -> tuple[ArtifactRegistryService, FakeGraphProvider, FakeBlobStore]:
     graph = FakeGraphProvider()
     graph.add_user(USER, key="ukey-1")
+    for record in ("gone", "kept"):
+        graph.add_record(record, org_id=ORG, readers=(USER,))
     blob = FakeBlobStore()
     return ArtifactRegistryService(graph, blob), graph, blob
 

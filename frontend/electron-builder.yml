@@ -68,11 +68,10 @@ protocols:
   - name: PipesHub
     schemes:
       - pipeshub
-afterPack: scripts/electron/after-pack.cjs
 mac:
   category: public.app-category.productivity
   darkModeSupport: true
-  # Every Mach-O file in the bundle is also listed for signing by scripts/electron/after-pack.cjs.
+  # The signer finds every binary under Contents by itself, the bundle's included, so nothing lists them.
   # Used only when a signing identity is present (CSC_LINK / CSC_NAME); unsigned
   # builds ignore them. The bundled Node, Python and PostgreSQL binaries inherit
   # the same entitlements (see scripts/electron/entitlements.mac.plist).
@@ -117,5 +116,7 @@ linux:
   vendor: PipesHub
 appImage:
   artifactName: PipesHub-linux-${arch}.${ext}
+  # The default here is --no-sandbox. The AppImage's own start script adds it only where user namespaces are missing.
+  executableArgs: []
 deb:
   artifactName: PipesHub-linux-${arch}.${ext}

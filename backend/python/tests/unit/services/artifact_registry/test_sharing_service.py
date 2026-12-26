@@ -19,6 +19,8 @@ from app.services.artifact_registry.sharing import (
 )
 from app.services.notification.types import NotificationType
 
+from .fakes import stored_provenance
+
 ARTIFACT_ID = "art-1"
 
 
@@ -40,7 +42,10 @@ class FakeGraph:
             ("key-owner", ARTIFACT_ID): {"role": "OWNER", "type": "USER", "createdAtTimestamp": 1},
             **(edges or {}),
         }
-        self.artifact = artifact if artifact is not None else {"name": "report.pdf", "artifactType": "DOCUMENT"}
+        self.artifact = artifact if artifact is not None else {
+            # Made from no record, so its name can be told to whoever it is shared with.
+            "name": "report.pdf", "artifactType": "DOCUMENT", "provenance": stored_provenance([]),
+        }
         self.created = []
         self.deleted = []
 
@@ -52,6 +57,10 @@ class FakeGraph:
         if collection == CollectionNames.USERS.value:
             return next((u for u in self.users.values() if u["_key"] == key), None)
         return None
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, **_) -> list[dict]:
+        found = collection == CollectionNames.ARTIFACTS.value and ARTIFACT_ID in field_values
+        return [{"_key": ARTIFACT_ID, **self.artifact}] if found else []
 
     async def get_user_by_user_id(self, user_id, org_id=None, *, raise_on_error=False) -> dict | None:
         return self.users.get(user_id)

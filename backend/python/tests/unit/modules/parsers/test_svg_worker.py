@@ -13,6 +13,7 @@ from app.modules.parsers import parse_pool
 from app.modules.parsers.image_parser import svg_worker
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.modules.parsers.image_parser.svg_core import check_svg_budget
+from app.utils import untrusted_process
 from tests.support.loop_clock import virtual_loop_time
 
 NS = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
@@ -167,8 +168,8 @@ def test_the_renderer_environment_is_an_allowlist(monkeypatch: pytest.MonkeyPatc
         monkeypatch.setenv(key, "secret")
     monkeypatch.setenv("LC_ALL", "C.UTF-8")
     monkeypatch.setenv("PATH", "/usr/bin")
-    env = svg_worker._renderer_environment()
-    assert set(env) <= svg_worker._ENV_ALLOWLIST | {k for k in env if k.startswith("LC_")}
+    env = svg_worker.bare_environment()
+    assert set(env) <= untrusted_process._ENV_ALLOWLIST | {k for k in env if k.startswith("LC_")}
     assert env["PATH"] == "/usr/bin"
     assert env["LC_ALL"] == "C.UTF-8"
     assert "MONGO_URI" not in env and "SOME_OTHER" not in env

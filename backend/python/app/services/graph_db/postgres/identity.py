@@ -31,6 +31,7 @@ from app.services.graph_db.common.utils import (
     EMAIL_NODES_MAX,
     agent_refs_by_id,
     agent_update_document,
+    agents_using_by_id,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     is_full_address,
@@ -53,6 +54,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -1109,13 +1111,14 @@ class IdentityMixin(PgBase):
             WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM u""", org, collection, list(connector_keys), is_active, is_agent_active),
                              transaction, write=True)
 
-    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
-        """Names of the live agents whose knowledge names the connector (distinct agents with the same name count apart)."""
-        rows = await self._id_rows("""/* pipeshub:graph.check_connector_in_use */ SELECT DISTINCT a.id AS "agentId", a.doc->>'name' AS "agentName" FROM graph.nodes k
+    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
+        """The live agents whose knowledge names the connector (distinct agents with the same name count apart)."""
+        rows = await self._id_rows("""/* pipeshub:graph.check_connector_in_use */ SELECT DISTINCT a.id AS "agentId", a.doc->>'name' AS "agentName", a.doc->>'createdBy' AS "createdBy",
+              (a.doc->>'isServiceAccount')::boolean AS "isServiceAccount", a.doc->>'serviceAccountUserId' AS "serviceAccountUserId" FROM graph.nodes k
             JOIN graph.edges e ON e.org_id = k.org_id AND e.coll = 'agentHasKnowledge' AND e.to_coll = 'agentKnowledge' AND e.to_id = k.id
             JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'agentInstances' AND a.id = e.from_id AND coalesce((a.doc->>'isDeleted')::boolean, false) = false
             WHERE k.org_id = $1 AND k.coll = 'agentKnowledge' AND k.doc->>'connectorId' = $2""", [current_org_id(), connector_id], transaction)
-        return dedupe_agents_by_id([dict(r) for r in rows])
+        return agents_using_by_id([dict(r) for r in rows])
 
     # ---- teams ---------------------------------------------------------------------------------------------------
     @staticmethod
@@ -1314,6 +1317,7 @@ class IdentityMixin(PgBase):
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(self, user_id: str, org_id: str, email: str) -> dict | None:
         """Sets the login user's email and merges into them the connector stubs that hold it: their edges move over (the stronger permission role wins,
         edges between the two and ones the login has are left as they are) and the stubs go, all in one transaction. A second real login with the

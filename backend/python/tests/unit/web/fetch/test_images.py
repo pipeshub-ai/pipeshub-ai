@@ -2,16 +2,17 @@
 
 import base64
 import io
+from urllib.parse import urlsplit
 
 import pytest
 from PIL import Image
-from web_behaviour_fakes import INTRANET_HOST, FakeWeb, Page
+from web_behaviour_fakes import INTRANET_HOST, SITE_ADDRESS, FakeWeb, Page
 
 from app.connectors.sources.web.address_guard import ALLOWED_HOSTS_ENV
 from app.utils.image_utils import ImageCheck, check_image
 from app.web.deadline import Deadline
 from app.web.errors import TooLarge, UnsafeUrl, UnsupportedContent, WebError
-from app.web.fetch.images import MAX_IMAGE_MB, fetch_image_data_uri, image_media_type
+from app.web.fetch.images import MAX_IMAGE_MB, fetch_image, image_media_type
 
 SITE = "http://site.test"
 
@@ -38,7 +39,9 @@ def _image(body: bytes, content_type: str = "image/png") -> Page:
 async def test_an_image_is_read_as_a_data_uri(fake_web: FakeWeb, body: bytes, media_type: str) -> None:
     fake_web.add(f"{SITE}/a", _image(body, media_type))
 
-    uri = await fetch_image_data_uri(f"{SITE}/a", _deadline())
+    image = await fetch_image(f"{SITE}/a", _deadline())
+    uri = image.data_uri
+    assert (image.hosts, image.addresses) == ((urlsplit(SITE).hostname,), (SITE_ADDRESS,))
 
     prefix = f"data:{media_type};base64,"
     assert uri.startswith(prefix)
@@ -48,7 +51,7 @@ async def test_an_image_is_read_as_a_data_uri(fake_web: FakeWeb, body: bytes, me
 async def test_the_bytes_decide_the_type_not_the_header(fake_web: FakeWeb) -> None:
     fake_web.add(f"{SITE}/mislabelled", _image(JPEG, "application/octet-stream"))
 
-    assert (await fetch_image_data_uri(f"{SITE}/mislabelled", _deadline())).startswith("data:image/jpeg;base64,")
+    assert (await fetch_image(f"{SITE}/mislabelled", _deadline())).data_uri.startswith("data:image/jpeg;base64,")
 
 
 @pytest.mark.parametrize(
@@ -60,7 +63,7 @@ async def test_what_is_not_a_png_jpeg_or_webp_is_refused(fake_web: FakeWeb, body
     fake_web.add(f"{SITE}/x", _image(body, "image/png"))
 
     with pytest.raises(UnsupportedContent):
-        await fetch_image_data_uri(f"{SITE}/x", _deadline())
+        await fetch_image(f"{SITE}/x", _deadline())
 
 
 async def test_a_damaged_image_with_a_valid_signature_is_refused(fake_web: FakeWeb) -> None:
@@ -68,21 +71,21 @@ async def test_a_damaged_image_with_a_valid_signature_is_refused(fake_web: FakeW
     fake_web.add(f"{SITE}/cut.png", _image(PNG[: len(PNG) // 2]))
 
     with pytest.raises(UnsupportedContent, match="unreadable image data"):
-        await fetch_image_data_uri(f"{SITE}/cut.png", _deadline())
+        await fetch_image(f"{SITE}/cut.png", _deadline())
 
 
 async def test_an_image_past_the_size_limit_is_refused(fake_web: FakeWeb) -> None:
     fake_web.add(f"{SITE}/huge", _image(PNG + b"\0" * (MAX_IMAGE_MB * 1024 * 1024)))
 
     with pytest.raises(TooLarge):
-        await fetch_image_data_uri(f"{SITE}/huge", _deadline())
+        await fetch_image(f"{SITE}/huge", _deadline())
 
 
 async def test_an_error_status_is_refused(fake_web: FakeWeb) -> None:
     fake_web.add(f"{SITE}/gone", Page(body=PNG, status=404, content_type="image/png"))
 
     with pytest.raises(WebError):
-        await fetch_image_data_uri(f"{SITE}/gone", _deadline())
+        await fetch_image(f"{SITE}/gone", _deadline())
 
 
 async def test_an_image_on_a_private_address_is_never_requested(
@@ -94,7 +97,7 @@ async def test_an_image_on_a_private_address_is_never_requested(
     fake_web.add(f"http://{INTRANET_HOST}/secret.png", _image(PNG))
 
     with pytest.raises(UnsafeUrl):
-        await fetch_image_data_uri(f"http://{INTRANET_HOST}/secret.png", _deadline())
+        await fetch_image(f"http://{INTRANET_HOST}/secret.png", _deadline())
     assert fake_web.requests == []
 
 
@@ -104,7 +107,7 @@ async def test_a_redirect_to_a_private_address_is_refused(fake_web: FakeWeb) -> 
     )
 
     with pytest.raises(UnsafeUrl):
-        await fetch_image_data_uri(f"{SITE}/a.png", _deadline())
+        await fetch_image(f"{SITE}/a.png", _deadline())
     assert fake_web.gets(f"http://{INTRANET_HOST}/secret.png") == 0
 
 
@@ -117,7 +120,7 @@ async def test_the_callers_redirect_check_is_asked(fake_web: FakeWeb) -> None:
         return False
 
     with pytest.raises(WebError):
-        await fetch_image_data_uri(f"{SITE}/a.png", _deadline(), allow_hop=refuse)
+        await fetch_image(f"{SITE}/a.png", _deadline(), allow_hop=refuse)
     assert asked and fake_web.gets(f"{SITE}/b.png") == 0
 
 
@@ -163,7 +166,7 @@ async def test_an_animated_image_on_a_page_is_not_read(fake_web: FakeWeb) -> Non
     fake_web.add(f"{SITE}/anim.webp", _image(_animated_webp(), "image/webp"))
 
     with pytest.raises(UnsupportedContent, match="animated image"):
-        await fetch_image_data_uri(f"{SITE}/anim.webp", _deadline())
+        await fetch_image(f"{SITE}/anim.webp", _deadline())
 
 
 async def test_a_slow_check_is_bounded_by_the_images_deadline(fake_web: FakeWeb, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,7 +179,7 @@ async def test_a_slow_check_is_bounded_by_the_images_deadline(fake_web: FakeWeb,
     monkeypatch.setattr(images, "check_image", lambda content: time.sleep(2) or ImageCheck.OK)
 
     with pytest.raises(TimedOut):
-        await fetch_image_data_uri(f"{SITE}/slow.png", Deadline.after(0.5))
+        await fetch_image(f"{SITE}/slow.png", Deadline.after(0.5))
 
 
 @pytest.mark.parametrize(
