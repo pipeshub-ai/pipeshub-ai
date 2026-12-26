@@ -872,8 +872,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._unread_page_sites: set[str] = set()
         self._read_libraries: set[str] = set()
         self._read_pages: set[str] = set()
-        # The record a reindex is at, once it has read its permissions.
-        self._reindex_access_read: set[str] = set()
+        # The record a reindex is at, once it has written its access: as read, or withdrawn.
+        self._reindex_access_written: set[str] = set()
         # Stored records a complete listing left out and Graph could not read this run: kept, not confirmed.
         self._unconfirmed_records = 0
         # Every Graph and SharePoint REST request of this connector passes it: only reads leave the process.
@@ -5433,12 +5433,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         reindex must not send. Saved filters that cannot be read stop the reindex. ``read``: a file's item, as the
         reindex's filter check just read it.
 
-        Past the freshness bound a record whose permissions this did not read loses its access, whatever stopped the
+        Past the freshness bound a record whose access this did not write loses it, whatever stopped the
         read (an item not reached, not placed, not mapped, an error). Decided here, once for every kind of record, so
         no early return below keeps grants nothing confirmed."""
-        self._reindex_access_read.clear()
+        self._reindex_access_written.clear()
         found = await self._fetch_updated_record(record, users, within=within, read=read)
-        if not self._permissions_stale or record.id in self._reindex_access_read or not record.external_record_id:
+        if not self._permissions_stale or record.id in self._reindex_access_written or not record.external_record_id:
             return found
         await self._withdraw_unread_record(record.external_record_id)
         if found and found is not NOT_REINDEXED:
@@ -5451,8 +5451,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self, record: Record, users: list[AppUser], *, within: "_ReindexFilters | None" = None,
         read: DriveItem | None = None,
     ) -> tuple[Record, list[Permission]] | tuple[str] | None:
-        """``_check_and_fetch_updated_record`` by the kind of record. A read of its permissions is noted in
-        ``_reindex_access_read``."""
+        """``_check_and_fetch_updated_record`` by the kind of record. Once its access is written, as read or
+        withdrawn, it is noted in ``_reindex_access_written``."""
         try:
             record_type = record.record_type
             external_record_id = record.external_record_id
@@ -5551,8 +5551,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # Out of the sync's scope (dates, extensions), or deleted: it leaves PipesHub as the sync removes it.
                 return await self._remove_reindexed_record(record)
 
-            if record_update.permissions_known:
-                self._reindex_access_read.add(record.id)
             if record_update.record is None:
                 return None  # unchanged, and its permissions could not be read: nothing to write
             # Ensure we keep the internal DB ID
@@ -5563,6 +5561,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self.data_entities_processor.on_updated_record_permissions(
                     record_update.record, await self.source_accounts.recheck(record_update.new_permissions or [])
                 )
+                self._reindex_access_written.add(record.id)
             # Only return data if there's an actual update
             if record_update.is_updated:
                 self.logger.debug(f"File record {item_id} has changed at source. Updating.")
@@ -5667,7 +5666,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 access = await self._get_page_access(site_id, page_id, pages_scope)
                 if access is not None:
                     await self._write_access(record, (access[0], await self.source_accounts.recheck(access[1])))
-                    self._reindex_access_read.add(record.id)
+                    self._reindex_access_written.add(record.id)
                 return None
 
             self.logger.debug(f"Page record {page_id} has changed at source. Updating.")
@@ -5708,13 +5707,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Ensure we keep the internal DB ID
             page_record.id = record.id
-            if page_access is not None:
-                self._reindex_access_read.add(record.id)
             if page_access is not None or withdraw:
                 # Replaced as the sync replaces them: on_new_records only adds grants.
                 await self.data_entities_processor.on_updated_record_permissions(
                     page_record, await self.source_accounts.recheck(permissions)
                 )
+                self._reindex_access_written.add(record.id)
 
             return (page_record, permissions)
 
