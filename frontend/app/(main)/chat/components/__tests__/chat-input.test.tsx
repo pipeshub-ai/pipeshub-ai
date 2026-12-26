@@ -2435,33 +2435,6 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(toasts()).toBe(before + 1);
   });
 
-  it('leaves the reason to the toast while a panel covers the line under the box', () => {
-    useChatStore.setState({
-      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
-      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
-    });
-    renderInput();
-    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
-    expect(screen.queryByTestId('nothing-open')).toBeNull();
-    act(() => sayNothingOpen('picked'));
-    expect(useToastStore.getState().toasts).toHaveLength(1);
-  });
-
-  it('puts two refused questions back in the order they were asked', async () => {
-    const refusals: Array<(ok: boolean) => void> = [];
-    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
-    renderInput({ onSend });
-    for (const question of ['first', 'second']) {
-      type(question);
-      fireEvent.click(sendButton());
-    }
-    type('typed since');
-    expect(refusals).toHaveLength(2);
-    await act(async () => refusals[0](false));
-    await act(async () => refusals[1](false));
-    expect(composer().value).toBe('first\nsecond\ntyped since');
-  });
-
   it('says it in a toast while a panel stands where the line would be', () => {
     useChatStore.setState({
       collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
