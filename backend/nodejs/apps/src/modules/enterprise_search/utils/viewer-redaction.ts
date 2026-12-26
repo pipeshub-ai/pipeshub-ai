@@ -384,6 +384,7 @@ const askAccess = async (
     knowledgeLimit?: KnowledgeLimitClaim;
     include?: ['provenance'];
     connectionLimit?: ConnectionLimit;
+    includePlaceholders?: true;
   },
   deadline: number,
 ): Promise<AccessAnswer> => {
@@ -495,6 +496,9 @@ const askAccess = async (
  * the query service answers by the read's deadline less a margin, without
  * provenance if that is all the time allows. A failed or slow pass leaves
  * provenance out. A record settled as unreadable is not asked.
+ *
+ * With `placeholders`, a placeholder folder the viewer may browse counts as readable (what a
+ * source picker offers); `known` must then not be shared with a check made without it.
  */
 export const readableRecordIds = async (
   appConfig: AppConfig,
@@ -504,6 +508,7 @@ export const readableRecordIds = async (
   known: Readable = newReadable(),
   timeoutMs = 15000,
   opts: { provenance?: boolean } = {},
+  placeholders = false,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
   // is not asked again; the other waits for its answer, but no longer than its own deadline.
@@ -537,6 +542,7 @@ export const readableRecordIds = async (
     known,
     timeoutMs,
     opts,
+    placeholders,
   );
   for (const k of mine) pending.set(k, asking);
   try {
@@ -582,6 +588,7 @@ const askReadable = async (
   known: Readable,
   timeoutMs: number,
   opts: { provenance?: boolean },
+  placeholders: boolean,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
@@ -650,6 +657,7 @@ const askReadable = async (
       knowledgeLimit?: KnowledgeLimitClaim;
       include?: ['provenance'];
       connectionLimit?: ConnectionLimit;
+      includePlaceholders?: true;
     }> = [];
     const count = Math.max(
       Math.ceil(askIds.length / ACCESS_CHECK_BATCH),
@@ -666,6 +674,7 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
+        ...(placeholders && { includePlaceholders: true }),
         ...(opts.provenance === true && {
           include: ['provenance'] as ['provenance'],
           ...(viewer.connectionLimit && {

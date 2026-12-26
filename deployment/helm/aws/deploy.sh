@@ -99,6 +99,7 @@ Options:
   --purge                  With --destroy, also delete this cluster's database disks,
                            snapshots, backup vault, saved secret-key, and the
                            default bucket pipeshub-<cluster>-<account>-<region>.
+                           The saved key can be restored for 30 days.
                            A different --bucket is refused. Implies --destroy.
                            The KMS key is kept. Not allowed with --existing-cluster
   -y, --yes                Do not ask for confirmation
@@ -455,11 +456,22 @@ purge_cluster_data() {
   fi
 
   step "Saved secret-key"
-  if aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" >/dev/null 2>&1; then
-    aws secretsmanager delete-secret --secret-id "${CLUSTER}/secret-key" --force-delete-without-recovery >/dev/null
-    note "deleted ${CLUSTER}/secret-key"
-  else
+  # Backups kept elsewhere may still need this key, so it keeps its recovery window.
+  local deleted_on
+  if deleted_on="$(trap - ERR; aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" \
+      --query DeletedDate --output text 2>&1)"; then
+    if [[ -n "$deleted_on" && "$deleted_on" != None ]]; then
+      note "${CLUSTER}/secret-key is already scheduled for deletion. This purge does not extend the time left to restore it"
+    else
+      aws secretsmanager delete-secret --secret-id "${CLUSTER}/secret-key" --recovery-window-in-days 30 >/dev/null
+      note "scheduled ${CLUSTER}/secret-key for deletion in 30 days"
+    fi
+    note "To keep it, for a backup you still have or to deploy ${CLUSTER} again:"
+    note "  aws secretsmanager restore-secret --region ${REGION} --secret-id ${CLUSTER}/secret-key"
+  elif [[ "$deleted_on" == *ResourceNotFoundException* ]]; then
     note "none"
+  else
+    note "could not look up ${CLUSTER}/secret-key, so it was left as it is: ${deleted_on}"
   fi
 
   note "KMS key alias/${CLUSTER}-eks was kept. The next deploy reuses it."
@@ -628,7 +640,7 @@ read_saved_key() { # SAVED_KEY stays empty when there is no saved copy; returns 
       --query SecretString --output text 2>"${STATE_DIR}/secret-error")"; then
     err="$(cat "${STATE_DIR}/secret-error")"
     if [[ "$err" == *"marked for deletion"* ]]; then
-      SAVED_ERROR="${id} is scheduled for deletion. Restore it, then re-run: aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}"
+      SAVED_ERROR="${id} is scheduled for deletion, as --purge leaves it. Restore it, then re-run (a new install can use the same key): aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}"
     else
       SAVED_ERROR="cannot read ${id}. The script needs secretsmanager:GetSecretValue on it: ${err}"
     fi
@@ -768,7 +780,8 @@ check_secret_key() {
     if ! $KEY_REUSE_AGREED; then
       note "Secrets Manager already holds ${id} and the cluster has no Secret ${SECRET_NAME}."
       note "A new random key could not read anything encrypted with the saved one. To start over with a new key instead,"
-      note "stop here and run: aws secretsmanager delete-secret --region ${REGION} --secret-id ${id} --force-delete-without-recovery"
+      note "stop here and delete it. This cannot be undone, and backups made with it become unreadable:"
+      note "  aws secretsmanager delete-secret --region ${REGION} --secret-id ${id} --force-delete-without-recovery"
       confirm "Reuse the saved secret-key?"
       KEY_REUSE_AGREED=true
     fi
@@ -1031,6 +1044,25 @@ apply_bucket_setting() {
   esac
 }
 
+# What a purge leaves of the secret-key. A deletion that is already scheduled keeps its own date, which is not
+# printed: AWS documents DeletedDate both as that date and as the day of the request.
+purge_key_outlook() {
+  local id="${CLUSTER}/secret-key" deleted_on
+  local lost="Once it is gone, unless a copy below holds it, nothing encrypted with it can be read again"
+  if deleted_on="$(trap - ERR; aws secretsmanager describe-secret --secret-id "$id" \
+      --query DeletedDate --output text 2>&1)"; then
+    if [[ -z "$deleted_on" || "$deleted_on" == None ]]; then
+      echo "the cluster's, and the saved copy ${id}, which Secrets Manager can restore for 30 days. The copy was not compared with the cluster's. ${lost}"
+    else
+      echo "the cluster's. The saved copy ${id} is already scheduled for deletion, and this purge does not extend that. It was not compared with the cluster's. To keep it, restore it now: aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}. ${lost}"
+    fi
+  elif [[ "$deleted_on" == *ResourceNotFoundException* ]]; then
+    echo "the cluster's. NO copy is saved in Secrets Manager. ${lost}. To save it first, answer no and run --destroy without --purge, which says how"
+  else
+    echo "the cluster's, and the saved copy ${id} if there is one: it could not be looked up. Secrets Manager can restore it for 30 days, if its deletion was not scheduled before. ${lost}"
+  fi
+}
+
 list_destroy_targets() {
   local bucket
   bucket="${BUCKET:-$(default_bucket_name)}"
@@ -1047,7 +1079,7 @@ list_destroy_targets() {
   if $PURGE; then
     note "  - database volumes and snapshots of ${CLUSTER}, backup plan ${CLUSTER}-daily and vault ${CLUSTER}"
     note "  - s3://${bucket} with every file and version in it"
-    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's, deleted for good. Unless a copy below holds it, nothing encrypted with it can be read again"
+    note "  - secret-key: $(purge_key_outlook)"
   fi
   if [[ -z "$DOMAIN" ]]; then
     note "  - no DNS record (pass --domain to remove the one that points at this load balancer)"
@@ -1625,7 +1657,9 @@ cat <<EOF
   Do this before anyone uploads a file. App pods do not share a local disk.
 
   1. $(if [[ -n "$DNS_ELSEWHERE" ]]; then printf '%s still points at %s, not here.\n     Point it at %s, then' "$DOMAIN" "$DNS_ELSEWHERE" "$ALB_HOST"; else printf 'Now'; fi) open ${FRONTEND_PUBLIC_URL} and create the admin account.
-     Until an admin exists, anyone who reaches the load balancer can create it.
+     Releases up to 1.3.0, the default image included, do not ask for a setup token: until an admin exists,
+     anyone who reaches the load balancer can create it. Later releases ask for the token. Read it with:
+     kubectl get secret ${SECRET_NAME} -n ${NAMESPACE} -o jsonpath='{.data.setup-token}' | base64 -d
   2. secret-key is saved in Secrets Manager as ${CLUSTER}/secret-key.
 
   Re-run this command to update. Remove with:
