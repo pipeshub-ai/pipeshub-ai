@@ -8,6 +8,7 @@ import base64
 import bisect
 import contextlib
 import hashlib
+import json
 import math
 import mimetypes
 import re
@@ -152,6 +153,15 @@ from app.connectors.sources.notion.per_user import (
     parse_identity,
     refresh_connection,
     refresh_lock,
+)
+from app.connectors.sources.notion.row_properties import (
+    ROW_FORMAT,
+    TABLE_NOTE,
+    is_row,
+    render_row_properties,
+    row_mark_of,
+    shown_columns,
+    with_row_mark,
 )
 from app.ee.permission_sync.notion_per_user import NotionPerUserPermissionsMixin, user_grant
 from app.sources.external.notion.notion import NotionDataSource
@@ -486,6 +496,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _COMMENT_RECHECK_SYNCS_PER_CYCLE = 24
     # Pages whose sync-time comments are kept for the stream that indexes them.
     _SYNC_COMMENTS_CACHE_MAX = 20000
+    # Row values the sync keeps for the streams to come, as JSON text; in memory they take a few times this.
+    _ROW_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
     def __init__(
         self,
@@ -551,6 +563,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # page id -> (revision, comments_by_block) the sync read; the stream indexing that
         # revision uses them instead of one comments call per block again.
         self._sync_comments: dict[str, tuple[str | None, dict[str, list[tuple[dict[str, Any], str]]]]] = {}
+        # Per-user mode, database rows: page id -> (revision, shown properties) the sync listed, so the
+        # stream needs no page read.
+        self._row_properties: dict[str, tuple[str | None, dict[str, Any] | None, int]] = {}
+        self._row_properties_bytes = 0
         # Per-user mode (a team connector only): each user's own credential decides what they see.
         self._per_user = False
         # One client per user credential, so concurrent calls never share a mutable token.
@@ -1059,6 +1075,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _run_per_user_sync(self) -> None:
         """One pass per connected user, in turn, each with that user's own credential."""
         now = get_epoch_timestamp_in_ms()
+        # Once per run, not per user's pass: indexing may not have reached the earlier passes' rows yet.
+        self._row_properties, self._row_properties_bytes = {}, 0
         try:
             datasource = await self._get_fresh_datasource()
             await self._assert_required_capabilities(datasource)
@@ -1473,7 +1491,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if r.external_record_id and not r.is_placeholder
             }
 
-            missing = [obj for i, obj in live.items() if i not in stored]
+            # Also read again: a row or table stored before it said its values as it does now.
+            missing = [
+                obj for i, obj in live.items()
+                if i not in stored or self._is_read_again(stored[i], obj, object_type)
+            ]
             batch: list[tuple[Record, list[Permission]]] = []
             for obj in missing:
                 records = await self._records_for_search_object(obj, object_type)
@@ -2190,6 +2212,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not indexing_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
+        mark = self._row_mark(payload, object_type)
+        record.external_revision_id = with_row_mark(record.external_revision_id, mark)
+        if mark and indexing_enabled and object_type == "page":
+            self._keep_row_properties(payload, record.external_revision_id)
         rows = await self._with_user_grants([(record, [])], active_connection())
         await self.data_entities_processor.on_new_records(rows)
         self.logger.debug(
@@ -2487,6 +2513,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     record.external_record_id,
                     parser,
                     parent_page_url=parent_page_url,
+                    leading=await self._row_property_blocks(record, parser, parent_page_url),
                 )
                 # Comments of the blocks just rendered: one walk instead of a second one over the
                 # page, and a failed comment fetch fails the stream instead of indexing the page
@@ -3449,9 +3476,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not obj_id:
             return out
 
+        mark = self._row_mark(obj_data, object_type)
         existing = await self.data_entities_processor.get_record_by_external_id(self.connector_id, obj_id)
         known = existing is not None and not getattr(existing, "is_placeholder", False)
         same_edit = known and _edit_part(existing.external_revision_id) == _edit_part(record.external_revision_id)
+        if mark is None and known and self._per_user:
+            # Another reader is told this page is a row. Dropping the mark here would have it indexed every sync.
+            mark = row_mark_of(existing.external_revision_id)
         if same_edit:
             # Keeps the comment digest or row marker that last_edited_time alone does not show.
             record.external_revision_id = existing.external_revision_id
@@ -3463,6 +3494,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 )
             elif not same_edit:
                 self._fresh_data_sources.add(obj_id)
+            record.external_revision_id = with_row_mark(record.external_revision_id, mark)
             return out
 
         if not same_edit:
@@ -3477,6 +3509,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # Unchanged since the last sync (the watermark overlap re-reads it): its attachments
             # and comments were read then, so skip the block walk.
             self.progress.note_unchanged(await self._note_stored_files_kept(obj_id))
+            record.external_revision_id = with_row_mark(record.external_revision_id, mark)
+            if mark and indexing_enabled and existing.external_revision_id != record.external_revision_id:
+                self._keep_row_properties(obj_data, record.external_revision_id)
             return out
 
         try:
@@ -3503,9 +3538,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         # Comments do not move last_edited_time, so their state is part of the revision: a
         # rechecked page whose comments changed is indexed again, an unchanged one is not.
-        record.external_revision_id = _with_comment_digest(
+        record.external_revision_id = with_row_mark(_with_comment_digest(
             _edit_part(record.external_revision_id), comments_by_block
-        )
+        ), mark)
         self._walked_pages.add(obj_id)
         self._sync_comments.pop(obj_id, None)
         files_indexing_enabled = self.indexing_filters.is_enabled(IndexingFilterKey.FILES)
@@ -3538,6 +3573,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         )
         if will_stream and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
             self._sync_comments[obj_id] = (record.external_revision_id, comments_by_block)
+        if will_stream and self._per_user:
+            self._keep_row_properties(obj_data, record.external_revision_id)
 
         for file_record in files:
             if not files_indexing_enabled:
@@ -3589,7 +3626,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         page_id: str,
         parser: NotionBlockParser,
         parent_page_url: Optional[str] = None,
-        comments_by_block: Optional[Dict[str, List[Tuple[Dict[str, Any], str]]]] = None
+        comments_by_block: Optional[Dict[str, List[Tuple[Dict[str, Any], str]]]] = None,
+        leading: list[Block] | None = None,
     ) -> BlocksContainer:
         """
         Fetch all blocks from a Notion page recursively and build BlocksContainer.
@@ -3599,11 +3637,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             parser: NotionBlockParser instance
             parent_page_url: Optional parent page URL to use for image blocks without weburl
             comments_by_block: Optional dict of block_id -> List of (comment_dict, block_id) for attaching comments
+            leading: blocks placed before the page's own
 
         Returns:
             BlocksContainer with all blocks and block groups
         """
-        blocks: List[Block] = []
+        blocks: List[Block] = list(leading or [])
         block_groups: List[BlockGroup] = []
 
         # Recursively process all blocks starting from root
@@ -3662,6 +3701,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         metadata = metadata_response.data.json() if metadata_response.data else {}
+        if self._per_user:
+            metadata = {**metadata, "properties": shown_columns(metadata.get("properties") or {})}
 
         # Step 2: Fetch all rows with pagination
         all_rows: List[Dict[str, Any]] = []
@@ -3740,11 +3781,78 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             get_user_child_callback=user_child,
             # Relations, people and text cut at 25 items in the row are read in full.
             property_items_fetcher=property_items_fetcher(datasource, self.logger),
+            note=TABLE_NOTE if self._per_user else None,
         )
 
         self.logger.debug(f"Fetched data source {data_source_id}: {len(block_groups)} tables, {len(blocks)} rows")
 
         return BlocksContainer(blocks=blocks, block_groups=block_groups)
+
+    # ==================== Database rows (per-user mode) ====================
+
+    def _row_mark(self, obj: dict[str, Any], object_type: str) -> str | None:
+        """The mark a per-user row or table carries in its revision; no other record has one."""
+        if not self._per_user or not (object_type == "data_source" or is_row(obj)):
+            return None
+        return ROW_FORMAT
+
+    def _is_read_again(self, stored: Record, obj: dict[str, Any], object_type: str) -> bool:
+        mark = self._row_mark(obj, object_type)
+        return mark is not None and row_mark_of(stored.external_revision_id) != mark
+
+    def _keep_row_properties(self, page: dict[str, Any], revision: str | None) -> None:
+        # A page that is not a row keeps none: the stream then needs no read to find that out. A marked one
+        # was a row to another reader: nothing is kept, and the stream reads it.
+        if not is_row(page) and row_mark_of(revision):
+            replaced = self._row_properties.pop(page["id"], None)
+            self._row_properties_bytes -= replaced[2] if replaced else 0
+            return
+        # Only what is shown is held; None for a page that is not a row.
+        properties = shown_columns(page.get("properties") or {}) if is_row(page) else None
+        size = len(json.dumps(properties))
+        replaced = self._row_properties.pop(page["id"], None)
+        self._row_properties_bytes -= replaced[2] if replaced else 0
+        if self._row_properties_bytes + size <= self._ROW_CACHE_MAX_BYTES:
+            self._row_properties[page["id"]] = (revision, properties, size)
+            self._row_properties_bytes += size
+
+    async def _row_property_blocks(
+        self, record: Record, parser: NotionBlockParser, page_url: str | None
+    ) -> list[Block]:
+        """A database row's own property values, as the first block of its page. One page read,
+        and none when the sync just listed this revision."""
+        # Whether the page is a row is its parent's to say, as Notion holds it, never the record's revision's.
+        if not self._per_user:
+            return []
+        page_id = record.external_record_id
+        datasource = await self._get_fresh_datasource()
+        cached = self._row_properties.pop(page_id, None)
+        if cached is not None:
+            self._row_properties_bytes -= cached[2]
+        if cached is not None and cached[0] == record.external_revision_id:
+            properties = cached[1]
+        else:
+            response = await datasource.retrieve_page(page_id)
+            # Without this read the page would be indexed as if the row had no values.
+            raise_for_stream_fetch(
+                success=response.success,
+                has_payload=response.data is not None,
+                connector=self.display_name,
+                status=response.status_code,
+                message=response.error,
+            )
+            page = response.data.json()
+            properties = (page.get("properties") or {}) if is_row(page) else None
+        if properties is None:
+            return []
+        text = await render_row_properties(
+            page_id, properties, parser, fetch_items=property_items_fetcher(datasource, self.logger),
+        )
+        # No source_id: it is not a Notion block, so no comments are asked for or attached to it.
+        return [Block(
+            id=str(uuid4()), index=0, type=BlockType.TEXT, sub_type=BlockSubType.PARAGRAPH,
+            format=DataFormat.TXT, data=text, weburl=page_url,
+        )]
 
     async def _fetch_page_attachments_and_comments(
         self,
