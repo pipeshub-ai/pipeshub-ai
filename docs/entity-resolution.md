@@ -579,7 +579,10 @@ The rebuild runs on one indexing replica at a time (Redis leader
 on the document after a restart. The cursor is valid only for the marker in
 `entityIndexTarget`; under a new marker the pass starts over.
 
-- A pass with write failures is retried from the start twice.
+- A pass with write failures is retried from the start twice, after 2 and then
+  4 minutes, so a short outage of the embedding provider does not use up every
+  attempt. The whole rebuild loop waits, other connectors and orgs included; a
+  change of embedding model ends the wait, and a restart forgets it.
 - After that, the document is marked done with `entityIndexExhausted: true`
   and its failure count kept.
 - A document whose pages raise on 10 consecutive ticks is also given up, so
