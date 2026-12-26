@@ -101,9 +101,9 @@ class NormalizationContext:
     day_first: bool = False
 
 
-# A date in numbers with its year last: "26/08/2026", "n.7-3-26", but not the "01-01/2024" inside an ISO interval. The
-# dotted form is left out: it is day first anywhere.
-_YEAR_LAST = re.compile(r"(?<!\w)(?<!\d[/-])(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2})\b")
+# A date in numbers with its year last: "26/08/2026", "n.7-3-26". A year-first date is matched whole and has no groups, so
+# nothing inside "2024-01-01/2024-03-31" is taken for one. The dotted form is left out: it is day first anywhere.
+_YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2}))\b")
 # Letters a text needs before its language decides: "Due date" alone is detected as Italian.
 _LANGUAGE_LETTERS = 40
 # Languages whose own order for such a date is not day first, or not one order.
@@ -112,6 +112,8 @@ _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
 
 def _readings(found: re.Match[str]) -> tuple[date | None, date | None]:
     """A year-last date read day first, and read month first; ``None`` for a day the calendar does not have."""
+    if not found[1]:
+        return None, None
     first, second, year = int(found[1]), int(found[3]), int(found[4])
     if len(found[4]) == 2:
         year += 2000 if year < 69 else 1900  # the century dateparser gives it
@@ -135,11 +137,13 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     month_first = any(by_month and not by_day for by_day, by_month in readings)
     if day_first != month_first:
         return day_first
-    if sum(map(str.isalpha, "".join(texts)[:1000])) < _LANGUAGE_LETTERS:
-        return False
-    from app.modules.parsers.text_splitting import detect_language
+    from app.modules.parsers.text_splitting import (
+        _DETECTION_SAMPLE_CHARS,
+        detect_language,
+    )
 
-    return detect_language("\n".join(texts)) not in _NOT_DAY_FIRST
+    sample = "\n".join(texts).strip()[:_DETECTION_SAMPLE_CHARS]
+    return sum(map(str.isalpha, sample)) >= _LANGUAGE_LETTERS and detect_language(sample) not in _NOT_DAY_FIRST
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:

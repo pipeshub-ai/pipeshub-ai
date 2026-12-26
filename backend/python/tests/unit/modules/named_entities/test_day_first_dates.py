@@ -33,6 +33,9 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     ([ENGLISH, "Lot 31/02/2026, lot 26/00/2026."], False),  # days no calendar has settle nothing
     (["Il contratto n.07/03/2026 è valido per dodici mesi dalla firma delle parti."], True),
     ([ITALIAN, "Periodo 2026-03-26/2026-04-01."], True),  # an ISO interval holds no year-last date
+    (["Periodo 07/03/2026-26/08/2026"], True),  # both ends of a compact range count
+    (["Period 07/03/2026-08/26/2026"], False),
+    ([" " * 3000 + ITALIAN], True),
     (["Due date: 07/03/2026"], False),  # too short for its language to be told
     (["Expires 07/03/2026"], False),
     ([], False),
