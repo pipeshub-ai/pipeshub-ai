@@ -1471,6 +1471,53 @@ async def test_a_provider_failure_on_a_closing_reply_being_continued_keeps_the_e
     assert done.status == "completed" and await _final_text(world) == PASTED
 
 
+async def test_a_failure_after_a_closing_reply_was_continued_twice_keeps_the_earlier_answer() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), _cut("Saving failed "), _cut("again, so please co"), reply("never"))
+    done = await world.run(world.kernel(_Between(port, 5, _fail), wrap=_rules(), review=_SendsBack()))  # type: ignore[arg-type]
+
+    assert done.status == "completed" and await _final_text(world) == PASTED
+    assert _final(world) == {"outcome": "answered"}
+
+
+async def test_money_running_out_after_a_closing_reply_was_continued_twice_keeps_the_earlier_answer() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), _cut("Saving failed "), _cut("again, so please co"), reply("never"))
+    model = Ledgered(port, FakeWrapUp(can_hold=False), allow=4)
+    done = await world.run(world.kernel(model, wrap=_rules(), review=_SendsBack()))  # type: ignore[arg-type]
+
+    assert done.status == "completed" and await _final_text(world) == PASTED
+    assert _final(world) == {"outcome": "answered"}
+
+
+CORRECTED = "The corrected write-up: the hotel cap is 250 USD a night and the flight cap is 900 USD"
+
+
+async def test_a_reply_to_later_work_that_a_turn_limit_cuts_off_replaces_the_earlier_answer() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=5)
+    _, port = scripted(reply("", BAD), reply(PASTED), reply("No."), _look(1), _cut(CORRECTED), reply("never"))
+    presenter = _Ending()
+    review = _SendsBack("No.")
+    _ = await world.run(world.kernel(port, wrap=_rules(), review=review, presenter=presenter))  # type: ignore[arg-type]
+
+    text = await _final_text(world)
+    assert len(port.calls) == 5 and CORRECTED in text and PASTED not in text
+    assert presenter.seen[-1].truncated_by == "turns" and presenter.seen[-1].answer_holds is None
+
+
+async def test_words_beside_a_call_after_the_closing_do_not_replace_the_earlier_answer() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=4)
+    narrated = _look(1).model_copy(update={"text": "Let me look that up again before I write anything more about it."})
+    _, port = scripted(reply("", BAD), reply(PASTED), reply("No."), narrated, reply(""))
+    _ = await world.run(world.kernel(port, wrap=_rules(), review=_SendsBack("No.")))  # type: ignore[arg-type]
+
+    assert PASTED in await _final_text(world)
+
+
 @pytest.mark.parametrize("category", TOOL_KINDS)
 async def test_a_closing_tool_that_answers_with_nothing_adds_nothing(category: str) -> None:
     world, _ = _world()
