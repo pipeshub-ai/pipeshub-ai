@@ -154,6 +154,7 @@ import {
   CHAT_ATTACHMENT_CONNECTOR,
   MAX_ANSWER_LOOKUP,
   MAX_CONVERSATION_ERRORS,
+  PartVersionsUnsettledError,
   SessionExistsError,
 } from './types';
 import { orgOfCall } from './mongo-org';
@@ -278,6 +279,8 @@ const logger = new Logger({ service: 'conversation-repository' });
 
 /** Tries of a share write whose sharing changed under it (a standalone server, where nothing else orders them). */
 const SHARE_WRITE_ATTEMPTS = 3;
+/** Tries of `currentPartVersions` while a row's text keeps moving under it, before it fails as unreadable. */
+const PART_VERSION_READ_ATTEMPTS = 3;
 
 /** A source deleted meanwhile (a fork's artifacts are copied before its rows) is gone; a row from before the field is not. */
 const LIVE_SOURCE = { isDeleted: { $ne: true } } as const;
@@ -382,6 +385,7 @@ const DETAIL_FIELDS = {
   projectVisibility: 1,
   metadata: 1,
   agentKey: 1,
+  isTemporary: 1,
   rev: 1,
 };
 
@@ -3514,6 +3518,24 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = oid(orgOfCall(orgId));
     const ids = [...new Set(messageIds)].filter((id) => validIds(id));
     if (ids.length === 0) return [];
+    // The text and the conversation state are two reads here, where PostgreSQL reads them in one statement. An edit and
+    // a share between them would pair the old text with the new audience, so the state counts only when every row's
+    // revision is the same after it as before it (`contentRev` only moves up). Retried, then thrown, never served.
+    for (let attempt = 1; ; attempt += 1) {
+      const { versions, moved } = await this.readPartVersions(orgId, org, ids);
+      if (moved.length === 0) return versions;
+      if (attempt >= PART_VERSION_READ_ATTEMPTS) {
+        throw new PartVersionsUnsettledError(versions, moved);
+      }
+    }
+  }
+
+  /** One attempt of `currentPartVersions`: the rows that held still, and the ids of those that moved during it. */
+  private async readPartVersions(
+    orgId: string,
+    org: mongoose.Types.ObjectId,
+    ids: string[],
+  ): Promise<{ versions: PartVersionDto[]; moved: string[] }> {
     const rows = await ChatSessionMessage.find(
       { _id: { $in: oids(ids) }, orgId: org },
       {
@@ -3550,7 +3572,7 @@ export class MongoConversationRepository implements ConversationRepository {
           metadata?: Record<string, unknown> | null;
         }>
       >();
-    if (rows.length === 0) return [];
+    if (rows.length === 0) return { versions: [], moved: [] };
     const byId = new Map(
       (
         await this.currentSessionStates(
@@ -3567,7 +3589,46 @@ export class MongoConversationRepository implements ConversationRepository {
         }) => [sessionId, state],
       ),
     );
-    return rows.flatMap((row) => {
+    const after = await ChatSessionMessage.find(
+      { _id: { $in: rows.map((r) => r._id) }, orgId: org },
+      // The copied author too: an owner transfer writes it without a revision, and a row naming no author is
+      // registered under the owner read beside it (`registrationOf`).
+      {
+        _id: 1,
+        sessionId: 1,
+        contentRev: 1,
+        removedAt: 1,
+        [`metadata.${PART_AUTHOR_FIELD}`]: 1,
+      },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sessionId: mongoose.Types.ObjectId;
+          contentRev?: number;
+          removedAt?: Date;
+          metadata?: Record<string, unknown> | null;
+        }>
+      >();
+    const now = new Map(after.map((r) => [String(r._id), r]));
+    const movedIds = new Set(
+      rows
+        .filter((row) => {
+          const again = now.get(String(row._id));
+          return (
+            again === undefined ||
+            String(again.sessionId) !== String(row.sessionId) ||
+            (again.contentRev ?? 0) !== (row.contentRev ?? 0) ||
+            (again.removedAt != null) !== (row.removedAt != null) ||
+            again.metadata?.[PART_AUTHOR_FIELD] !==
+              row.metadata?.[PART_AUTHOR_FIELD]
+          );
+        })
+        .map((row) => String(row._id)),
+    );
+    const versions = rows.flatMap((row) => {
+      if (movedIds.has(String(row._id))) return [];
       const session = byId.get(String(row.sessionId));
       if (session === undefined) return [];
       return [
@@ -3597,6 +3658,7 @@ export class MongoConversationRepository implements ConversationRepository {
         },
       ];
     });
+    return { versions, moved: [...movedIds] };
   }
 
   async currentSessionStates(

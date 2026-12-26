@@ -132,6 +132,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
     });
 
+    it('appliedFilters keep which sources named with @ were picked for the chat too', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const node = { name: 'Plans', nodeType: 'app', connector: 'KB', mentioned: true };
+      const applied = { apps: [{ id: 'both', ...node, picked: true }, { id: 'named', ...node }], kb: [] };
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: applied });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal(applied);
+    });
+
     it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, {}, userMsg('old'));
@@ -2430,6 +2439,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(before).to.include({ _id: s._id, title: 'first', failReason: 'x', failedRunBy: user });
       expect(before.conversationErrors!.map((e) => e.message)).to.deep.equal(['e2']);
       expect(before.rev).to.be.a('number');
+      expect(before).to.not.have.property('isTemporary');
+      const temporary = await open(org, user, { isTemporary: true });
+      expect((await repo.findDetail(CHAT, temporary._id, org))!.isTemporary).to.equal(true);
       const updatedAt = (await repo.findById(s._id))!.updatedAt;
       const renamed = await repo.renameSession(CHAT, s._id, org, 'second');
       expect(renamed).to.include({ _id: s._id, title: 'second' });

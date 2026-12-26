@@ -27,7 +27,7 @@ whoever signed up is its administrator. Do all of this, in this order:
 Use Docker Engine 28 or newer: [older releases](https://docs.docker.com/engine/network/port-publishing/) let
 machines on the same network segment reach ports published to localhost.
 
-The templates already require `PIPESHUB_SETUP_TOKEN` (16 characters or more). Checking it is planned for a later
+The templates already require `PIPESHUB_SETUP_TOKEN` (16 to 256 printable ASCII characters; use letters, digits, `-` and `_`). Checking it is planned for a later
 release; 1.3.0 ignores it. They also set `PIPESHUB_HARDENED`, which 1.3.0 does not read either.
 
 Browsers need HTTPS on any address other than `localhost`.
