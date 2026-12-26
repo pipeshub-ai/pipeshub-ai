@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import { onSessionEnd } from './session-cache';
 import { i18n } from '@/lib/i18n';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError } from './api-error';
 
@@ -42,31 +43,112 @@ export function errorToastIdOf(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null ? toastedErrors.get(error) : undefined;
 }
 
-// Which request each failed call was: a notice about it ends when that request succeeds.
-const failurePlaces = new WeakMap<object, string>();
+// What each notice on show is about, so that a request succeeding ends only the notice about that same request.
+// Kept here: the store is not imported.
 
-export function markFailurePlace(error: unknown, place: string): void {
-  if (typeof error === 'object' && error !== null) failurePlaces.set(error, place);
+/** One failed send. `key` says which request it was; without one, no success ends its notice. */
+interface Failure {
+  key?: string;
+  at: number;
+  /** False once the session it was sent in has ended. */
+  current: () => boolean;
 }
 
-/** The requests each notice on show is about, and how it is taken away. Kept here: the store is not imported. */
-const noticePlaces = new Map<string, { places: Set<string>; end: (id: string) => void }>();
+let clock = 0;
+/** Orders sends and failures: a success answers a failure only if it was sent after it. */
+export const nextMoment = (): number => (clock += 1);
+
+const failures = new WeakMap<object, Failure>();
+
+export function markFailedRequest(error: unknown, key: string | undefined, current: () => boolean): void {
+  if (typeof error === 'object' && error !== null) failures.set(error, { key, at: nextMoment(), current });
+}
+
+function failureOf(error: unknown): Failure {
+  const unknownRequest: Failure = { at: nextMoment(), current: () => true };
+  if (typeof error !== 'object' || error === null) return unknownRequest;
+  const known = failures.get(error) ?? unknownRequest;
+  failures.set(error, known);
+  return known;
+}
+
+const NOTICES_KEPT = 50;
+const FAILURES_KEPT_PER_NOTICE = 20;
+
+interface Notice {
+  failures: Set<Failure>;
+  /** No success ends it: it is about more, or about an earlier session, than what is kept here. */
+  stays: boolean;
+  end: (id: string) => void;
+}
+const noticeFailures = new Map<string, Notice>();
+
+function keepOpen(notice: Notice): void {
+  notice.stays = true;
+  notice.failures.clear();
+}
 
 export function noteFailureNotice(id: string, error: unknown, end: (id: string) => void): void {
-  const place = typeof error === 'object' && error !== null ? failurePlaces.get(error) : undefined;
-  if (!place) return;
-  const notice = noticePlaces.get(id) ?? { places: new Set<string>(), end };
-  notice.places.add(place);
-  noticePlaces.set(id, notice);
+  const notice = noticeFailures.get(id) ?? { failures: new Set<Failure>(), stays: false, end };
+  noticeFailures.set(id, notice);
+  if (!notice.stays) {
+    const failure = failureOf(error);
+    for (const older of notice.failures) {
+      // One from an ended session is kept: a success in this one does not answer it.
+      const replaces = failure.key === older.key && older.at < failure.at && older.current();
+      if (failure.key && replaces) notice.failures.delete(older);
+    }
+    notice.failures.add(failure);
+    if (notice.failures.size > FAILURES_KEPT_PER_NOTICE) keepOpen(notice);
+  }
+  // The store says when a notice ends; this bounds what is kept should it not.
+  for (const oldest of noticeFailures.keys()) {
+    if (noticeFailures.size <= NOTICES_KEPT) break;
+    noticeFailures.delete(oldest);
+  }
 }
 
-/** A request succeeded: a notice about nothing but its earlier failure ends. */
-export function endFailureNotices(place: string): void {
-  for (const [id, { places, end }] of noticePlaces) {
-    if (!places.delete(place) || places.size > 0) continue;
-    noticePlaces.delete(id);
-    end(id);
+/** The notice is gone, however it ended. */
+export function forgetFailureNotice(id: string): void {
+  noticeFailures.delete(id);
+}
+
+export function forgetFailureNotices(): void {
+  noticeFailures.clear();
+}
+
+// A notice can outlast a sign-out; nothing of the requests it was about does, and no later success answers it.
+onSessionEnd(() => noticeFailures.forEach(keepOpen));
+
+/** What is kept about the notices on show, for tests. */
+export const keptAboutNotices = (): string =>
+  JSON.stringify([...noticeFailures].map(([id, notice]) => [id, [...notice.failures]]));
+
+/** Takes the matching failures off a notice, which ends when it is about nothing else. */
+function takeOff(id: string, matches: (failure: Failure) => boolean): void {
+  const notice = noticeFailures.get(id);
+  if (!notice) return;
+  let taken = false;
+  for (const failure of notice.failures) {
+    if (matches(failure)) taken = notice.failures.delete(failure) || taken;
   }
+  if (!taken || notice.failures.size > 0) return;
+  noticeFailures.delete(id);
+  notice.end(id);
+}
+
+/** The request `key`, sent at `sentAt`, succeeded. */
+export function endFailureNotices(key: string | undefined, sentAt: number): void {
+  if (!key) return;
+  for (const id of noticeFailures.keys()) {
+    takeOff(id, (failure) => failure.key === key && failure.at < sentAt && failure.current());
+  }
+}
+
+/** Another notice now tells of this failed request: its own stays only for what else it is about. */
+export function leaveFailureNotice(id: string, error: unknown): void {
+  const own = failureOf(error);
+  takeOff(id, (failure) => failure === own || (own.key !== undefined && failure.key === own.key));
 }
 
 // The API client's error toasts raised in the current task, and when the last

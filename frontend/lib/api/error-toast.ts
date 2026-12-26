@@ -121,9 +121,9 @@ export function showErrorToast(error: ProcessedError, deferred = false): void {
 }
 
 /**
- * A component's own error toast for a failed call. One toast shows at a time,
- * so a plain `toast.error(title)` would replace the API client's toast and lose
- * the server's reason. This keeps it:
+ * A component's own error toast for a failed call. A plain `toast.error(title)`
+ * raised later would be a second notice beside the API client's, without the
+ * server's reason. This gives one notice for the failure:
  * - the API client's toast for this error is still up: it takes `title` (what
  *   failed) and keeps the server's reason and reference under it;
  * - otherwise (a quiet call, an error from our own code, or the API toast has

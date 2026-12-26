@@ -1,8 +1,8 @@
-import axios, { AxiosError, InternalAxiosRequestConfig, isAxiosError } from 'axios';
+import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig, isAxiosError } from 'axios';
 import { useAuthStore } from '@/config';
 import { ErrorType, extractApiErrorMessage, processError, ProcessedError } from './api-error';
 import { showErrorToast } from './error-toast';
-import { endFailureNotices, markFailurePlace } from './error-description';
+import { endFailureNotices, markFailedRequest, nextMoment } from './error-description';
 import {
   refreshOrSignOut,
   sessionOver,
@@ -13,6 +13,7 @@ import {
   signOutExpired,
 } from './token-refresh';
 import { captureSession } from './session-cache';
+import { requestKeyOf } from './request-fingerprint';
 import { sessionUnavailableMessage } from './session-notice';
 import { missingSetupOf, watchSetupRequired } from './setup-required';
 import { i18n } from '@/lib/i18n';
@@ -33,6 +34,8 @@ declare module 'axios' {
      * arrives after it ended is dropped. Do not set it or copy it into another request.
      */
     sessionCurrent?: () => boolean;
+    /** @internal Set by apiClient itself: when the request was sent, to order it against failures. */
+    sentAt?: number;
   }
 }
 
@@ -107,16 +110,14 @@ export async function decodeErrorBody(data: unknown): Promise<unknown> {
   }
 }
 
-/** Which request this is, for the notices about it. */
-const placeOf = (config: { method?: string; url?: string }) => `${(config.method ?? 'get').toUpperCase()} ${config.url ?? ''}`;
+/** Which request this is, for the notices about it. No body is kept: see `requestKeyOf`. */
+const keyOf = (config: AxiosRequestConfig) => requestKeyOf(config, apiClient.getUri(config));
 
 function rejectShown(
   processedError: ProcessedError,
-  config:
-    | { method?: string; url?: string; suppressErrorToast?: boolean | ((error: ProcessedError) => boolean) }
-    | undefined,
+  config: AxiosRequestConfig | undefined,
 ): Promise<never> {
-  if (config) markFailurePlace(processedError, placeOf(config));
+  if (config) markFailedRequest(processedError, keyOf(config), config.sessionCurrent ?? (() => true));
   const suppress = config?.suppressErrorToast;
   const suppressed = typeof suppress === 'function' ? suppress(processedError) : suppress;
   if (!suppressed && missingSetupOf(processedError) === null) {
@@ -161,6 +162,8 @@ apiClient.interceptors.request.use(
   async (config) => {
     // Kept on the 401 retry, which passes the same config back in.
     config.sessionCurrent ??= captureSession();
+    // Set on every send, the 401 retry included.
+    config.sentAt = nextMoment();
     config.baseURL = getApiBaseUrl();
     applyElectronOverrides(config);
 
@@ -195,7 +198,7 @@ apiClient.interceptors.request.use(
         accessToken = refreshed;
       }
       // No answer: send with the token we have and let the server decide, unless it has run out.
-      // The "Reconnecting…" notice says it already, and one toast shows at a time: no error toast in its place.
+      // The "Reconnecting…" notice says it already: no error toast beside it.
       else if (isTokenExpired(accessToken, 0)) return Promise.reject(sessionUnavailable());
     }
 
@@ -218,7 +221,9 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => {
     if (sessionEnded(response.config)) return dropped();
-    endFailureNotices(placeOf(response.config));
+    // A caller may accept an error status as an answer; that is not the request succeeding.
+    const { sentAt } = response.config;
+    if (response.status < 400 && sentAt !== undefined) endFailureNotices(keyOf(response.config), sentAt);
     return response;
   },
   async (error: AxiosError) => {

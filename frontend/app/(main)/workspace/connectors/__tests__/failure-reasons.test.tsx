@@ -26,6 +26,7 @@ const { useAuthStore } = await import('@/lib/store/auth-store');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { clearSessionCache } = await import('@/lib/api/session-cache');
 const { useToastStore } = await import('@/lib/store/toast-store');
+const { toastApiFailure } = await import('@/lib/api/error-toast');
 const { useConnectorsStore } = await import('../store');
 const { SyncButton } = await import('../components/instance-card/primitives');
 const { InlineEditableName } = await import('../components/inline-editable-name');
@@ -338,5 +339,49 @@ describe('Demo data switch, refused by the server', () => {
         description: 'Your admin turned the demo off for everyone. Reference: req-d1',
       },
     ]);
+  });
+});
+
+describe('Refresh all: the grouped notice takes over only what it groups', () => {
+  const broken = { status: 500, data: {} };
+  const denied = { status: 403, data: { error: { message: 'Not yours to refresh' } } };
+
+  const post = (url: string) => apiClient.post(url).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  const group = async () => {
+    const results = await Promise.allSettled([apiClient.post('/items/a'), apiClient.post('/items/b')]);
+    const failures = results.flatMap((r, i) =>
+      r.status === 'rejected' ? [{ id: ['a', 'b'][i], error: r.reason as unknown }] : []
+    );
+    toastItemFailures(new ItemFailuresError('Refresh failed', failures), 'Refresh failed', (id) => id);
+  };
+  const titles = () => shown().map((t) => t.title);
+
+  it('keeps an unrelated failure that has the same words as one of them', async () => {
+    fakeApi({ 'POST /settings': [broken, { status: 200 }], 'POST /items/a': broken, 'POST /items/b': denied });
+    toastApiFailure(await post('/settings'), "Couldn't save settings");
+
+    await group();
+
+    expect(titles().sort()).toEqual(["Couldn't save settings", 'Refresh failed']);
+    await apiClient.post('/settings');
+    expect(titles()).toEqual(['Refresh failed']);
+  });
+
+  it('leaves no notice of its own items beside it', async () => {
+    fakeApi({ 'POST /items/a': broken, 'POST /items/b': denied });
+    await group();
+    expect(titles()).toEqual(['Refresh failed']);
+  });
+
+  it('is ended once every request it groups has succeeded', async () => {
+    fakeApi({ 'POST /items/a': [broken, { status: 200 }], 'POST /items/b': [denied, { status: 200 }] });
+    await group();
+    await apiClient.post('/items/a');
+    expect(titles()).toEqual(['Refresh failed']);
+    await apiClient.post('/items/b');
+    expect(titles()).toEqual([]);
   });
 });

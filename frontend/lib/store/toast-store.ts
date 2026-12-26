@@ -8,6 +8,8 @@ import { onSessionEnd } from '@/lib/api/session-cache';
 import {
   describeFailure,
   errorToastIdOf,
+  forgetFailureNotice,
+  forgetFailureNotices,
   forgetApiErrorToast,
   isUntoldFailure,
   recentApiErrorToast,
@@ -99,6 +101,7 @@ function fireClose(id: string, reason: ToastCloseReason): void {
 /** While a replacement is under way, the `onClose` calls it owes: they run once the new toast is in place (see `presentToast`). */
 let deferredCloses: [string, ToastCloseReason][] | null = null;
 function closeOrDefer(id: string, reason: ToastCloseReason): void {
+  forgetFailureNotice(id);
   if (deferredCloses) deferredCloses.push([id, reason]);
   else fireClose(id, reason);
 }
@@ -193,11 +196,11 @@ const forwardedIds = new Map<string, string>();
 
 // The API client's toast for a failed call carries the server's reason. The
 // component that made the call usually raises its own "Failed to …" toast in its
-// `catch`, and with one toast at a time that would replace the reason. So an
+// `catch`, which would be a second notice without the reason. So an
 // error toast with nothing under its title, raised while that failure is still
 // being handled (the same task, see `markApiErrorToast`), is folded into the API
 // toast instead: its title, the server's reason under it. A bare error toast
-// raised later is about something else and replaces it as any toast would.
+// raised later is about something else and is a notice of its own.
 const API_ERROR_FOLD_MS = 2000;
 // Set while `toast.promise` shows the outcome of a promise whose error the API
 // client did not show. That error is known not to be the API toast's failure, so
@@ -638,6 +641,7 @@ export const useToastStore = create<ToastStore>()(
         closeForReplaced.clear();
         forwardedIds.clear();
         forgetApiErrorToast();
+        forgetFailureNotices();
         removalTimers.forEach((timer) => {
           if (timer.handle) clearTimeout(timer.handle);
         });
