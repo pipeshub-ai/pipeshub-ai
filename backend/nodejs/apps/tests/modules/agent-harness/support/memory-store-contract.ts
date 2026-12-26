@@ -399,7 +399,7 @@ export function describeMemoryStoreContract(
     it('a list can leave out memories learned from a source, or not known to be learned from none', async () => {
       const mine = (over: Partial<MemoryEntry>) => memoryFixture({ ownerId: 'fred', ...over });
       const none = mine({ createdAt: 1 });
-      const sourced = mine({ createdAt: 9, label: { complete: true, sources: [{ kind: 'record', recordId: 'rec-1' }] } as MemoryEntry['label'] });
+      const sourced = mine({ createdAt: 9, label: { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-1' }] } });
       const partial = mine({ createdAt: 8, label: { complete: false, sources: [] } });
       const unnamed = mine({ createdAt: 7, unnamedReads: true });
       const unsaid = mine({ createdAt: 6, unnamedReads: undefined });
