@@ -120,7 +120,8 @@ async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[
 
 @pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}], ids=["removed", "switched-off"])
 async def test_an_heir_who_cannot_act_gets_nothing(graph: tuple[Any, str], state: dict[str, bool]) -> None:
-    await an_heir_who_cannot_act_gets_nothing(*graph, state)
+    async with org_document(*graph):
+        await an_heir_who_cannot_act_gets_nothing(*graph, state)
 
 
 @pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])
