@@ -299,7 +299,8 @@ cd ~/pipeshub
 ./rollback.sh --dry-run   # show what would happen
 ```
 
-Rollback verifies the target image exists before touching anything and keeps a copy
+Rollback verifies the target image of the configured repository (`PIPESHUB_IMAGE`)
+exists, on this machine or in its registry, before touching anything and keeps a copy
 of `.env`. If the older version does not become healthy, it says that the rollback
 failed, restores `.env` and starts the version that ran before again.
 
@@ -307,7 +308,9 @@ failed, restores `.env` and starts the version that ran before again.
 data, the older image may not understand it and the correct recovery is
 restoring a backup. The script says so before proceeding.
 
-**A rollback keeps these Compose files.** A target image older than the release
+**A rollback keeps these Compose files** unless the install has the target
+release's files in `.pipeshub-releases/` (kept by an upgrade of a `curl` install).
+A target image older than the release
 that put the sandbox broker behind the Docker API proxy (R43-SOCK) runs the app
 with them but not code execution. The script reads the target's
 `ai.pipeshub.sandbox-plane.version` label, says so, asks at a terminal, and
