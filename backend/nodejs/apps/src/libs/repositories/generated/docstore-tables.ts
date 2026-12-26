@@ -79,6 +79,7 @@ export interface ContentProjects {
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
+  access_mark: string | null;
 }
 
 export interface ContentPrompts {
