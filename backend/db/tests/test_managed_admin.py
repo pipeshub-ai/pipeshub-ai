@@ -385,6 +385,69 @@ def test_the_bootstrap_leaves_a_membership_the_administrator_already_had_as_it_w
             su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
 
 
+@pytest.fixture
+def bare_admin(cluster):
+    """A database owned by an administrator that is not a superuser; nothing bootstrapped yet."""
+    def clean(su) -> None:
+        su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+        _drop_roles(su)
+        for role in (ADMIN, "admins group"):
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(role)))
+    with cluster.admin() as su:
+        clean(su)
+        su.execute(sql.SQL("CREATE ROLE {} " + ADMIN_ATTRS).format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(_ident(DB), _ident(ADMIN)))
+    yield {"host": "127.0.0.1", "port": cluster.port, "user": ADMIN, "dbname": DB, "autocommit": True}
+    with cluster.admin() as su:
+        clean(su)
+
+
+MEMBERSHIPS = ("SELECT grantor::regrole::text, inherit_option, set_option, admin_option FROM pg_auth_members"
+               " WHERE roleid = 'pipeshub_owner'::regrole AND member = current_user::regrole ORDER BY 1")
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["set only", "no membership of its own"])
+def test_the_bootstrap_installs_extensions_with_an_inherited_admin_option(cluster, bare_admin, own):
+    """The ADMIN option may come through a group: then the group is the grantor, and the administrator cannot name itself."""
+    group = _ident("admins group")
+    with psycopg.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED)
+        with cluster.admin() as su:
+            su.execute(sql.SQL("CREATE ROLE {}").format(group))
+            su.execute(sql.SQL("GRANT pipeshub_owner TO {} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE").format(group))
+            su.execute(sql.SQL("GRANT {} TO {} WITH INHERIT TRUE").format(group, _ident(ADMIN)))
+            su.execute(sql.SQL("REVOKE pipeshub_owner FROM {} CASCADE").format(_ident(ADMIN)))
+            if own:
+                su.execute(sql.SQL("GRANT pipeshub_owner TO {} WITH INHERIT FALSE, SET TRUE GRANTED BY {}").format(_ident(ADMIN), group))
+        before = c.execute(MEMBERSHIPS).fetchall()
+        assert before == ([('"admins group"', False, True, False)] if own else [])
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute(MEMBERSHIPS).fetchall() == before
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+
+
+def test_nobody_revokes_the_membership_while_the_bootstrap_borrows_it(cluster, bare_admin):
+    """A revocation that landed between the reading and the grant would be undone by the restoring."""
+    tried = []
+
+    class Interrupted(psycopg.Connection):
+        def execute(self, query, *args, **kwargs):
+            if isinstance(query, str) and query.startswith("GRANT pipeshub_owner TO CURRENT_USER"):
+                with cluster.admin() as su:
+                    su.execute("SET lock_timeout = '300ms'")
+                    with pytest.raises(psycopg.errors.LockNotAvailable):
+                        su.execute(sql.SQL("REVOKE pipeshub_owner FROM {0} GRANTED BY {0}").format(_ident(ADMIN)))
+                tried.append(True)
+            return super().execute(query, *args, **kwargs)
+
+    with psycopg.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED)
+        c.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE")
+    with Interrupted.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+    assert tried == [True]
+
+
 def test_the_bootstrap_installs_extensions_as_an_administrator_that_is_not_a_superuser(cluster):
     """``PG_BOOTSTRAP_EXTENSIONS`` on a managed service: the administrator may create the extension but holds no SET on the
     schema's owner. The trusted extensions stand for every extension the service lets its administrator create."""
