@@ -463,6 +463,10 @@ PORTS: dict[str, tuple[str, str]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "harness_core.context.results.ResultCut": (
+        "a callable type (``__call__`` only) for a pure function of its arguments, no store: the navigate tool's "
+        "``cut_listing`` is the one registered; test_navigate_fits_the_model_window.py runs it through cap_result and cap_text"
+    ),
     "harness_core.kernel.durable.ports.NoteAwarePreRunStep": (
         "an optional capability of a PreRunStep (memory v2 B1), not a store: MemoryPacketStep runs PreRunStepContract, and "
         "test_memory_packet.py drives the kernel passing the session's noted references to it"
