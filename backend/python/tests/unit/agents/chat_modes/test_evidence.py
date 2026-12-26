@@ -174,7 +174,8 @@ class TestCitationsInAnAnswer:
     def test_every_id_of_a_grouped_link_counts(self) -> None:
         mapper, _ = self._mapper()
         text, _, removed, removed_refs = accepted_turn_citations("A [source](ref8,ref9).", mapper)
-        assert (removed, removed_refs) == (1, 2)
+        assert text == "A."
+        assert (removed, removed_refs) == (2, 2)  # one link for each source of the group
 
     @pytest.mark.parametrize(("written", "ids"), [
         ("Fact [source]([ref8]).", 1),            # a wrapped id

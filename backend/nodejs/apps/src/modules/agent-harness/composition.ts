@@ -649,9 +649,10 @@ export interface AgentHarnessDependencies {
   forks?: {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
+    /** What the chat's page shows a person, which their copy follows. */
+    shown?: ShownAnswers;
     objects: WorkspaceObjectBytes;
     sources: SourcesForCopier;
-    shown?: ShownAnswers;
   };
   /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
   askedAgain?: AskedAgainFor;

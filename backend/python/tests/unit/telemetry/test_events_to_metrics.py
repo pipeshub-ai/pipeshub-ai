@@ -39,7 +39,7 @@ def _delta(sample: str, emit) -> float:
 def test_the_plugin_listens_to_every_catalogued_event() -> None:
     """Nothing the application says goes unheard. The two governor events are heard by the ops exporter wiring;
     the broker events and the per-call ones (a model call, a tool call, an indexing stage, a retrieval, an outbound
-    request, a pool sample, the warning that scope-filter serving was switched on in the start that first turned the
+    request, a pool sample, a refused address, the warning that scope-filter serving was switched on in the start that first turned the
     scope fields on) are announced for other plug-ins: no usage metric is defined on them, so this one records nothing
     from them. The record status counts and a job's exit are heard by the ops exporter wiring too. So
     are the ends of searches, chat and agent turns, sync runs and connector removals:
@@ -52,6 +52,7 @@ def test_the_plugin_listens_to_every_catalogued_event() -> None:
         "http.client.request.completed", "db.pool.sampled",
         "permission.serving.switched_on_with_fields",
         "search.completed", "answer.completed", "connector.sync.completed", "connector.removed",
+        "outbound_address.refused",
     }
     for name, handler in listeners.handlers().items():
         assert platform_events.is_listening(name, handler), name

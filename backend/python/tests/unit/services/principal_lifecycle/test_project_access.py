@@ -281,13 +281,13 @@ async def test_a_record_that_is_deleted_while_items_are_given_back_is_not_writte
     g, kv = _with_heir(), FakeKv({})
     await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
     await _hand_over(g, kv)
-    update_node = g.update_node
+    update_node_fields_if_match = g.update_node_fields_if_match
 
     async def deleted_meanwhile(*a: Any, **k: Any) -> Any:  # noqa: ANN401
         kv.keys.pop(handover_key(ORG, "u1"), None)
-        return await update_node(*a, **k)
+        return await update_node_fields_if_match(*a, **k)
 
-    g.update_node = deleted_meanwhile
+    g.update_node_fields_if_match = deleted_meanwhile
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 2
     assert handover_key(ORG, "u1") not in kv.keys
 
@@ -301,16 +301,16 @@ async def test_what_a_removal_records_while_items_are_given_back_comes_back_with
         {"c": "apps", "id": "owned", "at": 5, "name": "owned", "set": {"createdBy": "u1"}, "heirRole": "READER"},
     ]}
     g.docs["apps"]["owned"]["createdBy"] = g.docs["apps"]["shared"]["createdBy"] = "heir"
-    update_node = g.update_node
+    update_node_fields_if_match = g.update_node_fields_if_match
 
     async def removed_meanwhile(*a: Any, **k: Any) -> Any:  # noqa: ANN401
-        g.update_node = update_node
+        g.update_node_fields_if_match = update_node_fields_if_match
         await record_handover(g, kv, ORG, "u1", heir_user_id="heir", heir_key="hk", items=[
             {"c": "apps", "id": "shared", "at": 5, "name": "shared", "set": {"createdBy": "u1"}},
         ])
-        return await update_node(*a, **k)
+        return await update_node_fields_if_match(*a, **k)
 
-    g.update_node = removed_meanwhile
+    g.update_node_fields_if_match = removed_meanwhile
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 1
     assert [i["id"] for i in kv.keys[key]["items"]] == ["shared"]
     assert g.docs["apps"]["shared"]["createdBy"] == "heir"
