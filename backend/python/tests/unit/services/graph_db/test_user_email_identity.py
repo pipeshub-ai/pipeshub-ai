@@ -549,6 +549,18 @@ class TestARemovedAccountIsNoStub:
         asyncio.run(_run())
 
     @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    def test_a_changed_peer_is_not_read_again_while_the_first_transaction_may_be_open(self, provider_cls) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            with pytest.raises(OSError, match="store down"):
+                await _run_apply(provider, keep=keep, peers=[removed], changed=True, rollback_error=OSError("store down"))
+            provider.begin_transaction.assert_awaited_once()
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
     @pytest.mark.parametrize("then", ["active again", "moved away", "changes again"])
     def test_one_restored_or_moved_meanwhile_keeps_its_address_and_is_judged_once_more(self, provider_cls, then: str) -> None:
         async def _run() -> None:

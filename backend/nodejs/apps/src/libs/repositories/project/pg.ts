@@ -426,13 +426,18 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
-    opts: { onlyNew?: boolean; tx?: Tx } = {},
+    opts: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(opts.tx, { write: true }, async (k) => {
       const project = await lockLive(k, oid);
       if (!project) return null;
+      if (
+        opts.ownerUserId !== undefined &&
+        project.user_id !== oidOf(opts.ownerUserId)
+      )
+        return null;
       const by = oidOf(addedBy);
       let added = 0;
       for (const m of members) {
