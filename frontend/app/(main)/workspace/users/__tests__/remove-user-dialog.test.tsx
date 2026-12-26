@@ -57,6 +57,7 @@ describe('Remove user dialog', () => {
     expect(await screen.findByText(/private chats, uploaded files, workspaces.*are erased/)).toBeTruthy();
     expect(screen.getByText(/can't be undone/)).toBeTruthy();
     expect(screen.getByText(/shared with others are not erased\. They move to an admin/)).toBeTruthy();
+    expect(screen.getByText("If they are a team's only active owner, an admin becomes its owner.")).toBeTruthy();
   });
 
   it('offers to delete their data instead of handing it over, unticked by default', async () => {

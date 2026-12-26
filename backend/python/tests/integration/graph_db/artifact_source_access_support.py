@@ -15,6 +15,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.models.entities import ArtifactType
 from app.modules.authz.chat_content_access import resolve_read_access
 from app.services.artifact_registry.access import (
+    ARTIFACT_SHARE_GRANT,
     AccessDeniedError,
     ArtifactNotFoundError,
 )
@@ -74,7 +75,11 @@ class SourceWorld:
         }], collection)
 
     async def give(self, record_id: str, who: str) -> None:
-        await self.edge(C.PERMISSION.value, (C.USERS.value, self.key(who)), (C.RECORDS.value, record_id), type="USER", role="READER")
+        # A file is shared itself, so no chat has to open it: what is asked here is its sources.
+        direct = {"grantedVia": ARTIFACT_SHARE_GRANT} if record_id in self.artifacts else {}
+        await self.edge(
+            C.PERMISSION.value, (C.USERS.value, self.key(who)), (C.RECORDS.value, record_id), type="USER", role="READER", **direct,
+        )
 
     async def lose(self, record_id: str, who: str) -> None:
         assert await self.graph.delete_edge(

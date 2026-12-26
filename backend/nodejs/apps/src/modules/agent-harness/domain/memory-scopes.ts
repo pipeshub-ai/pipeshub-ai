@@ -155,9 +155,13 @@ export function pathAllows(path: ServePath, nature: ItemNature): boolean {
   if (path === 'export') return true;
   if (NEVER_SERVED.includes(nature.status)) return false;
   if (path === 'tool') return true;
+  // A packet passage is quoted evidence of what the person said, never a card that counts as their claim, so it may be
+  // of unknown origin (no entry point sends paste marks yet); the packet marks it so and the reader cites, never infers.
+  const origins: readonly MemoryItemOrigin[] =
+    path === 'packet' ? ['typed', 'unknown'] : ['typed'];
   return (
     !TOOL_ONLY.includes(nature.status) &&
-    nature.origin === 'typed' &&
+    origins.includes(nature.origin) &&
     nature.speaker === 'person' &&
     nature.integrity === 'first_party'
   );
