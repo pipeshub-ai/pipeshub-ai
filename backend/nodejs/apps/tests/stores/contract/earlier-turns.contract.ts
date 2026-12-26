@@ -256,7 +256,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }],
       referenceData: [{ name: 'the reference', id: READ, type: 'record' }],
     };
-    const chat = await inOrg(
+    const made = () => inOrg(
       org,
       async () => {
         const opened = await repo.openSession(
@@ -269,10 +269,10 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       },
       ann,
     );
-    const page = await shownTo(org, ann, chat.chatId, [READ]);
+    const page = await shownTo(org, ann, (await made()).chatId, [READ]);
     expect(answersOf(page, 'avocet')).to.have.length(1);
     for (const how of ASKS) {
-      const all = await told(how, org, ann, chat, [READ]);
+      const all = await told(how, org, ann, await made(), [READ]);
       sinon.restore();
       const [theirs, own] = ['avocet', 'plover'].map((name) => all.find((t) => t.content === `${name} answered`));
       expect(theirs, how).to.not.equal(undefined);
