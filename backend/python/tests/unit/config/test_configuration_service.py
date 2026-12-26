@@ -1698,7 +1698,7 @@ class TestKafkaConfigFromEnv:
 
     _STORED = {"brokers": ["old:9092"], "ssl": True, "sasl": {"mechanism": "plain", "username": "u", "password": "p"}}
 
-    async def _read(self, env: dict):
+    async def _read(self, env: dict) -> dict:
         store = AsyncMock()
         store.get_key.return_value = self._STORED
         svc = _build_service(store)
