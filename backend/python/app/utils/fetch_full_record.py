@@ -655,7 +655,7 @@ class _RecordResolver:
         try:
             await get_record(
                 vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
-                self._graph_provider, self._frontend_url,
+                self._graph_provider, self._frontend_url, user_id=self._user_id,
             )
         except StorageDocumentNotFoundError as exc:
             # The store answered that the mapped document is gone (after the reader's own relookup): the record has

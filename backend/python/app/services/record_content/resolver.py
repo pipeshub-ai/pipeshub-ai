@@ -7,7 +7,7 @@ Resolution pipeline:
    `ArtifactRegistryService.resolve()` with logical-name support.
 3. `RecordNotFoundError` if still unresolved.
 4. `authorizer.authorize(actor, record)` — raises `RecordAccessDeniedError` on
-   denial.
+   denial. For a run of a connected app with a limit, a record outside it is not found.
 5. Dispatch on `record.origin` to the appropriate strategy, enforcing
    `max_bytes`.
 
@@ -23,8 +23,10 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 
 from app.models.entities import Record, RecordType
+from app.modules.authz.chat_content_access import is_chat_content
+from app.modules.retrieval.selection_scope import outside_connection
 
-from .authorizer import TieredRecordAuthorizer
+from .authorizer import TieredRecordAuthorizer, _record_id
 from .models import (
     GRAPH_CALLER_BUGS,
     RecordAccessDeniedError,
@@ -39,6 +41,8 @@ from .strategies import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from app.services.artifact_registry.models import Actor
 
 __all__ = ["RecordContentResolver"]
@@ -64,13 +68,17 @@ class RecordContentResolver:
         graph_provider: Any,
         config_service: Any,
         artifact_registry: Any | None = None,
+        connection_sources: Mapping[str, Iterable[str]] | None = None,
     ) -> None:
+        """``connection_sources`` is what the user let the connected app behind this run see
+        (``connection_sources_of`` the turn's filters); None when the run has no such limit."""
         self._graph = graph_provider
         self._config = config_service
         self._artifacts = artifact_registry
         self._authorizer = TieredRecordAuthorizer(graph_provider)
         self._blob_strategy = BlobBackedContentStrategy()
-        self._connector_strategy = ConnectorBackedContentStrategy()
+        self._connection_sources = connection_sources
+        self._connector_strategy = ConnectorBackedContentStrategy(connection_sources)
 
     async def resolve(
         self,
@@ -102,6 +110,7 @@ class RecordContentResolver:
 
         # Of an artifact, the version read is one the reader may open.
         version = await self._authorizer.authorize(reader, record, conversation_id=conversation_id, version=version)
+        await self._refuse_outside_connection(reader, record)
 
         content, source = await self._fetch(record, actor=reader, version=version,
                                             max_bytes=max_bytes, session=session)
@@ -110,6 +119,23 @@ class RecordContentResolver:
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
+
+    async def _refuse_outside_connection(self, reader: Actor, record: object) -> None:
+        """Answer a record the run's connected app may not see like one that does not exist. The files of a chat lie in no source, so no limit names
+        them: the check of who may read them is the whole answer there."""
+        if self._connection_sources is None or is_chat_content(record):
+            return
+        record_id = _record_id(record)
+        try:
+            outside = await outside_connection(
+                self._graph, reader.user_id, reader.org_id, [record_id], self._connection_sources,
+            ) if record_id else True
+        except GRAPH_CALLER_BUGS:
+            raise
+        except Exception as exc:
+            raise graph_did_not_answer(f"Could not check access to record {record_id}") from exc
+        if outside:
+            raise RecordNotFoundError(f"Record not found: {record_id}")
 
     async def _lookup_record(
         self, ref: str, artifact_actor: Actor, conversation_id: str | None

@@ -9,6 +9,7 @@
     "dev": "nodemon src/index.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:tests": "node tests/typecheck-ratchet.js",
+    "routes:inventory": "cross-env TS_NODE_PROJECT=tsconfig.test.json TS_NODE_TRANSPILE_ONLY=1 node -r ts-node/register scripts/route-inventory/generate.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "cross-env TS_NODE_PROJECT=tsconfig.test.json c8 mocha --parallel --jobs 4 && npm run --silent coverage:logic",
@@ -135,6 +136,7 @@
   },
   "overrides": {
     "bn.js": "4.12.3",
+    "bun": "1.4.5",
     "qs": "6.16.1",
     "fast-xml-parser": "5.12.1",
     "glob": "^14.0.6",

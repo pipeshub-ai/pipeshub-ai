@@ -55,6 +55,19 @@ def test_any_record_stores_its_source_attributes_as_text_on_the_record(monkeypat
     assert Record.from_arango_base_record(_base_doc()).source_attributes is None
 
 
+def test_the_record_writes_its_source_attributes_in_the_claim_writers_encoding(monkeypatch) -> None:
+    """The stores' attribute prune looks for a wanted value in this text: KELVIN SIGN written as "\\u212a" held "K"
+    for the reader (which compares in NFC) but not for the prune, so the record was dropped before it was evaluated."""
+    from app.modules.attributes.claims import encode_map
+
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    record = Record.from_arango_base_record(_base_doc())
+    record.source_attributes = {"conn-1/customfield_9": "\u212a", "conn-1/customfield_4": ["Caf\u00e9"]}
+    stored = record.to_arango_base_record()["sourceAttributes"]
+    assert stored == encode_map(record.source_attributes)
+    assert '"K"' in stored and "\\u" not in stored and "Caf\u00e9" in stored
+
+
 def test_a_ticket_keeps_them_on_the_record_not_on_the_ticket_node() -> None:
     ticket = TicketRecord.model_construct(id="t1", org_id="org", source_attributes=VALUES)
     assert "sourceAttributes" not in TicketRecord.to_arango_record(ticket)

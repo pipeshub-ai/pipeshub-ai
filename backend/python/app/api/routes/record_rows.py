@@ -34,6 +34,7 @@ from app.modules.record_rows.ext import RowsFilterOff
 from app.modules.retrieval.selection_scope import names_below_apps
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001 - FastAPI reads the annotation
 from app.utils import error_class
+from app.utils.store_deadline import store_deadline
 
 router = APIRouter(tags=["Records"])
 logger = logging.getLogger(__name__)
@@ -95,7 +96,8 @@ async def record_rows(
     work_until = started + DEADLINE_SECONDS - _MARGIN
 
     async def work() -> dict[str, Any]:
-        excluded = await _excluded_demo_apps(graph_provider, config_service, org_id, user_id)
+        with store_deadline(work_until):  # the demo-app read too: nothing this answer starts runs on past it
+            excluded = await _excluded_demo_apps(graph_provider, config_service, org_id, user_id)
         return await compute_rows(
             graph_provider, ext, req, org_id=org_id, user_id=user_id, config_service=config_service,
             deadline=work_until, bound=bound, excluded_app_ids=excluded,

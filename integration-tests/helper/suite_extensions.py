@@ -10,6 +10,8 @@ finds there:
   ``PYTHON_ADMIN_ROUTES``, ``ADMIN_BODIES``, ``PYTHON_CONDITIONAL_ADMIN``,
   ``PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY``, ``SWITCHED_OFF`` and ``NOT_SERVED``;
 * ``admin_route_table.py`` may also add handlers to ``PYTHON_BEHIND_NODE_ADMIN``;
+* ``admin_routes.py`` may define ``ADMIN_MIDDLEWARES`` (its admin checks' run-time names) and
+  ``SOURCE_READER_DIFFERS`` (admin routes the source reader and the route inventory disagree on, with why);
 * ``admin_route_conditional_table.py`` may define ``CONDITIONAL_ROUTES`` and
   ``WORLD_GROUPS``;
 * ``admin_route_conditional_world.py`` may define ``BUILDERS``: a group name of
