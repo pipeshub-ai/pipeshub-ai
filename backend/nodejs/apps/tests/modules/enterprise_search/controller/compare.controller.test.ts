@@ -159,13 +159,10 @@ describe('compare.controller', () => {
       _id: '111111111111111111111111',
       compareOf: PARENT,
     });
-    (repo.listBranches as sinon.SinonStub)
-      .onFirstCall()
-      .resolves([live, branch({ _id: '222222222222222222222222' })])
-      .onSecondCall()
-      .resolves([live, branch({ _id: '222222222222222222222222' })])
-      .onThirdCall()
-      .resolves([branch()]);
+    const tried = branch({ _id: '222222222222222222222222' });
+    (repo.listBranches as sinon.SinonStub).callsFake(async () =>
+      (fork.createCompareBranch as sinon.SinonStub).called ? [branch()] : [live, tried, stale],
+    );
     (repo.listStaleBranches as sinon.SinonStub).resolves([
       stale,
       { ...stale, compareOf: undefined } as ChatSessionDto,
@@ -182,7 +179,9 @@ describe('compare.controller', () => {
     );
     expect(out.status).to.equal(200);
     expect(out.body).to.deep.equal({ branchConversationId: BRANCH });
-    expect((repo.discardBranches as sinon.SinonStub).called).to.equal(true);
+    const discarded = (repo.discardBranches as sinon.SinonStub).args.flatMap(([, , ids]) => ids as string[]);
+    expect(discarded).to.include.members([tried._id, stale._id]);
+    expect(discarded).to.not.include(live._id);
     expect(remove.called).to.equal(true);
   });
 
@@ -440,6 +439,24 @@ describe('compare.controller', () => {
       rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({})], [OTHER]: [answer({})] });
       expect((await choose(BRANCH)).status).to.equal(200);
       expect(discarded()).to.have.members([BRANCH, OTHER]);
+    });
+
+    it('stays when it was left unchosen for more than a day, and so does one nobody can read the journal of', async () => {
+      const old = (id: string) => branch({ _id: id, compareFromMessageId: 'ffffffffffffffffffffffff', metadata: { compareFromSeq: 1 } } as never);
+      const [acted, unknown, idle] = [OTHER, '222222222222222222222222', '333333333333333333333333'].map(old);
+      // Of another chat than the one asked about, so only the sweep comes to them.
+      (repo.listBranches as sinon.SinonStub).callsFake(async (_org: string, chat: string) =>
+        chat === PARENT ? [] : [acted, unknown, idle],
+      );
+      const elsewhere = '444444444444444444444444';
+      (repo.listStaleBranches as sinon.SinonStub).resolves([acted, unknown, idle].map((b) => ({ ...b, compareOf: elsewhere })));
+      (repo.findOwned as sinon.SinonStub).callsFake(async (_scope: unknown, id: string) => parent({ _id: id }));
+      repo.reserveRun!.callsFake(heldAs);
+      rowsAre({ [acted!._id]: [answer({ parts: ACTED })], [unknown!._id]: [answer({ runId: 'gone' })], [idle!._id]: [answer({})] });
+      await compare(() => ({ hasRun: async () => true }) as never);
+      expect(discarded()).to.include(idle!._id);
+      expect(discarded()).to.not.include.members([acted!._id]);
+      expect(discarded()).to.not.include.members([unknown!._id]);
     });
 
     for (const choice of [BRANCH, 'primary'])

@@ -60,7 +60,7 @@ const ANSWER = 'e'.repeat(24);
 const ALLOWED = new Error('went on to the active run');
 
 /** The chat's rows: a question and its answer, by whom each names. */
-const chat = (names: { question?: string; answer?: string }, added: boolean): void => {
+const chat = (names: { question?: string; answer?: string }, added: boolean, addedBy?: string): void => {
   const by = (senderId?: string) => (senderId !== undefined ? { senderId } : {});
   const question = { _id: 'f'.repeat(24), seq: 1, messageType: 'user_query', content: 'q', ...by(names.question) };
   const answer = {
@@ -68,7 +68,7 @@ const chat = (names: { question?: string; answer?: string }, added: boolean): vo
     seq: 2,
     messageType: 'bot_response',
     content: 'a',
-    parts: added ? [{ type: 'user_input', content: 'And for contractors?', messageSeq: 1 }] : [],
+    parts: added ? [{ type: 'user_input', content: 'And for contractors?', messageSeq: 1, ...(addedBy !== undefined && { askedBy: addedBy }) }] : [],
     ...by(names.answer),
   };
   setConversationRepository({
@@ -164,6 +164,14 @@ describe('Who may generate an answer again, asked before anything is removed', (
       await refused(outcome(OWNER), 'Someone else added messages');
       sinon.restore();
       chat({}, true);
+      expect(await outcome(OWNER)).to.equal(ALLOWED);
+    });
+
+    it(`${name}: a copied answer whose messages name another person is not generated again, one that names nobody else is`, async () => {
+      chat({}, true, WRITER);
+      await refused(outcome(OWNER), 'Someone else added messages');
+      sinon.restore();
+      chat({}, true, OWNER);
       expect(await outcome(OWNER)).to.equal(ALLOWED);
     });
 

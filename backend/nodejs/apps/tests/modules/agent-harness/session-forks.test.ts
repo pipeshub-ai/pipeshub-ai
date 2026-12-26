@@ -114,7 +114,7 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
 
   it('a question that is itself a copy keeps only a recorded author: its own fields can name who copied it', () => {
     const copied = (messageType: string, more: Record<string, unknown> = {}): ForkSourceMessage =>
-      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more });
+      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more }, []);
     const authors = (...source: ForkSourceMessage[]): unknown[] =>
       forkTranscript(source, OWNER, OWNER).map((m) => m.fields.metadata?.[PART_AUTHOR_FIELD]);
     expect(authors(copied('user_query', { authorUserId: OWNER }))).to.deep.equal([undefined]);
@@ -267,7 +267,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             ...(m.extra?.['appliedFilters'] !== undefined ? { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> } : {}),
             ...(m.extra?.['sourcesRead'] !== undefined ? { sourcesRead: m.extra['sourcesRead'] } : {}),
           },
-          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
+          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }, []).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
           ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),

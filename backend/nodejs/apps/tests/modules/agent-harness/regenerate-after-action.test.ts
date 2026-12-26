@@ -282,6 +282,13 @@ it('ranApprovedCall finds the mark at any depth, and only that', () => {
   expect(ranApprovedCall(undefined)).to.equal(false);
 });
 
+it("another model's answer to the same question counts as the answer itself does", async () => {
+  const acted = over(intent(run(), { effect: 'write', sink: OUT }));
+  await refuses(acted, { compared: [{ runId: 'loop-run' }, { runId: RUN }] });
+  await cannotTell(over(), { compared: [{ runId: RUN }] });
+  expect(await verdict(over(run()), { compared: [{ runId: RUN }] })).to.equal('again');
+});
+
 describe('the saved step of an action says so', () => {
   const part = (journal: ActivityJournal): Record<string, unknown> => {
     const found = buildParts(foldTimeline(journal.events, RUN)).find((saved) => saved['type'] === 'tool_call');

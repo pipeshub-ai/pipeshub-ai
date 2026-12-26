@@ -30,6 +30,7 @@ const { ASSISTANT_CTX, useChatStore } = await import('../../store');
 const { buildExternalStoreConfig } = await import('../../runtime');
 const { useCompareStore } = await import('../compare-store');
 const controller = await import('../compare-controller');
+const { streamRegenerateForSlot } = await import('../../streaming');
 const { columnStatus } = await import('../column-state');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { MAX_SLOTS } = await import('../../types');
@@ -637,20 +638,43 @@ describe('leaving the comparison', () => {
     });
     await send();
     await vi.waitFor(() => expect(turn()?.userMessageId).toBe('u1'));
-    controller.discardCompare(primarySlotId);
+    void controller.dropCompare(primarySlotId, { cancelPrimary: false });
     await vi.waitFor(() => expect(turn()).toBeUndefined());
     createBranch();
     await vi.waitFor(() => expect(events.filter((e) => e === 'choose primary').length).toBeGreaterThan(0));
     expect(sentStreams.some((s) => s.path === BRANCH)).toBe(false);
   });
 
-  it('discardCompare (regenerate) drops the branch without stopping the primary', async () => {
+  const REGENERATE = '/api/v1/conversations/conv-1/message/bot-conv-1/regenerate';
+  const again = (edit?: { query: string }) => streamRegenerateForSlot(primarySlotId, 'bot-conv-1', MODEL_A, undefined, edit);
+
+  it('asking for the primary answer again drops the other one first, without stopping the primary', async () => {
     enableCompare();
     await runToCompletion();
-    controller.discardCompare(primarySlotId);
-    await vi.waitFor(() => expect(events).toContain('choose primary'));
+    events.length = 0;
+    streams[REGENERATE] = planOf(finish('conv-1', 'Again', MODEL_A));
+    await again();
+    expect(events).toEqual(['choose primary', `stream ${REGENERATE}`]);
     expect(turn()).toBeUndefined();
     expect(api.count('POST /api/v1/conversations/conv-1/cancel')).toBe(0);
+  });
+
+  it.each([
+    ['Regenerate', undefined],
+    ['Edit', { query: 'And Q4?' }],
+  ])('%s sends nothing and keeps both answers, with the reason, when the other one stays', async (_what, edit) => {
+    enableCompare();
+    await runToCompletion();
+    const branchSlotId = turn()!.branchSlotId!;
+    const shown = slotOf(primarySlotId).messages;
+    chooseAnswers(400, ACTED);
+    events.length = 0;
+    await again(edit);
+    expect(events).toEqual([]);
+    expect(turn()).toMatchObject({ choosing: false, chooseReason: ACTED });
+    expect(slotOf(branchSlotId)).toBeDefined();
+    expect(slotOf(primarySlotId).messages).toEqual(shown);
+    expect(slotOf(primarySlotId).composerRestore ?? undefined).toBe(edit?.query);
   });
 });
 

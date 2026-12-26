@@ -6,6 +6,8 @@ export interface StoredStep {
   /** The text, and a message's files. */
   content?: string;
   attachments?: unknown;
+  /** Of a message in a copied answer: the person who added it, when it was not the copy's owner. */
+  askedBy?: string;
   /** A call that acted (`IMessagePart.approved`). */
   approved?: boolean;
   parts?: StoredStep[];
@@ -18,6 +20,8 @@ export interface StoredAnswer {
   parts?: StoredStep[] | null;
   /** Who asked for it; absent: the chat's owner. */
   askedBy?: string;
+  /** What the other models of a comparison answered to the same question (`comparedAnswers`). */
+  compared?: StoredAnswer[];
   /** A failed try to generate it again, which left it as it was, carried out an action (`withFailedTries`). */
   actedSince?: boolean;
   /**

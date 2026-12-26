@@ -302,13 +302,9 @@ export async function dropCompare(slotId: string, { cancelPrimary }: DropOptions
   }
 }
 
-/** Regenerate/edit rebuilds the primary answer, so there is nothing left to compare. */
-export function discardCompare(slotId: string): void {
-  void dropCompare(slotId, { cancelPrimary: false });
-}
-
 /**
- * Sending the next message without choosing keeps the primary and drops the branch first. Resolves false when the
+ * Sending the next message without choosing, or asking for the primary answer again, keeps the primary and drops the
+ * branch first. Resolves false when the
  * server refuses that (only the other answer ran an action): both answers stay with its reason, and the message waits.
  */
 export function settleBeforeSend(slotId: string): Promise<boolean> | null {

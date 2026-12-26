@@ -112,7 +112,7 @@ import {
   type AccessNotice,
 } from '@/app/components/feedback/access-notice';
 import {
-  discardCompare,
+  settleBeforeSend,
   onPrimaryTurnStarted,
 } from './compare/compare-controller';
 import {
@@ -2509,8 +2509,18 @@ export async function streamRegenerateForSlot(
     originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
   }
 
-  // Rebuilding the primary answer leaves nothing to compare against.
-  discardCompare(slotId);
+  // Rebuilding the primary answer leaves nothing to compare against, so the other answer goes first. When the server
+  // keeps it, both stay with its reason and nothing is asked.
+  const settling = settleBeforeSend(slotId);
+  if (settling) {
+    if (await settling) {
+      // Asked for twice meanwhile: the first one is already being answered.
+      if (useChatStore.getState().slots[slotId]?.isStreaming) return;
+      return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+    }
+    if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+    return;
+  }
   const editConvId = slot.convId;
   const preEditMessages = slot.messages;
   const preEditPending = slot.pendingAskUserQuestion;

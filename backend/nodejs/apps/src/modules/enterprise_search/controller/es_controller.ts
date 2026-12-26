@@ -218,7 +218,10 @@ import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
 import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
-import { addedMessagesRefusal } from '../../agent-harness/application/ask-again';
+import {
+  addedByAnother,
+  addedMessagesRefusal,
+} from '../../agent-harness/application/ask-again';
 import {
   ranApprovedCall,
   refuseRepeatedAction,
@@ -280,6 +283,11 @@ import {
 } from '../utils/fork-conversation';
 import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
 import { questionAskedAgain } from '../utils/question-asked-again';
+import {
+  isAskUserQuestionAnswer,
+  isToolApprovalAnswer,
+} from '../utils/card-answers';
+import { comparedAnswers } from '../utils/compared-answers';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
@@ -758,6 +766,7 @@ import { tellSharedUsersOfArchive } from '../services/conversation/sharing/share
 export { startAIStream };
 
 export { hydrateScopedRequestAsUser } from '../utils/scoped-request';
+export { isAskUserQuestionAnswer, isToolApprovalAnswer };
 
 export { handleBackendError };
 
@@ -2588,25 +2597,6 @@ interface RegenerationConfig {
   buildAIEndpoint: (appConfig: AppConfig, agentKey?: string) => string;
 }
 
-/** The app's answer to a tool approval card (Python `TOOL_APPROVAL_RESUME_PREFIX`): it carried on the turn that stopped on the card. */
-export function isToolApprovalAnswer(
-  query: string | undefined | null,
-): boolean {
-  return (
-    typeof query === 'string' && query.trimStart().startsWith('Tool approval:')
-  );
-}
-
-/** The answers to a question card (Python `ASK_USER_QUESTION_RESUME_PREFIX`): saved as a question of their own, shown on the card's row. */
-export function isAskUserQuestionAnswer(
-  query: string | undefined | null,
-): boolean {
-  return (
-    typeof query === 'string' &&
-    query.trimStart().startsWith('User selections:')
-  );
-}
-
 /** The question a turn was first asked, and what the turn saved after it, when it went through a question card. */
 interface CardTurnQuestion<Id = string> {
   question: IMessage & { _id: Id };
@@ -3057,6 +3047,9 @@ async function regenerateAnswersInternal(
         tx,
       );
     await refuseIfActed(lastBot);
+    // Nor when another model's answer to the same question acted.
+    for (const answer of await comparedAnswers(row, lastBot.seq, tx))
+      await refuseRepeatedAction(deps.runJournal?.(), row.orgId, answer, tx);
 
     const [userQuery] = await rowsOf(
       { messageTypes: ['user_query'], maxSeq: lastBot.seq - 1 },
@@ -3112,7 +3105,10 @@ async function regenerateAnswersInternal(
         .map((asked) => rowAuthorOf(asked, idOfValue(asked.senderId)))
         .find((asker) => asker !== undefined);
       throw addedMessagesRefusal(
-        (askedBy ?? String(conversation.userId)) === String(userId),
+        (askedBy ?? String(conversation.userId)) === String(userId) &&
+          ![lastBot, ...cardTurn].some((row) =>
+            addedByAnother(row.parts, String(userId)),
+          ),
       );
     }
     // A question after the newest answer has none of its own (a run that never got to answer), so

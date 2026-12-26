@@ -2,6 +2,7 @@ import {
   idOf,
   rowAuthorOf,
 } from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
+import { comparedAnswers } from '../../../../modules/enterprise_search/utils/compared-answers';
 import {
   withFailedTries,
   type StoredAnswer,
@@ -27,7 +28,8 @@ const namedOn = (row: MessageDto): string | undefined =>
 
 /**
  * `answer` with who asked for it: whom its row names, else (the row of a run that failed names nobody) whom its
- * question names. Neither names the chat's owner. Also with what failed tries to generate it again did.
+ * question names. Neither names the chat's owner. Also with what failed tries to generate it again did,
+ * and what other models answered to the same question.
  */
 export const withAsker = async (
   ref: ConversationRef,
@@ -54,8 +56,11 @@ export const withAsker = async (
   const chat =
     (await repo.findLive({ kind: 'chat' }, ref.sessionId, ref.orgId, tx)) ??
     (await repo.findLive({ kind: 'agent' }, ref.sessionId, ref.orgId, tx));
+  const compared =
+    chat === null ? [] : await comparedAnswers(chat, answer.seq, tx);
   return {
     ...withFailedTries(answer, chat?.conversationErrors),
     ...(askedBy !== undefined ? { askedBy } : {}),
+    ...(compared.length > 0 ? { compared } : {}),
   };
 };

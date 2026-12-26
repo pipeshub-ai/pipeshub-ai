@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
-import { ConversationRepository, setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { ConversationRepository, getConversationRepository, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import type { Tx } from '../../../src/libs/repositories/uow';
 
 /**
@@ -77,6 +77,39 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     expect(await writer.findAnswer(ref, id(4), TX), 'the error row').to.not.equal(null);
     expect(await writer.findAnswer(ref, id(2), TX), 'an answer').to.not.equal(null);
     expect(await writer.findAnswer(ref, id(3), TX), 'a question').to.equal(null);
+  });
+
+  it("the answer comes with what other models answered to its question, of the owner's branches in this organisation", async () => {
+    chat([question(1, 'Hi'), row(2, 'bot_response', 'Hello.'), question(3, 'Create it'), row(4, 'bot_response', 'Created.')]);
+    const held = getConversationRepository();
+    const OWNER = 'c'.repeat(24);
+    const branches: Record<string, { from: number; rows: Row[] }> = {
+      // Each begins with a copy of what came before its question.
+      same: { from: 3, rows: [question(11, 'Hi'), row(12, 'bot_response', 'Hello.'), question(13, 'Create it'), { ...row(14, 'bot_response', 'Me too.'), runId: 'run-b' } as Row] },
+      earlier: { from: 1, rows: [question(21, 'Hi'), { ...row(22, 'bot_response', 'Hey.'), runId: 'run-c' } as Row] },
+    };
+    setConversationRepository({
+      ...held,
+      findLive: async (scope: { kind: string }) => (scope.kind === 'chat' ? { _id: SESSION, orgId: ORG, userId: OWNER } : null),
+      listBranches: async (...asked: unknown[]) => {
+        expect(asked).to.deep.equal([ORG, SESSION, OWNER, TX]);
+        return Object.entries(branches).map(([_id, { from }]) => ({ _id, orgId: ORG, metadata: { compareFromSeq: from } }));
+      },
+      countMessages: async (_id: string, _org: string, q: { maxSeq: number }) => q.maxSeq,
+      listMessages: async (
+        sessionId: string,
+        q: { orgId: string; skip?: number; messageTypes?: string[]; afterSeq?: number; maxSeq?: number },
+      ) => {
+        if (sessionId === SESSION && q.afterSeq === undefined) return held.listMessages(sessionId, q as never);
+        const rows = branches[sessionId]?.rows ?? (await held.listMessages(SESSION, { orgId: q.orgId } as never)).map(({ dto }) => dto as never as Row);
+        return rows
+          .filter((r) => (q.messageTypes?.includes(r.messageType) ?? true) && r.seq > (q.afterSeq ?? 0) && r.seq <= (q.maxSeq ?? Infinity))
+          .slice(q.skip ?? 0)
+          .map((dto) => ({ dto }));
+      },
+    } as unknown as ConversationRepository);
+    const answer = await writer.findAnswer(ref, id(4), TX);
+    expect(answer?.compared?.map(({ runId }) => runId)).to.deep.equal(['run-b']);
   });
 
   it('the newest answer being a failure, its turn is taken back and its question is asked again', async () => {

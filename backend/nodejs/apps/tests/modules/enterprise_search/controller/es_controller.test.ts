@@ -7270,6 +7270,7 @@ describe('Enterprise Search Controller', () => {
         ],
       })
       sinon.stub(ChatSession, 'findOne').returns(resolvingTo(mockConversation))
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7350,6 +7351,7 @@ describe('Enterprise Search Controller', () => {
         then: (resolve: any) => resolve(mockConversation),
       }
       sinon.stub(ChatSession, 'findOne').returns(thenableResult)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7383,6 +7385,7 @@ describe('Enterprise Search Controller', () => {
       const userQueryId = new mongoose.Types.ObjectId()
       const mockConversation = createMockConversationDoc({ messages: [] })
       sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockConversation) } as any)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },

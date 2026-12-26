@@ -14,14 +14,9 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   BadRequestError,
   ConflictError,
-  InternalServerError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
-import {
-  withFailedTries,
-  type StoredAnswer,
-} from '../../agent-harness/domain/started-actions';
 import type { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { Logger } from '../../../libs/services/logger.service';
@@ -30,6 +25,7 @@ import {
   type ArtifactCopier,
 } from '../utils/fork-artifacts';
 import { MAX_COMPARE_MODELS } from '../utils/chat-compare-feature';
+import { answersFrom, fromSeqOf } from '../utils/compared-answers';
 import { isTemporarySession } from '../utils/temporary-chat';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
@@ -108,28 +104,8 @@ const refuseActedFrom = async (
   skip: number,
   runJournal: RunJournal,
 ): Promise<void> => {
-  for (;;) {
-    const rows = await repo().listMessages(c._id, {
-      orgId: c.orgId,
-      skip,
-      limit: 200,
-    });
-    for (const { dto } of rows) {
-      if (dto.messageType !== 'bot_response' && dto.messageType !== 'error') {
-        continue;
-      }
-      await refuseRepeatedAction(
-        runJournal?.(),
-        c.orgId,
-        withFailedTries(
-          dto as unknown as StoredAnswer & { _id: string },
-          c.conversationErrors,
-        ),
-      );
-    }
-    if (rows.length < 200) return;
-    skip += 200;
-  }
+  for await (const answer of answersFrom(c, skip))
+    await refuseRepeatedAction(runJournal?.(), c.orgId, answer);
 };
 
 /** How many rows of the chat come before the compared question; its branch begins with a copy of them. */
@@ -241,12 +217,17 @@ export const purgeBranchArtifacts =
     }
   };
 
-/** Sweeps the caller's branches older than a day, across all their chats. */
+/**
+ * Sweeps the caller's branches older than a day, across all their chats. One whose answer acted, or whose journal can't
+ * be read, stays: nothing else keeps that action from being carried out again.
+ */
 const sweepStaleBranches = async (
   actor: SessionActor,
   req: AuthenticatedUserRequest,
   artifacts: CompareArtifacts | undefined,
+  runJournal: RunJournal,
 ): Promise<void> => {
+  const reservations: RunReservation[] = [];
   try {
     const stale = await repo().listStaleBranches(
       actor.orgId,
@@ -255,6 +236,12 @@ const sweepStaleBranches = async (
     );
     for (const b of stale) {
       if (!b.compareOf) continue;
+      const parent = await repo().findOwned(CHAT_SCOPE, b.compareOf, actor);
+      if (
+        parent &&
+        !(await holdLeftover(parent, b, actor, reservations, runJournal))
+      )
+        continue;
       await repo().discardBranches(b.orgId, b.compareOf, [b._id]);
       await removeArtifacts(artifacts, [b._id], req);
     }
@@ -262,6 +249,8 @@ const sweepStaleBranches = async (
     logger.warn('Could not sweep stale Compare branches', {
       error: error instanceof Error ? error.message : String(error),
     });
+  } finally {
+    await release(reservations);
   }
 };
 
@@ -435,7 +424,7 @@ export const createCompareBranchHandler =
 
       // A branch of an earlier try is stale the moment the question is asked again.
       await discardWithArtifacts(parent, stale, req, artifacts);
-      await sweepStaleBranches(actor, req, artifacts);
+      await sweepStaleBranches(actor, req, artifacts, runJournal);
       const { conversation } = await unitOfWork.run((tx) =>
         createCompareBranch(
           parent,
@@ -505,16 +494,6 @@ export const listCompareBranches =
       next(error);
     }
   };
-
-const fromSeqOf = (branch: ChatSessionDto): number => {
-  const meta = branch.metadata;
-  const value =
-    meta instanceof Map ? meta.get('compareFromSeq') : meta?.compareFromSeq;
-  if (typeof value !== 'number') {
-    throw new InternalServerError('Compare branch is missing its start point');
-  }
-  return value;
-};
 
 const STOPPED_RUN_SETTLE_MS = 5_000;
 

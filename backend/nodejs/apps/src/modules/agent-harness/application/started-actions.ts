@@ -103,6 +103,7 @@ async function runStartedAction<Tx>(
  * and the answer that tells of the first would be gone. Both ways in ask here before they touch the stored answer. By
  * the answer's own steps, by failed tries since that left it in place, by what a copy was told, and for an answer
  * the harness wrote by its run's journal, which also speaks for answers stored before their steps said it. A journal of such a run that is erased, gone or cannot be read refuses too.
+ * The other answers of a comparison to the same question count as this one does.
  */
 export async function refuseRepeatedAction<Tx>(
   journal: ActionJournal<Tx> | undefined,
@@ -141,6 +142,8 @@ export async function refuseRepeatedAction<Tx>(
       'This reply ran an action. Regenerating it could run that action again, so ask again instead.',
     );
   }
+  for (const other of answer.compared ?? [])
+    await refuseRepeatedAction(journal, orgId, other, tx);
 }
 
 /**

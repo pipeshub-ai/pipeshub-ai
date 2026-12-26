@@ -9,7 +9,7 @@ import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/con
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { turnDeps } from '../helpers/turn-deps'
 import { ORG, OWNER, appConfig, finalAnswer, startStream, type Flow, type StreamHandler } from './streaming-flows'
-import { settle } from './chat-test-harness'
+import { settle, type InMemoryChatStore } from './chat-test-harness'
 
 const ACTED = 'run-acted'
 const READ = 'run-read'
@@ -32,8 +32,32 @@ const journal: ActionJournal<unknown> = {
 
 type Row = Record<string, unknown>
 
-/** The last answer asked again by today's loop; `card`: the turn went through a question card, answered. */
-const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean }): Flow => ({
+/** The hidden chat in which another model answered `question`: a copy of what came before it, then its turn. */
+const compared = (
+  store: InMemoryChatStore,
+  chat: ReturnType<InMemoryChatStore['addSession']>,
+  question: ReturnType<InMemoryChatStore['addMessage']>,
+  answer: Row,
+): void => {
+  const branch = store.addSession({
+    orgId: ORG,
+    userId: OWNER,
+    initiator: OWNER,
+    title: 'Issues',
+    sessionType: 'chat',
+    compareOf: chat._id,
+    compareFromMessageId: question._id,
+    metadata: { compareFromSeq: question.seq },
+  } as never)
+  for (const row of store.messagesOf(chat._id)) {
+    if ((row.seq as number) < question.seq) store.addMessage(branch, { messageType: row.messageType, content: row.content } as never)
+  }
+  store.addMessage(branch, { messageType: 'user_query', content: question.content } as never)
+  store.addMessage(branch, { messageType: 'bot_response', content: 'Created it too.', ...answer } as never)
+}
+
+/** The last answer asked again by today's loop; `card`: the turn went through a question card, answered; `other`: what another model answered to the question of turn `of` (default the last). */
+const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean; other?: Row; of?: 'earlier' }): Flow => ({
   name: 'regenerateAnswers (an answer a run wrote)',
   handler: (c) =>
     behindGuard(
@@ -43,7 +67,13 @@ const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean }): F
     ) as StreamHandler,
   prepare: (store) => {
     const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Issues', sessionType: 'chat' })
-    store.addMessage(session, { messageType: 'user_query', content: 'Create the issue' })
+    if (options.of === 'earlier') {
+      const earlier = store.addMessage(session, { messageType: 'user_query', content: 'Hello' })
+      compared(store, session, earlier, options.other!)
+      store.addMessage(session, { messageType: 'bot_response', content: 'Hi.' } as never)
+    }
+    const question = store.addMessage(session, { messageType: 'user_query', content: 'Create the issue' })
+    if (options.other && options.of === undefined) compared(store, session, question, options.other)
     if (options.card) {
       store.addMessage(session, {
         messageType: 'bot_response',
@@ -123,6 +153,18 @@ describe('es_controller: an answer a run wrote, generated again', () => {
     await refused({ bot: { runId: ACTED, status: 'stopped' } }, ACTION)
     sinon.restore()
     await refused({ bot: { runId: ACTED, messageType: 'error' } }, ACTION)
+  })
+
+  it("is refused when another model's answer to the same question acted, also once a card was answered since", async () => {
+    await refused({ bot: { runId: READ }, other: { runId: ACTED } }, ACTION)
+    sinon.restore()
+    await refused({ bot: {}, card: {}, other: { runId: ACTED } }, ACTION)
+    sinon.restore()
+    await refused({ bot: {}, other: { runId: ERASED } }, UNKNOWN)
+    sinon.restore()
+    await askedAgain({ bot: {}, other: { runId: READ } })
+    sinon.restore()
+    await askedAgain({ bot: {}, other: { runId: ACTED }, of: 'earlier' })
   })
 
   it('is refused when the journal is not there or was never bound', async () => {
