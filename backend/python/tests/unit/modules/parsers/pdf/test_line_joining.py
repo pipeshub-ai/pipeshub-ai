@@ -51,6 +51,7 @@ from app.modules.parsers.pdf.line_joining import (
         (["INTRODUC-", "TION[1-", "5] and"], "INTRODUCTION[1-5] and"),
         (["INTRODUC-", "TION[1,", "2]"], "INTRODUCTION[1, 2]"),
         (["INTRODUC-", "TION[1,"], "INTRODUCTION[1,"),
+        (["INTRODUC-", f"TION[https://a.test/{'x' * 90}/12345] and"], f"INTRODUCTION[https://a.test/{'x' * 90}/12345] and"),
         (["as in [LOT-", "BL-77203]"], "as in [LOT-BL-77203]"),
         (["LOT-", "", "77203"], "LOT- 77203"),
         (["INTRODUC-", "TION² and"], "INTRODUCTION² and"),

@@ -23,7 +23,9 @@ if TYPE_CHECKING:
 # A citation or footnote ("TION[1, p. 4]", "TION(Smith,2020)"), over a line end too, or cut by the end of the block: what is in the
 # brackets says nothing about the word being a code. Round brackets only after something ("FORM-" / "(123)" is a code), and never a
 # long number ("TW(48061)").
-_MARK = re.compile(r"(?:\[(?!\d{5})[^\[\]]{0,80}(?:\]|\Z))|(?:(?<=[\w\])])\((?!\d{5})[^()]{0,80}(?:\)|\Z))")
+_MARK = re.compile(
+    r"\[(?!\d{5})(?:[^\[\]]*\]|[^\[\]]{0,80}\Z)|(?<=[\w\])])\((?!\d{5})(?:[^()]*\)|[^()]{0,80}\Z)"
+)
 # What is printed without a space, a line end after a hyphen included.
 _TOKEN = re.compile(r"(?:\S|(?<=-)\n)+")
 _WRAP = re.compile(r"([\w\])])-\n(?=(\S))")
