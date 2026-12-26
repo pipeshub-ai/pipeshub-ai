@@ -238,6 +238,8 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
       }
       // Another person's question brought it.
       expect(await seen({ ...file, authorUserId: CAROL }, {})).to.deep.equal(LOST)
+      // A copied question that names nobody does not say who brought it.
+      expect(await seen({ ...file, copied: true, authorUserId: undefined }, {})).to.deep.equal(LOST)
       // Only the service agent its run read as could open it.
       expect(await seen({}, { ...refs, sourcesRead: { recordIds: ['r-kept'], complete: true, asAgent: true } })).to.not.deep.equal(DELETED)
     })

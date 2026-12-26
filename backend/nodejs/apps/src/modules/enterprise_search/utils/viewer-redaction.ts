@@ -1750,7 +1750,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // The files and references of the viewer's own questions.
   const broughtByViewer = new Set(
     messages
-      .filter((m) => m.messageType === 'user_query' && !ofAnother(m))
+      .filter(
+        (m) => m.messageType === 'user_query' && isAskedBy(m, viewer.userId),
+      )
       .flatMap((m) => [...attachedIds(m), ...referencedIds(m)]),
   );
   // The sources the asker's own run opened for them: what the answer cites or names, what it read as them, and what they
