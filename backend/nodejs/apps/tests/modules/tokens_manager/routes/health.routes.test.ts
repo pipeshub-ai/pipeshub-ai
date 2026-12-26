@@ -1803,10 +1803,10 @@ describe('tokens_manager/routes/health.routes', () => {
     })
 
     it('counts a connector service answering 200 degraded as up, and no other service', async () => {
-      sinon.stub(axiosModule, 'get').callsFake((url: string) =>
+      sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) =>
         Promise.resolve({
           status: 200,
-          data: { status: url.includes('8088') || url.includes('8091') ? 'degraded' : 'healthy' },
+          data: { status: String(args[0]).includes('8088') || String(args[0]).includes('8091') ? 'degraded' : 'healthy' },
         }),
       )
 
@@ -1823,10 +1823,10 @@ describe('tokens_manager/routes/health.routes', () => {
     })
 
     it('reports the connector service unhealthy when its 200 names a status that is not serving', async () => {
-      sinon.stub(axiosModule, 'get').callsFake((url: string) =>
+      sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) =>
         Promise.resolve({
           status: 200,
-          data: { status: url.includes('8088') ? 'fail' : 'healthy' },
+          data: { status: String(args[0]).includes('8088') ? 'fail' : 'healthy' },
         }),
       )
 
