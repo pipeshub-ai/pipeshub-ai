@@ -1239,6 +1239,24 @@ export function describeSessionForkContract<Tx>(
         expect(JSON.stringify(answer)).to.not.match(/QUOTED|NARRATION|FILE|run-1/);
       });
 
+      it("the chat's page decides them with their answer: shown, both are copied; hidden, neither is", async () => {
+        const s = await answered(whole);
+        const source = (await world.backend.store.source({ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }))!;
+        const answerId = source.messages[1]!.id!;
+        const copied = async (shown: string[], key: string) =>
+          world.backend.messages(
+            (
+              await forkAs(world, s, s.bob, key, {
+                shown: () => Promise.resolve({ shown: new Set(shown), unconfirmed: new Set<string>() }),
+              })
+            ).sessionId,
+          );
+        expect(JSON.stringify((await copied([answerId], 'key-shown'))[1]!.parts)).to.include('THE STORY');
+        const hidden = await copied([], 'key-hidden');
+        expect(hidden.map((message) => message.foreignTurn)).to.deep.equal([true, true]);
+        expect(JSON.stringify(hidden)).to.not.match(/STORY|quince/);
+      });
+
       it('any other list, or none, leaves him the last reply', async () => {
         const notCounted = { recordIds: ['rec-A'], complete: true };
         for (const list of [undefined, notCounted, { ...whole, complete: false }, { ...whole, recordIds: ['rec-A', 'rec-CLOSED'] }, { ...whole, recordIds: ['live:1'] }]) {
