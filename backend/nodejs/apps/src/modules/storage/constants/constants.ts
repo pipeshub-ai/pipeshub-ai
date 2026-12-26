@@ -2,10 +2,13 @@ export const storageEtcdPaths = '/services/storage';
 export const endpoint = '/services/endpoints';
 export const maxFileSizeForPipesHubService = 0 * 1024 * 1024;
 
-// Ceiling for a download signed-URL lifetime. 7 days matches the hard limit
-// AWS S3 (SigV4) and GCS (V4) enforce; Azure SAS has no limit of its own, so
-// this cap is what protects Azure-backed installs from long-lived links.
-export const MAX_SIGNED_URL_TTL_SECONDS = 604800;
+// The longest any signed storage link works, download or upload, on every storage
+// kind. There is no setting to raise it. A link that must live longer (in a mail,
+// say) is an address of the app that checks access at the click.
+export const MAX_SIGNED_URL_TTL_SECONDS = 60 * 60;
+// The longest `expirationTimeInSeconds` a download request is still accepted with
+// (7 days). Anything over the maximum above is cut to it rather than refused.
+export const MAX_REQUESTED_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 // Shown to the person uploading when the file could not be written to storage.
 export const STORAGE_WRITE_FAILED_MESSAGE =

@@ -223,6 +223,35 @@ describe('Storage adapters against a real storage server', function () {
     expect(fetched.body.equals(body)).to.equal(true);
   });
 
+  it('cuts a link asked for 7 days to one hour, and the server still opens it', async () => {
+    const body = randomBytes(4096);
+    const url = await upload('capped.bin', body);
+
+    const res = await target.adapter.getSignedUrl(documentFor(target, url), undefined, undefined, 7 * 24 * 3600);
+
+    const link = new URL(res.data as string);
+    const seconds =
+      target.backend === 's3'
+        ? Number(link.searchParams.get('X-Amz-Expires'))
+        : (Date.parse(link.searchParams.get('se') as string) - Date.now()) / 1000;
+    expect(seconds).to.be.within(3500, 3600);
+    expect((await fetchBytes(link.toString())).body.equals(body)).to.equal(true);
+  });
+
+  // The server checks the expiry when a request starts, which is why a transfer longer than the hour still finishes.
+  it('finishes a download that started before the link expired, and refuses a new one after', async () => {
+    const body = randomBytes(32 * 1024 * 1024);
+    const url = await upload('slow.bin', body);
+    const res = await target.adapter.getSignedUrl(documentFor(target, url), undefined, undefined, 3);
+
+    const started = await fetch(res.data as string);
+    expect(started.status).to.equal(200);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+
+    expect(Buffer.from(await started.arrayBuffer()).equals(body)).to.equal(true);
+    expect((await fetch(res.data as string)).status).to.equal(403);
+  });
+
   it('names the download after the file, including non-English names', async () => {
     const url = await upload('any.bin', Buffer.from('named download'));
     const res = await target.adapter.getSignedUrl(

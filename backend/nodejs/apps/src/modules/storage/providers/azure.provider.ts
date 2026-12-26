@@ -50,6 +50,7 @@ import {
   quoteEtag,
   type ObjectStat,
 } from '../utils/storage-fingerprint';
+import { signedLinkLifetimeSeconds } from '../utils/signed-link-lifetime';
 
 /**
  * Containers (by URL) that a check in this process has seen to exist, and until when. The verification expires, so a
@@ -207,13 +208,22 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     }
   }
 
-  /** A link to one blob, signed with the account key or, under a managed identity, a user delegation key. */
+  /**
+   * A link to one blob, signed with the account key or, under a managed identity, a user delegation key.
+   * The only place an Azure link is signed: the expiry is set here, never by the caller.
+   */
   private async sasUrl(
     blobClient: BlockBlobClient,
-    options: BlobGenerateSasUrlOptions & { expiresOn: Date },
+    lifetimeSeconds: number | undefined,
+    options: Omit<BlobGenerateSasUrlOptions, 'expiresOn'>,
   ): Promise<string> {
-    if (!this.usesIdentity) return blobClient.generateSasUrl(options);
-    const { key, expiresOn } = await this.delegationKey(options.expiresOn);
+    const requested = new Date(
+      Date.now() + signedLinkLifetimeSeconds(lifetimeSeconds) * 1000,
+    );
+    if (!this.usesIdentity) {
+      return blobClient.generateSasUrl({ ...options, expiresOn: requested });
+    }
+    const { key, expiresOn } = await this.delegationKey(requested);
     return blobClient.generateUserDelegationSasUrl(
       { ...options, expiresOn, protocol: SASProtocol.Https },
       key,
@@ -560,11 +570,10 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       const filenameStar = fullName ? encodeRFC5987(fullName) : undefined;
 
       // Generate SAS token
-      const sasUrl = await this.sasUrl(blobClient, {
+      const sasUrl = await this.sasUrl(blobClient, expirationTimeInSeconds, {
         // The SDK parses permissions from their string form, so a plain
         // object literal is rejected ("Invalid permission: [").
         permissions: BlobSASPermissions.from({ read: true }),
-        expiresOn: new Date(Date.now() + expirationTimeInSeconds * 1000),
         ...(fullName && {
           contentDisposition: `attachment; filename*=UTF-8''${filenameStar}`,
         }),
@@ -659,9 +668,8 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(documentPath);
 
-      const sasUrl = await this.sasUrl(blobClient, {
+      const sasUrl = await this.sasUrl(blobClient, undefined, {
         permissions: BlobSASPermissions.from({ write: true }),
-        expiresOn: new Date(Date.now() + 3600000), // 1 hour
       });
 
       return {
@@ -688,13 +696,12 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     try {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(storageKey);
-      const url = await this.sasUrl(blobClient, {
+      const url = await this.sasUrl(blobClient, options.expiresInSeconds, {
         permissions: BlobSASPermissions.from(
           options.method === 'PUT'
             ? { create: true, write: true }
             : { read: true },
         ),
-        expiresOn: new Date(Date.now() + options.expiresInSeconds * 1000),
       });
       if (options.method === 'PUT') {
         return {

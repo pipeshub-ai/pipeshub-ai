@@ -1437,6 +1437,17 @@ describe('slack-bot/helpers', () => {
     });
 
     describe('resolveSlackArtifactLink', () => {
+      it('never returns a signed storage link, with or without a recordId', () => {
+        for (const downloadUrl of [
+          'https://bucket.s3.amazonaws.com/o/f.pdf?X-Amz-Expires=3600&X-Amz-Signature=abc',
+          'https://account.blob.core.windows.net/c/f.pdf?se=2030-01-01&sig=abc',
+          'https://storage.googleapis.com/b/f.pdf?X-Goog-Signature=abc',
+        ]) {
+          expect(resolveSlackArtifactLink({ downloadUrl })).to.equal(null);
+          expect(resolveSlackArtifactLink({ recordId: 'r1', downloadUrl })).to.match(/\/record\/r1$/);
+        }
+      });
+
       it('uses recordId when available', () => {
         const result = resolveSlackArtifactLink({ recordId: 'r1' });
         expect(result).to.include('/record/r1');
