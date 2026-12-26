@@ -66,13 +66,13 @@ class _Reads(list):
         super().__init__(answers)
 
 
-async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False, rollback_error=None):
+async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False, rollback_error=None, commit_error=None):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
     provider.get_user_by_user_id = AsyncMock(return_value=keep)
     provider._list_graph_users_by_email = AsyncMock(side_effect=list(peers)) if isinstance(peers, _Reads) else AsyncMock(return_value=peers)
     provider._absorb_graph_user_stub = AsyncMock(side_effect=absorb_error)
     provider.begin_transaction = AsyncMock(return_value="txn")
-    provider.commit_transaction = AsyncMock()
+    provider.commit_transaction = AsyncMock(side_effect=commit_error)
     provider.rollback_transaction = AsyncMock(side_effect=rollback_error)
     provider.batch_upsert_nodes = AsyncMock(return_value=True)
     provider.update_node_fields_if_match = AsyncMock(return_value=not changed)
@@ -583,6 +583,24 @@ class TestARemovedAccountIsNoStub:
                 provider.commit_transaction.assert_not_called()
             assert provider._list_graph_users_by_email.await_count == 2
             assert provider.rollback_transaction.await_count == (2 if then == "changes again" else 1)
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("at", ["write", "commit"])
+    def test_a_write_conflict_is_not_read_again_while_the_first_transaction_may_be_open(self, at: str) -> None:
+        async def _run() -> None:
+            provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "userId": "google-99"}
+            conflict = ArangoQueryError("update", 409, '{"errorNum": 1200, "errorMessage": "write-write conflict"}')
+            down = OSError("store down")
+            if at == "write":
+                with pytest.raises(OSError, match="store down"):
+                    await _run_apply(provider, keep=keep, peers=[stub], absorb_error=conflict, rollback_error=down)
+                provider.begin_transaction.assert_awaited_once()
+            else:  # the refused commit closed it: nothing is left to roll back, and nothing holds a lock
+                result = await _run_apply(provider, keep=keep, peers=[stub], commit_error=[conflict, None], rollback_error=down)
+                assert result["mergedStubKeys"] == ["stub-key"]
 
         asyncio.run(_run())
 

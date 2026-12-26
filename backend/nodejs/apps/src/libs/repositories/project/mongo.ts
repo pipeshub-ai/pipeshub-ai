@@ -325,12 +325,19 @@ export class MongoProjectRepository implements ProjectRepository {
     try {
       return dto(await project.save({ session }));
     } catch (error) {
-      if (
-        opts.ownerUserId !== undefined &&
-        error instanceof mongoose.Error.DocumentNotFoundError
-      )
-        return null;
-      throw error;
+      // A save that matched nothing: the project passed on, or someone else changed its members.
+      const missed =
+        error instanceof mongoose.Error.VersionError ||
+        error instanceof mongoose.Error.DocumentNotFoundError;
+      if (opts.ownerUserId === undefined || !missed) throw error;
+      const still = await Project.exists({
+        _id: id,
+        orgId: ambientOrgId(),
+        isDeleted: false,
+        ...owned,
+      }).session(session ?? null);
+      if (still) throw error;
+      return null;
     }
   }
 
