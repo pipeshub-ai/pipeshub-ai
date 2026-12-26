@@ -128,6 +128,7 @@ export const senderHistoryCheck =
     if (!stored.some(isAnswer))
       return {
         given: await picksGiven(filters, { recordIds: [], complete: true }),
+        shownRuns: [],
         through,
       };
 
@@ -162,6 +163,27 @@ export const senderHistoryCheck =
       },
     );
 
+    const shownRuns = stored.flatMap((row, i) => {
+      const seen = judged[i];
+      return isAnswer(row) &&
+        !isOwn(row) &&
+        row.runId !== undefined &&
+        seen !== undefined &&
+        !isHidden(seen) &&
+        !cut.answers.has(i)
+        ? [row.runId]
+        : [];
+    });
+    // Past the deadline an ask still under way has not said that it got no answer.
+    const unchecked =
+      (known.unsettled?.size ?? 0) > 0 ||
+      (known.publishedUnread?.size ?? 0) > 0 ||
+      Date.now() >= known.deadline;
+    const checked = {
+      shownRuns,
+      ...(unchecked && { unchecked: true as const }),
+    };
+
     const hidden: string[] = [];
     const shown = new Map<Row, Row>();
     stored.forEach((row, i) => {
@@ -194,6 +216,7 @@ export const senderHistoryCheck =
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
         ),
+        ...checked,
         through,
       };
     }
@@ -223,6 +246,7 @@ export const senderHistoryCheck =
           .slice(0, 32),
       },
       given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
+      ...checked,
       through,
     };
   };

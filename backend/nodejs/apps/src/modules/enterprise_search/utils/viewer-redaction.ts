@@ -2245,12 +2245,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     own: ReturnType<typeof usedBy>,
     deps: TurnDeps | undefined,
   ): HiddenMarker | null => {
-    // A source its question picked that was closed to the asker as they asked gave their answer nothing, but for a
-    // service agent's run, which searches as the agent and may have read it.
+    // A source its question picked that was closed to the asker as they asked gave their answer nothing, unless the
+    // run read it after all, or searched as a service agent and may have read it.
     const unopened = new Set(
       ofAnother(m) || judgedWhole(m) || mayReadAsAgent(m, opts.agentKey)
         ? []
-        : (givenOf(m)?.unopened ?? []),
+        : stillUnopened(givenOf(m), withReads(m)),
     );
     const ids = [
       ...own.ids,
@@ -3587,7 +3587,7 @@ export const sourcesGivenBy = async (
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
     // A service agent's run may have read it all the same.
     const unopened = new Set(
-      mayReadAsAgent(m, opts.agentKey) ? [] : (inherited?.unopened ?? []),
+      mayReadAsAgent(m, opts.agentKey) ? [] : stillUnopened(inherited, m),
     );
     const part: Required<
       Omit<
@@ -3699,6 +3699,17 @@ export const sourcesGivenBy = async (
       });
   }
   return joinSourcesGiven(parts);
+};
+
+/** The sources `given` says were closed as `row`'s question was asked, without those its run read once they opened. */
+const stillUnopened = (
+  given: SourcesGiven | undefined,
+  row: object,
+): string[] => {
+  const read = new Set(
+    parseSourcesRead((row as { sourcesRead?: unknown }).sourcesRead)?.recordIds,
+  );
+  return (given?.unopened ?? []).filter((id) => !read.has(id));
 };
 
 /**

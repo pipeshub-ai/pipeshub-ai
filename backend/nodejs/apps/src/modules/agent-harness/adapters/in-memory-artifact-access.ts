@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous port without I/O. */
 import {
+  ArtifactDecision,
   ArtifactReadAccess,
   ArtifactReadQuery,
 } from '../ports/artifact-access';
 import {
   RecordAccessFailure,
   RecordAccessUnavailableError,
-  SourceStatus,
 } from '../ports/record-access';
 
 /**
@@ -21,12 +21,23 @@ export class InMemoryArtifactReadAccess implements ArtifactReadAccess {
   dropAnswers = false;
   private readonly readable = new Map<string, Set<string>>();
   private readonly denied = new Set<string>();
+  private readonly open = new Map<string, readonly number[]>();
 
   grant(authorization: string, ...artifactIds: string[]): this {
     const granted = this.readable.get(authorization) ?? new Set<string>();
     for (const id of artifactIds) granted.add(id);
     this.readable.set(authorization, granted);
     return this;
+  }
+
+  /** `grant`, of these versions only. */
+  grantVersions(
+    authorization: string,
+    artifactId: string,
+    versions: readonly number[],
+  ): this {
+    this.open.set(artifactId, versions);
+    return this.grant(authorization, artifactId);
   }
 
   /** Provenance known, and some source in it unreadable for everyone. */
@@ -37,7 +48,7 @@ export class InMemoryArtifactReadAccess implements ArtifactReadAccess {
 
   async decide(
     query: ArtifactReadQuery,
-  ): Promise<ReadonlyMap<string, SourceStatus>> {
+  ): Promise<ReadonlyMap<string, ArtifactDecision>> {
     this.queries.push({
       authorization: query.authorization,
       artifactIds: [...query.artifactIds],
@@ -45,17 +56,19 @@ export class InMemoryArtifactReadAccess implements ArtifactReadAccess {
     if (this.failWith !== null) {
       throw new RecordAccessUnavailableError(this.failWith, 'injected failure');
     }
-    const decided = new Map<string, SourceStatus>();
+    const decided = new Map<string, ArtifactDecision>();
     if (this.dropAnswers) return decided;
     const granted = this.readable.get(query.authorization) ?? new Set<string>();
     for (const id of query.artifactIds) {
+      const openVersions = this.open.get(id);
       decided.set(
         id,
         granted.has(id)
-          ? 'readable'
-          : this.denied.has(id)
-            ? 'denied'
-            : 'unresolved',
+          ? {
+              status: 'readable',
+              ...(openVersions !== undefined && { openVersions }),
+            }
+          : { status: this.denied.has(id) ? 'denied' : 'unresolved' },
       );
     }
     return decided;
