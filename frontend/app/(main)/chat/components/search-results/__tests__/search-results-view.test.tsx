@@ -12,10 +12,10 @@ import { useChatStore } from '@/chat/store';
 import type { SearchResultItem, SearchResultMetadata } from '@/chat/types';
 import { SearchResultsView } from '../search-results-view';
 
-const { search } = vi.hoisted(() => ({ search: vi.fn() }));
+const { search, cardExtras } = vi.hoisted(() => ({ search: vi.fn(), cardExtras: vi.fn((_props: { recordId: string; response?: unknown }) => null) }));
 
 vi.mock('@/chat/api', () => ({ ChatApi: { search } }));
-vi.mock('@/config', () => ({ SearchResultsExtras: () => null, useSearchFilterRowExtras: () => ({ controls: null, active: false }) }));
+vi.mock('@/config', () => ({ SearchResultCardExtras: cardExtras, SearchResultsExtras: () => null, useSearchFilterRowExtras: () => ({ controls: null, active: false }) }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('../../message-area/response-tabs/citations/use-citation-actions', () => ({
   useCitationActions: () => ({ onPreview: vi.fn() }),
@@ -225,6 +225,25 @@ describe('SearchResultsView narrowing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear Author filter' }));
     expect(cards()).toHaveLength(10);
     expect(cards()[0].textContent).toBe('Doc 0');
+  });
+
+  it("a card's extra line gets the card's record and the answer it came in, also after searching everything", async () => {
+    setResults(fifty());
+    const first = { searchResults: [] };
+    act(() => {
+      useChatStore.setState({ searchResponseMeta: { searchResponse: first } as never });
+    });
+    const everything = { searchResults: [hit(100, { author: PRIYA })] };
+    search.mockResolvedValueOnce({ searchResponse: everything });
+    renderView();
+    expect(cardExtras.mock.lastCall?.[0]).toEqual({ recordId: 'rec-9', response: first });
+    await pickAuthor('Priya Shah');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    const last = cardExtras.mock.lastCall?.[0];
+    expect(last?.recordId).toBe('rec-100');
+    expect(last?.response).toBe(everything);
   });
 
   it("the first search's notices give way to the answer from searching everything", async () => {
