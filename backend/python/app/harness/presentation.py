@@ -659,6 +659,7 @@ class PipesHubPresenter:
             "citations": list(completion.get("citations") or []),
             "confidence": completion.get("confidence"),
         }
+        _shown_once(data, ending)
         for key in ("answerMatchType", "errorCode"):
             if completion.get(key):
                 data[key] = str(completion[key])
@@ -820,6 +821,16 @@ def _joined_texts(ending: RunEnding) -> list[str]:
             joined.append(text)
         continues = truncated and not tools
     return joined
+
+
+def _shown_once(data: dict[str, Any], ending: RunEnding) -> None:
+    """The text part that first said ``ending.answer_holds`` is emptied: the final answer says it."""
+    if ending.answer_holds is None:
+        return
+    said, parts = ending.answer_holds.strip(), data["partTexts"]
+    for index, text in enumerate(_joined_texts(ending)[: len(parts) - 1]):
+        if text.strip() == said:
+            parts[index] = ""
 
 
 def _message_followed_answer(ending: RunEnding) -> bool:

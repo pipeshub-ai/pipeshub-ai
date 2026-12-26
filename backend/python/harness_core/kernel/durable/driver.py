@@ -212,6 +212,7 @@ from harness_core.kernel.core.messages import (
     UserMessage,
     add_loop_note,
 )
+from harness_core.kernel.core.responses import TokenUsage
 from harness_core.kernel.core.stall import RoundCall, StallState, next_stall, stalled
 from harness_core.kernel.core.tokens import count_tokens
 from harness_core.kernel.core.turn_limit import (
@@ -219,6 +220,9 @@ from harness_core.kernel.core.turn_limit import (
     cut_short_fallback,
     cut_short_note,
     degraded_answer,
+    failed_save_note,
+    save_round_note,
+    second_save_note,
 )
 from harness_core.kernel.durable.capability import (
     CAPABILITY_LOST,
@@ -309,6 +313,18 @@ from harness_core.kernel.durable.transcript import (
     encode_user_parts,
     replaced_note,
 )
+from harness_core.kernel.durable.wrap import (
+    CLOSING_SLOT,
+    NOTES_ON_RESULTS_SLOT,
+    SAVE_ROUND_REASONS,
+    WRAP_WINDOW_SLOT,
+    Closing,
+    note_of,
+    refused_in_save_round,
+    rounds_by_spend,
+    window_slot,
+    with_addition,
+)
 from harness_core.kernel.fold import (
     FOLD_VERSION,
     FoldIncompatible,
@@ -371,7 +387,6 @@ if TYPE_CHECKING:
         JournalEvent,
         Transition,
     )
-    from harness_core.kernel.core.responses import TokenUsage
     from harness_core.kernel.core.tool_schema import ToolSchema
     from harness_core.kernel.durable.audience import HistoryAudience
     from harness_core.kernel.durable.context_compiler import (
@@ -404,6 +419,8 @@ if TYPE_CHECKING:
         TurnShaper,
         WrapUpPort,
     )
+    from harness_core.kernel.durable.wrap import WrapRules
+    from harness_core.kernel.fold import ResponseRecord
     from harness_core.models.stream_watch import CallTiming
     from harness_core.security.labels import SourceLedger
     from harness_core.security.secrets import CallSecrets
@@ -740,6 +757,8 @@ class DurableKernel:
     reconciler: Reconciler | None = None
     # The run's wrap-up reserve (BUDGETEND): held before the working phase spends, drawn by the answer-only turn.
     wrap_up: WrapUpPort | None = None
+    # The wrap-up window and the closing steps that save a file; unset, a run is wrapped up by its answer-only turn alone.
+    wrap: WrapRules | None = None
     # Retries and fallback over the run's pinned routes (P4.7); ``model`` is then a
     # ``RoutedModelPort``. Unset: a model failure is handled as before.
     model_policy: ModelPolicyConfig | None = None
@@ -909,6 +928,12 @@ class _ClaimedRun:
         self._result_cap: int | None = None
         # The answer-only turn past maxTurns this attempt is taking (J-15), if any.
         self._final_turn: int | None = None
+        # The closing step for saving a file this attempt is taking, whether it drew its reserve, and what a closing
+        # turn is told.
+        self._save_turn: int | None = None
+        self._save_drew = False
+        self._answer_holds: str | None = None
+        self._closing_note: str | None = None
         # Which limit that turn is for (BUDGETEND).
         self._cut_short: CutShort | None = None
         # Which shared budget stopped the run (WP-51), when a budget stop said so; the answer names it.
@@ -1355,49 +1380,207 @@ class _ClaimedRun:
         if isinstance(final, int) and turn > final:
             # Legacy's ``finish_cut_short``: past the answer-only turn no working turn follows, whatever limit asked
             # for it; an answer-only turn that wrote no answer ends on the degraded one (BU-06's stall included).
-            journaled = self.run.slots.get(CUT_SHORT_SLOT)
-            reason: CutShort = cast("CutShort", journaled) if journaled in CUT_SHORT_REASONS else "turns"
-            raise _Halt(await self._turns_exhausted(turn, reason=reason))
+            raise _Halt(await self._turns_exhausted(turn, reason=self._journaled_cut()))
+        self._final_turn, self._save_turn, self._save_drew = None, None, False
+        closing = self._closing_steps()
+        since = turn - closing.turns[-1] if closing is not None else 0
+        if closing is not None and turn in closing.turns:
+            self._save_turn, self._cut_short = turn, closing.reason
+        elif closing is not None and since > 0 and (
+            closing.reason is not None or (since == 1 and self._had_calls(turn - 1))
+        ):
+            # After a closing step that called something: one more, then the answer. A run that
+            # was ending by itself and answered in the step is not here: what follows it is ordinary work.
+            self._cut_short = closing.reason
+            if len(closing.turns) == 1 and self._had_calls(turn - 1):
+                self._save_turn = turn
+            else:
+                self._final_turn = turn
         # A turn the strategy took itself costs none of the model's budget.
-        if turn - synthetic_turns(self.run, before=turn) > self.claim.spec.budgets.max_turns:
+        elif turn - synthetic_turns(self.run, before=turn) > self.claim.spec.budgets.max_turns:
             if not self._takes_final_answer_turn(turn):
                 raise _Halt(await self._turns_exhausted(turn, reason="turns"))
-            self._final_turn, self._cut_short = turn, "turns"
-        elif self._takes_final_answer_turn(turn) and self._out_of_time():
+            self._cut(turn, "turns")
+        elif self._takes_final_answer_turn(turn) and self._out_of_time(saving_s=await self._saving_time_s()):
             self.log.warning("run.cut_short", reason="time", turn=turn)
-            self._final_turn, self._cut_short = turn, "time"
-        elif self._final_turn is None and self._takes_final_answer_turn(turn) and await self._stalled(turn):
+            self._cut(turn, "time")
+        elif self._takes_final_answer_turn(turn) and await self._stalled(turn):
             # Legacy's ``Agent.step`` stall check: the rounds so far made no progress, so this turn answers (BU-06).
             self.log.warning(
                 "run.cut_short", reason="stall", turn=turn, staleRounds=self._stall.stale, repeats=self._stall.repeats
             )
-            self._final_turn, self._cut_short = turn, "stall"
-        try:
-            await self._model_turn(turn)
-        except _CutShort as cut:
-            unpaid = cut.reason == "budget" and (self.k.wrap_up is None or not self.k.wrap_up.held)
-            # A provider that refused every call through its bound would refuse the answer-only turn too.
-            if self._final_turn == turn or FINAL_ANSWER_SLOT in self.run.slots or unpaid or cut.reason == "provider":
-                # The answer-only turn itself could not be paid for: the answer is written without a model.
-                raise _Halt(await self._turns_exhausted(turn, reason=self._cut_short or cut.reason)) from cut
-            self.log.warning("run.cut_short", reason=cut.reason, turn=turn)
-            self._final_turn, self._cut_short = turn, cut.reason
+            self._cut(turn, "stall")
+        while True:
             try:
-                await self._model_turn(turn)
-            except _CutShort as again:
-                raise _Halt(await self._turns_exhausted(turn, reason=cut.reason)) from again
+                return await self._model_turn(turn)
+            except _CutShort as cut:
+                held = self.k.wrap_up is not None and self.k.wrap_up.held
+                if self._ending_by_itself(turn):
+                    # The answer it was ending with stands.
+                    await self._keep_answer(turn)
+                if self._save_turn == turn and cut.reason == "budget" and self._cut_short != "budget" and held:
+                    # The money ran out before the file was saved: the file is paid from the reserve.
+                    self._cut_short = "budget"
+                    continue
+                unpaid = cut.reason == "budget" and not held
+                # A provider that refused every call through its bound would refuse the answer-only turn too.
+                if self._final_turn == turn or FINAL_ANSWER_SLOT in self.run.slots or unpaid or cut.reason == "provider":
+                    # The answer-only turn itself could not be paid for: the answer is written without a model.
+                    raise _Halt(await self._turns_exhausted(turn, reason=self._cut_short or cut.reason)) from cut
+                if self._save_turn == turn or CLOSING_SLOT in self.run.slots:
+                    # The closing step could not be taken: answer with what there is.
+                    self._save_turn, self._final_turn = None, turn
+                else:
+                    self.log.warning("run.cut_short", reason=cut.reason, turn=turn)
+                    self._cut(turn, cut.reason)
 
-    def _out_of_time(self) -> bool:
+    def _journaled_cut(self) -> CutShort:
+        journaled = self.run.slots.get(CUT_SHORT_SLOT)
+        return cast("CutShort", journaled) if journaled in CUT_SHORT_REASONS else "turns"
+
+    def _cut(self, turn: int, reason: CutShort) -> None:
+        """``reason``'s limit ran out at ``turn``: a run that can save files gets its closing step on this turn (once
+        a run); any other answers on this one."""
+        self._cut_short = reason
+        rules = self.k.wrap
+        saving = rules is not None and rules.can_save and self._closing_steps() is None
+        if saving and reason in SAVE_ROUND_REASONS:
+            self._save_turn = turn
+        else:
+            self._final_turn = turn
+
+    def _closing_steps(self) -> Closing | None:
+        return Closing.of(self.run.slots.get(CLOSING_SLOT))
+
+    def _had_calls(self, turn: int) -> bool:
+        response = self.run.response_for(turn)
+        return bool(response and response.tool_calls)
+
+    def _closing_calls(self) -> int:
+        """The calls the run's ending is held for: a step for saving and the answer, while one is still to come."""
+        rules = self.k.wrap
+        return 2 if rules is not None and rules.can_save and self._closing_steps() is None else 1
+
+    async def _saved_while_ending(self, events: Sequence[JournalEvent]) -> bool:
+        """Whether a file was saved in the rounds the run was told it was ending, or in its closing steps."""
+        closing = self._closing_steps()
+        turns = set(closing.turns) if closing is not None else set[int]()
+        for event in events:
+            if event.type == "loop.state_saved":
+                window = cast("dict[str, object]", event.data["slots"]).get(WRAP_WINDOW_SLOT)
+                if isinstance(window, dict):
+                    turns.add(int(cast("int", cast("dict[str, object]", window)["turn"])))
+        for turn in turns:
+            if True in await self._save_attempts(turn):
+                return True
+        return False
+
+    async def _save_attempts(self, turn: int) -> list[bool]:
+        """Whether each attempt ``turn`` made to save a file succeeded; a call a person or a rule denied is none."""
+        rules, response = self.k.wrap, self.run.response_for(turn)
+        if rules is None or response is None or not response.tool_calls:
+            return []
+        message = decode_assistant(await self.renderer.blob(response.message_ref))
+        calls = {call.id: call for call in message.tool_calls or ()}
+        attempts: list[bool] = []
+        for inv in self.run.invocations_for(turn):
+            raw = calls.get(inv.call_id)
+            if raw is None or inv.state != "completed" or inv.decision == "denied" or inv.denied_rule:
+                continue
+            call = self.tool_lists.unwrap(raw)
+            if inv.status == "cancelled" or not rules.saves(call.name):
+                continue
+            content = decode_result(await self.renderer.blob(inv.result_ref))[0] if inv.result_ref else ""
+            attempt = rules.attempt(call.name, call.arguments, inv.status or "", str(content))
+            if attempt is not None:
+                attempts.append(attempt)
+        return attempts
+
+    async def _failed_save(self, upto: int) -> bool:
+        """Whether the run's latest attempts to save failed with nothing saved since."""
+        for turn in range(upto, 0, -1):
+            if attempts := await self._save_attempts(turn):
+                return not all(attempts)
+        return False
+
+    def _closing(self, turn: int) -> bool:
+        """Whether ``turn`` is one of the run's closing turns: a step for saving or its answer-only turn."""
+        return turn in (self._final_turn, self._save_turn)
+
+    def _ending_by_itself(self, turn: int) -> bool:
+        """Whether ``turn`` closes a run no limit cut: one that was ending after a failed save."""
+        return self._closing(turn) and self._cut_short is None and self._closing_steps() is not None
+
+    async def _answer_before_closing(self) -> str:
+        closing = self._closing_steps()
+        assert closing is not None
+        source = closing.turns[0] - 1
+        response = self.run.response_for(source)
+        assert response is not None
+        text = decode_assistant(await self.renderer.blob(response.message_ref)).text
+        return await self._cut_off_before(source) + text
+
+    async def _keep_answer(self, turn: int) -> NoReturn:
+        """A closing step the run could not take, or that said nothing: it ends on the answer it had."""
+        self._answer_holds = await self._answer_before_closing()
+        done = await self._complete_with(turn - 1, self._answer_holds, reason="closing_failed", leaves_input=True)
+        assert done is not None, "leaves queued input for the next run"
+        raise _Halt(done)
+
+    async def _saving_time_s(self) -> float:
+        """The working time held for a step that saves a file, while one is still to come."""
+        if self._closing_calls() == 1:
+            return 0.0
+        events = await self._this_run_events()
+        return RunBudget.of_claim(self.claim).saving_time_s(events[0].ts if events else None)
+
+    def _out_of_time(self, answers: int = 1, *, saving_s: float = 0.0) -> bool:
         """Too little of the run's working time is left for another working turn and its answer (BUDGETEND): the run
         budget's answer reserve before its deadline (Node's live one, which a person's wait moved; ADR-RUN-01 D4)."""
-        return RunBudget.of_claim(self.claim).out_of_time(self.store_time.now_s())
+        return RunBudget.of_claim(self.claim).out_of_time(self.store_time.now_s(), answers, saving_s=saving_s)
+
+    async def _window(self, turn: int) -> dict[str, JsonValue] | None:
+        """The wrap-up window ``turn``'s working round is in, by the nearest of the run's turn, spend and time
+        limits; ``None`` outside it."""
+        rules = self.k.wrap
+        if rules is None:
+            return None
+        budgets = self.claim.spec.budgets
+        held = (
+            self.k.wrap_up.size.amount(rules.pricing_model, charges_usd=True)
+            if self.k.wrap_up is not None and self.k.wrap_up.held
+            else None
+        )
+        usages = [
+            TokenUsage(**response.usage.model_dump())
+            for response in self.run.responses
+            if response.usage is not None
+        ]
+        calls = self._closing_calls()
+        return window_slot(
+            turn,
+            max_turns=budgets.max_turns,
+            by_turns=budgets.max_turns - model_turn_index(self.run, turn),
+            by_spend=rounds_by_spend(
+                usages,
+                model=rules.pricing_model,
+                max_tokens=budgets.max_tokens,
+                max_cost_usd=budgets.max_cost_usd,
+                held_tokens=held.tokens * calls if held is not None else 0,
+                held_micros=held.usd_micros * calls if held is not None else 0,
+            ),
+            short_of_time=self._out_of_time(2, saving_s=await self._saving_time_s()),
+            can_save=rules.can_save,
+        )
 
     async def _model_turn(self, turn: int) -> None:
         await self._pre_run()
-        if self._final_turn != turn:
-            if self.k.wrap_up is not None:
-                # Before the working phase spends: its calls then stop short of the reserve.
-                _ = await self.k.wrap_up.hold()
+        if self.k.wrap_up is not None and (self._final_turn != turn or CLOSING_SLOT in self.run.slots):
+            # Before the working phase spends: its calls then stop short of the reserve. A run that can save a file
+            # holds the saving step's share beside the answer's.
+            two = self._final_turn != turn and (self._save_turn == turn or self._closing_calls() == 2)
+            _ = await self.k.wrap_up.hold(2 if two else 1)
+        if not self._closing(turn):
             await self._user_compact(self.k.context or self.k.compactor)
         if await self._take_input(turn):
             # Back to the loop: cancel and drain are checked before the model sees it.
@@ -1426,7 +1609,7 @@ class _ClaimedRun:
         if plan is not None:
             updates.update(plan.slots)
             events.extend(plan.events)
-            if plan.cut_short is not None and self._final_turn is None:
+            if plan.cut_short is not None and not self._closing(turn) and self._final_turn is None:
                 # The strategy ends the run on this turn, flagged (ENGBUDGET: an engine hand-off that stopped early).
                 self.log.warning("run.cut_short", reason=plan.cut_short, turn=turn, by="director")
                 self._final_turn, self._cut_short = turn, plan.cut_short
@@ -1443,15 +1626,34 @@ class _ClaimedRun:
                 NewEvent("loop.state_saved", {"slots": cast("JsonValue", changed)})
             )
         injected = plan.inject if plan is not None else ()
-        if self._final_turn == turn:
+        saved: dict[str, JsonValue] = {}
+        closing = self._closing_steps()
+        first_step = closing is None or turn == closing.turns[0]
+        if self._save_turn == turn:
+            turns = closing.turns if closing is not None else ()
+            steps = Closing(turns if turn in turns else (*turns, turn), self._cut_short)
+            saved = {CLOSING_SLOT: steps.slot()}
+        elif self._final_turn == turn and self._cut_short is not None:
             # Journaled with the turn's response: a resumed attempt that finds it takes no second one.
-            # The request itself rides on the newest result's footer, per call, as legacy's (`add_loop_note`).
-            reason: CutShort = self._cut_short or "turns"
-            saved: dict[str, JsonValue] = {FINAL_ANSWER_SLOT: turn, CUT_SHORT_SLOT: reason}
-            if reason == "budget" and self._budget_scope is not None:
+            saved = {FINAL_ANSWER_SLOT: turn}
+        elif not self._closing(turn) and (window := await self._window(turn)):
+            saved = {WRAP_WINDOW_SLOT: window}
+        if self._closing(turn) and self._cut_short is not None:
+            saved[CUT_SHORT_SLOT] = self._cut_short
+            if self._cut_short == "budget" and self._budget_scope is not None:
                 saved[BUDGET_SCOPE_SLOT] = self._budget_scope
+        if saved:
             slots.update(saved)
             events.append(NewEvent("loop.state_saved", {"slots": cast("JsonValue", saved)}))
+        # The request itself rides on the newest result's footer, per call, as legacy's (`add_loop_note`). A run
+        # that was ending by itself was told in a message of its own (`_assemble`).
+        self._closing_note = None
+        if self._save_turn == turn and not first_step:
+            self._closing_note = second_save_note(self._cut_short)
+        elif self._save_turn == turn and self._cut_short is not None:
+            self._closing_note = save_round_note(self._cut_short)
+        elif self._final_turn == turn and self._cut_short is not None:
+            self._closing_note = cut_short_note(self._cut_short)
         for text in injected:
             events.append(
                 NewEvent(
@@ -1543,7 +1745,7 @@ class _ClaimedRun:
         """The shaped request and its response; when the provider refuses it as too large, the older turns are
         compacted (journaled, the run's input kept after the summary) and the request is shaped again."""
         while True:
-            if self.k.auto_compact and self.k.compactor is not None and self._final_turn != turn:
+            if self.k.auto_compact and self.k.compactor is not None and not self._closing(turn):
                 await self._reduce(self.k.compactor, compact_only=True)
             messages, input_index = await self._shaped_history()
             if not self.run.input_recorded:
@@ -1561,16 +1763,38 @@ class _ClaimedRun:
                         raise _TooLarge from exceeded
                 call = call.with_system_block(harness_block(harness))
                 call = await self.tool_lists.apply(call, self.session, events)
-                if self._final_turn == turn:
-                    noted = list(call.messages)
-                    _ = add_loop_note(noted, cut_short_note(self._cut_short or "turns"))
-                    call = await self._wrap_up_call(replace(call, messages=noted, tool_choice="none"), events)
+                window = note_of(call.slots.get(WRAP_WINDOW_SLOT), turn)
+                call = self._noted(call, self._closing_note if self._closing(turn) else window, events)
+                if self._closing(turn):
+                    call = await self._wrap_up_call(self._closing_call(call, turn), events)
                 return call, await self._sample(call)
             except _TooLarge as too_large:
                 reducer = self._reducer()
                 if reducer is None or not await self._compact_refused(reducer):
                     self.log.warning("model.failed", errorType=REQUEST_TOO_LARGE)
                     raise _Halt(await self._terminate(Fail(REQUEST_TOO_LARGE), "failed", "error")) from too_large
+
+    def _noted(self, call: ModelCall, note: str | None, events: list[NewEvent]) -> ModelCall:
+        """``call`` with this turn's ``note`` on its newest result, and the earlier turns' notes where they were: a
+        result is sent with the same bytes every time, so the provider's cache of the request holds. The compiled
+        path gets this from its journaled footers."""
+        shown = self.run.slots.get(NOTES_ON_RESULTS_SLOT)
+        kept = dict(cast("dict[str, str]", shown)) if isinstance(shown, dict) else {}
+        if note is None and not kept:
+            return call
+        messages = [
+            m.model_copy(update={"step_footer": m.step_footer + "\n" + kept[m.tool_call_id]})
+            if isinstance(m, ToolMessage) and m.tool_call_id in kept
+            else m
+            for m in call.messages
+        ]
+        if note is not None:
+            newest = messages[-1] if messages else None
+            if add_loop_note(messages, note) == "step_footer" and self.k.wrap is not None:
+                assert isinstance(newest, ToolMessage)
+                kept[newest.tool_call_id] = note
+                events.append(NewEvent("loop.state_saved", {"slots": {NOTES_ON_RESULTS_SLOT: cast("JsonValue", kept)}}))
+        return replace(call, messages=messages)
 
     async def _wrap_up_call(self, call: ModelCall, events: list[NewEvent]) -> ModelCall:
         """The answer-only turn after the spending limit, cut to its wrap-up reserve (BUDGETEND): the history fits
@@ -1582,7 +1806,8 @@ class _ClaimedRun:
             return call
         system = call.system or "\n\n".join(call.system_blocks or [])
         fixed = await asyncio.to_thread(input_estimate, [], system, call.tools or [])
-        history = max(wrap_up.size.input_tokens - fixed, wrap_up.size.input_tokens // 4)
+        size = wrap_up.next_size
+        history = max(size.input_tokens - fixed, size.input_tokens // 4)
         messages, input_index = fit_wrap_up(call.messages, input_index=call.input_index, history_tokens=history)
         if len(messages) != len(call.messages) or any(a is not b for a, b in zip(messages, call.messages, strict=True)):
             fit: dict[str, JsonValue] = {
@@ -1594,7 +1819,25 @@ class _ClaimedRun:
             self.log.info("context.wrap_up_fitted", **fit)
             # Message indices moved: the compiled cache marks no longer name band edges.
             call = replace(call, messages=messages, input_index=input_index, cache_marks=None)
-        return replace(call, max_output_tokens=wrap_up.size.output_tokens)
+        return replace(call, max_output_tokens=size.output_tokens)
+
+    def _closing_call(self, call: ModelCall, turn: int) -> ModelCall:
+        """``call`` as a closing turn sends it: the answer-only turn may call nothing. A step for saving keeps the
+        tool list as it was, so the request's prefix, and the provider's cache of it, stay; ``_wrap_refusal``
+        refuses what does not save."""
+        return replace(call, tool_choice="none") if self._final_turn == turn else call
+
+    def _arm_reserve(self) -> None:
+        """The answer-only turn draws on the reserve held for it, never on a new reservation; so does the second step
+        for saving, which is where the run usually answers, and the first once the money is what ran out."""
+        if self.k.wrap_up is None:
+            return
+        closing = self._closing_steps()
+        second = self._save_turn is not None and closing is not None and self._save_turn != closing.turns[0]
+        if self._final_turn is not None or second:
+            _ = self.k.wrap_up.arm()
+        elif self._save_turn is not None and self._cut_short == "budget" and not self._save_drew:
+            self._save_drew = self.k.wrap_up.arm()
 
     async def _compact_refused(self, ctx: ContextCompiler) -> bool:
         """The older turns compacted because the provider refused the request as too large (P4.9), journaled with
@@ -1640,7 +1883,7 @@ class _ClaimedRun:
     ) -> ModelCall:
         """The request compiled from the journal and the host's bands, after the
         reduction (if any) the last measurement asks for is journaled."""
-        if self._final_turn != turn:
+        if not self._closing(turn):
             # The answer-only turn is never compacted for: it is cut to its wrap-up size instead (BUDGETEND).
             await self._reduce(ctx)
         rendered = await journal_context(self.renderer, self.session, self.claim.run_id)
@@ -1651,13 +1894,14 @@ class _ClaimedRun:
             else default_bands(base)
         )
         last = history[-1] if history else None
-        final_note = cut_short_note(self._cut_short or "turns")
-        if self._final_turn == turn and isinstance(last, ToolMessage):
-            # Legacy's answer-only request on the newest result's footer; no later request renders it again.
-            footer = bands.result_footers.get(last.tool_call_id, "") + "\n" + final_note
+        closing = self._closing_note if self._closing(turn) else None
+        note = closing or note_of(base.slots.get(WRAP_WINDOW_SLOT), turn)
+        if note is not None and isinstance(last, ToolMessage):
+            # Legacy's answer-only request on the newest result's footer; a footer once shown stays as it was sent.
+            footer = bands.result_footers.get(last.tool_call_id, "") + "\n" + note
             bands = replace(bands, result_footers={**bands.result_footers, last.tool_call_id: footer})
-        elif self._final_turn == turn:
-            injected = (*injected, final_note)
+        elif closing is not None:
+            injected = (*injected, closing)
         # The host's own slots go out in the compiler's one `loop.state_saved`; the shaped path's diff never sees
         # a compiled call, so nothing is journaled twice.
         saved: dict[str, JsonValue] = {
@@ -1799,8 +2043,8 @@ class _ClaimedRun:
             call = await self._compiled_call(ctx, turn, ModelCall([], schemas, self.k.system, slots), events, injected)
             call = call.with_system_block(harness_block(harness))
             call = await self.tool_lists.apply(call, self.session, events)
-            if self._final_turn == turn:
-                call = await self._wrap_up_call(replace(call, tool_choice="none"), events)
+            if self._closing(turn):
+                call = await self._wrap_up_call(self._closing_call(call, turn), events)
             try:
                 return call, await self._sample(call)
             except _TooLarge as too_large:
@@ -2163,9 +2407,7 @@ class _ClaimedRun:
             self.lease.check()
             self._model_attempt += 1
             self._streamed = []
-            if self._final_turn is not None and self.k.wrap_up is not None:
-                # The answer-only turn draws on the reserve held for it, never on a new reservation.
-                _ = self.k.wrap_up.arm()
+            self._arm_reserve()
             live = _LiveStream(self, self._model_attempt)
             try:
                 try:
@@ -2328,9 +2570,7 @@ class _ClaimedRun:
             self.lease.check()
             self._model_attempt += 1
             self._streamed = []
-            if self._final_turn is not None and self.k.wrap_up is not None:
-                # The answer-only turn draws on the reserve held for it, never on a new reservation.
-                _ = self.k.wrap_up.arm()
+            self._arm_reserve()
             live = _LiveStream(self, self._model_attempt)
             try:
                 try:
@@ -2533,6 +2773,8 @@ class _ClaimedRun:
             tool_calls,
             truncated_by,
             self._journaled_budget_scope() if truncated_by == "budget" else None,
+            truncated_by is not None and await self._saved_while_ending(events),
+            self._held_in(answer if answer is not None else (texts[-1] if texts else "")),
         )
         settled = await self._post_run(ending)
         await self._prepare_after(ending)
@@ -2633,7 +2875,26 @@ class _ClaimedRun:
         response = self.run.response_for(turn)
         assert response is not None
         message = decode_assistant(await self.renderer.blob(response.message_ref))
-        final_turn = self.run.slots.get(FINAL_ANSWER_SLOT) == turn
+        closing = self._closing_steps()
+        final_turn = turn == self.run.slots.get(FINAL_ANSWER_SLOT) or (
+            closing is not None and closing.reason is not None and turn in closing.turns
+        )
+        parts = await self._cut_off_parts(turn)
+        cut_off = "".join(parts)
+        # A closing reply, or the rest of one that was cut off at the output limit and continued.
+        closing_reply = (
+            closing is not None
+            and closing.reason is None
+            and closing.turns[0] <= turn - len(parts) <= closing.turns[-1] + 1
+        )
+        # What the run answers with, should this be its last turn.
+        answer = message.text
+        if closing_reply:
+            # The reply is put together first: the earlier answer goes in front of the whole of it, once.
+            reply, cut_off = cut_off + message.text, ""
+            if not reply.strip():
+                await self._keep_answer(turn + 1)
+            answer = await self._beside_earlier_answer(closing, reply)
         # The answer-only turn has no turn after it to continue a cut answer in.
         if self.k.review is not None and not (final_turn and message.truncated):
             recovery = await self.k.review.review(message, turn, self.run)
@@ -2647,26 +2908,33 @@ class _ClaimedRun:
             reason: CutShort = cast("CutShort", journaled) if journaled in CUT_SHORT_REASONS else "turns"
             if not message.text.strip():
                 return await self._turns_exhausted(turn, answered_turn=turn, reason=reason)
-            text = shortened(message.text) if message.truncated else message.text
+            text = shortened(answer) if message.truncated else answer
             return await self._complete_with(turn, text, reason="cut_short", truncated_by=reason)
         if self.run.queued_inputs:
             await self._consume(turn, "turn_end", end_turn=True)
             return None
-        cut_off = await self._cut_off_before(turn)
+        if note := await self._note_before_ending(turn, response, message):
+            # A closing step before the run ends: it is told so in a message of its own.
+            steps = Closing((turn + 1,), None)
+            saved = NewEvent("loop.state_saved", {"slots": {CLOSING_SLOT: steps.slot()}})
+            self.log.info("run.closing_step", turn=turn)
+            await self._continue(turn, note, [saved])
+            return None
         if cut_off:
             # The model resumed exactly where it was cut off: joined as-is.
             return await self._complete_with(
-                turn, cut_off + message.text, reason="truncation_continued"
+                turn, cut_off + answer, reason="truncation_continued"
             )
         # G-05: the run says it is done; its verify gate checks, and may send it back to work.
-        verified, recovery = await self._verified(message.text, may_continue=not is_synthetic(response))
+        verified, recovery = await self._verified(answer, may_continue=not is_synthetic(response))
         if recovery is not None:
             await self._continue(turn, recovery, verified)
             return None
-        text_ref = await self._put(message.text.encode("utf-8"))
+        text_ref = await self._put(answer.encode("utf-8"))
         # The ending's texts are the model's alone, so a director that answers with a turn of its own (/run) names
         # its answer, or the presenter would find none.
-        own_answer = message.text if is_synthetic(response) else None
+        # So does an answer that is more than the turn's own text.
+        own_answer = answer if is_synthetic(response) or answer != message.text else None
         events = [
             NewEvent(
                 "message.completed",
@@ -2676,13 +2944,37 @@ class _ClaimedRun:
             *verified,
             *(await self._finalize("answered", answer=own_answer)),
         ]
-        if not await self._completes(events, Complete("answered"), answer=message.text):
+        if not await self._completes(events, Complete("answered"), answer=answer):
             await self._consume(turn, "turn_end", end_turn=True)
             return None
         self.log.info("run.complete", outcome="answered", turn=turn)
         return Disposition(
             "completed", transcript=tuple(await self.renderer.render(self.session))
         )
+
+    async def _beside_earlier_answer(self, closing: Closing | None, reply: str) -> str:
+        """``reply``, the closing step's or the one after it, of a run that was ending by itself: when nothing was
+        saved, the answer the run had already given stands and the reply adds to it."""
+        assert closing is not None
+        for turn in closing.turns:
+            if True in await self._save_attempts(turn):
+                return reply
+        earlier = await self._answer_before_closing()
+        answer = with_addition(earlier, reply)
+        # The final answer now says ``earlier``, so it is shown there and not where it was first said too.
+        self._answer_holds = earlier
+        return answer
+
+    async def _note_before_ending(self, turn: int, response: ResponseRecord, message: AssistantMessage) -> str | None:
+        """What to tell a run that is ending by itself after its latest attempt to save failed. ``None``: it ends."""
+        rules = self.k.wrap
+        if rules is None or not rules.can_save or self._closing_steps() is not None:
+            return None
+        if FINAL_ANSWER_SLOT in self.run.slots or is_synthetic(response) or message.truncated:
+            return None
+        if self._out_of_time(saving_s=await self._saving_time_s()):
+            return None
+        return failed_save_note() if await self._failed_save(turn) else None
 
     async def _truncated_turns(self, turn: int) -> int:
         """How many turns in a row, ending at ``turn``, the model's response was truncated."""
@@ -2696,6 +2988,10 @@ class _ClaimedRun:
         return count
 
     async def _cut_off_before(self, turn: int) -> str:
+        """The text of the truncated, continued no-tool turns right before ``turn``."""
+        return "".join(await self._cut_off_parts(turn))
+
+    async def _cut_off_parts(self, turn: int) -> list[str]:
         """The texts of the truncated, continued no-tool turns right before ``turn``."""
         parts: list[str] = []
         previous = turn - 1
@@ -2708,7 +3004,7 @@ class _ClaimedRun:
                 break
             parts.insert(0, earlier.text)
             previous -= 1
-        return "".join(parts)
+        return parts
 
     async def _verified(self, answer: str, *, may_continue: bool) -> tuple[list[NewEvent], str | None]:
         """The run's verification as it says it is done (G-05): the events that ride the ending, and the message
@@ -2788,10 +3084,21 @@ class _ClaimedRun:
 
     async def _model_failed(self, failed: ModelFailed) -> Disposition:
         self.log.warning("model.failed", errorType=_error_type(failed.error_type))
+        closing_turn = self._final_turn or self._save_turn
+        if closing_turn is not None and self._ending_by_itself(closing_turn):
+            await self._keep_answer(closing_turn)
+        if self._final_turn is None and self._save_turn is not None:
+            return await self._turns_exhausted(self._save_turn, reason=self._cut_short or "turns")
         if self._final_turn is not None:
             # A failed answer-only turn falls back to what the run already has, as legacy's does.
             return await self._turns_exhausted(self._final_turn, reason=self._cut_short or "turns")
         return await self._terminate(Fail(_error_type(failed.error_type)), "failed", "error")
+
+    def _held_in(self, final: str) -> str | None:
+        """The earlier answer the run's ending carries, only when ``final`` really says it: one sent back to work
+        after a closing reply answers anew, and the earlier text then stays where it was first said."""
+        held = self._answer_holds
+        return held if held and held.strip() in final else None
 
     async def _turns_exhausted(
         self, turn: int, *, answered_turn: int | None = None, reason: CutShort = "turns"
@@ -2821,11 +3128,12 @@ class _ClaimedRun:
         events: Sequence[NewEvent | CommitUnit] = (),
         confidence: str | None = None,
         truncated_by: CutShort | None = None,
+        leaves_input: bool = False,
     ) -> Disposition | None:
         """Complete ``answered`` with an answer that is not the turn's own text;
         ``None``: queued input turned it into a follow-up turn (``events`` kept)."""
         # No turn is left to take queued input after a limit ran out.
-        leaves = truncated_by is not None
+        leaves = leaves_input or truncated_by is not None
         response = self.run.response_for(turn)
         end_turn = response is None or not response.tool_calls
         if self.run.queued_inputs and not leaves:
@@ -2907,6 +3215,11 @@ class _ClaimedRun:
                 planned.append(_Planned(inv, call, UNKNOWN_TOOL, "cut", False))
                 self.log.info("tool.recovery", invocationId=inv.invocation_id, choice="cut", cut=message.cut)
                 continue
+            refused = self._wrap_refusal(turn, inv, call)
+            if refused is not None:
+                planned.append(_Planned(inv, call, UNKNOWN_TOOL, "stale", False, (refused, "failed")))
+                self.log.info("tool.wrap_up_refused", invocationId=inv.invocation_id, turn=turn)
+                continue
             delegated = self._delegated(inv, call)
             if delegated is not None:
                 planned.append(delegated)
@@ -2953,6 +3266,15 @@ class _ClaimedRun:
             else:
                 self.log.info("tool.recovery", **fields)
         return planned
+
+    def _wrap_refusal(self, turn: int, inv: Invocation, call: ToolCall) -> str | None:
+        """The result of a new call a step for saving does not run: any that saves no file and ends no run. A call
+        already decided (approved, waited for, under way) is never refused."""
+        rules, closing = self.k.wrap, self._closing_steps()
+        if rules is None or closing is None or turn not in closing.turns or inv.state != "pending":
+            return None
+        ends = isinstance(self.tools, TerminalTools) and self.tools.ends_run(call.name)
+        return None if ends or rules.saves(call.name) else refused_in_save_round()
 
     @staticmethod
     def _decides_now(inv: Invocation, edit: ApprovedEdit | None) -> bool:
@@ -3320,7 +3642,7 @@ class _ClaimedRun:
         previous = self.run.response_for(turn - 1)
         stepped = bool(previous and previous.tool_calls)
         waiting = await self._waiting_inputs() if stepped else list(queued)
-        final = self._final_turn == turn
+        final = self._closing(turn)
         if waiting and (final or self._limit_near(turn, len(waiting))):
             take = list(queued)
         elif final:

@@ -196,10 +196,38 @@ def _without_plan_tool(request: WireRequest) -> WireRequest:
     )
 
 
+# How a loop words its limits, the other allowed difference: today's loop counts steps and tells the model two turns
+# early to stop calling tools; the durable loop counts none and says how many rounds are left (kernel/durable/wrap.py).
+# Its own wording is asserted in tests/unit/harness_core/durable/test_wrap_up_window.py.
+_LOOP_RULE = re.compile(r"^- \*\*Loop control\*\*: .*$", re.MULTILINE)
+_LOOP_WORDS = (
+    (re.compile(r"step \d+/\d+, "), ""),
+    (re.compile(r"(?:\\n)+\[loop: (?:last tool round|(?:about )?\d+ tool rounds? left)[^\]]*\]"), ""),
+)
+
+
+def without_loop_wording(text: str) -> str:
+    for pattern, replacement in _LOOP_WORDS:
+        text = pattern.sub(replacement, text)
+    return _LOOP_RULE.sub("- **Loop control**", text)
+
+
+def _without_loop_wording(request: WireRequest) -> WireRequest:
+    from dataclasses import replace
+
+    return replace(
+        request,
+        system=without_loop_wording(request.system),
+        system_blocks=tuple(without_loop_wording(b) for b in request.system_blocks),
+        messages=tuple(without_loop_wording(m) for m in request.messages),
+    )
+
+
 def first_difference(a: list[WireRequest], b: list[WireRequest], *, blocks: bool = True) -> str | None:
     """Where two runs' requests first differ, said plainly; ``None`` when they are equal. ``blocks=False`` leaves
     the system cache blocks out (DUR1-F5's difference, fixed in P4.8)."""
-    a, b = [_without_plan_tool(r) for r in a], [_without_plan_tool(r) for r in b]
+    a = [_without_loop_wording(_without_plan_tool(r)) for r in a]
+    b = [_without_loop_wording(_without_plan_tool(r)) for r in b]
     if len(a) != len(b):
         return f"{len(a)} requests against {len(b)}"
     for i, (x, y) in enumerate(zip(a, b, strict=True)):
