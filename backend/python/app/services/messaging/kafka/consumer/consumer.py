@@ -18,6 +18,7 @@ from app.services.messaging.error_classifier import MessageErrorClassifier, Mess
 from app.services.messaging.interface.consumer import IMessagingConsumer
 from app.utils.error_class import log_failure
 from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig, kafka_security_kwargs
+from app.services.messaging.kafka.consumer.broker_time import broker_time, warn_if_producer_time
 from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
@@ -234,13 +235,15 @@ class KafkaMessagingConsumer(IMessagingConsumer):
             message_log.bind_envelope(parsed_message)
             try:
                 opened = await open_configured(
-                    message.topic, parsed_message, inbox=self.inbox, consumer=self.kafka_config.group_id
+                    message.topic, parsed_message, inbox=self.inbox, consumer=self.kafka_config.group_id,
+                    accepted_at=broker_time(message),
                 )
             except DuplicateEnvelope:
                 message_log.note(outcome="skipped", reason="duplicate")
                 return True, None
             except EnvelopeRejected as e:
                 message_log.note(reason="envelope_rejected", code=e.reason, **e.facts())
+                warn_if_producer_time(self.logger, message, e)
                 return False, e
             message_log.bind_opened(opened.ctx, opened.message)
             try:

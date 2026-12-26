@@ -1040,7 +1040,9 @@ class PgMessagingConsumer(IMessagingConsumer):
                 return True, False, parsed, ""
             try:
                 opened = await self._open(
-                    d, raw, lambda admitted: open_configured(d.topic, raw, inbox=self.inbox, consumer=self.config.group_id, admitted=admitted)
+                    d, raw, lambda admitted: open_configured(
+                        d.topic, raw, inbox=self.inbox, consumer=self.config.group_id, admitted=admitted, accepted_at=d.accepted_at,
+                    )
                 )
             except AdmissionWriteError as e:
                 if _database_unavailable(e.__cause__):

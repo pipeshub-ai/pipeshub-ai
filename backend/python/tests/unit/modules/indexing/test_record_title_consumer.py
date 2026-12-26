@@ -536,6 +536,65 @@ class TestRequeue:
             assert await writer.flush() is False
         assert "back on the topic; dropped" in caplog.text
 
+    @pytest.mark.parametrize("path", ["failed batch", "shutdown"])
+    async def test_what_goes_back_is_signed_for_the_org_of_each_event(self, monkeypatch, path: str) -> None:
+        """With signing on, the consumer refuses an unsigned message, so a title put back unsigned is lost."""
+        from app.core import envelope
+        from app.core.org_context import peek
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        key = envelope.derive_key("record-title-requeue-test")
+
+        async def keys() -> tuple[bytes, ...]:
+            return (key,)
+
+        monkeypatch.setenv("ENVELOPE_SIGN", "true")
+        monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+        monkeypatch.setattr(envelope, "_keys", keys)
+        monkeypatch.setattr(envelope, "_sign_key", key)
+        topic, wire = "record-title-events", []
+
+        async def requeue(messages: list[dict[str, Any]]) -> bool:
+            wire.extend(envelope.sign_message(topic, m) for m in messages)  # as every producer does
+            return True
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"a": _record(org="org-1"), "b": _record(org="org-2")}
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(_msg("a", org="org-1"))
+        await writer.handle(_msg("b", org="org-2"))
+        if path == "shutdown":
+            monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", AsyncMock())
+            store.upsert_errors = [PrecisionFlip("held")]
+            await writer.aclose()
+        else:
+            store.failed_next = [1] * 6
+            assert await writer.flush() is False
+
+        opened = [await envelope.open_configured(topic, m) for m in wire]
+        assert sorted((o.ctx.org_id, o.message["payload"]["recordId"]) for o in opened) == [("org-1", "a"), ("org-2", "b")]
+        assert writer._pending == {} and peek() is None
+
+    async def test_one_org_whose_publish_fails_does_not_cost_the_other_its_events(self, caplog) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"a": _record(org="org-1"), "b": _record(org="org-2")}
+        store.failed_next = [1] * 6
+        sent: list[str] = []
+
+        async def requeue(messages: list[dict[str, Any]]) -> bool:
+            if messages[0]["payload"]["recordId"] == "a":
+                raise RuntimeError("broker down")
+            sent.extend(m["payload"]["recordId"] for m in messages)
+            return True
+
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(_msg("a", org="org-1"))
+        await writer.handle(_msg("b", org="org-2"))
+        with caplog.at_level(logging.ERROR):
+            assert await writer.flush() is False
+        assert sent == ["b"]
+        assert "Could not put 1 record title event(s) back on the topic; dropped" in caplog.text
+
     async def test_a_written_batch_is_not_requeued(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.records = {"r1": _record()}

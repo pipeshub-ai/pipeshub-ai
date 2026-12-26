@@ -551,7 +551,12 @@ class RedisStreamsConsumer(IMessagingConsumer):
             # Carry the producer's trace id into consumer-side logs.
             message_log.bind_envelope(raw)
             try:
-                opened = await open_configured(stream_name, raw, inbox=self.inbox, consumer=self.config.group_id)
+                # The entry id's time is the server's own at XADD, as in the indexing consumer (envelope.fresh_when_accepted).
+                entry_ms = broker_events.stream_entry_ms(message_id)
+                opened = await open_configured(
+                    stream_name, raw, inbox=self.inbox, consumer=self.config.group_id,
+                    accepted_at=entry_ms / 1000.0 if entry_ms else None,
+                )
             except DuplicateEnvelope:
                 message_log.note(outcome="skipped", reason="duplicate")
                 return True, False
