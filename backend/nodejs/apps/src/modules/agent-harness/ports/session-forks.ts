@@ -19,7 +19,8 @@ export type SourcesForCopier = (
 
 /**
  * The answers of a chat as its page has them for a person now, by row id: `shown`, and `unconfirmed`, those hidden only
- * because their access could not be checked. Throws when the chat can't be read.
+ * because their access could not be checked. A copy takes another person's turn only when they are shown it there.
+ * Throws when the chat can't be read.
  */
 export type ShownAnswers = (
   scope: Pick<SessionExecutionScope, 'orgId' | 'sessionId' | 'actorId'>,
