@@ -2550,6 +2550,7 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         dep = connector.data_entities_processor
         dep.get_app_user_links = AsyncMock(return_value=[])
         dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        dep.owe_full_sync = AsyncMock()
         accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
         dep.source_accounts = MagicMock(return_value=accounts)
         listing = SourceUserListing(includes_inactive=False)
