@@ -82,7 +82,7 @@ If a step fails, the script prints the command that failed. Fix the cause and ru
 
 Before asking for confirmation, `--destroy` lists what it will delete and what it leaves. It deletes the DNS record only when the record points at this install's load balancer.
 
-Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` also schedules the saved copy for deletion; Secrets Manager can restore it for 30 days from when its deletion is first scheduled, and another `--purge` does not extend that. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
+Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` also schedules the saved copy for deletion; Secrets Manager can restore it for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
 
 To remove the release and the cluster, and keep the database disks:
 
@@ -96,7 +96,7 @@ To also delete that cluster's database disks, snapshots, S3 bucket, backup vault
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
 ```
 
-`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days from when its deletion is first scheduled, and another `--purge` does not extend that. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
+`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
 
 The rest of this guide is the same install step by step, for when you want to run or review each part yourself.
 
@@ -764,7 +764,7 @@ Keep the database disks:
 
 The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days from when its deletion is first scheduled, and another `--purge` does not extend that. The script prints the command. Everything else is deleted at once:
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. The script prints the command. Everything else is deleted at once:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes

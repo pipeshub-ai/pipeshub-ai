@@ -1093,12 +1093,12 @@ class Bucket(EksCase):
             sentence
             for text in (out, guide)
             for sentence in re.split(r"(?<=[.;:]) ", " ".join(text.split()))
-            if "30 days" in sentence and re.search(r"restore", sentence)
+            if "30 days" in sentence and re.search(r"restor|recover", sentence)
         ]
         self.assertGreaterEqual(len(promises), 4, promises)
         for sentence in promises:
             with self.subTest(sentence=sentence):
-                self.assertRegex(sentence, "for 30 days from when its deletion is first scheduled, and another `?--purge`? does not extend that")
+                self.assertRegex(sentence, "for 30 days when `?--purge`? schedules its deletion, and a deletion that was already scheduled keeps its date")
         self.assertNotIn("deletes the key for good", guide)
         self.assertIn("secretsmanager:RestoreSecret", guide)
 
