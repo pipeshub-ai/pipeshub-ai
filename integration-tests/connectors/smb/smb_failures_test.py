@@ -35,7 +35,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from helper.compose_control import ComposeStack, ComposeUnavailable
-from helper.record_access import record_access_status
+from helper.record_access import access_matches, record_access_status
 from helper.run_folder import folder_filter, new_run_folder
 from pipeshub_client import PipeshubClient, PipeshubClientError  # type: ignore[import-not-found]
 
@@ -157,11 +157,10 @@ class SmbWorld:
             base_url=self.client.base_url, headers=self.client._headers(), timeout=self.client.timeout_seconds
         )
 
-    async def opened_by_creator(self, records: dict[str, str]) -> set[str]:
-        """The external ids of ``records`` the connector's creator can open."""
+    async def creator_statuses(self, records: dict[str, str]) -> dict[str, int]:
+        """What the connector's creator is answered when opening each of ``records``, by external id."""
         creator = self._creator()
-        return {ext for ext, rid in records.items()
-                if await asyncio.to_thread(record_access_status, creator, rid) == 200}
+        return {ext: await asyncio.to_thread(record_access_status, creator, rid) for ext, rid in records.items()}
 
     async def assert_matches_share(self, graph_provider: Any, label: str) -> None:
         """Every file on the share has one live record, and the connector's creator opens each one."""
@@ -169,7 +168,7 @@ class SmbWorld:
         records = await self.file_records(graph_provider)
         missing = sorted(want - set(records))
         stale = sorted(set(records) - want)
-        denied = sorted(set(records) - await self.opened_by_creator(records))
+        denied = sorted(ext for ext, status in (await self.creator_statuses(records)).items() if status != 200)
         assert not (missing or stale or denied), f"{label}: missing={missing} stale={stale} denied={denied}"
 
     def remove(self) -> None:
@@ -261,8 +260,10 @@ class TestSmbFailures:
         assert set(records) == smb_world.on_share(), "a password the server refused removed or added records"
         # The connector stays off, and a connector's records are hidden while it is off (its default).
         assert not smb_world._connector().get("isActive"), "a connector whose password was refused was turned on"
-        opened = await smb_world.opened_by_creator(records)
-        assert not opened, f"records of a connector that is off can be opened: {sorted(opened)}"
+        # A refusal, not a failed request, is what shows a record is hidden.
+        statuses = await smb_world.creator_statuses(records)
+        shown = {ext: status for ext, status in statuses.items() if not access_matches(status, expect_access=False)}
+        assert not shown, f"records of a connector that is off are not refused: {shown}"
 
         smb_world.set_auth()
         assert succeeded(await smb_world.enable())

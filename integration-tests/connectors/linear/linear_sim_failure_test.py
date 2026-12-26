@@ -15,7 +15,7 @@ the source.
   TC-LNSIM-FAIL-002  One 429 RATELIMITED on the listings: waited out, the run succeeds and equals the source [I]
   TC-LNSIM-FAIL-003  A lasting 403 on each operation in turn (a change waiting at the source for that operation to read):
                      nothing the source still has is lost, nobody gains, the next clean sync equals the source [I]
-  TC-LNSIM-FAIL-004  OUTCOME, known gap: a run whose issue listing was refused is still reported as succeeded [I]
+  TC-LNSIM-FAIL-004  OUTCOME: a run whose issue listing was refused ends partial; the next sync equals the source [I]
   TC-LNSIM-FAIL-005  A 503 that outlives the retries (teams, issues, projects, the id listings): same safety [I]
   TC-LNSIM-FAIL-006  Broken cursors (more pages and no cursor, a repeated cursor, a refused cursor) on the issue listing:
                      nothing lost, next clean sync equals the source [H, I]
