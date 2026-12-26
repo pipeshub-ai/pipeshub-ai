@@ -889,11 +889,16 @@ An external Kafka's brokers, TLS and login come from these values at every start
 upgrade. `extraEnv` entries for `KAFKA_BROKERS`, `KAFKA_SSL`, the SASL variables or `KAFKA_CONFIG_FROM_ENV` are refused
 with it, so these values are the only source. Pointing at another cluster leaves the events still queued in the old one, and its consumer offsets, behind.
 
-The Qdrant and Neo4j TLS settings and an external Kafka need an application image newer than release 1.3.0, which reads
-them. With the default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or
+The Qdrant and Neo4j TLS settings and an external Kafka need an application image that reads them: release 1.4.0 or
+later. With the default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or
 a digest, add `external-store-tls` (Qdrant, Neo4j) or `kafka-env-config` (Kafka) to `image.capabilities`. No release up to
 1.3.0 has either, and the chart refuses those (external Qdrant and Neo4j work there with TLS off, or for Neo4j a
 `neo4j+s://` URI).
+
+The Kafka login comes from a Secret as environment variables, which running pods do not reread. After changing the
+password in the same Secret, restart them (`kubectl -n <namespace> rollout restart deployment -l
+app.kubernetes.io/instance=<release>`) and check they connect before you revoke the old login; or create a new Secret
+and point `kafka.external.existingSecret` at it, which rolls them.
 
 With External Secrets, an `existingSecret` that names the Secret this release creates must have each of its keys in
 `remoteRefs` or `extraRemoteRefs`.
@@ -920,7 +925,9 @@ with nothing writing while you take the final copy:
 2. Wait until `kubectl -n <namespace> get pods` shows none of them: `scale` returns before the pods stop, and a pod that
    is shutting down can still write.
 3. Copy each store you are moving.
-4. Run the upgrade. Then restore the replica counts you noted and resume the autoscaler: with `replicaRange` the upgrade
+4. Run the upgrade. It renders the replica counts of your values, so the new pods start writing at once. To check the
+   external store before anything writes to it, add `--set replicaCount=0 --set parsing.replicas=0` (with `replicaRange`
+   the live 0 is kept), and upgrade again without them once you are satisfied. Then restore the replica counts you noted and resume the autoscaler: with `replicaRange` the upgrade
    keeps the count the Deployment has, which is 0 here. Check the data in the app.
 
 What is written to the external store after the switch exists only there: `helm rollback` does not copy it back, so
@@ -940,9 +947,13 @@ confirms the move for all of them. A release whose Redis was external before thi
 one upgrade with this version, so going back in that first upgrade is not asked about. Going back to the default
 MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went with the subchart.
 
-A standalone subchart MongoDB claim would be deleted with the subchart, so the upgrade is also refused until it is
-annotated `helm.sh/resource-policy=keep`; a MongoDB StatefulSet whose `persistentVolumeClaimRetentionPolicy.whenDeleted`
-is `Delete` must be set to `Retain` first. Moving a release to an external Kafka, from the chart's Kafka or from Redis
+Turning a bundled store off never deletes its data, moved or not: the upgrade is refused while a claim of this release
+is not annotated `helm.sh/resource-policy=keep` (a standalone Bitnami MongoDB or Redis), or while a StatefulSet of the
+store has `persistentVolumeClaimRetentionPolicy.whenDeleted=Delete`.
+
+With External Secrets, when the external store's password goes into the release's own Secret, switch in two upgrades:
+first add only its remote path and wait until the key is in the Secret, then switch. The second one is refused while the
+key is missing. Moving a release to an external Kafka, from the chart's Kafka or from Redis
 Streams, is refused, and so is turning an external Kafka off again: queued events are not moved. To change, install anew
 on empty stores (an uninstall keeps the Redis claims, and an external Redis is untouched, so empty those too). These
 Kafka refusals read the running release: Argo CD, `helm template` and other renders without cluster access are not

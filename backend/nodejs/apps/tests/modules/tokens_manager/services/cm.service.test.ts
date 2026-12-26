@@ -697,7 +697,9 @@ describe('tokens_manager/services/cm.service', () => {
 
       describe('with KAFKA_CONFIG_FROM_ENV=true', () => {
         const stored = { brokers: ['old:9092'], ssl: true, sasl: { mechanism: 'plain', username: 'u', password: 'p' } }
+        let fromEnv: string | undefined
         beforeEach(() => {
+          fromEnv = process.env.KAFKA_CONFIG_FROM_ENV
           process.env.KAFKA_CONFIG_FROM_ENV = 'true'
           process.env.KAFKA_BROKERS = 'a:9092, b:9092'
           process.env.KAFKA_SSL = 'false'
@@ -705,7 +707,8 @@ describe('tokens_manager/services/cm.service', () => {
           mockKvStore.get.resolves('encrypted:' + JSON.stringify(stored))
         })
         afterEach(() => {
-          delete process.env.KAFKA_CONFIG_FROM_ENV
+          if (fromEnv === undefined) delete process.env.KAFKA_CONFIG_FROM_ENV
+          else process.env.KAFKA_CONFIG_FROM_ENV = fromEnv
         })
 
         it('takes brokers, TLS off and no login as one set, and stores it', async () => {
@@ -740,10 +743,13 @@ describe('tokens_manager/services/cm.service', () => {
         })
 
         it('refuses without brokers rather than use the stored ones', async () => {
-          delete process.env.KAFKA_BROKERS
-          let failed = ''
-          await configService.getKafkaConfig().catch((error: Error) => (failed = error.message))
-          expect(failed).to.contain('KAFKA_BROKERS')
+          const { brokersRefused } = require('../../../fixtures/kafka-config-from-env.json') as { brokersRefused: string[] }
+          for (const brokers of brokersRefused) {
+            process.env.KAFKA_BROKERS = brokers
+            let failed = ''
+            await configService.getKafkaConfig().catch((error: Error) => (failed = error.message))
+            expect(failed, JSON.stringify(brokers)).to.contain('KAFKA_BROKERS')
+          }
         })
       })
 

@@ -1729,5 +1729,13 @@ class TestKafkaConfigFromEnv:
         else:
             assert (await self._read(env))["brokers"] == (["a:9092"] if case["means"] == "environment" else ["old:9092"])
 
+    @pytest.mark.parametrize(
+        "brokers",
+        json.loads((Path(__file__).parents[4] / "nodejs/apps/tests/fixtures/kafka-config-from-env.json").read_text())["brokersRefused"],
+    )
+    async def test_a_list_without_a_broker_is_refused(self, brokers) -> None:
+        with pytest.raises(ValueError, match="KAFKA_BROKERS"):
+            await self._read({"KAFKA_CONFIG_FROM_ENV": "true", "KAFKA_BROKERS": brokers})
+
     async def test_unset_keeps_the_stored_settings(self) -> None:
         assert await self._read({"KAFKA_BROKERS": "a:9092", "KAFKA_SSL": "false"}) == self._STORED

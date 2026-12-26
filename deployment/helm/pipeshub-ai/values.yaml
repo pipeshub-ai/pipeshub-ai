@@ -126,7 +126,7 @@ image:
   digest: ""
   # What the app image can run: the image's `ai.pipeshub.capabilities` label
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
-  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file, external-store-tls and kafka-env-config when the image tag names a release after 1.3
+  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file, external-store-tls and kafka-env-config when the image tag names release 1.4.0 or later
   # (releases up to 1.3, moving tags such as `slim` and `latest`, custom tags, and any image pinned by `digest`, where
   # the tag does not say what runs, get SECRET_KEY as a variable, which every image reads; for a pinned image that reads
   # the file, set "auto,secret-key-file"). For any other image, list its label here; "none" for one older than the

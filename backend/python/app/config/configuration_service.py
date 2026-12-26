@@ -396,9 +396,10 @@ class ConfigurationService:
         """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
         if key == config_node_constants.KAFKA.value and _kafka_config_from_env():
             declared = self._get_env_fallback(key)
-            if declared is None:
+            brokers = [b for b in (declared or {}).get("brokers", []) if b]
+            if not brokers:
                 raise ValueError(f"{_KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS")
-            return declared
+            return {**declared, "brokers": brokers, "bootstrap_servers": brokers}
         value = await self._get_config_stored(
             key, default, use_cache=use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
         )

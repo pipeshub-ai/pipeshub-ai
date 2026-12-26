@@ -811,6 +811,66 @@ class RefusalConditionsTest(SwitchingBase):
         bundled = env(pods(render("--set", "messageBroker.type=kafka", "--set", "kafka.enabled=true"))["ci-pipeshub-ai"])
         self.assertNotIn("KAFKA_CONFIG_FROM_ENV", bundled)
 
+    @staticmethod
+    def _bundled(component: str, chart: str = "", kind: str = "StatefulSet", policy: str = "", claim: str = "") -> list[str]:
+        labels = {"app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": component, "app.kubernetes.io/name": "cache"}
+        if chart:
+            labels["helm.sh/chart"] = chart
+        spec: dict = {"template": {"spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": claim}}] if claim else []}}}
+        if policy:
+            spec["persistentVolumeClaimRetentionPolicy"] = {"whenDeleted": policy}
+        workload = {"kind": kind, "metadata": {"name": "ci-cache", "labels": labels}, "spec": spec}
+        return ["--set-json", "probeWorkloads=" + json.dumps([workload])]
+
+    def test_a_store_is_known_by_its_subchart_whatever_it_was_named(self) -> None:
+        for component in ("master", "replica"):
+            with self.subTest(component):
+                refused = self.upgrade(*REDIS, *self._bundled(component, "redis-24.0.0"))
+                self.assertIn("moves Redis away", refused.stderr)
+
+    def test_no_claim_of_a_bundled_store_is_deleted_by_turning_it_off(self) -> None:
+        owned = ["--set", "probeClaim.metadata.name=data", "--set",
+                 "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
+        kept = ["--set", "probeClaim.metadata.annotations.helm\\.sh/resource-policy=keep"]
+        for store, args, component, chart in (("Redis", REDIS, "master", "redis-24.0.0"), ("Neo4j", NEO4J, "neo4j", ""),
+                                              ("Qdrant", QDRANT, "qdrant", "")):
+            moved = [*args, "--set", f"{store.lower()}.external.dataMoved=true"]
+            with self.subTest(store):
+                manifest = self.upgrade(*moved, *self._bundled(component, chart, "Deployment", claim="data"), *owned)
+                self.assertIn("annotate pvc data helm.sh/resource-policy=keep", manifest.stderr)
+                deleting = self.upgrade(*moved, *self._bundled(component, chart, policy="Delete"))
+                self.assertIn("whenDeleted", deleting.stderr)
+                for safe in ([*self._bundled(component, chart, "Deployment", claim="data"), *owned, *kept],
+                             self._bundled(component, chart, "Deployment", claim="data"),
+                             self._bundled(component, chart, policy="Retain")):
+                    done = self.upgrade(*moved, *safe)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_key_external_secrets_has_not_delivered_stops_the_switch(self) -> None:
+        eso = ["--set", "secretManagement.externalSecrets.enabled=true",
+               "--set", "secretManagement.externalSecrets.secretStoreRef.name=vault",
+               "--set", "secretManagement.externalSecrets.extraRemoteRefs.redis-password=prod/redis",
+               "--set", "redis.external.existingSecret=ci-pipeshub-ai-secrets", "--set", "redis.external.dataMoved=true"]
+        running = self._bundled("master", "redis-24.0.0")
+
+        def secret(**data: str) -> list[str]:
+            return ["--set-json", "probeSecrets=" + json.dumps({"ci-pipeshub-ai-secrets": {"data": data}})]
+
+        refused = self.upgrade(*REDIS, *eso, *running, *secret(other="eA=="))
+        self.assertIn("does not hold key redis-password yet", refused.stderr)
+        for args in ([*running, *secret(**{"redis-password": "eA=="})], secret(other="eA==")):
+            done = self.upgrade(*REDIS, *eso, *args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_broker_copies_no_reference_that_reads_its_own_pod(self) -> None:
+        for source in ({"fieldRef": {"fieldPath": "metadata.name"}}, {"resourceFieldRef": {"resource": "limits.cpu"}}):
+            for name in ("REDIS_DB", "REDIS_KV_PREFIX"):
+                with self.subTest(name=name, source=list(source)):
+                    refused = helm("--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true",
+                                   "--set-json", "extraEnv=" + json.dumps([{"name": name, "valueFrom": source}]),
+                                   chart=self.chart)
+                    self.assertIn(f"extraEnv sets {name} from a fieldRef or resourceFieldRef", refused.stderr)
+
     def test_the_kafka_values_are_the_only_source(self) -> None:
         for name in ("KAFKA_CONFIG_FROM_ENV", "KAFKA_BROKERS", "KAFKA_SSL", "KAFKA_SASL_MECHANISM", "KAFKA_USERNAME",
                      "KAFKA_PASSWORD"):

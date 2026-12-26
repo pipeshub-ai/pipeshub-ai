@@ -29,5 +29,10 @@
       "value": " true",
       "means": "refused"
     }
+  ],
+  "brokersRefused": [
+    "",
+    ",",
+    " , "
   ]
 }
