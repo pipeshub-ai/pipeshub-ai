@@ -57,7 +57,16 @@ GOOGLE_LOOKUP_UNFINISHED = (
     "Looking up this server's Google Cloud credentials did not finish in time. The settings may be fine: try again."
 )
 GOOGLE_METADATA_BUSY = (
-    "The Google Cloud metadata server did not answer. The settings may be fine: try again."
+    "The Google Cloud metadata server did not answer. The settings may be fine: try again. If this keeps happening, "
+    "check that the server has a Google Cloud identity and that metadata.google.internal and 169.254.169.254 bypass "
+    "the proxy (NO_PROXY)."
+)
+GOOGLE_METADATA_HOST_WITH_SCHEME = (
+    "GCE_METADATA_HOST must be a host name without http:// or https://. Change it on the server."
+)
+AZURE_SIGN_IN_BLOCKED = (
+    "This server cannot reach Microsoft sign-in: a certificate was not trusted, or the proxy asked for a password. "
+    "Check the proxy and certificate authority (CA) settings."
 )
 AZURE_ENDPOINT_NOT_ALLOWED = (
     "Signing in with Microsoft Entra ID needs an https Azure OpenAI endpoint, such as "
@@ -143,6 +152,13 @@ def _replayed_for(response: Any) -> float:  # noqa: ANN401
     return min(max(asked, _REPLAYED_AT_LEAST_S), _REPLAYED_AT_MOST_S)
 
 
+def _stopped_before_sign_in(e: BaseException) -> bool:
+    """A certificate that is not trusted, or a proxy that wants a password: neither passes by itself. A handshake that
+    fails for another reason (a closed connection, an answer that is not TLS) may pass."""
+    text = str(e)
+    return "CERTIFICATE_VERIFY_FAILED" in text or "Tunnel connection failed: 407" in text
+
+
 def _new_azure_credential() -> Any:  # noqa: ANN401
     from azure.core.exceptions import ServiceRequestError, ServiceResponseError
     from azure.core.pipeline.transport import RequestsTransport
@@ -152,14 +168,16 @@ def _new_azure_credential() -> Any:  # noqa: ANN401
         def send(self, request: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             try:
                 response = super().send(request, **kwargs)
-            except (ServiceRequestError, ServiceResponseError):
+            except (ServiceRequestError, ServiceResponseError) as e:
                 # The sign-in service (https) not answering says nothing about the identity. A managed identity
                 # endpoint (http, on the machine) that is not there is how a server without one looks.
                 if request.url.startswith("https://"):
-                    _token_request.busy = True
+                    _token_request.blocked = _stopped_before_sign_in(e)
+                    _token_request.busy = not _token_request.blocked
                 raise
             busy = response.status_code in (408, 429) or response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
             _token_request.busy = busy
+            _token_request.blocked = False
             _identity.azure_busy_until = time.monotonic() + _replayed_for(response) if busy else 0.0
             return response
 
@@ -182,9 +200,12 @@ def azure_token_provider(endpoint: object) -> Callable[[], str]:
                 from azure.core.exceptions import ClientAuthenticationError
 
                 _token_request.busy = None
+                _token_request.blocked = False
                 try:
                     return get_token()
                 except ClientAuthenticationError as e:
+                    if _token_request.blocked:
+                        raise CloudIdentityError(AZURE_SIGN_IN_BLOCKED) from e
                     # Nothing on the wire: the failure is a remembered one, so a busy answer still stands.
                     busy = _token_request.busy
                     if busy or (busy is None and time.monotonic() < _identity.azure_busy_until):
@@ -221,8 +242,9 @@ def _metadata_server_may_be_there() -> bool:
         return False
     host = os.environ.get("GCE_METADATA_HOST") or os.environ.get("GCE_METADATA_ROOT") or "metadata.google.internal"
     # http.client, not an HTTP library: no proxy may answer for this host.
-    connection = http.client.HTTPConnection(host, timeout=_METADATA_PROBE_TIMEOUT_S)
+    connection = None
     try:
+        connection = http.client.HTTPConnection(host, timeout=_METADATA_PROBE_TIMEOUT_S)
         connection.request("GET", "/computeMetadata/v1/instance", headers={"Metadata-Flavor": "Google"})
         answer = connection.getresponse()
         return (
@@ -235,7 +257,29 @@ def _metadata_server_may_be_there() -> bool:
     except (OSError, http.client.HTTPException, ValueError):
         return False
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
+
+
+def _metadata_host_has_a_scheme() -> bool:
+    """google-auth puts GCE_METADATA_HOST into a URL as it is, so with ``http://`` it cannot reach the server."""
+    return "://" in os.environ.get("GCE_METADATA_HOST", "")
+
+
+def _metadata_server_is_asked() -> bool:
+    """Whether google-auth gets as far as the metadata server. A key file named in the environment, or the credentials
+    file of the gcloud command, comes first, and one that cannot be used ends the search there."""
+    from google.auth import _cloud_sdk
+
+    return (
+        not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        and os.environ.get("NO_GCE_CHECK") != "true"
+        and not os.path.isfile(_cloud_sdk.get_application_default_credentials_path())
+    )
+
+
+def _metadata_host_is_to_blame() -> bool:
+    return _metadata_server_is_asked() and _metadata_host_has_a_scheme()
 
 
 def _look_up_google_credentials(found: Future) -> None:
@@ -246,10 +290,17 @@ def _look_up_google_credentials(found: Future) -> None:
         try:
             credentials, _project = google.auth.default(scopes=[_GOOGLE_CLOUD_SCOPE])
         except DefaultCredentialsError as e:
-            # A key file named in the environment that cannot be used is a setting to fix, not a busy server.
-            if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") and _metadata_server_may_be_there():
+            if _metadata_host_is_to_blame():
+                raise CloudIdentityError(GOOGLE_METADATA_HOST_WITH_SCHEME) from e
+            # A credentials file that cannot be used is a setting to fix, not a busy server.
+            if _metadata_server_is_asked() and _metadata_server_may_be_there():
                 raise CloudIdentityUnavailableError(GOOGLE_METADATA_BUSY, HTTPStatus.SERVICE_UNAVAILABLE) from e
             raise
+        # Found by address, which the host setting does not change, so every token request would then fail.
+        from google.auth.compute_engine import Credentials as MetadataCredentials
+
+        if _metadata_host_has_a_scheme() and isinstance(credentials, MetadataCredentials):
+            raise CloudIdentityError(GOOGLE_METADATA_HOST_WITH_SCHEME)
     except BaseException as e:  # handed to every caller waiting on the lookup
         found.set_exception(e)
     else:
@@ -272,6 +323,9 @@ def google_application_default_credentials() -> Any:  # noqa: ANN401
     try:
         return lookup.result(timeout=_GOOGLE_LOOKUP_TIMEOUT_S)
     except FutureTimeoutError as e:
+        # google-auth retries an address it cannot use for longer than the wait here.
+        if _metadata_host_is_to_blame():
+            raise CloudIdentityError(GOOGLE_METADATA_HOST_WITH_SCHEME) from e
         # The lookup runs on and may yet succeed.
         raise CloudIdentityUnavailableError(GOOGLE_LOOKUP_UNFINISHED, HTTPStatus.GATEWAY_TIMEOUT) from e
     except DefaultCredentialsError as e:

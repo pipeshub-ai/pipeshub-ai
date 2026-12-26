@@ -2399,7 +2399,8 @@ class TestSyncConcurrencyLimit:
     ) -> None:
         from app.config.constants.arangodb import AppStatus
 
-        service.graph_provider.update_node = AsyncMock()
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "status": "IDLE", "isActive": True})
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(
             current(), "spawn", new_callable=AsyncMock
@@ -2414,9 +2415,10 @@ class TestSyncConcurrencyLimit:
         spawn.assert_not_awaited()
         # The queue decision must come before the expensive connector build.
         ensure.assert_not_awaited()
-        args = service.graph_provider.update_node.await_args
+        args = service.graph_provider.update_node_fields_if_match.await_args
         assert args.args[2]["status"] == AppStatus.QUEUED.value
         assert args.args[2][ConnectorStateKeys.PENDING_RESYNC] is True
+        service.graph_provider.update_node.assert_not_awaited()  # a compare-and-set on the row as read, never a blind write
 
     @pytest.mark.asyncio
     async def test_no_lease_is_taken_when_there_is_no_room(
@@ -2484,7 +2486,8 @@ class TestSyncConcurrencyLimit:
     ) -> None:
         """The drain treats an unflagged QUEUED connector past a grace window as
         owed again. Without this stamp there is nothing to measure that against."""
-        service.graph_provider.update_node = AsyncMock()
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "status": "IDLE", "isActive": True})
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(current(), "spawn", new_callable=AsyncMock), \
              patch.object(service, "_ensure_connector", new_callable=AsyncMock):
@@ -2492,13 +2495,14 @@ class TestSyncConcurrencyLimit:
                 "gmail", {"orgId": "o1", "connectorId": "c1"}
             )
 
-        written = service.graph_provider.update_node.await_args.args[2]
+        written = service.graph_provider.update_node_fields_if_match.await_args.args[2]
         assert isinstance(written.get("updatedAtTimestamp"), int)
         assert written["updatedAtTimestamp"] > 0
 
     @pytest.mark.asyncio
     async def test_a_queued_full_sync_stays_a_full_sync(self, service) -> None:
-        service.graph_provider.update_node = AsyncMock()
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "status": "IDLE", "isActive": True})
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(current(), "spawn", new_callable=AsyncMock), \
              patch.object(service, "_ensure_connector", new_callable=AsyncMock):
@@ -2506,5 +2510,5 @@ class TestSyncConcurrencyLimit:
                 "gmail", {"orgId": "o1", "connectorId": "c1", "fullSync": True}
             )
 
-        written = service.graph_provider.update_node.await_args.args[2]
+        written = service.graph_provider.update_node_fields_if_match.await_args.args[2]
         assert written[ConnectorStateKeys.PENDING_FULL_SYNC] is True

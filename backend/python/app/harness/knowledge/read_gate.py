@@ -12,6 +12,10 @@ So a raw read of any record decides access when it happens, the way retrieval ad
   the caller's own access or a live publication to the caller. The creator's clearance never opens a record the
   caller could not see.
 
+A service agent's run reads as the agent, but the files the person asking uploaded to the chat are theirs: the ids
+``asker_uploads`` names, asked at every decision, are the person's own to read. It only adds: every other id is
+decided as above.
+
 Many ids are decided together (H2): one call of main's access check (``check_access``, #4255) per principal, and
 the principal's publications read once, whatever the number of ids.
 """
@@ -26,11 +30,14 @@ from harness_core.knowledge.publications import ReadGrant
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
     from collections.abc import Set as AbstractSet
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from harness_core.knowledge.publications import ReadDecision
+
+    # Of the ids asked, the asker's own uploads to the chat (``ops/scope.askers_own_uploads``); a failed read raises.
+    AskerUploads = Callable[[Sequence[str]], Awaitable[AbstractSet[str]]]
 
 
 class PublicationReads(Protocol):
@@ -50,6 +57,7 @@ class RecordReadGate:
         *,
         caller_user_id: str | None = None,
         publications: PublicationReads | None = None,
+        asker_uploads: AskerUploads | None = None,
     ) -> None:
         # Every id is decided by main's one access check: retrieval cites by the same one (SYNC4 S7).
         self._graph = graph
@@ -59,6 +67,7 @@ class RecordReadGate:
         self._publications: PublicationReads = publications or KnowledgePublications(
             graph, getattr(graph, "config_service", None)
         )
+        self._asker_uploads = asker_uploads
         self._on: asyncio.Future[bool] | None = None
 
     async def decide(self, record_id: str) -> ReadDecision:
@@ -75,6 +84,12 @@ class RecordReadGate:
         ids = list(dict.fromkeys(record_ids))
         if not ids:
             return {}
+        theirs = await self._asker_uploads(ids) if self._asker_uploads is not None else frozenset[str]()
+        rest = [rid for rid in ids if rid not in theirs]
+        grants = {rid: ReadGrant("own") for rid in ids if rid in theirs}
+        return grants | await self._reader_grants(rest) if rest else grants
+
+    async def _reader_grants(self, ids: list[str]) -> dict[str, ReadGrant]:
         own = await self._readable(self._user_id, ids)
         if not await self._publications_on():
             return {rid: ReadGrant("own" if rid in own else "denied") for rid in ids}

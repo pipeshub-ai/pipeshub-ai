@@ -14,6 +14,7 @@ from harness_core.engines.outcome.ledger import (
     Fact,
     OutcomeLedger,
     SourceGathered,
+    held,
     ledger_from_events,
     recorded_events,
 )
@@ -53,7 +54,8 @@ def with_sources(events: Sequence[JournalEvent], run_id: str, ledger: object) ->
     covered = {f"invocation:{f.invocation_id}" for f in provenance.facts(run_id) if f.provenance.sources}
     kept = [f for f in base.facts if not (isinstance(f, SourceGathered) and f.ref in covered)]
     out = OutcomeLedger()
-    _ = out.record(*gathered_sources(ledger, run_id), *kept)
+    # As the journal holds them: a source it already records is that same fact, not a second one.
+    _ = out.record(*(held(source) for source in gathered_sources(ledger, run_id)), *kept)
     return out
 
 

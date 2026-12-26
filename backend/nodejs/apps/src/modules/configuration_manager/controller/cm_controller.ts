@@ -35,6 +35,7 @@ import {
 import {
   AZURE_CHECK_FAILED_MESSAGE,
   AZURE_CHECK_UNAVAILABLE_MESSAGE,
+  AZURE_SIGN_IN_BLOCKED_MESSAGE,
   checkAzureBlobAccess,
   AZURE_IDENTITY_CHECK_FAILED_MESSAGE,
   AZURE_IDENTITY_UNAVAILABLE_MESSAGE,
@@ -106,6 +107,8 @@ import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
+  KAFKA_CONFIG_FROM_ENV,
+  kafkaConfigFromEnv,
   DefaultStorageConfig,
   resolveFrontendPublicUrl,
 } from '../../tokens_manager/services/cm.service';
@@ -531,9 +534,11 @@ export const createStorageConfig =
             const refusedMessage =
               azureCheck === 'noIdentity'
                 ? AZURE_IDENTITY_UNAVAILABLE_MESSAGE
-                : usesIdentity
-                  ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
-                  : AZURE_CHECK_FAILED_MESSAGE;
+                : azureCheck === 'signInBlocked'
+                  ? AZURE_SIGN_IN_BLOCKED_MESSAGE
+                  : usesIdentity
+                    ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
+                    : AZURE_CHECK_FAILED_MESSAGE;
             markRequestError(res, refused ? 'bad_request' : 'unavailable');
             res.status(refused ? 400 : 503).json({
               error: {
@@ -630,7 +635,8 @@ export const createStorageConfig =
           };
           const gcsCheck = await checkGcsAccess(gcsConfig);
           if (gcsCheck !== 'accepted') {
-            const unavailable = gcsCheck === 'unavailable';
+            const unavailable =
+              gcsCheck === 'unavailable' || gcsCheck === 'metadataUnanswered';
             markRequestError(res, unavailable ? 'unavailable' : 'bad_request');
             res.status(unavailable ? 503 : 400).json({
               error: {
@@ -1867,7 +1873,13 @@ export const getEffectivePlatformFeatureFlags =
         res
           .status(200)
           .json({
-            featureFlags: withoutHarnessFlags(featureFlags),
+            featureFlags: {
+              ...withoutHarnessFlags(featureFlags),
+              // Publications that exist can be listed and revoked whatever the switch says; the page needs to know.
+              ...(featureFlags.ENABLE_KNOWLEDGE_PUBLICATIONS === true
+                ? { ENABLE_KNOWLEDGE_PUBLICATIONS: true }
+                : {}),
+            },
             agentHarness: null,
             harnessReconcile: false,
             continuePrivately: false,
@@ -2257,6 +2269,12 @@ export const createKafkaConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
+      // The next start would undo the change, and the Python services would never see it.
+      if (kafkaConfigFromEnv()) {
+        throw new BadRequestError(
+          `Kafka is configured by the environment (${KAFKA_CONFIG_FROM_ENV}=true): change it there`,
+        );
+      }
       const { brokers, sasl } = req.body;
       await replaceConfig(
         keyValueStoreService,
