@@ -11,6 +11,7 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, Pr
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.onedrive import GraphReadFailedError, _FolderWalk
 from app.connectors.sources.microsoft.onedrive.connector import (
+    DrivePageIncompleteError,
     OneDriveConnector,
     OneDriveCredentials,
     OneDriveSubscriptionManager,
@@ -375,8 +376,56 @@ class TestConvertToPermissions:
         with pytest.raises(GraphReadFailedError):  # for now: the item is read again
             await connector._convert_to_permissions([self._shared_with_owners("granted_to_v2")])
 
+        # Nor "nobody", for good: the caller hears of it each time, and has the item read again.
         read.get = AsyncMock(side_effect=ODataError(response_status_code=403))
-        assert await connector._convert_to_permissions([self._shared_with_owners("granted_to_v2")]) == []
+        person = MagicMock(id="u-2", additional_data={"email": "reader@example.com"})
+        shared = [self._shared_with_owners("granted_to_v2"), MagicMock(
+            roles=["read"], granted_to_v2=MagicMock(user=person, group=None), granted_to_identities_v2=None, link=None)]
+        for _ in range(2):
+            unread: list[GraphReadFailedError] = []
+            granted = await connector._convert_to_permissions(shared, unread_owners=unread)
+            assert [p.external_id for p in granted] == ["u-2"] and [f.permanent for f in unread] == [True]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "hold", "saved"), [
+        (TimeoutError(), True, False),  # may pass: the page is read again
+        (TimeoutError(), False, True),  # it did not, five times
+        (ODataError(response_status_code=403), True, True),
+    ])
+    async def test_a_new_file_shared_with_owners_nobody_can_read_is_saved_and_read_again(
+        self, error: Exception, hold: bool, saved: bool
+    ) -> None:
+        connector = _make_connector()
+        connector.client = MagicMock()
+        connector.client.groups.by_group_id.return_value.owners.get = AsyncMock(side_effect=error)
+        connector.msgraph_client = MagicMock()
+        connector.msgraph_client.get_signed_url = AsyncMock(return_value=None)
+        connector.msgraph_client.get_file_permission = AsyncMock(return_value=[self._shared_with_owners("granted_to_v2")])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector._get_existing_record = AsyncMock(return_value=None)
+        connector._inherits_parent_access = AsyncMock(return_value=False)
+        fields = AsyncMock(return_value=None)
+        connector._metadata_reader = MagicMock(return_value=MagicMock(fields_for=fields))
+        owed: list[str] = []
+
+        read = connector._process_delta_item(_make_drive_item(), hold_page_on_incomplete_walk=hold, unresolved_access=owed)
+        if not saved:
+            with pytest.raises(DrivePageIncompleteError):
+                await read
+            return
+        update = await read
+        assert update is not None and update.is_new and update.new_permissions == []
+        assert owed == ["item-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_asks_for_a_groups_owners_again(self) -> None:
+        connector = _make_connector()
+        connector.msgraph_client = MagicMock()
+        connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+        connector._settle_reindexed_drives = AsyncMock()
+        connector._m365_group_owners["g-1"] = [MagicMock()]
+        await connector.reindex_records([MagicMock(external_record_group_id="drive-1")])
+        assert connector._m365_group_owners == {}
 
     @pytest.mark.asyncio
     async def test_anonymous_link_permission(self):

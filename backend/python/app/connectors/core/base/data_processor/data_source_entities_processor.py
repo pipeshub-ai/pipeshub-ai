@@ -6798,7 +6798,7 @@ class DataSourceEntitiesProcessor:
                             if resolved:
                                 from_id, from_collection = resolved
                             else:
-                                self.logger.warning(f"Could not resolve principal {permission.external_id} for RecordGroup permission.")
+                                self.logger.warning(f"Could not resolve a principal for a permission of record group {record_group.id}.")
 
                         elif permission.entity_type == EntityType.GROUP:
                             user_group = None
@@ -7569,7 +7569,7 @@ class DataSourceEntitiesProcessor:
                 )
 
             if not resolved:
-                self.logger.warning(f"Could not resolve principal {member.source_user_id} for UserGroup permission.")
+                self.logger.warning(f"Could not resolve a principal for a member of user group {user_group.id}.")
                 continue
 
             permission = Permission(
@@ -7662,7 +7662,7 @@ class DataSourceEntitiesProcessor:
                                 continue
 
                         if not user:
-                            self.logger.warning(f"Could not find user {member.source_user_id} for AppRole permission.")
+                            self.logger.warning(f"Could not find a user for a member of app role {role.id}.")
                             continue
 
                         permission = Permission(

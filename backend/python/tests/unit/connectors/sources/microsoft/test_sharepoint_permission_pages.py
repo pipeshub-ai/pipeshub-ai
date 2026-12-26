@@ -33,6 +33,9 @@ async def _read(next_link: str, asked: list[str]) -> None:
     "https://elsewhere.example/_api/items?p=2",
     "http://contoso.sharepoint.com/_api/items?p=2",
     "https://contoso.sharepoint.com@elsewhere.example/x",
+    "https://someone@contoso.sharepoint.com/_api/items?p=2",
+    "https://contoso.sharepoint.com:8443/_api/items?p=2",
+    "https://contoso.sharepoint.com:x/_api/items?p=2",
 ])
 async def test_the_token_goes_to_no_other_host(link: str) -> None:
     asked: list[str] = []
@@ -41,7 +44,8 @@ async def test_the_token_goes_to_no_other_host(link: str) -> None:
     assert len(asked) == 1
 
 
-async def test_the_next_page_on_the_same_host_is_read() -> None:
+@pytest.mark.parametrize("host", ["contoso.sharepoint.com", "CONTOSO.sharepoint.com", "contoso.sharepoint.com:443"])
+async def test_the_next_page_on_the_same_host_is_read(host: str) -> None:
     asked: list[str] = []
-    await _read(f"{URL}?p=2", asked)
+    await _read(f"https://{host}/_api/items?p=2", asked)
     assert len(asked) == 2

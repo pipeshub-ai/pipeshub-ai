@@ -98,6 +98,7 @@ from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
     SHAREPOINT_HEALTH_FORBIDDEN,
     SHAREPOINT_HEALTH_REFUSED,
+    GraphReadFailedError,
     LicenceGateUnreadable,
     OneDrivePermissionsMixin,
     _read_failure,
@@ -961,14 +962,24 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 if unresolved_access is not None:
                     unresolved_access.append(item.id)
 
+            unread_owners: list[GraphReadFailedError] = []
             try:
-                new_permissions = await self._convert_to_permissions(permission_result)
+                new_permissions = await self._convert_to_permissions(permission_result, unread_owners=unread_owners)
             except Exception as state_error:
-                # The account state or a group's owners could not be read, so no grant can be judged: the page is read again rather than
+                # The account state could not be read, so no grant can be judged: the page is read again rather than
                 # moved past an item it did not save, which an unchanged item never brings back.
                 if hold_page_on_incomplete_walk:
-                    raise DrivePageIncompleteError(f"who item {item.id} is shared with could not be read") from state_error
+                    raise DrivePageIncompleteError(f"account state for item {item.id} could not be read") from state_error
                 raise
+            if unread_owners:
+                # Some groups' owners could not be read. The page is read again while that may help; then the item is
+                # saved with its other grants, and its access is read again on later runs until they can be read.
+                if hold_page_on_incomplete_walk and not all(failure.permanent for failure in unread_owners):
+                    raise DrivePageIncompleteError(f"who item {item.id} is shared with could not be read") from unread_owners[0]
+                if unresolved_access is None:
+                    raise unread_owners[0]  # a reindex: the item keeps its stored access
+                self.logger.warning(f"Item {item.id}: {unread_owners[0]}; saved without that share, to be read again")
+                unresolved_access.append(item.id)
 
             if permission_failure is None:
                 # Graph's list is the item's whole effective access and does not say which
@@ -2424,6 +2435,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return
 
             self.logger.debug(f"Starting reindex for {len(records)} OneDrive records")
+            # Read since the last sync started: an owner removed after that must not be granted access again.
+            self._m365_group_owners.clear()
 
             if not self.msgraph_client:
                 self.logger.error("MS Graph client not initialized. Call init() first.")

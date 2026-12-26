@@ -217,10 +217,15 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
         email = (getattr(user, 'additional_data', None) or {}).get("email")
         return not isinstance(email, str) or self.source_accounts.may_grant(email, getattr(user, 'id', None))
 
-    async def _convert_to_permissions(self, msgraph_permissions: list) -> list[Permission]:
+    async def _convert_to_permissions(
+        self, msgraph_permissions: list, *, unread_owners: list[GraphReadFailedError] | None = None
+    ) -> list[Permission]:
         """
         Convert Microsoft Graph permissions to our Permission model.
         Handles both user and group permissions.
+
+        A share with a group's owners who can't be read is raised (``GraphReadFailedError``). With ``unread_owners`` it is
+        added there and left out of the answer: the caller has the item's access read again later.
         """
         await self.source_accounts.ensure_loaded()     # a reindex or a webhook reaches here before any user sync
         permissions = []
@@ -263,8 +268,10 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
                 # anonymous link opens the item only to the people who redeem it, and Graph
                 # does not list them, so they get no grant here: under-shared, never over-shared.
 
-            except GraphReadFailedError:
-                raise  # who it grants is unknown for now: the caller keeps what is stored and reads the item again
+            except GraphReadFailedError as e:
+                if unread_owners is None:
+                    raise  # who it grants is unknown for now: the caller keeps what is stored and reads the item again
+                unread_owners.append(e)
             except Exception as e:
                 self.logger.error(f"Error converting permission: {error_text(e)}", exc_info=True)
                 continue
@@ -285,11 +292,8 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
             try:
                 self._m365_group_owners[group.id] = await self._group_owners(group.id)
             except Exception as e:
-                failure = _read_failure(f"owners of group {group.id}", e)
-                if not failure.permanent:
-                    raise failure from e
-                self.logger.warning(f"{failure}; what was shared with them is not granted")
-                self._m365_group_owners[group.id] = []
+                # Never kept as "no owners": nothing would read them again, and an unchanged item does not come back.
+                raise _read_failure(f"owners of group {group.id}", e) from e
         return [
             Permission(external_id=owner.source_user_id, email=owner.email, type=role, entity_type=EntityType.USER)
             for owner in self._m365_group_owners[group.id]
@@ -398,7 +402,8 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
                 self.logger.error(f"Error updating child {child.id}: {error_text(child_ex)}", exc_info=True)
                 if child.id not in walk.unread_items:
                     walk.unread_items.append(child.id)
-                walk.temporary = True
+                if not (isinstance(child_ex, GraphReadFailedError) and child_ex.permanent):
+                    walk.temporary = True
 
         return walk
 
