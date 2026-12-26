@@ -107,6 +107,7 @@ from app.services.graph_db.common.record_query_rows import (
     never_has_text,
 )
 from app.utils import clock
+from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import utc_day
 
@@ -214,9 +215,9 @@ async def run_record_query(
     qid = correlation_id or uuid.uuid4().hex[:12]
     query.anchor_time(anchor or TimeAnchor.current())
     connector_ids = _connector_ids(context, query)
-    if apps is not None:
-        wanted = set(apps)
-        connector_ids = [c for c in connector_ids if c in wanted]
+    apps_read = None if apps is None else set(apps)
+    if apps_read is not None:
+        connector_ids = [c for c in connector_ids if c in apps_read]
     if (holding := _attribute_connectors(query, attributes)) is not None:
         connector_ids = [c for c in connector_ids if c in holding]
     if attributes is not None and attributes.definitions:
@@ -238,7 +239,7 @@ async def run_record_query(
     deadline = started + deadline_seconds
     query = _parents_as_walks(query)
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds,
-                                     declarations=declarations, walk_node_cap=walk_node_cap)
+                                     declarations=declarations, walk_node_cap=walk_node_cap, apps=apps_read)
     pushed = pushdown(query, attributes, holders_only=holders_only)
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
     carriers = await _role_carriers(graph_provider, context, query, connector_ids)
@@ -368,9 +369,13 @@ async def run_record_query(
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
     if not result.total and not result.approximate:
-        result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
-                                           window=window, walk_node_cap=walk_node_cap, deadline=deadline,
-                                           declarations=declarations, query_id=qid)
+        try:
+            result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
+                                               window=window, walk_node_cap=walk_node_cap, deadline=deadline,
+                                               declarations=declarations, query_id=qid, apps=apps_read)
+        except EntityAccessError as exc:
+            # The count is finished, every record of it decided by access checks that answered: it stands without a pointer.
+            log_failure(logger, "record_query.pointer_not_read", exc, level=logging.WARNING, include_error_text=False)
     logger.info(
         "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
         "not_classified=%d ms=%d",
@@ -415,34 +420,47 @@ def _added(query: RecordQuery) -> list[ExtensionCondition]:
 async def resolve_extensions(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
     timeout_seconds: float = DEADLINE_SECONDS, declarations: DeclarationReader | None = None,
-    walk_node_cap: int = MAX_WALK_NODES,
+    walk_node_cap: int = MAX_WALK_NODES, apps: Iterable[str] | None = None,
 ) -> RecordQuery:
     """``query`` with every added condition resolved by its extension. An
-    extension reads rows only through the access check, so a record the user
-    cannot open reads exactly as an id that names nothing."""
+    extension reads rows only through the access check, and only of the apps
+    the request reads (``apps``, those in scope when None), so a record the user
+    cannot open, or one of an app left out, reads exactly as an id that names
+    nothing."""
     if not _added(query):
         return query
     resolved = query.model_copy(deep=True)
 
     async def from_readable_roots(resolution: Resolution) -> Resolution:
         # The walk is pruned at every record the user cannot open, its roots too: an extension that names a root
-        # without reading it must not count what lies below a record the user cannot see. A walk with no readable
-        # root matches nothing, as an id that names nothing does.
+        # without reading it must not count what lies below a record the user cannot see, nor speak of one whose app
+        # is left out. A walk with no readable root matches nothing, as an id that names nothing does.
         if resolution.walk is None:
             return resolution
         roots = resolution.walk.root_ids
-        admitted = await admitted_node_ids(graph_provider, context, list(roots)) if roots else frozenset()
-        kept = tuple(r for r in roots if r in admitted)
+        # An id the extension read was decided then, for the same asker and apps; only the others are read here.
+        if unread := [r for r in roots if r not in read]:
+            await read_rows(unread)
+        kept = tuple(r for r in roots if read[r])
         if not kept:
             return Resolution(note=resolution.note)
         return resolution if kept == roots else replace(resolution, walk=replace(resolution.walk, root_ids=kept))
 
     ctx = _resolve_context(graph_provider, context, query_id=query_id, timeout_seconds=timeout_seconds,
-                           declarations=declarations)
+                           declarations=declarations, apps=apps)
+    read: dict[str, bool] = {}  # each id asked for, and whether its row was given
+
+    async def read_rows(ids: list[str]) -> list[Row]:
+        rows = await ctx.read_rows(ids)
+        given = {str(row["_key"]) for row in rows}
+        read.update({i: i in given for i in ids})
+        return rows
+
+    noting = replace(ctx, read_rows=read_rows)
     conditions = registry().conditions
     for cond in _added(resolved):
         try:
-            resolution = await from_readable_roots(await conditions[cond.name].resolve(cond.value, ctx))
+            resolution = await from_readable_roots(await conditions[cond.name].resolve(cond.value, noting))
         except ConditionNotRunnable as exc:
             raise QueryNotRunnable(str(exc)) from exc
         if resolution.walk is not None and resolution.walk.max_nodes > walk_node_cap:
@@ -457,21 +475,32 @@ async def resolve_extensions(
 
 def _resolve_context(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, *, query_id: str, timeout_seconds: float,
-    declarations: DeclarationReader | None,
+    declarations: DeclarationReader | None, apps: Iterable[str] | None,
 ) -> ResolveContext:
-    """What an added condition resolves with: rows only through the access check, and the declarations of the
-    asker's own connectors only (never an id the caller named that the asker may not use)."""
+    """What an added condition resolves with: rows only through the access check and only of the apps the request
+    reads, and the declarations of the asker's own connectors only (never an id the caller named that the asker may
+    not use)."""
+    in_scope = context.app_ids if apps is None else context.app_ids & set(apps)
 
     async def read_rows(ids: list[str]) -> list[Row]:
         proof = await admit(graph_provider, context, ids)
         try:
-            return await graph_provider.get_record_query_rows(
+            rows = await graph_provider.get_record_query_rows(
                 context.org_id, admitted=proof, pushdown=Pushdown(),
                 timeout_seconds=timeout_seconds + _SERVER_GRACE_SECONDS,
             ) if proof.ids else []
         except Exception as exc:
             logger.debug("record query id=%s extension: row read failed", query_id)
             raise EntityAccessError("Record query failed") from exc
+        read = []
+        for row in rows:
+            if row.get("connectorId") in in_scope:
+                read.append(row)
+            else:
+                # The answer says nothing of it. No connector id means a damaged record: the line finds it.
+                log_event(logger, "record_query.record_app_not_read", level=logging.DEBUG, query_id=query_id,
+                          record_id=row["_key"], connector_id=row.get("connectorId"))
+        return read
 
     reader = declarations or no_declarations
     memo: dict[str, Any] = {}
@@ -601,23 +630,36 @@ def _walked(walk: HierarchyWalk) -> AdmittedIds:
 
 
 def prune_walk(roots: Iterable[str], edges: Iterable[WalkEdge], admitted: frozenset[str], depth: int) -> HierarchyWalk:
-    """Breadth first from ``roots`` over ``edges``, entering admitted records
+    """What the walks from each of ``roots`` alone reach, together, each record at
+    its lowest level. Breadth first over ``edges``, entering admitted records
     only: a record the user cannot open ends the walk there, so its subtree
-    counts only where another readable path reaches it."""
+    counts only where another readable path reaches it. A root counts when
+    another root reaches it, never for a way back to itself. The caller names
+    admitted roots only."""
     children: dict[str, list[str]] = {}
     for edge in edges:
         children.setdefault(edge.parent_id, []).append(edge.id)
-    seen = set(roots)
-    frontier, level, levels = list(seen), 0, {}
+    # The two nearest roots of a record are enough: one of them is another root than the record itself, so a third
+    # would change no level. From a single root this is a plain breadth-first search.
+    nearest = {root: root for root in roots}
+    reached_twice: set[str] = set()
+    frontier, level, levels = list(nearest.items()), 0, {}
     while frontier and level <= depth:
         level += 1
         reached = []
-        for parent in frontier:
+        for parent, root in frontier:
             for child in children.get(parent, ()):
-                if child not in seen and child in admitted:
-                    seen.add(child)
-                    levels[child] = level
-                    reached.append(child)
+                if child not in admitted:
+                    continue
+                first = nearest.get(child)
+                if first is None:
+                    nearest[child] = root
+                elif first == root or child in reached_twice:
+                    continue
+                else:
+                    reached_twice.add(child)
+                levels.setdefault(child, level)
+                reached.append((child, root))
         frontier = reached
     members = {n: lv for n, lv in levels.items() if lv <= depth}
     return HierarchyWalk(frozenset(members), members, deeper=len(members) < len(levels), approximate=False)
@@ -699,26 +741,27 @@ def _notes(query: RecordQuery, walk: HierarchyWalk | None, *, approximate: bool)
 async def _zero_guards(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, walk: HierarchyWalk | None,
     connector_ids: list[str], *, window: int, walk_node_cap: int, deadline: float,
-    declarations: DeclarationReader | None, query_id: str,
+    declarations: DeclarationReader | None, query_id: str, apps: Iterable[str] | None,
 ) -> list[str]:
     """Pointer lines for a zero that the other relation explains: a record ``linked_to`` names with no links but with
-    sub-items, and an ``inside`` root with no sub-items but with links. Every count is of records the user can open,
-    so a record they cannot open changes no line, and none is said when that count is 0."""
+    sub-items, and an ``inside`` root with no sub-items but with links. Every count is of records the user can open, of
+    the apps the request reads, so any other record changes no line, and none is said when that count is 0."""
     lines = []
+    ctx = _resolve_context(graph_provider, context, query_id=query_id,
+                           timeout_seconds=max(0.0, deadline - clock.monotonic()), declarations=declarations, apps=apps)
     walking = _walking(query)
     note = walking.resolution.note if walking is not None else None
     link_ids = getattr(note, "link_ids", ())
     if walk is not None and not walk.levels and link_ids:
-        readable = await admit(graph_provider, context, link_ids)
-        if readable.ids:
-            count = policy.count_text(len(readable.ids), complete=bool(getattr(note, "links_complete", True)))
-            lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=walking.value.id, n=count))
+        links_read = await ctx.read_rows(list(link_ids))
+        if links_read:
+            count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
+            # The record the links are of, not the one the query names first: that one may not be read.
+            lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
     linked = [i for c in query.where if isinstance(c, LinkCondition) for i in c.linked_to.ids]
     linked = list(dict.fromkeys(linked))[:policy.MAX_ZERO_GUARD_ROOTS]
     if not linked:
         return lines
-    ctx = _resolve_context(graph_provider, context, query_id=query_id,
-                           timeout_seconds=max(0.0, deadline - clock.monotonic()), declarations=declarations)
     # Imported here: the hierarchy module is an extension, loaded through the registry.
     from app.modules.retrieval.record_query.inside import resolve_hierarchy
 

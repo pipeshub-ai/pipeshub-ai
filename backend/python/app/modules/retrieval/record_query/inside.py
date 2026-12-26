@@ -77,12 +77,13 @@ class InsideValue(BaseModel):
 
 @dataclass(frozen=True)
 class HierarchyNote:
-    """What the summary and the zero guard need about the roots: their names, how membership was read, and the
-    roots' own record links (ids only; the engine admits them before it counts any)."""
+    """What the summary and the zero guard need about the roots: their names, how membership was read, and, of a
+    root read alone, its id and its own record links (ids only; the engine admits them before it counts any)."""
 
     names: tuple[str, ...]
     content: bool
     kind: MembershipKind
+    link_root: str = ""
     link_ids: tuple[str, ...] = ()
     links_complete: bool = True
 
@@ -116,7 +117,8 @@ async def resolve_hierarchy(roots: list[Row], depth: int, ctx: ResolveContext) -
     ids = tuple(str(r["_key"]) for r in roots)
     names = tuple(str(r.get("recordName") or r["_key"]) for r in roots)
     links = [str(link["id"]) for link in roots[0].get("links") or []] if len(roots) == 1 else []
-    note_links = {"link_ids": tuple(dict.fromkeys(links)), "links_complete": len(links) < LINKED_PER_ROW}
+    note_links = {"link_root": ids[0], "link_ids": tuple(dict.fromkeys(links)),
+                  "links_complete": len(links) < LINKED_PER_ROW}
     work = [_work_root(r) for r in roots]
     if any(work) and not all(work):
         raise ConditionNotRunnable(policy.MIXED_MEMBERSHIP_MSG)

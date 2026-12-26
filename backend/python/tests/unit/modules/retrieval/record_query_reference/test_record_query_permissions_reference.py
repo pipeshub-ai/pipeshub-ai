@@ -14,7 +14,7 @@ askers on a world with grants (``docs/record-query.md``, Permissions).
   unadmitted ids and store calls stay within the stored budgets.
 
 A counterexample is a found bug: it fails the build, and its seed is kept in
-``SAVED_SEEDS`` for ever once fixed.
+``SAVED_SEEDS`` or ``SAVED_HIERARCHY_SEEDS`` for ever once fixed.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ from tests.unit.modules.retrieval.record_query_reference import world as w
 PR_CASES = 200
 TOP = 20  # groups shown, the most a query may ask for
 SAVED_SEEDS: tuple[int, ...] = ()
+# Parents asked for together of which one lies below another: too rare for the first cases to hold any.
+SAVED_HIERARCHY_SEEDS: tuple[int, ...] = (397, 1084, 2530, 3345)
 BUDGETS = json.loads((Path(__file__).parent / "budgets.json").read_text())
 
 
@@ -213,7 +215,7 @@ async def test_every_asker_gets_the_reference_answer_and_nothing_unadmitted_is_r
         assert set(provider.counters.facts_read) <= w.readable_ids(records, asker), asker
 
 
-@pytest.mark.parametrize("seed", range(PR_CASES))
+@pytest.mark.parametrize("seed", [*range(PR_CASES), *SAVED_HIERARCHY_SEEDS])
 async def test_hierarchy_conditions_and_grouping_by_parent_get_the_reference_answer(seed: int) -> None:
     records, tree, hierarchy, group_by = _hierarchy_case(seed)
     for asker in w.ASKERS:
