@@ -1528,7 +1528,7 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
 | `config.pdfTables.extraction`, `.hybridShadow` | `PDF_TABLE_EXTRACTION`, `PDF_TABLE_HYBRID_SHADOW` |
-| `config.pdfTables.modelMaxTablesPerDoc`, `.modelTimeoutSeconds`, `.modelDocSeconds` | `PDF_TABLE_MODEL_MAX_TABLES_PER_DOC`, `PDF_TABLE_MODEL_TIMEOUT_S`, `PDF_TABLE_MODEL_DOC_SECONDS` |
+| `config.pdfTables.maxTablesPerDoc`, `.timeoutS`, `.docSeconds` | `PDF_TABLE_MODEL_MAX_TABLES_PER_DOC`, `PDF_TABLE_MODEL_TIMEOUT_S`, `PDF_TABLE_MODEL_DOC_SECONDS` |
 | `config.pdfTables.spoolDir` | `PIPESHUB_TABLE_SPOOL_DIR` (a directory the app can write to, on the pod's own disk; the chart adds no volume for it. Empty uses the container's temp directory) |
 
 ```bash

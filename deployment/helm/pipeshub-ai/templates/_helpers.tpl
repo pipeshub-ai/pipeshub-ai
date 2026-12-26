@@ -3413,9 +3413,9 @@ An extraEnv entry of the same name wins. */}}
                   "RERANKER_WIRE_FORMAT" $reranker.wireFormat
                   "PDF_TABLE_EXTRACTION" $tables.extraction
                   "PDF_TABLE_HYBRID_SHADOW" $tables.hybridShadow
-                  "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC" $tables.modelMaxTablesPerDoc
-                  "PDF_TABLE_MODEL_TIMEOUT_S" $tables.modelTimeoutSeconds
-                  "PDF_TABLE_MODEL_DOC_SECONDS" $tables.modelDocSeconds
+                  "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC" $tables.maxTablesPerDoc
+                  "PDF_TABLE_MODEL_TIMEOUT_S" $tables.timeoutS
+                  "PDF_TABLE_MODEL_DOC_SECONDS" $tables.docSeconds
                   "PIPESHUB_TABLE_SPOOL_DIR" $tables.spoolDir }}
             {{- range $name, $value := $composeEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (has $name $extraNames)) }}

@@ -26,9 +26,9 @@ CONFIG_ENV = (
 PDF_TABLES = {
     "PDF_TABLE_EXTRACTION": "config.pdfTables.extraction",
     "PDF_TABLE_HYBRID_SHADOW": "config.pdfTables.hybridShadow",
-    "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC": "config.pdfTables.modelMaxTablesPerDoc",
-    "PDF_TABLE_MODEL_TIMEOUT_S": "config.pdfTables.modelTimeoutSeconds",
-    "PDF_TABLE_MODEL_DOC_SECONDS": "config.pdfTables.modelDocSeconds",
+    "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC": "config.pdfTables.maxTablesPerDoc",
+    "PDF_TABLE_MODEL_TIMEOUT_S": "config.pdfTables.timeoutS",
+    "PDF_TABLE_MODEL_DOC_SECONDS": "config.pdfTables.docSeconds",
     "PIPESHUB_TABLE_SPOOL_DIR": "config.pdfTables.spoolDir",
 }
 KNOWN_GAPS = Path(__file__).with_name("compose-env-not-in-chart.txt")
