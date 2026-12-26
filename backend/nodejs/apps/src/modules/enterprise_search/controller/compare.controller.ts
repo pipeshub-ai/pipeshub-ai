@@ -148,10 +148,12 @@ const refuseLostAction = async (
   kept: ChatSessionDto,
   skip: number,
   runJournal: RunJournal,
+  /** Where the kept answer starts, when it is not where the removed one does. */
+  keptSkip = skip,
 ): Promise<void> => {
   if (
     (await actedFrom(removed, skip, runJournal)) &&
-    !(await actedFrom(kept, skip, runJournal))
+    !(await actedFrom(kept, keptSkip, runJournal))
   ) {
     throw new BadRequestError(
       "The other answer ran an action, so it can't be removed. Keep that answer instead.",
@@ -407,20 +409,34 @@ export const createCompareBranchHandler =
       }
 
       // A second model, or another try of it, would carry out again what an answer to this question already did.
-      const before = await rowsBefore(parent, question.seq);
-      await refuseActedFrom(parent, before, runJournal);
+      await refuseActedFrom(
+        parent,
+        await rowsBefore(parent, question.seq),
+        runJournal,
+      );
+      /** Whoever started them: the chat may have another owner since. Each is read from where it starts in the turn. */
+      const refuseActedBranches = async (): Promise<void> => {
+        for (const tried of await repo().listBranches(
+          parent.orgId,
+          parent._id,
+          undefined,
+        )) {
+          if (await comparesTurnOf(parent, tried, question.seq))
+            await refuseActedFrom(
+              tried,
+              await rowsBefore(parent, fromSeqOf(tried)),
+              runJournal,
+            );
+        }
+      };
+      await refuseActedBranches();
       const stale: string[] = [];
       for (const tried of await branchesOf(parent, actor)) {
-        if (await comparesTurnOf(parent, tried, question.seq))
-          await refuseActedFrom(tried, before, runJournal);
         if (await holdLeftover(parent, tried, actor, reservations, runJournal))
           stale.push(tried._id);
       }
       // One that acted while it was being held is refused as well.
-      for (const tried of await branchesOf(parent, actor)) {
-        if (await comparesTurnOf(parent, tried, question.seq))
-          await refuseActedFrom(tried, before, runJournal);
-      }
+      await refuseActedBranches();
 
       // A branch of an earlier try is stale the moment the question is asked again.
       await discardWithArtifacts(parent, stale, req, artifacts);
@@ -448,9 +464,10 @@ export const createCompareBranchHandler =
       }
 
       // Two requests racing past the discard: the older branch stays, the newer is dropped.
-      const mine = (
-        await repo().listBranches(parent.orgId, parent._id, actor.userId)
-      ).filter((b) => b.compareFromMessageId === question._id);
+      const mine: ChatSessionDto[] = [];
+      for (const b of await branchesOf(parent, actor)) {
+        if (await comparesTurnOf(parent, b, question.seq)) mine.push(b);
+      }
       if (
         !mine
           .slice(0, MAX_COMPARE_BRANCHES)
@@ -531,7 +548,7 @@ export const chooseCompare =
       ): Promise<ChatSessionDto[]> => {
         const ids: string[] = [];
         for (const b of branches) {
-          if (b.compareFromMessageId === questionId) {
+          if (questionOf.get(b._id) === questionId) {
             reservations.push(
               await reserve(b._id, actor, 'The other answer', settleMs),
             );
@@ -551,17 +568,22 @@ export const chooseCompare =
       };
 
       const branches = await branchesOf(parent, actor);
+      // As it stands now: branches of one turn can name different rows of a question that was written again.
+      const questionOf = new Map<string, string | undefined>();
+      for (const b of branches)
+        questionOf.set(b._id, await comparedQuestionOf(parent, b));
       if (choice === 'primary') {
         if (branches.length > 0) {
           // Of branches of several questions, those of the last one are what the choice is between.
-          const last = branches.reduce((a, b) =>
-            fromSeqOf(b) > fromSeqOf(a) ? b : a,
-          ).compareFromMessageId;
+          const last = questionOf.get(
+            branches.reduce((a, b) => (fromSeqOf(b) > fromSeqOf(a) ? b : a))
+              ._id,
+          );
           // A page that has just stopped the other answer discards it at once: its run gets the time to end.
           const going = await holdAll(branches, last, STOPPED_RUN_SETTLE_MS);
           const left = await withFailuresNow(parent, req);
           for (const b of going) {
-            if (b.compareFromMessageId !== last) continue;
+            if (questionOf.get(b._id) !== last) continue;
             const before = await rowsBefore(parent, fromSeqOf(b));
             await refuseLostAction(b, left, before, runJournal);
           }
@@ -590,7 +612,7 @@ export const chooseCompare =
       }
 
       // The reservations also keep a second choose, or a new turn, out while this one writes.
-      const going = await holdAll(branches, chosen.compareFromMessageId);
+      const going = await holdAll(branches, questionOf.get(chosen._id));
       const branch = going.find((b) => b._id === choice);
       if (!branch) throw new NotFoundError('Compare branch not found');
       reservations.push(await reserve(parent._id, actor, 'This conversation'));
@@ -611,9 +633,15 @@ export const chooseCompare =
       for (const b of going) {
         if (
           b !== branch &&
-          b.compareFromMessageId === branch.compareFromMessageId
+          questionOf.get(b._id) === questionOf.get(branch._id)
         )
-          await refuseLostAction(b, branch, keep, runJournal);
+          await refuseLostAction(
+            b,
+            branch,
+            await rowsBefore(parent, fromSeqOf(b)),
+            runJournal,
+            keep,
+          );
       }
 
       // Filed under the branch, which is deleted below: copy them under the parent first.

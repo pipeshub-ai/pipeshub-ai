@@ -193,16 +193,11 @@ describe('compare.controller', () => {
   });
 
   it('drops a raced extra branch and reports the collision', async () => {
-    (repo.listBranches as sinon.SinonStub)
-      .onFirstCall()
-      .resolves([])
-      .onSecondCall()
-      .resolves([])
-      .onThirdCall()
-      .resolves([
-        branch({ _id: '333333333333333333333333' }),
-        branch(),
-      ]);
+    (repo.listBranches as sinon.SinonStub).callsFake(async () =>
+      (fork.createCompareBranch as sinon.SinonStub).called
+        ? [branch({ _id: '333333333333333333333333' }), branch()]
+        : [],
+    );
     const out = await call(
       createCompareBranchHandler(),
       { conversationId: PARENT },
@@ -377,10 +372,10 @@ describe('compare.controller', () => {
       expect((await compare()).error).to.include({ statusCode: 400, message: WORDS });
       expect((repo.discardBranches as sinon.SinonStub).called).to.equal(false);
 
-      // Two reads before the branch is made, then the new branch itself.
       const other = branch({ compareFromMessageId: EARLIER, metadata: { compareFromSeq: 1 } } as never);
-      repo.listBranches = sinon.stub().resolves([branch()]);
-      repo.listBranches.onCall(0).resolves([other]).onCall(1).resolves([other]);
+      (repo.listBranches as sinon.SinonStub).callsFake(async () =>
+        (fork.createCompareBranch as sinon.SinonStub).called ? [branch()] : [other],
+      );
       expect((await compare()).status).to.equal(200);
     });
 
@@ -396,6 +391,42 @@ describe('compare.controller', () => {
         expect(listed.body).to.deep.equal({
           branches: [{ branchConversationId: BRANCH, userMessageId: '555555555555555555555555' }],
         });
+      } finally {
+        QUESTIONS = before;
+      }
+    });
+
+    it('is not asked of a second model when a branch that someone else started acted', async () => {
+      rowsAre({ [BRANCH]: [answer({ parts: ACTED })] });
+      (repo.listBranches as sinon.SinonStub).callsFake(async (_org: string, _chat: string, by?: string) =>
+        by === undefined ? [branch({ userId: '666666666666666666666666' })] : [],
+      );
+      expect((await compare()).error).to.include({ statusCode: 400, message: WORDS });
+      expect((fork.createCompareBranch as sinon.SinonStub).called).to.equal(false);
+    });
+
+    it('is seen in a branch that starts earlier in the turn than the question asked about', async () => {
+      const before = QUESTIONS;
+      QUESTIONS = [
+        { _id: EARLIER, seq: 1, content: 'Create it' },
+        { _id: MSG, seq: 3, content: 'User selections:\n1. "Where?" → Here' },
+      ];
+      try {
+        const stored = [{ messageType: 'user_query' }, answer({ parts: ACTED }), { messageType: 'user_query' }, answer({})];
+        rowsAre({});
+        const asked = repo.listMessages!;
+        repo.listMessages = sinon.stub().callsFake(async (id: string, q: { orgId: string; skip: number; messageTypes?: string[] }) =>
+          id === BRANCH && !q.messageTypes ? stored.slice(q.skip).map((dto) => ({ dto })) : asked(id, q),
+        );
+        // The rows of the chat before a place, one for each.
+        (fork.messagesUpTo as sinon.SinonStub).callsFake(async function* (_id: string, _org: string, lastSeq: number) {
+          yield Array.from({ length: lastSeq }, () => ({}));
+        });
+        (repo.listBranches as sinon.SinonStub).resolves([
+          branch({ compareFromMessageId: EARLIER, metadata: { compareFromSeq: 1 } } as never),
+        ]);
+        expect((await compare()).error).to.include({ statusCode: 400, message: WORDS });
+        expect((fork.createCompareBranch as sinon.SinonStub).called).to.equal(false);
       } finally {
         QUESTIONS = before;
       }
