@@ -3994,6 +3994,7 @@
       "enableDataCollection": "사용",
       "dataCollectionDescription": "PipesHub는 다양한 비즈니스 목적으로 개인 정보를 수집하고 처리합니다.",
       "dataCollectionActive": "사용 데이터가 수집되어 구성된 메트릭 서버로 전송되고 있습니다. 중지하려면 이 옵션을 끄세요.",
+      "dataCollectionUnknown": "저장된 설정을 확인할 수 없어 사용 데이터가 수집되고 있을 수 있습니다. 중지하려면 이 옵션을 끄고 저장하세요.",
       "dataCollectionReason1": "제품에 대한 고객 서비스 및 지원 제공",
       "dataCollectionReason2": "마케팅 커뮤니케이션 발송",
       "dataCollectionReason3": "뉴스레터 또는 기타 업데이트 구독 관리",

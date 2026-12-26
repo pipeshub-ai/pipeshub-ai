@@ -3968,6 +3968,7 @@
       "enableDataCollection": "Enable",
       "dataCollectionDescription": "PipesHub recopila y trata información personal para diversos fines empresariales.",
       "dataCollectionActive": "Se están recopilando datos de uso y se envían al servidor de métricas configurado. Desactívalo para detenerlo.",
+      "dataCollectionUnknown": "No se ha podido determinar el ajuste guardado, por lo que es posible que se estén recopilando datos de uso. Desactívalo y guarda los cambios para detenerlo.",
       "dataCollectionReason1": "Para ofrecer atención al cliente y soporte de nuestros productos",
       "dataCollectionReason2": "Para enviar comunicaciones de marketing",
       "dataCollectionReason3": "Para gestionar tu suscripción a boletines u otras novedades",

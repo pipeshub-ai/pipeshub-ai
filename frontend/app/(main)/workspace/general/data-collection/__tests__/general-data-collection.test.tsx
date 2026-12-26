@@ -258,6 +258,52 @@ describe('General settings page: Data Collection', () => {
     expect(screen.queryByText('workspace.general.dataCollectionActive')).toBeNull();
   });
 
+  // On exactly when a service that sends usage data takes the stored value as on
+  // (telemetry.service.ts `parseBoolean`, telemetry_push/pusher.py `_as_bool`).
+  it.each([true, 'true', 'TRUE', ' true ', '1', 'yes', 'on', 1, 0, {}])(
+    'shows a switch stored as %j as on, with the notice',
+    async (stored) => {
+      await renderWith({ enableMetricCollection: stored });
+      expect(isOn()).toBe(true);
+      expect(screen.getByText('workspace.general.dataCollectionActive')).toBeTruthy();
+      expect(saveBarHidden()).toBe(true);
+    },
+  );
+
+  it.each([false, 'false', 'False', '0', 'no', 'off'])('shows a switch stored as %j as off', async (stored) => {
+    await renderWith({ enableMetricCollection: stored });
+    expect(isOn()).toBe(false);
+    expect(screen.queryByText('workspace.general.dataCollectionActive')).toBeNull();
+    expect(screen.queryByText('workspace.general.dataCollectionUnknown')).toBeNull();
+  });
+
+  it.each([{}, { enableMetricCollection: null }, { enableMetricCollection: '' }, { enableMetricCollection: '  ' }])(
+    'shows a switch never stored (%j) as on: the server collects until it is switched off',
+    async (setting) => {
+      await renderWith(setting);
+      expect(isOn()).toBe(true);
+      expect(screen.getByText('workspace.general.dataCollectionActive')).toBeTruthy();
+    },
+  );
+
+  it.each([{ enableMetricCollection: 'garbled' }, { telemetryEnabled: true }])(
+    'never shows a value it cannot tell (%j) as off, and lets it be switched off',
+    async (setting) => {
+      await renderWith(setting);
+      expect(isOn()).toBe(true);
+      expect(screen.getByText('workspace.general.dataCollectionUnknown')).toBeTruthy();
+      expect(screen.queryByText('workspace.general.dataCollectionActive')).toBeNull();
+
+      fireEvent.click(dataCollectionSwitch());
+      fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+      await waitFor(() => expect(saveBarHidden()).toBe(true));
+      expect(api.put).toHaveBeenCalledWith(`${METRICS_URL}/toggle`, { enableMetricCollection: false });
+      expect(isOn()).toBe(false);
+      expect(screen.queryByText('workspace.general.dataCollectionUnknown')).toBeNull();
+    },
+  );
+
   it('keeps the notice until a switch-off is saved', async () => {
     await renderWith({ enableMetricCollection: 'true' });
     fireEvent.click(dataCollectionSwitch());

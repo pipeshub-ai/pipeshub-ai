@@ -3916,6 +3916,7 @@
       "enableDataCollection": "Aktivieren",
       "dataCollectionDescription": "PipesHub erhebt und verarbeitet personenbezogene Daten für verschiedene geschäftliche Zwecke.",
       "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden.",
+      "dataCollectionUnknown": "Die gespeicherte Einstellung konnte nicht ermittelt werden, daher werden möglicherweise Nutzungsdaten erfasst. Schalten Sie dies aus und speichern Sie, um es zu beenden.",
       "dataCollectionReason1": "Zur Bereitstellung von Kundenservice und Support für unsere Produkte",
       "dataCollectionReason2": "Zum Versand von Marketingmitteilungen",
       "dataCollectionReason3": "Zur Verwaltung Ihres Abonnements für Newsletter oder andere Updates",

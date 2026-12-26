@@ -4158,6 +4158,7 @@
       "enableDataCollection": "Povolit",
       "dataCollectionDescription": "PipesHub shromažďuje a zpracovává osobní údaje pro různé obchodní účely.",
       "dataCollectionActive": "Data o využití se shromažďují a odesílají na nakonfigurovaný server metrik. Vypnutím tohoto přepínače to zastavíte.",
+      "dataCollectionUnknown": "Uložené nastavení se nepodařilo zjistit, data o využití se tedy mohou shromažďovat. Chcete-li to zastavit, vypněte tento přepínač a uložte změny.",
       "dataCollectionReason1": "Pro poskytování zákaznického servisu a podpory k našim produktům",
       "dataCollectionReason2": "Pro zasílání marketingových sdělení",
       "dataCollectionReason3": "Pro správu vašeho odběru newsletterů nebo jiných aktualizací",

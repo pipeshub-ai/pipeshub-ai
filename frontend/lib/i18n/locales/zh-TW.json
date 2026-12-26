@@ -3994,6 +3994,7 @@
       "enableDataCollection": "啟用",
       "dataCollectionDescription": "PipesHub 會基於多種商業目的收集並處理個人資訊。",
       "dataCollectionActive": "正在收集使用資料並傳送到已設定的指標伺服器。關閉此項即可停止。",
+      "dataCollectionUnknown": "無法確定已儲存的設定，因此可能正在收集使用資料。關閉此項並儲存即可停止。",
       "dataCollectionReason1": "為我們的產品提供客戶服務與支援",
       "dataCollectionReason2": "傳送行銷通知",
       "dataCollectionReason3": "管理您訂閱的電子報或其他更新",
