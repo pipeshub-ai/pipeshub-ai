@@ -19,7 +19,7 @@ import {
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
-import { toastApiFailure } from '@/lib/api';
+import { isProcessedError, toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { SmtpApi } from './api';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
@@ -33,6 +33,13 @@ import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmati
 // ============================================================
 // Page
 // ============================================================
+
+/** Trying again cannot help when the change would leave no way to sign in: the title says what does. */
+function failureTitleKey(error: unknown): string {
+  return isProcessedError(error) && error.reasonCode === 'sign_in_needs_mail'
+    ? 'workspace.mail.toasts.needsOtherSignIn'
+    : 'workspace.mail.toasts.actionFailed';
+}
 
 export default function MailPage() {
   const { t } = useTranslation();
@@ -131,7 +138,7 @@ export default function MailPage() {
           title: enabled ? t('workspace.mail.toasts.turnedOn') : t('workspace.mail.toasts.turnedOff'),
         });
       } catch (err: unknown) {
-        toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
+        toastApiFailure(err, t(failureTitleKey(err)));
         setTurnOffOpen(false);
         await refreshSmtpConfig();
       } finally {
@@ -150,7 +157,7 @@ export default function MailPage() {
       setDeleteOpen(false);
       addToast({ variant: 'success', title: t('workspace.mail.toasts.deleted') });
     } catch (err: unknown) {
-      toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
+      toastApiFailure(err, t(failureTitleKey(err)));
       setDeleteOpen(false);
       await refreshSmtpConfig();
     } finally {
