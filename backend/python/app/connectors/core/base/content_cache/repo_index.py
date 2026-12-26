@@ -120,6 +120,13 @@ class RepoIndex:
         """Measured blob sizes (from the size oracle) by sha; a held blob without one has ``size_est=None``."""
         self._write("INSERT OR REPLACE INTO sizes VALUES (?,?)", sizes)
 
+    def sizes(self, shas: Sequence[str]) -> dict[str, int]:
+        """The measured size of each of these blobs that has one."""
+        found: dict[str, int] = {}
+        for sha in shas:
+            found.update(self.db.execute("SELECT sha, size FROM sizes WHERE sha = ?", (sha,)))
+        return found
+
     def mark_complete(self) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('complete','1')")
 
