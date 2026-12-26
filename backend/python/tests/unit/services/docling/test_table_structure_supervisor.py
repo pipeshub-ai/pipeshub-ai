@@ -517,7 +517,7 @@ async def test_a_child_that_ends_before_the_permit_is_started_again_without_it()
     entries = {"n": 0}
 
     @contextlib.asynccontextmanager
-    async def acquire(_wait_s: float):  # noqa: ANN202
+    async def acquire(_wait_s: float, threads: int):  # noqa: ANN202
         entries["n"] += 1
         if entries["n"] == 1:
             proc = s._proc
@@ -526,7 +526,7 @@ async def test_a_child_that_ends_before_the_permit_is_started_again_without_it()
             await asyncio.wait_for(proc.wait(), 10)
         held["v"] = True
         try:
-            yield
+            yield threads
         finally:
             held["v"] = False
 

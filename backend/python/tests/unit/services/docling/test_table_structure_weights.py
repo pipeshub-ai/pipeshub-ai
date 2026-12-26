@@ -111,10 +111,10 @@ async def test_a_service_without_the_model_is_recorded_unsupported_and_the_next_
                 return {"state": "done", "at": 1, "instance": "node-1"}
             return await super().get_config(key, **kwargs)
 
-    # The real route dependencies: the client's org-less service token is what lets the request reach the model.
+    # The real route dependencies: the run's parse service token is what lets the request reach the model.
     monkeypatch.setattr(mod.app, "container", SimpleNamespace(logger=lambda: logging.getLogger("t"), config_service=Secrets), raising=False)
     transport = httpx.ASGITransport(app=mod.app)
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", transport, config_service=Secrets()))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", transport))
     adm = coord.admit("rec", "req")
     spool_tables(adm.spool_dir, 3)
     with patch.object(mod, "_resource_governor", FakeGovernor(CountingGate(4))), patch.dict(ts._holder, {"s": sup}), patch.object(mod, "reserve_or_adopt", reserve), docling_accepts_tokens(), for_org(TEST_ORG, job="test"):
