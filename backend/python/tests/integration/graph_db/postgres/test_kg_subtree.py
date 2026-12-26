@@ -158,21 +158,23 @@ async def settled(p, pg_db, org: str, ids: list[str], want: dict[str, set[str]])
     await parity(p, pg_db, org, ids, want)
 
 
-@pytest.mark.parametrize("change", ["share", "member"])
+@pytest.mark.parametrize("change", ["share", "gone"])
 async def test_a_group_change_over_a_subtree_too_large_for_the_unit_is_walked_by_a_job_in_bounded_batches_never_a_whole_connector_restamp(pg_db, small, bounded, change) -> None:
-    """``share``: grp is granted G, which nothing granted, so every class below G changes and u1 (in grp) may read it all. ``member``: u2, who holds a grant on G, joins grp; the
-    change log cannot tell that from u2's node coming or going, so everything u2's grant reaches is restamped. Either way the drain unit, its statements held to 2 s, finds only a
+    """``share``: grp is granted G, which nothing granted, so every class below G changes and u1 (in grp) may read it all. ``gone``: u2, who holds the only grant on G, is deleted,
+    so everything that grant reached is restamped. Either way the drain unit, its statements held to 2 s, finds only a
     bounded part of the reach, hides the connector and queues one subtree job (no whole-connector restamp, no rows job of the whole reach). The job walks down page by page and row
     by row, and after every batch the reader answers what the walk does. (Before, the unit found the whole reach and marked every row of it in that one unit.)"""
     p, org = prov(pg_db), new_org()
-    ids = await world(p, pg_db, org, u2_reads=change == "member")
+    ids = await world(p, pg_db, org, u2_reads=change == "gone")
     everything = set(ids)
-    want = {"u1": set(), "u2": everything} if change == "member" else {"u1": everything, "u2": set()}
-    await parity(p, pg_db, org, ids, {"u1": set(), "u2": want["u2"]})
+    await parity(p, pg_db, org, ids, {"u1": set(), "u2": everything if change == "gone" else set()})
+    want = {"u1": set() if change == "gone" else everything, "u2": set()}
     if change == "share":
         await share(p, org)
     else:
-        await add_edge(p, org, ("users", "u2"), ("groups", "grp"), "permission", type="USER")
+        with ctx(org):
+            assert await p.delete_nodes(["u2"], "users")
+        want.pop("u2")
     assert (await drain_org(pg_db, org)).rows > 0
     queued = await jobs(pg_db, org)
     assert [(j.kind, j.reason) for j in queued] == [("app", restamp.SUBTREE)]
@@ -185,6 +187,20 @@ async def test_a_group_change_over_a_subtree_too_large_for_the_unit_is_walked_by
     assert any(c.count(":") == 4 for c in walking) and any(c.count(":") == 1 for c in walking)      # rows walked by page, and a row with many children by itself
     assert any(c and c.startswith("w1") for c in cursors)        # ``early`` was marked behind the walk's position: a second pass
     await settled(p, pg_db, org, ids, want)
+
+
+async def test_a_membership_of_a_user_granted_a_large_subtree_restamps_nothing(pg_db, small, bounded) -> None:
+    """u2, who holds a grant on G, joins grp: no stamp below G reads who is in which group, so the unit writes the membership alone; no job, no mark, and the connector is served from
+    the same stamps. (Before, the change log could not tell it from u2's node coming or going, and everything u2's grant reaches was restamped.)"""
+    p, org = prov(pg_db), new_org()
+    ids = await world(p, pg_db, org, u2_reads=True)
+    await add_edge(p, org, ("users", "u2"), ("groups", "grp"), "permission", type="USER")
+    assert (await drain_org(pg_db, org)).rows > 0
+    await settled(p, pg_db, org, ids, {"u1": set(), "u2": set(ids)})
+    await share(p, org)      # and the membership is there: what grp is granted, u2 reads through it as u1 does
+    await delete_edge(p, org, ("users", "u2"), ("recordGroups", "G"), "permission", type="USER")
+    await drain_org(pg_db, org)
+    await parity(p, pg_db, org, ids, {"u1": set(ids), "u2": set(ids)})
 
 
 async def test_a_subtree_job_interrupted_at_any_batch_goes_on_from_its_last_batch(pg_db, small, monkeypatch) -> None:

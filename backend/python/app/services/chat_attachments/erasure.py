@@ -26,6 +26,7 @@ from app.services.chat_attachments.uploads import (
     AWAITING_SEND_FIELD,
     UPLOAD_CONVERSATION_FIELD,
     recorded_uploader,
+    uploads_connector_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,7 @@ class AttachmentEraser:
             limit=self._page + 1,
             filters={
                 "orgId": org_id,
+                "connectorId": uploads_connector_id(org_id),
                 "connectorName": Connectors.ATTACHMENTS.value,
                 UPLOAD_CONVERSATION_FIELD: conversation_id,
                 AWAITING_SEND_FIELD: True,
@@ -244,7 +246,12 @@ async def list_unsent(
             CollectionNames.RECORDS.value,
             skip=0,
             limit=page,
-            filters={"orgId": org_id, "connectorName": Connectors.ATTACHMENTS.value, AWAITING_SEND_FIELD: True},
+            filters={
+                "orgId": org_id,
+                "connectorId": uploads_connector_id(org_id),
+                "connectorName": Connectors.ATTACHMENTS.value,
+                AWAITING_SEND_FIELD: True,
+            },
             sort_field="_key",
             raise_on_error=True,
             after_key=cursor,

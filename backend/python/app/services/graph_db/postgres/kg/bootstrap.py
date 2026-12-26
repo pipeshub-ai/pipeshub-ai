@@ -17,8 +17,10 @@ import time
 from typing import TYPE_CHECKING
 
 from app import platform_events
+from app.core.db import LockTimeout
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres.kg import backfill as bf
+from app.services.graph_db.postgres.kg import drainer
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
 
 if TYPE_CHECKING:
@@ -63,6 +65,14 @@ _PARENTS_AFTER: dict[tuple[str, str], tuple[int, int, str]] = {}      # where a 
 def hold(org: str, app: str, seconds: float) -> None:
     """Leave the connector alone for ``seconds``: it was just taken back because it differed, and copying it again at once would only repeat that."""
     _HELD[(org, app)] = time.monotonic() + seconds
+
+
+def copied_again(org: str, app: str) -> None:
+    """The connector was copied again beside its turns (``catchup``): what this process kept of the copy before it (where its stamping or a fill goes on, that it differed) is void."""
+    key = (org, app)
+    for kept in (_STAMP_AFTER, _FILL_AFTER, _TOPS_AFTER, _MARKS_AFTER, _LISTING_AFTER, _PARENTS_AFTER, _DIFFERED):
+        kept.pop(key, None)
+    _RECOPY.discard(key)
 
 
 async def candidates(db: KernelDB, org: str) -> list[str]:
@@ -141,8 +151,8 @@ def next_turn_in(due: dict[tuple[str, str], float], now: float, *, since: float)
 
 
 def _may_turn(org: str, app: str, due: dict[tuple[str, str], float], now: float) -> bool:
-    """The connector's turn has come: not waiting on a retry (``due``) nor held back by the net (``_HELD``)."""
-    return due.get((org, app), 0.0) <= now and _HELD.get((org, app), 0.0) <= now
+    """The connector's turn has come: not waiting on a retry (``due``), not held back by the net (``_HELD``) and not being copied again (``catchup``)."""
+    return due.get((org, app), 0.0) <= now and _HELD.get((org, app), 0.0) <= now and app not in drainer.BEHIND.get(org, ())
 
 
 async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], float], stop: asyncio.Event | None) -> int:
@@ -200,6 +210,10 @@ async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], flo
         _STAMP_AFTER.pop((org, app), None)
         _DIFFERED.pop((org, app), None)
         return 1
+    except LockTimeout:                                        # the drain, a restamp or another connector's unit held a lock longer than a unit waits: no failure of this connector
+        due[(org, app)] = time.monotonic() + RETRY_S * random.uniform(0.5, 1.0)
+        platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="waiting")
+        logger.info("kg: connector %s waits for a lock held elsewhere; its turn is taken up again shortly", app)
     except Exception:
         failed = True
         n = _FAILED[(org, app)] = _FAILED.get((org, app), 0) + 1

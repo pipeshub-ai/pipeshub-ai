@@ -292,6 +292,39 @@ async def test_pg_acked_messages_are_swept_and_dead_ones_are_kept(pg) -> None:
         )
 
 
+async def test_pg_a_sweep_removes_what_this_queue_acked_by_id_and_searches_the_backlog_only_now_and_then(pg, monkeypatch) -> None:
+    async def left() -> list[int]:
+        async with (await pg.runtime.db()).runtime_uow() as tx:
+            return [r["id"] for r in await tx.fetch("/* pipeshub:test.left */ SELECT id FROM platform.queue_messages WHERE topic = $1 ORDER BY id", pg.topic)]
+
+    for group in ("g", "h"):
+        await pg.queue.ensure_group(pg.topic, group, from_start=False)
+    await pg.queue.sweep()                             # the first one searches
+    searched: list[str] = []
+    batches = pg.queue._sweep_batches
+
+    async def spy(sql: str, retention: float) -> bool:
+        searched.append(sql.split("*/")[0].split(".")[-1].strip())
+        return await batches(sql, retention)
+
+    monkeypatch.setattr(pg.queue, "_sweep_batches", spy)
+    await send(pg, 4)
+    both, one_group, waiting, forgotten = await pg.queue.claim("g", [pg.topic], "c", 10, 30.0)
+    for d in (both, one_group):
+        assert await pg.queue.ack("g", d)
+    (h_both, *_rest) = await pg.queue.claim("h", [pg.topic], "c", 10, 30.0)
+    assert h_both.message_id == both.message_id and await pg.queue.ack("h", h_both)
+    async with (await pg.runtime.db()).runtime_uow(write=True) as tx:      # acked by a consumer that is gone
+        await tx.execute("/* pipeshub:test.gone */ DELETE FROM platform.queue_deliveries WHERE message_id = $1", forgotten.message_id)
+    await pg.queue.sweep()
+    # the message both groups acked goes; the one the other group still waits for, the unfinished one and the one nobody here acked stay
+    assert await left() == [one_group.message_id, waiting.message_id, forgotten.message_id]
+    assert searched == []
+    monkeypatch.setattr(pg.queue, "_next_search", 0.0)      # its time has come
+    await pg.queue.sweep()
+    assert searched == ["sweepdead", "sweepmessages"] and await left() == [one_group.message_id, waiting.message_id]
+
+
 async def test_pg_a_stale_ephemeral_group_is_dropped_by_the_sweep(pg) -> None:
     await pg.queue.ensure_group(pg.topic, "gone", from_start=False, ephemeral=True)
     await pg.queue.sweep(ephemeral_stale_s=0.0)

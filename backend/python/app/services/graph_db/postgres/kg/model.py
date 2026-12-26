@@ -129,6 +129,7 @@ class Snapshot:
     org: str = ""                                                             # the organization read; a node whose document names another is not listed
     accounts: set[Key] = field(default_factory=set)                           # the source accounts that grant a loaded node and exist (kg keys none of them)
     files: dict[Key, list[dict | None]] = field(default_factory=dict)         # a focus record's isOfType targets in 'files', by id: the projected document, None when it is gone
+    members: frozenset[Key] = frozenset()                                     # principals read for their closure alone: no grant of theirs was read, so none is derived
 
     def leaf(self, k: Key) -> bool:
         """A record with no hierarchy children. Record groups and apps carry record-group-level literals whatever their children are, so never."""
@@ -337,9 +338,9 @@ def derive(focus: set[Key], snap: Snapshot) -> Derived:
                     d.grants[(snap.sk[e.frm], sk, str(e.doc.get("type") or ""))] = (_s(e.doc.get("role")), snap.app_sk(k), snap.leaf(k))
                 elif e.coll == "userAppRelation" and k[0] == "apps" and e.frm[0] in PRINCIPALS and snap.exists(e.frm):
                     d.grants[(snap.sk[e.frm], sk, UAR)] = (None, sk, False)
-        if k[0] in ("users", "groups", "roles", "teams", "organizations") and present:
+        if k[0] in PRINCIPALS and k not in snap.members:
             d.grant_holders.add(sk)
-            for e in snap.edges_from.get(k, []):
+            for e in snap.edges_from.get(k, []) if present else ():      # a principal that is gone grants nothing: what kg holds of its grants goes
                 if e.to_coll in RECORD_COLLS and snap.exists(e.to):
                     if e.coll == "permission":
                         d.grants[(sk, snap.sk[e.to], str(e.doc.get("type") or ""))] = (_s(e.doc.get("role")), snap.app_sk(e.to), snap.leaf(e.to))

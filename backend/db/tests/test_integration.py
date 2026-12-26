@@ -350,16 +350,16 @@ def test_ensure_partitioned_index_on_a_nested_tree(autocommit):
     assert len(rows) == 5 and all(v for _, v in rows)                                  # root, p_a, p_b, two leaves
 
 
-def test_ensure_partitioned_index_can_be_partial(autocommit):
+def test_ensure_partitioned_index_can_be_partial_and_keep_columns_beside_its_key(autocommit):
     cluster, name, conn = autocommit
     conn.exec_driver_sql("""
       CREATE TABLE d.q (org_id text NOT NULL, kind text, k text) PARTITION BY LIST (org_id);
       CREATE TABLE d.q_a PARTITION OF d.q FOR VALUES IN ('a');
       CREATE TABLE d.q_b PARTITION OF d.q DEFAULT""")
     conn.exec_driver_sql("INSERT INTO d.q_a VALUES ('a', 'x', 'k1')")                                 # one leaf holds a row (built concurrently), the other is empty
-    ddl.ensure_partitioned_index(conn, "d.q", "q_k", "org_id, k", where="kind = 'x'")
+    ddl.ensure_partitioned_index(conn, "d.q", "q_k", "org_id", where="kind = 'x'", include="k")
     rows = conn.exec_driver_sql("SELECT pg_get_indexdef(indexrelid), indisvalid FROM pg_index WHERE indexrelid::regclass::text LIKE 'd.%%q%%k'").all()
-    assert len(rows) == 3 and all(v and "WHERE (kind = 'x'::text)" in d for d, v in rows)           # root and both leaves
+    assert len(rows) == 3 and all(v and "(org_id) INCLUDE (k) WHERE (kind = 'x'::text)" in d for d, v in rows)      # root and both leaves
 
 
 def test_ensure_months_creates_the_coming_months_and_drops_the_old_ones(autocommit):
