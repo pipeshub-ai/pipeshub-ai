@@ -276,12 +276,19 @@ export class LocalSyncManager {
     return this.journal.getMeta(connectorId)?.rootPath || null;
   }
 
-  /** The root whose files the server may read; null until the person at this computer said yes to it. */
-  getServedRootPath(connectorId: string, isApproved: (request: RootRequest) => boolean): string | null {
+  /**
+   * The root whose files the connected server may read; null until the person at this computer said yes to it for that
+   * server. The journal may still name the server used before.
+   */
+  getServedRootPath(
+    connectorId: string,
+    connectedTo: string | null | undefined,
+    isApproved: (request: RootRequest) => boolean,
+  ): string | null {
     const meta = this.journal.getMeta(connectorId);
-    if (!meta?.rootPath) return null;
+    if (!meta?.rootPath || !connectedTo) return null;
     const rootPath = normalizeSyncRootPath(meta.rootPath);
-    return isApproved({ connectorId, rootPath, apiBaseUrl: meta.apiBaseUrl }) ? meta.rootPath : null;
+    return isApproved({ connectorId, rootPath, apiBaseUrl: connectedTo }) ? meta.rootPath : null;
   }
 
   private emitStatus(connectorId: string): void {

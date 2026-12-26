@@ -99,7 +99,7 @@ test('a folder synced before anybody was asked gives the server no files until t
 
   const roots = open();
   const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
-  const served = () => manager.getServedRootPath('c-1', (r) => roots.has(r));
+  const served = (server: string | null = SERVER) => manager.getServedRootPath('c-1', server, (r) => roots.has(r));
   try {
     assert.equal(manager.getRootPath('c-1'), docs, 'the journal still knows the folder');
     assert.equal(served(), null);
@@ -108,6 +108,8 @@ test('a folder synced before anybody was asked gives the server no files until t
     roots.pick(normalizeSyncRootPath(docs));
     await start(manager, docs);
     assert.equal(served(), docs);
+    assert.equal(served('https://other.example/api'), null, 'another server reads nothing with the same connector id');
+    assert.equal(served(null), null);
   } finally {
     await manager.shutdown();
   }
@@ -142,7 +144,7 @@ test('a root another connector watches is refused before the question, and the m
     await start(manager, taken, 'c-2');
     await assert.rejects(start(manager, taken), /already synced by connector/);
     assert.equal(asked.length, 2, 'no question about a folder that cannot be mounted');
-    assert.equal(manager.getServedRootPath('c-1', (r) => roots.has(r)), docs);
+    assert.equal(manager.getServedRootPath('c-1', SERVER, (r) => roots.has(r)), docs);
   } finally {
     await manager.shutdown();
   }
