@@ -681,12 +681,23 @@ describe("an answer that states what its own search read, without citing it (sou
     expect(a).to.not.have.property('sourcesRead')
   })
 
-  it("its asker's own read is as before: judged by what it cites", async () => {
-    const calls = stubAccess([])
+  it('its asker reads it while they can open what the run read; one that names a source goes by that source', async () => {
+    const calls = stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
-    const { answer: a } = await fetchAll(OWNER)
-    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
-    expect(calls).to.have.length(0)
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(calls.flat()).to.include('rec-private')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), uncited])
+    const { answer: lost } = await fetchAll(OWNER)
+    expect(lost.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(JSON.stringify(lost)).to.not.include('CANARY-CODE-7Q2')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), { ...uncited, citations: [{ citationId: citation(CIT_OK, 'rec-ok', 'readable text') }] }])
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
   })
 })
 
@@ -829,6 +840,8 @@ describe('lost access hides the whole answer, for the owner too', () => {
 describe('a hidden answer takes its turn with it; web links are not records', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }
+  /** An answer whose run read nothing and was given no earlier answer. */
+  const READ_NOTHING = { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } }
   const at = (i: number) => ({ createdAt: new Date(1000 + i) })
   const card = (i: number) => ({ messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: SECRET }] } }], ...at(i) })
   const fetchRows = async (userId: string) => {
@@ -846,7 +859,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: 'User selections: A', ...at(3) },
       card(4),
       { messageType: 'user_query', content: 'Next question', ...at(5) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(6) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(6) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(7) },
     ])
     const rows = await fetchRows(OWNER)
@@ -1078,7 +1091,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: QUESTION },
       answer(),
       { messageType: 'user_query', content: 'And in plain words?' },
-      { messageType: 'bot_response', content: SECRET, citations: [] },
+      { messageType: 'bot_response', content: SECRET, citations: [], ...READ_NOTHING },
     ]
 
     it('is withheld from a shared viewer', async () => {
@@ -1130,7 +1143,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { ...answer(), ...at(1) },
       card(2),
       { messageType: 'user_query', content: 'Next question', ...at(3) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(4) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(4) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(5) },
     ])
     const r = res()
@@ -1771,7 +1784,8 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
   describe("the owner's answer to the earlier owner's question goes by what its own run read", () => {
     const PICK = { appliedFilters: { apps: [], kb: [{ id: 'kb-no', name: SECRET, nodeType: 'collection' }, { id: 'kb-ok', name: 'Open', nodeType: 'collection' }] } }
     const REFERS = { referenceData: [{ name: SECRET, id: 'rec-no', recordId: 'rec-no' }] }
-    const READ = { sourcesRead: { recordIds: ['rec-ok'], complete: true } }
+    const GIVEN = { sourcesGiven: { recordIds: [], complete: true } }
+    const READ = { sourcesRead: { recordIds: ['rec-ok'], complete: true }, ...GIVEN }
     /** The earlier owner's question, asked again by `by`, whose answer stands in the turn. */
     const redone = (question: Record<string, unknown>, over: Record<string, unknown> = READ, by = OWNER) => [
       { ...at(1), messageType: 'user_query', content: 'asked before', authorUserId: EARLIER, ...question },
@@ -1800,9 +1814,16 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
     })
 
     it('hidden when it read or cites a source that is closed to them', async () => {
-      for (const over of [{ sourcesRead: { recordIds: ['rec-no', 'rec-ok'], complete: true } }, { ...READ, ...cites }])
+      for (const over of [{ ...GIVEN, sourcesRead: { recordIds: ['rec-no', 'rec-ok'], complete: true } }, { ...READ, ...cites }])
         expect((await answerFor(redone(PICK, over))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
       expect((await answerFor(redone(PICK), ['kb-ok'])).answerHidden?.redacted, 'what it read closed since').to.equal(true)
+    })
+
+    it('hidden when the row keeps no whole list of what its run was given', async () => {
+      const unlisted = { sourcesRead: READ.sourcesRead }
+      const given = [{}, { sourcesGiven: null }, { sourcesGiven: { recordIds: [], complete: false } }, { sourcesGiven: { recordIds: [], readCut: true, complete: true } }]
+      for (const over of given)
+        expect((await answerFor(redone(PICK, { ...unlisted, ...over }))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
     })
 
     it('hidden when the question holds a file that is closed to them', async () => {
@@ -1814,11 +1835,11 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
       // Named with @: it counts whoever a run read as.
       const NAMED = { appliedFilters: { apps: [], kb: PICK.appliedFilters.kb.map((pick) => ({ ...pick, mentioned: true })) } }
       const unsaid: Record<string, unknown>[] = [
-        {},
-        { sourcesRead: null },
-        { sourcesRead: { recordIds: ['rec-ok'], complete: false } },
-        { sourcesRead: { recordIds: ['rec-ok', 'live:1'], complete: true } },
-        { sourcesRead: { recordIds: ['rec-ok'], complete: true, asAgent: true } },
+        GIVEN,
+        { ...GIVEN, sourcesRead: null },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok'], complete: false } },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok', 'live:1'], complete: true } },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok'], complete: true, asAgent: true } },
         { ...READ, inReplyTo: undefined },
         { ...READ, inReplyTo: String(9).repeat(24) },
         { ...READ, copied: true },
