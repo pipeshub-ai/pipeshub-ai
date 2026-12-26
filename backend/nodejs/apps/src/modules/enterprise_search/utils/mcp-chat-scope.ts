@@ -55,8 +55,9 @@ const allTurnedOff = (stored: IAppliedFilters, inProject: boolean): boolean =>
       LISTS.some((key) => stored[key] != null)));
 
 /**
- * The sources a stored question was asked with, for the next one. One that can't be opened is left out, and the
- * question is refused when that leaves none.
+ * The sources a stored question was asked with, for the next one. One stored without its id is left out, and the
+ * question is refused when that leaves none. Whether one with an id can still be read is the AI service's to say
+ * (`selection_scope.py`), as for any other caller's sources.
  */
 const placesOf = (
   stored: IAppliedFilters,
