@@ -294,15 +294,28 @@ export const etcdNotCopied = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
 export const etcdCopiedEarlier = (
   env: NodeJS.ProcessEnv,
   prefix: string,
+  differences: readonly string[] = [],
 ): StoreRecordRefused =>
   etcdRefused(env, [
     `This install is recorded as keeping its configuration in etcd, but Redis (${prefix}) is already marked as done with it`,
     'and does not hold exactly what etcd holds: an earlier start copied etcd, or accepted Redis as it is, or one side has',
-    'changed since. Nothing was recorded. Stop whatever still runs on etcd (old pods of a rolling upgrade) and start',
+    'changed since.',
+    ...differences,
+    'Nothing was recorded. Stop whatever still runs on etcd (old pods of a rolling upgrade) and start',
     'again: while it writes, the two never match. To carry newer etcd settings over, see "To move from etcd a second',
     'time" in deployment/docker-compose/postgres/README.md. If it has run on Redis since then,',
     'Redis is current: use the code below.',
     'If it went back to etcd, settings saved there since are not in Redis.',
+  ]);
+
+export const etcdNotCompared = (
+  env: NodeJS.ProcessEnv,
+  prefix: string,
+): StoreRecordRefused =>
+  etcdRefused(env, [
+    `This install is recorded as keeping its configuration in etcd and Redis (${prefix}) is already marked as done with it,`,
+    'but etcd could not be reached, so the two were not compared. Nothing was recorded.',
+    'Start etcd (or check ETCD_URL) and start again. If Redis is known to be current, use the code below.',
   ]);
 
 /** A damaged record is kept: rewritten from a start that had also lost a setting, it would record the wrong stores. */

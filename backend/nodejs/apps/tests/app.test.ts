@@ -445,6 +445,27 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 // Tests
 // ---------------------------------------------------------------------------
 
+/**
+ * etcd as the client shows it: a listing of names, and one key with its value and lease. A listing with the values is
+ * refused, as one above 4 MiB is.
+ */
+const fakeEtcd = (keys: Record<string, string>, leased: ReadonlySet<string> = new Set()) => ({
+  getAll: () => ({
+    keys: async () => Object.keys(keys),
+    exec: async () => {
+      throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max');
+    },
+  }),
+  get: (k: string) => ({
+    string: async () => keys[k] ?? null,
+    exec: async () => {
+      const value = keys[k];
+      return { kvs: value === undefined ? [] : [{ value: Buffer.from(value), lease: leased.has(k) ? '7587' : '0' }] };
+    },
+  }),
+  close: async () => {},
+});
+
 describe('Application', () => {
   let sandbox: sinon.SinonSandbox;
   let mockLogger: MockLogger;
@@ -1853,7 +1874,22 @@ describe('Application', () => {
       const proto = kvMigrationModule.KVStoreMigrationService.prototype;
       sandbox.stub(proto, 'isEtcdAvailable').resolves(available);
       sandbox.stub(proto, 'isMigrationCompleted').resolves(completed);
-      sandbox.stub(proto, 'holdsExactlyEtcd').resolves(exact);
+      // etcd and Redis as the comparison reads them: the same one setting (`exact`), or Redis holding none
+      sandbox.stub(proto as any, 'redisProvider').returns({
+        keyNamespace: '',
+        createClient: () => ({
+          get: async () => (exact ? '1' : null),
+          ttl: async () => -1,
+          quit: async () => 'OK',
+        }),
+        async *scanKeys() {
+          if (exact) yield 'pipeshub:kv:/a';
+        },
+      });
+      sandbox.stub(proto as any, 'connect').callsFake(async function (this: any) {
+        this.redisClient = { get: async () => (exact ? '1' : null), quit: async () => 'OK' };
+        this.etcdClient = fakeEtcd({ '/a': '1' });
+      });
     };
     const started = async () => {
       const app = new Application();
@@ -1923,16 +1959,13 @@ describe('Application', () => {
     });
 
     it('leaves a conflict to the one message the start stops with', async () => {
-      etcd(true, false);
+      sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable').resolves(true);
+      sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isMigrationCompleted').resolves(false);
       sandbox
         .stub(kvMigrationModule.KVStoreMigrationService.prototype as any, 'connect')
         .callsFake(async function (this: any) {
           this.redisClient = { get: async () => 'newer', quit: async () => 'OK' };
-          this.etcdClient = {
-            getAll: () => ({ exec: async () => ({ kvs: [{ key: Buffer.from('/a'), lease: '0' }] }) }),
-            get: () => ({ string: async () => 'older' }),
-            close: async () => {},
-          };
+          this.etcdClient = fakeEtcd({ '/a': 'older' });
         });
       const error = mockLogger.error as sinon.SinonStub;
       expect(await refused()).to.contain('Redis already holds other values');
@@ -2111,15 +2144,7 @@ describe('Application', () => {
         }));
         sandbox.stub(proto, 'connect').callsFake(async function (this: any) {
           this.redisClient = redis();
-          this.etcdClient = {
-            getAll: () => ({
-              exec: async () => ({
-                kvs: Object.keys(keys).map((k) => ({ key: Buffer.from(k), lease: leased.has(k) ? '7587' : '0' })),
-              }),
-            }),
-            get: (k: string) => ({ string: async () => keys[k] ?? null }),
-            close: async () => {},
-          };
+          this.etcdClient = fakeEtcd(keys, leased);
         });
       };
       const start = () => new Application().preInitMigration();
@@ -2326,15 +2351,47 @@ describe('Application', () => {
       it('does not stop a replica whose record another moved and then wrote to', async () => {
         fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
         data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
-        stores(true, { '/a': '1', '/b': '2' });
-        sandbox
-          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'holdsExactlyEtcd')
-          .callsFake(async () => {
+        stores(true, {
+          '/a': '1',
+          // read while this start compares: the other one records Redis, and its app saves another value
+          get '/b'() {
             fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
-            return false;
-          });
+            return 'as it was';
+          },
+        });
         await start();
         expect(recorded()).to.equal('format=1\nkey-value=redis\n');
+      });
+
+      it('names the keys that differ, and no value', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([
+          ['ns:pipeshub:kv:/a', 'secret-in-redis'],
+          ['ns:pipeshub:kv:/only-redis', 'x'],
+          [`ns:${old}`, 'true'],
+        ]);
+        stores(true, { '/a': 'secret-in-etcd', '/only-etcd': 'y' });
+        expect(await refused())
+          .to.contain('Only etcd holds 1 key(s): /only-etcd')
+          .and.contain('Only Redis holds 1 key(s): /only-redis')
+          .and.contain('Redis holds another value for 1 key(s): /a')
+          .and.not.contain('secret-in');
+      });
+
+      it('names twenty keys and counts the rest', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([[`ns:${old}`, 'true']]);
+        stores(true, Object.fromEntries(Array.from({ length: 23 }, (_, i) => [`/k${i}`, 'v'])));
+        expect(await refused()).to.contain('Only etcd holds 23 key(s): /k0, ').and.contain('/k19, and 3 more');
+      });
+
+      it('says that etcd could not be reached, not that the stores differ', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
+        stores(false);
+        expect(await refused())
+          .to.contain('etcd could not be reached, so the two were not compared')
+          .and.not.contain('does not hold exactly');
       });
 
       it('says to stop what still runs on etcd, and how to carry newer etcd settings over', async () => {

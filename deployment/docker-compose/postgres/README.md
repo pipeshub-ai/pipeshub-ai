@@ -49,7 +49,7 @@ The record holds kinds only. It does not notice a move to another, empty server 
 
 ### The copy made without the namespace
 
-With `REDIS_KEY_NAMESPACE`, what an earlier release copied is still in Redis without the namespace, also once etcd is gone, under `pipeshub:kv:` (or your `REDIS_KV_PREFIX`). Use it only if those keys are this install's own: an install without a namespace on the same Redis uses the very same names, and where there is one, do not copy them. If etcd still runs, stop the services, remove every key under `<namespace>:pipeshub:kv:` and the file `stores.record` in the data directory, and start with `ETCD_URL` set: the app copies etcd again. Otherwise enter the settings again.
+With `REDIS_KEY_NAMESPACE`, what an earlier release copied is still in Redis without the namespace, also once etcd is gone, under `pipeshub:kv:` (or your `REDIS_KV_PREFIX`). Use it only if those keys are this install's own: an install without a namespace on the same Redis uses the very same names, and where there is one, do not copy them. Without such keys, enter the settings again. If etcd still runs and holds settings you need, keep it and its data, do not delete keys in Redis or `stores.record`, and open an issue.
 
 In all of this, `pipeshub:kv:` stands for your `REDIS_KV_PREFIX` where you set one: in the scan pattern, in the flag you leave out and in the flag you set. In the scan pattern, put a backslash before any `*`, `?`, `[`, `]` or backslash in the prefix, or keys are missed.
 
