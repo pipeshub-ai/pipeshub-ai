@@ -4,6 +4,7 @@ import { isHiddenSource } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, CollectionMeta } from '@/chat/types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
+import { resendApplied } from '@/chat/utils/restore-applied-filters';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 
 type Lists = Partial<Record<(typeof SELECTION_KEYS)[number], readonly unknown[]>>;
@@ -75,7 +76,8 @@ export function openTurnScope(
   isWebSearch = useChatStore.getState().settings.queryMode === 'web-search'
 ): AppliedFilters | null {
   const { collectionMetaCache: meta, collectionNamesCache: names, settings } = useChatStore.getState();
-  const open = withoutClosedSources(turn, meta);
+  // One shown without its id can't be named or sent, so it is closed too.
+  const open = resendApplied(withoutClosedSources(turn, meta));
   // Web search looks in no source, so there is nothing to widen.
   if (!hasAnyFilter(turn) || hasAnyFilter(open) || isWebSearch) return open;
   const picks = withoutClosedSources(settings.filters, meta);

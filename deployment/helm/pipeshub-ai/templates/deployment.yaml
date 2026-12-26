@@ -47,6 +47,7 @@ spec:
       {{- with include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "pipeshub-ai") | fromYaml }}
       {{- $podAnnotations = merge $podAnnotations . }}
       {{- end }}
+      {{- $_ := set $podAnnotations "checksum/store-defaults" (include (print $.Template.BasePath "/store-defaults.yaml") . | sha256sum) }}
       {{- if .Values.metrics.harness.enabled }}
       {{- $_ := set $podAnnotations "checksum/harness-metrics" (include (print $.Template.BasePath "/harness-metrics-agent.yaml") . | sha256sum) }}
       {{- end }}
@@ -271,10 +272,8 @@ spec:
             {{- end }}
             {{- end }}
           {{- with include "pipeshub-ai.hooks.appContainerEnv" . }}{{ . | trim | nindent 12 }}{{- end }}
-          {{- with .Values.extraEnvFrom }}
           envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- include "pipeshub-ai.appEnvFrom" . | nindent 12 }}
 
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
@@ -296,6 +295,7 @@ spec:
             {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- end }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.outboundCaMount" . | nindent 12 }}
             - name: cache
               mountPath: /root/.cache/huggingface
               subPath: huggingface
@@ -461,6 +461,7 @@ spec:
         {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- end }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
+        {{- include "pipeshub-ai.outboundCaVolume" . | nindent 8 }}
         {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}
         {{- end }}

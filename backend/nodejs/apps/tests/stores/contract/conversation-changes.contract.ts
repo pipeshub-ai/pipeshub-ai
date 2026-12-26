@@ -175,6 +175,21 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
       });
 
+      it("the same words asked by a chat's new owner tell its readers: the question is theirs now", async () => {
+        const w = await chat();
+        const heir = fx.newId();
+        await repo.transferOwners(w.org, [w.s._id], w.user, heir);
+        const before = (await kinds(w.org, w.s._id)).length;
+        const edit = (userId: string) =>
+          repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi', { attachments: [], putBy: userId }, undefined, { userId });
+        await edit(heir);
+        expect((await kinds(w.org, w.s._id)).slice(before)).to.deep.equal(['messages.rewritten']);
+        expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)!.messageIds).to.deep.equal([w.question]);
+        expect((await versionOf(w.org, w.question))?.contentRev, 'its words are as they were').to.equal(0);
+        await edit(heir);
+        expect((await kinds(w.org, w.s._id)).length, 'theirs already').to.equal(before + 1);
+      });
+
       it('a question edit that differs only by U+0000 is the same text: no revision, no notice', async () => {
         const w = await chat();
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edited');

@@ -194,6 +194,15 @@ class ArangoLikeGraph(FakeGraph):
         self.updates.append((ambient_org(), key, collection, updates))
         return True
 
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict,
+                                          transaction: str | None = None, **_: object) -> bool:
+        docs = [d for _, d in self.apps if d["_key"] == key]
+        if not docs or any(docs[0].get(f) != v for f, v in expected.items()):
+            return False
+        for doc in docs:
+            doc.update(updates)
+        return True
+
     async def get_org_apps(self, org_id: str, *, active_only: bool = True, app_type: str | None = None,
                            raise_on_error: bool = False) -> list[dict]:
         return self._linked(org_id, active_only, raise_on_error)

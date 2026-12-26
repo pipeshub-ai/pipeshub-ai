@@ -572,7 +572,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   catalog was cached answers as one that never existed, in the same
   question, in every process; a scope that differs from the cached copy
   drops the org's cached catalog. A pointer that cannot be read fails the
-  question as above and never falls back to the cached copy. A question
+  question as above and never falls back to the cached copy. A scope of
+  the asker's sources that cannot be read when the catalog is loaded
+  (`Catalog.unread`) stops only what names it: a key of that scope answers
+  "could not be read", whether or not it exists, and `describe` of a name
+  names the source not read; other sources' keys answer as usual. A question
   that names no attribute reads nothing, and domain-pack attributes come
   from the process and need no confirm. What can still be up to 60 s late
   is finding a field by name or key that was added or opened after the
