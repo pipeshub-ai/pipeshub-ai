@@ -9,6 +9,7 @@ import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { getConversationRepository, type NewMessage } from '../../../../src/libs/repositories/conversation';
 import { InteractionService } from '../../../../src/modules/agent-harness/application/interaction-service';
 import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
+import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
@@ -133,7 +134,7 @@ export function describeRegeneratedHistoryContract(
         interactionId: INTERACTION,
         decision: 'approved',
         channel: 'web',
-        by: run.actorId,
+        by: principalRefFor(run.actorId),
         commandId: `${run.runId}:decide`,
       });
     const given = async (run: HarnessRun): Promise<unknown[]> =>
