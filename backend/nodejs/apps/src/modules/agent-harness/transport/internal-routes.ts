@@ -49,6 +49,7 @@ import { LiveLayerService } from '../application/live-layer-service';
 import { AGENT_HARNESS_LIVE_LAYERS } from '../binders/change-notifier';
 import { AgentHarnessLiveLayerController } from './live-layer-controller';
 import { MemoryService } from '../application/memory-service';
+import type { MemoryPacketService } from '../application/memory-packet';
 import { AgentHarnessMemoryController } from './memory-controller';
 import { AgentHarnessChatScheduleController } from './chat-schedule-controller';
 import type { ChatScheduleService } from '../application/chat-schedules';
@@ -56,6 +57,7 @@ import {
   AGENT_HARNESS_CHAT_SCHEDULES,
   AGENT_HARNESS_CLAIM_FEATURES,
   AGENT_HARNESS_LIVE_FRAMES,
+  AGENT_HARNESS_MEMORY_PACKET,
   AGENT_HARNESS_METRICS_TARGETS,
   AGENT_HARNESS_LOCAL_METRICS,
 } from '../binders/tokens';
@@ -74,6 +76,7 @@ import type { LocalMetrics } from '../application/harness-local-metrics';
 import {
   advertisedNodeCapabilities,
   LIVE_FRAMES_FEATURE,
+  MEMORY_PACKET_FEATURE,
 } from '../domain/node-capabilities';
 import { recordedRunFeatures } from '../domain/recorded-run-fields';
 import type { NodeCapabilities } from '../contracts/generated/core/node-capabilities';
@@ -130,6 +133,9 @@ export function nodeCapabilitiesOf(
       ...services,
       ...(container.isBound(AGENT_HARNESS_LIVE_FRAMES)
         ? [LIVE_FRAMES_FEATURE]
+        : []),
+      ...(container.isBound(AGENT_HARNESS_MEMORY_PACKET)
+        ? [MEMORY_PACKET_FEATURE]
         : []),
     ],
   });
@@ -392,12 +398,19 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       container.get<MemoryService>(AGENT_HARNESS_MEMORIES),
       authority,
       logger,
+      container.isBound(AGENT_HARNESS_MEMORY_PACKET)
+        ? container.get<MemoryPacketService>(AGENT_HARNESS_MEMORY_PACKET)
+        : null,
     );
     // P7.3: the run's pinned memories and its model's proposals.
     router.get('/runs/:runId/memories', attempt, memories.recall);
     router.post('/runs/:runId/memories', attempt, memories.propose);
     // ADR-MEM-03 D3: the run's model looking a memory up (`recall_memories`).
     router.get('/runs/:runId/memories/search', attempt, memories.search);
+    // Memory v2 B1: the pre-run packet's passages, gated (`memory_packet`); no route while the deployment's switch is off.
+    if (container.isBound(AGENT_HARNESS_MEMORY_PACKET)) {
+      router.post('/runs/:runId/memories/packet', attempt, memories.packet);
+    }
     // ADR-MEM-04: `forget_memory`, checked before its card, then made from the person's own approval.
     const forgets = createKeyedRateLimiter(
       container.isBound('Logger')

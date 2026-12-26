@@ -1000,6 +1000,27 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    ProjectAccessTaken:
+      type: object
+      description: A user's own access to one project file collection.
+      additionalProperties: false
+      required:
+        - id
+        - role
+        - listed
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        role:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{1,32}$'
+          description: The role of the user's grant; null for none.
+        listed:
+          type: boolean
+          description: Whether the user was a member of the collection.
     LicenseView:
       type: object
       nullable: true
@@ -4707,8 +4728,8 @@ components:
           type: object
           required: [number, url, state]
           description: >-
-            The pull request the conversation's engine opened, as its run journaled `open_pull_request`'s result
-            (the latest of the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
+            The pull request the conversation's engine opened for the caller, as their run journaled
+            `open_pull_request`'s result (the latest among the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
             when it was opened. Absent until one was opened.
           properties:
             number: { type: integer, example: 7 }
@@ -6939,10 +6960,13 @@ components:
     ConnectorPermissionFilterBlocker:
       type: string
       description: |
-        Why this deployment cannot search any connector with its stored permissions: `serving_off`
+        Why this connector is not searched with its stored permissions. For the whole deployment: `serving_off`
         (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; the stored permissions are
-        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them).
-      enum: [serving_off, store_unsupported]
+        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them). For this
+        connector: `switch_again` (it holds `scopes` that this endpoint did not write, for example one written
+        during a rolling upgrade, so it is read with the classic check until an admin switches it again). A
+        PATCH is refused only for the deployment's blockers.
+      enum: [serving_off, store_unsupported, switch_again]
     ConnectorPermissionFilter:
       type: object
       required: [mode, effective, blockers]
@@ -8685,6 +8709,7 @@ components:
           required:
             - userId
             - ownerDeleted
+            - isRevoked
           properties:
             userId:
               type: string
@@ -8705,6 +8730,12 @@ components:
                 longer resolves at all). The token still appears — a deleted
                 user's tokens stop authenticating automatically, but stay
                 visible here so an admin can audit/clean them up.
+            isRevoked:
+              type: boolean
+              description: |
+                True for a token that stopped authenticating when its owner was
+                removed from the org. It is listed until it expires or an
+                admin revokes it here. Every other listed token is `false`.
     AdminPatListResponse:
       type: object
       description: |
@@ -9930,7 +9961,7 @@ components:
           example: ["finance", "quarterly", "report"]
         storageVendor:
           type: string
-          enum: [s3, azureBlob, local]
+          enum: [s3, azureBlob, gcs, local]
           description: Storage backend where the file is stored
           example: "s3"
         s3:
@@ -9949,6 +9980,14 @@ components:
               type: string
               description: Azure Blob URL
               example: "https://account.blob.core.windows.net/container/path/file.pdf"
+        gcs:
+          type: object
+          description: Google Cloud Storage-specific information (if storageVendor is gcs)
+          properties:
+            url:
+              type: string
+              description: Google Cloud Storage object URL
+              example: "https://storage.googleapis.com/bucket-name/path/file.pdf"
         local:
           type: object
           description: Local storage-specific information (if storageVendor is local)
@@ -10014,6 +10053,12 @@ components:
         azureBlob:
           type: object
           description: Azure Blob storage URL for this version
+          properties:
+            url:
+              type: string
+        gcs:
+          type: object
+          description: Google Cloud Storage URL for this version
           properties:
             url:
               type: string
@@ -14257,6 +14302,11 @@ components:
         mentioned:
           type: boolean
           description: True when the node was picked with an @ mention in the message
+        picked:
+          type: boolean
+          description: |
+            True when a node named with @ (`mentioned`) was also part of the chat's own selection, so a reopened chat
+            goes on with it. Never used for retrieval. Absent otherwise and on older messages.
         deleted:
           type: boolean
           readOnly: true
@@ -14317,7 +14367,7 @@ components:
           description: |
             Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
-            named (`mentioned`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
+            named with @ only (`mentioned` without `picked`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
         people:
           type: array
           maxItems: 5
@@ -16127,9 +16177,22 @@ components:
         isFinal:
           type: boolean
           description: |
-            Set on the single root-level `text` part carrying the answer. Every
+            Set on the single root-level `text` part carrying the answer. A root
+            `text` part followed by a `user_input` part the run took
+            (`consumed` is not `false`), with nothing between them but
+            `reasoning`, `plan`, `notice` or `context_compacted` parts, can
+            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
+        keptAnswer:
+          type: boolean
+          description: |
+            On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+        answerHidden:
+          allOf:
+            - $ref: '#/components/schemas/HiddenAnswer'
+          description: |
+            This part's `content` is withheld and replaced by a short notice. The other parts are unchanged.
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
@@ -16545,7 +16608,6 @@ components:
         the text the model wrote between its steps.
       required:
         - redacted
-        - reason
       properties:
         redacted:
           type: boolean
@@ -16558,7 +16620,8 @@ components:
             `no_access`: the source is not the viewer's to read (shared chats and
             searches). `no_longer_accessible`: the viewer's own saved search holds
             a hit on a record they can no longer read. `access_check_unavailable`:
-            access could not be confirmed; try again.
+            access could not be confirmed; try again. Left out of a source stored
+            that way: a copied question's.
         name:
           type: string
           description: A neutral label (`Restricted source`).
@@ -17487,12 +17550,14 @@ components:
         `appliedFilters` as the caller is sent it. A source's name is sent only when the caller can open
         that source now, by the same access check as search, asked once for every source in the answer
         (the list, the project, and the answers to an update, archive, unarchive, pin and unpin). This
-        holds for the owner too. The answer to a create repeats the names its caller just sent. A source
-        the caller can't open keeps its `id`, `nodeType` and `connector`, so it still shows and can be
-        removed, with an empty `name` and `unavailable: true`. A caller's answer for a source stands for
-        as long as the access check says it holds (30 s), so a change of access shows within that time.
-        When the access check can't answer (it fails, or takes longer than 3 s), every name it did not
-        answer for is empty and no such source is marked `unavailable`: nothing is known either way.
+        holds for the owner too. The answer to a create repeats what its caller just sent. A source
+        the caller can't open is sent as a stand-in, here and in `knowledgeScope`, always in `records`:
+        its `id` starts with `hidden-` and is the same on every read of this project, its `nodeType` is
+        `hidden`, its `name` and `connector` are empty and `unavailable` is true. It still shows and can
+        be removed (`removeSources`), and nothing says what it is. A caller's answer for a source stands
+        for as long as the access check says it holds (30 s), so a change of access shows within that time.
+        When the access check can't answer (it fails, or takes longer than 3 s), every source it did not
+        answer for is a stand-in without `unavailable`: nothing is known either way.
       properties:
         apps:
           type: array
@@ -17528,6 +17593,7 @@ components:
         nodeType:
           type: string
           minLength: 1
+          description: "`hidden` for a stand-in."
         connector:
           type: string
         unavailable:
@@ -17538,9 +17604,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        `appliedFilters` on an update. A source sent back with an empty `name` (as a caller who can't
-        open it was sent it) keeps the name already saved for that `id`. A source not saved before needs
-        a name: an empty one is refused with `400`. `unavailable` is the server's to say and is not stored.
+        `appliedFilters` on an update. A stand-in sent back keeps the source it stands for as it is saved.
+        A source sent with an empty `name` keeps the name already saved for that `id`. A source not saved
+        before needs a name: an empty one is refused with `400`. `unavailable` is the server's to say and
+        is not stored.
       properties:
         apps:
           type: array
@@ -17668,6 +17735,9 @@ components:
             Tool fullNames (toolset + MCP tools, same format as the
             composer's `agentStreamTools`) this project's agent-mode chats
             may use. Empty means no tools beyond the project's own files.
+            An MCP tool that is not among the caller's own (`GET /mcp-servers/my-mcp-servers`) is sent as a
+            stand-in (`hidden-...`, the same on every read of this project), which says nothing about it.
+            Every MCP tool is one while the caller's own can't be listed.
         linkedKnowledgeBaseId:
           type: string
           nullable: true
@@ -17814,6 +17884,9 @@ components:
             minLength: 1
             maxLength: 200
           maxItems: 200
+          description: |
+            An MCP tool that is not among the caller's own is left out. A tool of a personal server of the
+            caller is stored with that server's id in front (`<server id>:<name>`).
     UpdateProjectRequest:
       type: object
       additionalProperties: false
@@ -17826,6 +17899,12 @@ components:
         schemas would reject `visibility`/`chatSharing` on every real update.
         Fields not listed here are not refused: the validator drops them, at any
         depth, and they change nothing.
+
+        `knowledgeScope` and `appliedFilters` replace only the sources the caller can open. A saved source
+        they can't open stays, sent or not, until its stand-in is named in `removeSources`; one whose
+        stand-in is sent stays too when it has opened since. An id the caller can't open changes nothing
+        and is listed in `ignoredSources` of the answer, the same whether the project holds it, it exists
+        elsewhere or it does not exist.
       properties:
         name:
           type: string
@@ -17856,6 +17935,28 @@ components:
             minLength: 1
             maxLength: 200
           maxItems: 200
+          description: |
+            Replaces the tools the caller can see. A saved tool that is a stand-in to them stays, sent or
+            not, until it is named in `removeTools`, and one whose stand-in is sent stays too when they can
+            see it by now. An MCP tool that is not among the caller's own is not added, whether the project holds it or not. A tool of a
+            personal server of the caller is stored with that server's id in front (`<server id>:<name>`).
+        removeSources:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: |
+            Stand-ins (`hidden-...`) of the sources to remove that the caller can't open.
+        removeTools:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          maxItems: 200
+          description: |
+            Stand-ins (`hidden-...`) of the tools to remove that are not among the caller's own.
         visibility:
           type: string
           enum: [private, org]
@@ -19119,11 +19220,8 @@ components:
             be searched, so this search may have missed documents.`, or `Some sources
             couldn't be read just now, so these results are incomplete.` when storage could
             not read some matching documents (they are left out of `searchResults` and
-            `records`, and `message` says the same). When storage could read none of them,
-            the search answers `503` instead, except for a search run in parts (a filter
-            naming more records than one query takes): there a part whose matches storage
-            could not read beside parts that found nothing gives an empty, incomplete answer
-            rather than a `503`, so read this field even when `searchResults` is empty.
+            `records`, and `message` says the same). When storage lost some and
+            nothing is left to show, the search answers `503` instead.
     AccessNotices:
       type: array
       description: |
@@ -19295,7 +19393,8 @@ components:
       additionalProperties: false
       description: |
         Immediate POST `/search` response: persisted search id plus the raw retrieval payload.
-        `searchId` is absent when the request set `saveHistory` to `false`.
+        `searchId` is absent when the request set `saveHistory` to `false`, and when the answer has no
+        `searchResults` and `storageIncomplete` is `true` (records matched by name only): that answer is not saved.
         SDK-oriented modeling: named fields only at this level; dynamic-key maps inside `searchResponse` use
         `additionalProperties` with a `$ref` (e.g. `virtual_to_record_map`) rather than boolean `additionalProperties: true`,
         so generated clients retain typed values where possible.
@@ -19305,7 +19404,7 @@ components:
         searchId:
           type: string
           format: objectId
-          description: The saved search, for `GET /search/{searchId}`. Absent when `saveHistory` is `false`.
+          description: The saved search, for `GET /search/{searchId}`. Absent when `saveHistory` is `false`, and when the answer has no `searchResults` and `storageIncomplete` is `true` (it is not saved, so it is never read back later as a search that matched nothing).
         searchResponse:
           $ref: '#/components/schemas/SemanticSearchAiResponse'
     PersistedSemanticSearchBoundingBox:
@@ -22832,8 +22931,9 @@ components:
       additionalProperties: false
       description: |
         Message pagination returned inside the `conversation` object. The
-        handler paginates backwards from the end of the stored message array,
-        then sorts the selected page in memory before serialization.
+        handler paginates backwards from the end of the stored message array.
+        The selected page keeps the stored order, unless `sortBy` names
+        `messageType` or `content`, which sorts the page by that field.
       required:
         - page
         - limit
@@ -25198,6 +25298,15 @@ components:
           type: string
         isSecret:
           type: boolean
+        showWhen:
+          type: object
+          description: The field is shown, and required, only while the named field holds this value.
+          required: [field, equals]
+          properties:
+            field:
+              type: string
+            equals:
+              type: string
         options:
           type: array
           description: Available options when fieldType is SELECT
@@ -26412,7 +26521,7 @@ components:
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `authMethod`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -26440,6 +26549,14 @@ components:
           description: |
             Display name for the model. Only allowed when `model` is a single name
             (not comma-separated).
+        authMethod:
+          type: string
+          enum: [apiKey, entraId, serviceAccount, applicationDefault]
+          description: |
+            How the model signs in. Azure OpenAI takes `apiKey` (default) or `entraId`; Vertex AI takes
+            `serviceAccount` (default) or `applicationDefault`. `entraId` and `applicationDefault` use the
+            server's own cloud identity: such a model has no key, a request that sends one is refused, and
+            switching a saved model to them removes its stored key.
         apiKey:
           type: string
           description: API key for the provider
@@ -31566,7 +31683,7 @@ components:
             reason:
               type: string
               description: Why it is unavailable, as a code (for example `arbiter` or `standalone`).
-              enum: [standalone, arbiter, majority_unavailable, probe_failed, preparation_failed]
+              enum: [standalone, arbiter, passive_member, majority_unavailable, probe_failed, preparation_failed]
             detail:
               type: string
               description: The same, in plain words for the operator.
@@ -39261,7 +39378,8 @@ paths:
       summary: 'Admin: list every active personal access token in the org'
       description: |
         Lists every active personal access token across every member of the
-        org, paginated, with each token's owner attached (including owners
+        org, and the unexpired ones that stopped working when their owner was
+        removed (`isRevoked: true`), paginated, with each token's owner attached (including owners
         who've since been deleted from the org — see `ownerDeleted` on
         `AdminPatListItem`). For incident response: a departed employee or a
         compromised laptop, where only the token's own creator could
@@ -39300,7 +39418,7 @@ paths:
           description: Items per page (defaults to `100` when omitted or empty; max 100)
       responses:
         '200':
-          description: Every active personal access token in the org
+          description: Every active personal access token in the org, and the unexpired ones of removed members
           content:
             application/json:
               schema:
@@ -39348,6 +39466,9 @@ paths:
         `DELETE /personal-access-tokens/{tokenId}`. Requires org-admin
         privileges (`userAdminCheck`); a non-admin caller gets `403`
         (`ForbiddenError`), same as `GET /personal-access-tokens/admin`.
+
+        A token that stopped working when its owner was removed (`isRevoked: true`
+        in that list) leaves the list.
 
         Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminRevokePersonalAccessToken
@@ -39410,7 +39531,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Token not found in this org, already revoked, or the org has no PAT app yet
+          description: Token not found in this org, already revoked (other than by the removal of its owner), or the org has no PAT app yet
           content:
             application/json:
               schema:
@@ -42203,12 +42324,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connectors service refused the server's own token when the user's access to project files was to
+            end. The user was not deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The deletion could not be recorded, so the user was not deleted. Safe to retry:
             "We couldn't delete this user just now. They are still a member; please try
             again in a moment." If the write timed out it may still have been saved, in
             which case the user's existing sessions have ended and they sign in again.
+
+            Also when the user's access to project files could not be ended: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." The user was not deleted.
           content:
             application/json:
               schema:
@@ -42881,7 +43013,8 @@ paths:
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
-            (`All provided emails already have active accounts`).
+            (`All provided emails already have active accounts`), or one of them belongs to a removed account
+            that is being permanently deleted (`This account is being permanently deleted; try again later.`).
           content:
             application/json:
               schema:
@@ -42952,7 +43085,8 @@ paths:
         '502':
           description: |
             The email settings could not be read (`smtpConfigCheck`): the configuration service failed or
-            refused the server's own token.
+            refused the server's own token. Also when the connectors service refused that token as a removed
+            account was to be restored; no account was restored then.
           content:
             application/json:
               schema:
@@ -42960,6 +43094,9 @@ paths:
         '503':
           description: |
             The configuration service is unavailable while the email settings are read (`smtpConfigCheck`, with `Retry-After`).
+
+            The access of a removed account to project files could not be checked: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." No account was restored.
 
             On a MongoDB without a replica set, where admin-role changes take turns: "Another administrator change
             for this organisation is in progress. Try again in a moment." No account was restored, created or
@@ -42981,14 +43118,14 @@ paths:
     post:
       tags:
         - Users
-      summary: Check which addresses already belong to the organization
+      summary: Check which addresses already have an account in the organization
       description: |
-        Tells an invite form which of the given addresses are already in the organization, before
-        anything is sent. Nothing is created or changed, and no email is sent.
+        Tells an invite form which of the given addresses already have an account in the organization,
+        before anything is sent. An organization admin is also told which belong to a removed account. Nothing is created or changed, and no email is sent.
 
         Addresses are trimmed and lower-cased before they are matched. Addresses that are not valid,
-        that belong to a service account, or that would receive a fresh invitation are left out of
-        the answer. A deleted account counts as new (an invitation restores it).
+        that belong to a service account, or that would get a new account are left out of
+        the answer. So are removed accounts when the caller is not an organization admin.
 
         An organization admin or a member may call it, on the same terms as `POST /users/bulk/invite`.
       operationId: checkBulkInvite
@@ -43011,7 +43148,7 @@ paths:
                     maxLength: 320
       responses:
         '200':
-          description: The addresses that already belong to the organization
+          description: The addresses that already have an account in the organization
           content:
             application/json:
               schema:
@@ -43030,9 +43167,12 @@ paths:
                           type: string
                         status:
                           type: string
-                          enum: [member, invited]
+                          enum: [member, invited, removed, erasing]
                           description: |
                             `member` has signed in; `invited` has an invitation that is still pending.
+                            The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
+                            for it. `erasing` was removed and is being permanently deleted: an invitation that
+                            includes it is refused with `409`.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:
@@ -45862,7 +46002,8 @@ paths:
           description: |
             `VALIDATION_ERROR` when the path or body fails validation. `HTTP_BAD_REQUEST` when a
             member `userId` names no user of this organization, or when the change would leave
-            the team without an OWNER (removing or demoting its last owner). A `teamId` holding an
+            the team without an active OWNER (removing or demoting its last active owner; a removed or
+            deactivated one does not count). A `teamId` holding an
             unsafe character (`/`, `\`, `?`, `#`, `%`, a control character) or one that is `.` or
             `..` is refused earlier, by the path guard, with `HTTP_BAD_REQUEST`.
 
@@ -47252,6 +47393,15 @@ paths:
         **Security:**
 
         - This endpoint only works if no organization exists
+        - It needs the setup token in `setupToken`, which only the person running the server can read: it is
+          the value of the `PIPESHUB_SETUP_TOKEN` environment variable (the installer shows it), or else the
+          application generates one and prints it to its log: at start-up while no organization exists, and
+          on an attempt to create one if start-up could not
+        - A generated token is valid only until an organization is made with it: deleting that organization
+          later brings a new token, not the old one. A configured token keeps its value, and works again
+          after a deletion until the operator changes it
+        - Attempts are limited to 10 a minute per address, in fixed windows (up to twice that across a window
+          boundary), and counted per replica while the shared cache is unavailable
         - Password must meet complexity requirements (min 8 characters, uppercase, lowercase, number, and special character)
       operationId: createOrganization
       security: []
@@ -47267,6 +47417,12 @@ paths:
                 Fields outside this list (top level or inside `permanentAddress`) are dropped by the
                 validator without an error.
               properties:
+                setupToken:
+                  type: string
+                  description: |
+                    The setup token of this install. Needed to create the organization: without it,
+                    or with a wrong one, the answer is `403`. It is not stored with the organization.
+                  example: "3f9c2a7e51d04b8ba6c1e0f4a9d27b16"
                 accountType:
                   type: string
                   enum: [individual, business]
@@ -47338,6 +47494,7 @@ paths:
                     postCode:
                       type: string
               required:
+                - setupToken
                 - accountType
                 - contactEmail
                 - adminFullName
@@ -47375,6 +47532,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The setup token is missing (`reasonCode` `setup_token_required`) or wrong (`setup_token_invalid`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error. Possible reasons:
@@ -52662,6 +52828,7 @@ paths:
             Forbidden. Possible reasons:
 
             - OAuth token lacks the `kb:write` scope
+            - The caller is a connected app with a knowledge limit: such an app cannot add a source
             - Connector service denied the request
           content:
             application/json:
@@ -52707,6 +52874,7 @@ paths:
         **Overview:**
 
         Returns knowledge bases where the user has at least READER permission. Results include the user's role for each KB.
+        A connected app with a knowledge limit gets only the knowledge bases its limit names whole, and the totals count only those.
 
         **Filtering:**
 
@@ -55555,7 +55723,9 @@ paths:
 
         **Access:** any role on the record's knowledge base may reindex it, `READER` included.
         For a connector record, read access to the record is enough. A record of a disabled
-        connector is refused with `409`, a record in the trash with `400`.
+        connector is refused with `409`, an uploaded file in the trash with `400`; both are told
+        only to a caller who may open the record. Nobody can open a connector record in the trash,
+        so it is answered like any record the caller has no access to.
 
         **Request:** only `depth`, `statusFilters` and `force` are read; other body fields and any
         query parameter are ignored. The body is optional. `force: true` re-parses and re-indexes the
@@ -55588,7 +55758,7 @@ paths:
           description: |
             - `depth` not a whole number from -1 to 100, `statusFilters` not a list of strings, or
               a body that is not an object (`VALIDATION_ERROR`)
-            - The record is in the trash: `Cannot reindex deleted record`
+            - The uploaded file is in the trash: `Cannot reindex deleted record`
             - The record belongs to a GitHub/GitLab repository-wide code graph and cannot be
               reindexed on its own. Reindex the whole repository with
               `POST /knowledgeBase/reindex/record-group/{recordGroupId}`, or run a connector
@@ -55675,7 +55845,7 @@ paths:
 
         **Access:** the caller needs access to the record group (an organization-wide
         connector gives it to every member; a personal one only to its owner); without it the
-        answer is `403`. A record group of a disabled connector is refused with `409`.
+        answer is the `404` of an unknown ID. A record group of a disabled connector is refused with `409`.
 
         **Request:** only `depth` and `statusFilters` are read; other body fields (`force`
         included) and any query parameter are ignored. The body is optional.
@@ -55708,7 +55878,7 @@ paths:
           description: |
             - `depth` not a whole number from -1 to 100, `statusFilters` not a list of strings, or
               a body that is not an object (`VALIDATION_ERROR`)
-            - The record group has no connector
+            - The record group has no connector (told only to a caller with access to it)
             - `recordGroupId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -55724,17 +55894,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: |
-            - OAuth token is missing the required kb:write scope
-            - The caller has no access to the record group
+          description: OAuth token is missing the required kb:write scope
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            `Record group not found: <recordGroupId>`: no record group has this id (a knowledge
-            base id or folder id is not a record group id).
+            `Record group not found: <recordGroupId>`: no record group with this id is visible to
+            the caller: it does not exist, or the caller has no access to it (a knowledge base id or
+            folder id is not a record group id).
           content:
             application/json:
               schema:
@@ -56200,7 +56369,7 @@ paths:
         is refused with `400`). Other body fields and any query parameter are ignored.
 
         Users without an existing permission on the KB are skipped. If none of the supplied users have a permission to update, the request returns **404**.
-        Changing the role of the last OWNER, or of an OWNER together with other users, is
+        Changing the role of the last active OWNER, or of an OWNER together with other users, is
         refused with `400`.
       operationId: updateKBPermissions
       security:
@@ -56259,7 +56428,7 @@ paths:
             - A user id that is not the Mongo id of a user of this organization (a graph id, an
               unknown id): `Some people you picked are no longer in this workspace. ...`
             - Bulk update involving OWNER permissions (owners must be updated one at a time)
-            - Attempt to remove the last OWNER from the knowledge base
+            - Attempt to remove the last active OWNER from the knowledge base
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -56409,7 +56578,7 @@ paths:
               (`HTTP_BAD_REQUEST`)
             - A user id that is not the Mongo id of a user of this organization (a graph id, an
               unknown id): `Some people you picked are no longer in this workspace. ...`
-            - Attempt to remove the last OWNER from the knowledge base
+            - Attempt to remove the last active OWNER from the knowledge base
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -59657,8 +59826,9 @@ paths:
 
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20)
-        - `sortBy`: Sort field (default: createdAt)
-        - `sortOrder`: 'asc' or 'desc' (default: desc)
+        - `sortBy`: `createdAt` (default) keeps the order the messages are
+          stored in; `messageType` or `content` sorts the page by that field
+        - `sortOrder`: accepted, but it does not reorder the page
 
         **Access Control:**
 
@@ -59700,14 +59870,24 @@ paths:
             default: 20
         - name: sortBy
           in: query
-          description: Field to sort messages by
+          description: |
+            How the page's messages are ordered. `createdAt`, the default,
+            keeps the order the messages are stored in, which is the order of
+            the conversation. Their timestamps are not compared: in a private
+            copy of a shared chat, the stand-in for another person's turn
+            carries the time of the copy. `messageType` and `content` sort
+            the page by that field.
           schema:
             type: string
             enum: [createdAt, messageType, content]
             default: createdAt
         - name: sortOrder
           in: query
-          description: Sort direction
+          description: |
+            Accepted, and returned in the response's `filters`, but it does not
+            change the order of the page: `createdAt` keeps the stored order
+            whichever direction is asked for, and `messageType` and `content`
+            sort ascending.
           schema:
             type: string
             enum: [asc, desc]
@@ -59835,6 +60015,11 @@ paths:
                         description: |
                           The conversation runs on the durable agent harness. A client reads
                           which harness the chat is on from this, not from its latest answer.
+                      isTemporary:
+                        type: boolean
+                        description: |
+                          `true` on a temporary chat: it is in no list, and once it is a day old the
+                          server's clean-up deletes it. Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:
@@ -59846,7 +60031,9 @@ paths:
                         $ref: '#/components/schemas/ConversationScheduleOrigin'
                       messages:
                         type: array
-                        description: Page of messages, sliced by `pagination` and ordered by `sortingMessages`
+                        description: |
+                          Page of messages, sliced by `pagination`. In the order they are
+                          stored, unless `sortBy` names `messageType` or `content`.
                         items:
                           type: object
                           additionalProperties: false
@@ -60532,8 +60719,8 @@ paths:
       description: |
         Hard-deletes a temporary chat the caller owns: the session, its
         messages, its citations, its artifacts and the files its messages
-        carry. A file another conversation still carries stays, and so does
-        one that cannot be shown to be the caller's upload. A file uploaded
+        carry. A file that another conversation, not deleted, still carries
+        stays, and so does one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
         chat. The request asks for an answer still being written to stop and
@@ -61916,7 +62103,8 @@ paths:
         using the second model. The branch has the owner, organization and project of
         the conversation, is never shared, and never appears in any list or search; it
         can be opened by id by its owner. A branch from an earlier try is deleted first.
-        Requires the `ENABLE_CHAT_COMPARE` feature flag; owner only.
+        Requires the `ENABLE_CHAT_COMPARE` feature flag; owner only. Refused with 400 for a
+        temporary chat.
       operationId: createCompareBranch
       security:
         - bearerAuth: []
@@ -61970,7 +62158,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The question already has the most branches allowed (a concurrent duplicate request).
+          description: |
+            The question already has the most branches allowed (a concurrent duplicate
+            request), or more than 5,000 messages come before it: too long to copy.
           content:
             application/json:
               schema:
@@ -62256,6 +62446,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -63160,6 +63361,8 @@ paths:
                     $ref: '#/components/schemas/Project'
         '400':
           description: |
+            A source the caller can't open, or that does not exist ("Source(s) not found: ...").
+
             The body failed validation (`VALIDATION_ERROR`, one entry per field in
             `error.metadata.errors`): `name` missing, not a string, blank after trimming or longer
             than 100 characters; `description`, `icon`, `color` or `instructions` over its length
@@ -63185,6 +63388,12 @@ paths:
           description: |
             The token is an OAuth access token without the `project:write` scope
             (`Insufficient scope. Required: project:write`). Checked before the request is validated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The access check for the sources sent, or the list of the caller's MCP tools, could not answer; nothing was saved. Try again.
           content:
             application/json:
               schema:
@@ -63521,6 +63730,13 @@ paths:
                 properties:
                   project:
                     $ref: '#/components/schemas/Project'
+                  ignoredSources:
+                    type: array
+                    items:
+                      type: string
+                    description: |
+                      Source ids sent that the caller can't open (no access, or no such source), so they
+                      changed nothing. Left out when there is none.
         '400':
           description: |
             `projectId` is not a 24-character hex id, or the body failed validation
@@ -63528,8 +63744,9 @@ paths:
             than 100 characters; a field of the wrong type or over its length limit; a tool or
             `knowledgeScope` id that is empty or longer than 200 characters; more than 200
             `knowledgeScope` ids across its four lists ("A project may list at most 200
-            sources"); an `appliedFilters` node without `id`, `name`, `nodeType` or `connector`,
-            or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
+            sources"), where a stand-in counts only as what it keeps stored; more than 200 tools with
+            those kept for stand-ins ("A project may list at most 200 tools"); an `appliedFilters`
+            node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -63544,7 +63761,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`); unarchive it first.
+          description: |
+            The project is archived; unarchive it first. Or its sources or tools were changed by someone
+            else while this save was checked; read the project again and retry. (`HTTP_CONFLICT`)
           content:
             application/json:
               schema:
@@ -63554,12 +63773,23 @@ paths:
             Caller can see the project but has only viewer access, or has editor (not owner)
             access and the request includes `visibility` or `chatSharing` (`HTTP_FORBIDDEN`). Also
             returned when the token is an OAuth access token without the `project:write` scope. Also when `visibility` changes on a project with a knowledge base and the OAuth token lacks `kb:write` (`org`) or `kb:delete` (`private`); the project is already saved by then.
+            Also when a token limited to some sources sends `removeSources`.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Project not found, deleted, or not visible to the caller (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The access check for the sources sent could not answer, or the caller's MCP tools could not be
+            listed for a save of `tools`; nothing was saved. Try again.
+            Also when `visibility: private` was saved but the organization's access to the project's files
+            could not be removed; send `visibility: private` again.
           content:
             application/json:
               schema:
@@ -64126,6 +64356,7 @@ paths:
             Caller can see the project but has only viewer access; this action needs editor
             (`HTTP_FORBIDDEN`). Nothing is created. Also returned when the token is an OAuth
             access token without the `project:write` scope. Also when the OAuth token lacks `kb:write`, needed to create the knowledge base and grant the members on it.
+            Also when the project has no knowledge base yet and the caller is a connected app with a knowledge limit: such an app cannot add one.
           content:
             application/json:
               schema:
@@ -64945,10 +65176,10 @@ paths:
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
             shown. ..."): an outage, not "nothing matched". A search run in parts
-            (a filter naming more records than one query takes) answers this only
-            when storage could read nothing in every part; when the other parts
-            found nothing, the answer is a `200` with no `chunks`,
-            `incomplete: true`, and a `message` that says it is incomplete.
+            (a filter naming more records than one query takes) also answers this
+            when storage could read nothing in one part and the other parts found
+            nothing. When any part has a readable match, the answer is a `200` with
+            those `chunks`, `incomplete: true`, and a `message` that says why.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -64994,7 +65225,11 @@ paths:
         with ranked matches, each carrying a relevance score and the
         source document's metadata. Past searches can be retrieved via
         `GET /search`. With `saveHistory: false` nothing is saved and
-        there is no `searchId`.
+        there is no `searchId`. Nothing is saved either when the answer has
+        no `searchResults` and `storageIncomplete` is `true` (records matched
+        by name only, in `unindexedMatches`): a saved search keeps neither the
+        flag nor those matches, so it would read back later as a search that
+        matched nothing.
 
         **Scopes:** an OAuth token needs `semantic:read` or `semantic:write`; either one is enough, so
         the requirement below names the smaller one.
@@ -65103,7 +65338,8 @@ paths:
             `searchResponse.unindexedMatches`), or
             none remains inside the scope set by `filters`, or nothing
             selected below app level exists or is readable by the caller
-            ("Nothing in your selection is available to search"). The
+            ("Nothing in your selection is available to search"; in a project
+            also when only stand-ins, `hidden-...`, were selected). The
             search is not persisted in this case.
             Also returned, before any search runs, for a `projectId` the caller
             cannot see (`Project not found`).
@@ -65164,11 +65400,11 @@ paths:
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
             and `message` say the results are incomplete. A search run in parts (a filter naming more
-            records than one query takes) answers this only when storage could read nothing in every
-            part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
-            `message` say it is incomplete.
-            When records matched by name, the answer is also a `200` that says it is incomplete, with
-            those records.
+            records than one query takes, or the periods of a timeline) also answers this when storage
+            could read nothing in one part and the other parts found nothing.
+            When records matched by name, the answer is instead a `200` that says it is incomplete, with
+            those records: an indexed record storage could read passages of is in `searchResults` and
+            `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -66397,7 +66633,10 @@ paths:
             service account: a personal connector is refused (`HTTP_BAD_REQUEST`,
             `Personal sources (...) can't be attached to an agent that runs as a service account.`),
             and so is a collection unless `serviceAccountUserId` binds the agent to a service account.
-            A knowledge source that is not one of the organization's is refused too.
+            Every agent's knowledge source, and every folder, record group or record it is limited
+            to, must be one the caller can open. One that is not and one that does not exist are
+            refused in the same words (`Knowledge source(s) not found: ...`, `Folder(s) or item(s)
+            not found: ...`).
           content:
             application/json:
               schema:
@@ -66632,6 +66871,9 @@ paths:
             service account, or a source that is not the organization's (the same
             rule as on create, checked when `knowledge`, `isServiceAccount` or
             `serviceAccountUserId` changes).
+            A source, folder, record group or record this save adds must be one the
+            caller can open; one that is not and one that does not exist are refused
+            in the same words. What the agent already has is kept.
           content:
             application/json:
               schema:
@@ -66895,7 +67137,9 @@ paths:
         the next version (OWD-14). History only grows, and a run that
         recorded a later version still names what it ran. Chats run it at once. The draft is
         written before anything is published: a failure part-way leaves the live version as it
-        was, and trying again finishes the rollback. Only the agent's editors.
+        was, and trying again finishes the rollback. A version that searches a source that is
+        gone or that the caller cannot open, and that is not on the agent now, is refused with
+        400. Only the agent's editors.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -66923,6 +67167,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
+        '400': { description: "The version searches a source that is gone or that the caller cannot open; nothing was changed" }
         '401': { description: Not authenticated }
         '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
@@ -67927,6 +68172,92 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:attachment-refs`.
 
+  /conversations/internal/files/readable:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which chat files a person may open now through a chat (service-to-service)
+      description: |
+        Of the given chat attachments and files made in a chat, answers which ones `readerId` may open now
+        through a chat that holds them, in the org named by the scoped token. The Python services' access
+        check calls it. Not callable with a user's bearer token.
+      operationId: internalReadableChatFiles
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - readerId
+                - teamIds
+                - files
+              properties:
+                readerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                teamIds:
+                  type: array
+                  description: The reader's teams, which may open a project's chats to them.
+                  maxItems: 10000
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                      - ownerId
+                    properties:
+                      recordId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      ownerId:
+                        type: string
+                        description: The user id of the file's owner.
+                        minLength: 1
+                        maxLength: 128
+                      conversationId:
+                        type: string
+                        description: For a file made in a chat, that chat's id.
+                        minLength: 1
+                        maxLength: 128
+      responses:
+        '200':
+          description: The files a chat opens to the reader, and those that could not be decided.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - readable
+                  - undecided
+                properties:
+                  readable:
+                    type: array
+                    items:
+                      type: string
+                  undecided:
+                    type: array
+                    description: Files held by more chats than are looked at, none of which opened them.
+                    items:
+                      type: string
+        '400':
+          description: The body is not valid, or the token names no org.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:file-readers`.
+
   /agents/{agentKey}/conversations/attachments/{recordId}:
     delete:
       tags:
@@ -68536,6 +68867,17 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -70017,7 +70359,7 @@ paths:
         - Agents
       summary: Get agent conversation by ID
       description: |
-        Returns the conversation with paginated/sorted messages and filter metadata.
+        Returns the conversation with one page of its messages and filter metadata.
 
         **Message Pagination:**
 
@@ -70064,7 +70406,13 @@ paths:
             default: 20
         - name: sortBy
           in: query
-          description: Field to sort messages by
+          description: |
+            How the page's messages are ordered. `createdAt`, the default,
+            keeps the order the messages are stored in, which is the order of
+            the conversation. Their timestamps are not compared: in a private
+            copy of a shared chat, the stand-in for another person's turn
+            carries the time of the copy. `messageType` and `content` sort
+            the page by that field.
           schema:
             type: string
             enum: [createdAt, messageType, content]
@@ -70072,8 +70420,11 @@ paths:
         - name: sortOrder
           in: query
           description: |
-            Sort direction. `asc` sorts ascending; any other value, including
-            an unrecognised one, is read as `desc` and is not refused.
+            Accepted, and returned in the response's `filters`, where any value
+            other than `asc`, including an unrecognised one, is read as `desc`
+            and is not refused. It does not change the order of the page:
+            `createdAt` keeps the stored order whichever direction is asked
+            for, and `messageType` and `content` sort ascending.
           schema:
             type: string
             default: desc
@@ -70925,6 +71276,8 @@ paths:
             Connector type not found in the registry, or `connectorId` matches no
             instance the caller can see (another user's personal connector, or
             another user's team connector for a member).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector of `connectorId` whole.
           content:
             application/json:
               schema:
@@ -71028,7 +71381,8 @@ paths:
         Returns instances created by users, filtered by scope and permissions.
         Team-scope connectors are visible to all org users. Personal connectors
         are only visible to their creators, not even to admins. Knowledge bases
-        (instances of type `KB`) are not listed here.
+        (instances of type `KB`) are not listed here. A connected app with a knowledge
+        limit gets only the instances its limit names, and the totals count only those.
 
         **Instance States:**
 
@@ -71309,7 +71663,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |-
-            Team scope needs an admin, or a missing scope.
+            Team scope needs an admin, or a missing scope, or the caller is a connected app with a knowledge limit: such an app cannot add a source.
 
             Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `connectorType`, `instanceName`, `scope`, `authType` and `config` holding only `sync` and `filters`, even with an empty value; `config.auth` may be sent only when empty (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
@@ -71347,7 +71701,8 @@ paths:
         Returns only instances where `isActive: true`: the team
         instances of the organization and the caller's own personal ones.
         Knowledge bases (instances of type `KB`), which are always
-        active, are included. The list is not paginated and takes no query
+        active, are included. A connected app with a knowledge limit gets only
+        the instances its limit names. The list is not paginated and takes no query
         parameters; any that are sent are ignored.
       operationId: listActiveConnectors
       security:
@@ -71400,7 +71755,8 @@ paths:
       description: |
         Get all inactive (disabled) connector instances: the team instances of
         the organization and the caller's own personal ones where
-        `isActive` is `false`. The list is not paginated
+        `isActive` is `false`. A connected app with a knowledge limit gets only
+        the instances its limit names. The list is not paginated
         and takes no query parameters; any that are sent are ignored.
       operationId: listInactiveConnectors
       security:
@@ -71468,7 +71824,8 @@ paths:
 
         The page and `totalCount` cover only the configured
         instances, newest first (by creation time, ties broken by ID), so
-        walking the pages returns each matching instance once.
+        walking the pages returns each matching instance once. For a connected
+        app with a knowledge limit they cover only the instances its limit names.
       operationId: listConfiguredConnectors
       security:
         - bearerAuth: []
@@ -71601,6 +71958,8 @@ paths:
         Returns instances where both `isAgentActive` and
         `isConfigured` are `true`.
         These are available to AI agents for querying and actions.
+        A connected app with a knowledge limit gets only the instances its limit
+        names, and the totals count only those.
       operationId: listActiveAgentConnectors
       security:
         - bearerAuth: []
@@ -71775,7 +72134,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -71876,6 +72235,8 @@ paths:
             The connector doesn't exist (or was already deleted), or the caller is
             neither its creator nor an admin. The two answers are the same, so the
             route doesn't reveal connectors the caller can't delete.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -71961,6 +72322,8 @@ paths:
           description: |
             The connector is gone (its removal finished), or the caller is neither its
             creator nor an admin. The two answers are the same.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72040,7 +72403,8 @@ paths:
             No connector instance or knowledge base has this ID, or the caller
             cannot open it (not the creator, and not an admin of a team
             instance; another user's personal instance is not found for admins
-            either; a knowledge base the caller has no role on).
+            either; a knowledge base the caller has no role on), or the caller is a
+            connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -72123,7 +72487,8 @@ paths:
         '404':
           description: |
             Connector not found, or one the caller cannot open (another user's
-            personal connector, admins included)
+            personal connector, admins included), or the caller is a connected app
+            whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -72247,6 +72612,8 @@ paths:
           description: |
             The caller is not an org admin, or the person or the record is unknown or
             not of this connector.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72449,7 +72816,8 @@ paths:
       description: |
         The caller's organization's active team connectors in per-user mode, each with whether
         the caller has connected their own account. Only ids, names and types are returned. Any
-        member of the organization may call it.
+        member of the organization may call it. A connected app with a knowledge limit gets only
+        the connectors its limit names.
       operationId: listMyPerUserConnectors
       security:
         - bearerAuth: []
@@ -72528,6 +72896,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72579,6 +72949,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72623,6 +72995,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72675,6 +73049,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72712,7 +73088,7 @@ paths:
                     items:
                       $ref: '#/components/schemas/ConnectorUserConnection'
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -72753,7 +73129,7 @@ paths:
                   removed:
                     type: boolean
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -72832,7 +73208,7 @@ paths:
                     type: integer
                     description: How many people match `q` (everyone without it)
         '404':
-          description: Not an admin, or no per-user connector with this ID in the caller's organization
+          description: Not an admin, or no per-user connector with this ID in the caller's organization, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -72927,6 +73303,8 @@ paths:
         '404':
           description: |-
             Not an admin, or no per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -72976,6 +73354,8 @@ paths:
         '404':
           description: |-
             No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -73165,8 +73545,11 @@ paths:
 
         `scopes` is refused with `409` when this deployment cannot read stored permissions at
         all (see `blockers`). `legacy` and `inherit` are always accepted and apply to the next
-        search. When `ACL_FILTER_MODE` is `shadow`, a switch to `scopes` reaches search within
-        30 seconds.
+        search. A switch to `scopes`, even for a connector already on it, is read with the
+        classic check until a background permission pass that starts after the switch has
+        finished; `GET /connectors/{connectorId}/permissions/status` shows `filter.effective`
+        as `scopes` once it has. So a PATCH is not a way to check readiness: each
+        switch to `scopes` costs one more pass.
 
         **Who can call it:** an org admin, for a connector they may open: a personal connector
         only by the user who created it, and a connected app only when its knowledge limit names this
@@ -73259,8 +73642,13 @@ paths:
           description: |
             The connector service could not be reached, or its answer was lost. The change may have been
             applied. The write is not conditional: a retry sets the mode again and overwrites a change another
-            admin made in between, so read `GET /connectors/{connectorId}/permissions/status` first and retry
-            only if `filter.mode` is not already the one you want. That read needs `connector:read` for an OAuth
+            admin made in between, so read `GET /connectors/{connectorId}/permissions/status` first. Retry when
+            `filter.mode` is not the one you want, and also when you want `scopes` and `filter.blockers` names
+            `switch_again`: that connector holds `scopes` this endpoint did not write and is read with the classic
+            check until it is switched again. Retry also when this was a switch to `scopes` made to recover from one
+            made before a rolling upgrade finished, and `filter.mode` is still `scopes`: the status cannot show
+            whether that switch was applied. Otherwise do not retry. Each retry to `scopes` costs one more permission
+            pass. That read needs `connector:read` for an OAuth
             client or personal access token (`connector:write` does not grant it); a session needs no scope.
             Also sent, with `Retry-After` (5 seconds), when the database could not answer just now; nothing was changed.
           headers:
@@ -74079,9 +74467,9 @@ paths:
         connector types default server-side to `FAILED`-only.
 
         The connector must be enabled for sync (`409` otherwise). A knowledge
-        base is also found for a member who holds a role on it; one without a
-        role is refused with `403`. A team connector of another user is
-        answered `404` to a member, as if it did not exist.
+        base is also found for a member who holds a role on it. A knowledge base
+        without a role, like a team connector of another user, is answered
+        `404` to a member, as if it did not exist.
 
         Fields of the body other than `statusFilters` and `stages` are dropped without an error.
 
@@ -74144,7 +74532,7 @@ paths:
         '403':
           description: |
             The OAuth token has neither the `connector:sync` nor the `kb:write`
-            scope, or the ID is a knowledge base on which the caller holds no role.
+            scope, or the ID is a knowledge base on which the caller's role is too low.
           content:
             application/json:
               schema:
@@ -74152,7 +74540,9 @@ paths:
         '404':
           description: |
             No connector instance with this ID is visible to the caller: it does
-            not exist, or it is another user's team or personal connector.
+            not exist, it is another user's team or personal connector, it is
+            a knowledge base on which the caller holds no role, or the caller is a
+            connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -74373,6 +74763,8 @@ paths:
           description: |
             Connector instance not found or not accessible. A team connector of
             another user is answered `404` to a member, as if it did not exist.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74483,6 +74875,8 @@ paths:
           description: |
             Connector not found, or not visible to the caller (another user's
             personal connector, or another user's team connector for a member)
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74584,7 +74978,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector not found, or not visible to the caller
+          description: Connector not found, or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -74674,7 +75068,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -74810,6 +75204,8 @@ paths:
             For the connector: also when it is not visible to the caller (another user's
             personal connector, or another user's team connector for a member).
             Also the answer for an ID of the wrong shape: this route does not check it.
+            Also the answer to a connected app whose knowledge limit does not name the
+            connector whole.
           content:
             application/json:
               schema:
@@ -74936,7 +75332,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75043,7 +75439,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75144,7 +75540,8 @@ paths:
                   - success
         '400':
           description: 'Invalid body, or the connector cannot be turned on yet: OAuth sign-in is not complete,
-            it is not configured, its connection test failed, or its source could not be reached'
+            it is not configured, its connection test failed, its source could not be reached, or it was turned off
+            because its source stopped accepting its sign-in and no one has signed in again since'
           content:
             application/json:
               schema:
@@ -75163,7 +75560,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -75292,7 +75689,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75512,7 +75909,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75614,7 +76011,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -75840,7 +76237,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Unknown connector or filter
+          description: Unknown connector or filter, or the caller is a connected app whose knowledge limit does not name the connector whole
           content:
             application/json:
               schema:
@@ -82765,7 +83162,7 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: The token lacks the required scope
+          description: The token lacks the required scope, or it is limited to some connections and the repository would be a new one or is outside its limit. Such a token cannot add a source.
         '409':
           description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
@@ -82852,7 +83249,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
   /local-repos/{repoKey}/manifest:
@@ -82941,7 +83338,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -83025,7 +83422,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -83118,7 +83515,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -88313,10 +88710,10 @@ paths:
         - Storage Configuration
       summary: Get current storage configuration
       description: |
-        Returns the active storage backend (Local, S3 or Azure Blob) and its settings, under
+        Returns the active storage backend (Local, S3, Azure Blob or Google Cloud Storage) and its settings, under
         the field names the save takes, so an admin can see and change them. A stored
         credential is never returned: the S3 access key ID and secret access key, the Azure
-        account key and an Azure connection string are each replaced by the placeholder
+        account key, an Azure connection string and a Google Cloud service account key are each replaced by the placeholder
         `****************` when one is stored, whatever the server's secret-hiding setting.
         Send that placeholder back on a save to keep the stored credential.
 
@@ -88379,6 +88776,25 @@ paths:
                         type: string
                         enum: ['****************']
                         description: The placeholder, present when the settings were saved as a connection string (with `containerName`).
+                      azureAuthMethod:
+                        type: string
+                        enum: [identity]
+                        description: Present when the server signs in with its managed or workload identity; no key is stored.
+                  - type: object
+                    required: [storageType]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [gcs]
+                      gcsBucketName:
+                        type: string
+                      gcsAuthMethod:
+                        type: string
+                        enum: [applicationDefault, serviceAccountKey]
+                      gcsServiceAccountKey:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when a service account key is stored.
                   - type: object
                     required: [storageType]
                     properties:
@@ -88451,9 +88867,9 @@ paths:
         - Storage Configuration
       summary: Create or update storage configuration
       description: |
-        Save the storage backend configuration. Supported types: Local, S3, Azure Blob.
+        Save the storage backend configuration. Supported types: Local, S3, Azure Blob, Google Cloud Storage.
         `storageType` selects the shape of the body and is case-sensitive (`local`, `s3`,
-        `azureBlob`). A request with no body at all is treated as an empty object, and
+        `azureBlob`, `gcs`). A request with no body at all is treated as an empty object, and
         fields the selected shape does not list are dropped.
 
         For S3 storage, a live health check is performed before saving. The health check
@@ -88469,7 +88885,8 @@ paths:
         - `accountKey` keeps the stored key when `accountName`, `endpointSuffix`,
           `endpointProtocol` and `containerName` are the stored ones;
         - `azureBlobConnectionString` keeps a stored connection string when `containerName`
-          is the stored one.
+          is the stored one;
+        - `gcsServiceAccountKey` keeps the stored key when `gcsBucketName` is the stored one.
         Otherwise the save is refused with `400` and the message says what to enter again. The
         placeholder in any other field is refused too. A save that keeps a stored credential is
         written only if the stored settings did not change while it was checked; otherwise it is
@@ -88482,8 +88899,26 @@ paths:
           saved: the storage service creates it on first use;
         - any other answer that is not a success (a wrong key, any other `404`, any other status), or
           a connection string no client can be built from, is refused with `400`;
-        - a check that gets no answer at all (the host cannot be reached, or it times out) is `503`.
+        - a check that gets no answer (the host cannot be reached, or it times out), or one that only says to
+          try again (`408`, `429`, `5xx`, also from the server's identity endpoint), is `503`.
         A refused or unanswered check saves nothing.
+
+        A Google Cloud Storage save is checked by writing, signing a link to and deleting one small object.
+        A refusal, a key that cannot be used or a missing identity is `400`; no answer, or a temporary
+        failure (`408`, `429`, `5xx`), is `503`.
+
+        Signing in without a key is always an explicit choice (`azureAuthMethod: identity`,
+        `gcsAuthMethod: applicationDefault`): a missing or refused key never falls back to the
+        server's identity. With `azureAuthMethod: identity` the save also writes and deletes one
+        small blob and asks Azure for a user delegation key, which download links are signed with,
+        and only Azure's own blob endpoints over `https` are accepted.
+
+        Collections uploads that go straight to Azure Blob Storage need a PipesHub version that sends
+        Azure's blob type header; without it they fail after the settings save.
+
+        A Google Cloud Storage save is checked by writing, signing a link to and deleting one object
+        under `paid-results-conditional-probe/`. Settings Google refuses, a server with no identity
+        and an identity that cannot sign are `400`; no answer at all is `503`.
 
         Files already stored are not moved: after a change of storage type or location, files
         saved before it are not served from the new location.
@@ -88545,6 +88980,12 @@ paths:
                     azureBlobConnectionString:
                       type: string
                       description: Full connection string (alternative to individual fields)
+                    azureAuthMethod:
+                      type: string
+                      enum: [identity, accountKey]
+                      description: >-
+                        `identity` signs in with the server's managed or workload identity and takes
+                        `accountName` and `containerName` but no key or connection string. Absent means a key.
                     endpointProtocol:
                       type: string
                       enum: [http, https]
@@ -88566,6 +89007,25 @@ paths:
                       type: string
                       minLength: 1
                       pattern: '\S'
+                - type: object
+                  required: [storageType, gcsBucketName, gcsAuthMethod]
+                  properties:
+                    storageType:
+                      type: string
+                      enum: [gcs]
+                    gcsBucketName:
+                      type: string
+                      pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+                    gcsAuthMethod:
+                      type: string
+                      enum: [applicationDefault, serviceAccountKey]
+                      description: >-
+                        `applicationDefault` signs in as the server's own service account and takes no key.
+                    gcsServiceAccountKey:
+                      type: string
+                      description: >-
+                        The text of a service account JSON key file. Required with `serviceAccountKey`,
+                        refused with `applicationDefault`.
                 - type: object
                   required: [storageType]
                   properties:
@@ -88611,6 +89071,19 @@ paths:
                   accountName: mystorageaccount
                   accountKey: base64-encoded-key
                   containerName: pipeshub
+              azureBlobIdentity:
+                summary: Azure Blob Storage with a managed or workload identity
+                value:
+                  storageType: azureBlob
+                  azureAuthMethod: identity
+                  accountName: mystorageaccount
+                  containerName: pipeshub
+              gcs:
+                summary: Google Cloud Storage with application default credentials
+                value:
+                  storageType: gcs
+                  gcsBucketName: my-pipeshub-bucket
+                  gcsAuthMethod: applicationDefault
               local:
                 summary: Local Storage
                 value:
@@ -88667,6 +89140,12 @@ paths:
                     azureBlobConnectionString:
                       type: string
                       description: Full connection string (alternative to individual fields)
+                    azureAuthMethod:
+                      type: string
+                      enum: [identity, accountKey]
+                      description: >-
+                        `identity` signs in with the server's managed or workload identity and takes
+                        `accountName` and `containerName` but no key or connection string. Absent means a key.
                     endpointProtocol:
                       type: string
                       enum: [http, https]
@@ -88688,6 +89167,25 @@ paths:
                       type: string
                       minLength: 1
                       pattern: '\S'
+                - type: object
+                  required: [storageType, gcsBucketName, gcsAuthMethod]
+                  properties:
+                    storageType:
+                      type: string
+                      enum: [gcs]
+                    gcsBucketName:
+                      type: string
+                      pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+                    gcsAuthMethod:
+                      type: string
+                      enum: [applicationDefault, serviceAccountKey]
+                      description: >-
+                        `applicationDefault` signs in as the server's own service account and takes no key.
+                    gcsServiceAccountKey:
+                      type: string
+                      description: >-
+                        The text of a service account JSON key file. Required with `serviceAccountKey`,
+                        refused with `applicationDefault`.
                 - type: object
                   required: [storageType]
                   properties:
@@ -88724,7 +89222,7 @@ paths:
                     example: Storage configuration saved successfully
         '400':
           description: |
-            An Azure Blob save whose check Azure refuses (`HTTP_BAD_REQUEST`, "Azure Blob Storage did not accept these settings. Check the account name, account key, endpoint and container, then save again."); a container Azure reports as `ContainerNotFound` is not refused.
+            An Azure Blob save whose check Azure refuses (`HTTP_BAD_REQUEST`, "Azure Blob Storage did not accept these settings. Check the account name, account key, endpoint and container, then save again."); with `azureAuthMethod: identity`, the message names the identity or role that is missing; a container Azure reports as `ContainerNotFound` is not refused.
 
             Validation error or S3 health-check failure. When storageType is s3, a live
             capability check runs before saving. If any check fails, `message` names each
@@ -88734,7 +89232,10 @@ paths:
             (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused unless every replica shares the one folder
             (`PIPESHUB_LOCAL_STORAGE_SHARED` is `true` and `PIPESHUB_LOCAL_STORAGE_DIR` is set)
             (`HTTP_BAD_REQUEST`, `Local storage keeps files on each server's own disk, and this deployment
-            runs up to <n> app replicas: ... Use S3 or Azure Blob storage, or run a single replica.`).
+            runs up to <n> app replicas: ... Use S3, Azure Blob or Google Cloud Storage, or run a single replica.`).
+
+            A Google Cloud Storage save whose check Google refuses is `HTTP_BAD_REQUEST`; the message
+            says whether the bucket role, the server's identity or the signing permission is missing.
 
             A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
             `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
@@ -88823,9 +89324,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            Nothing was saved. Either the Azure Blob check got no answer (the host cannot be reached, or it
-            timed out), so the settings could not be checked: code `HTTP_SERVICE_UNAVAILABLE`, message
-            "Azure Blob Storage could not be reached to check these settings. Nothing was saved; try again.";
+            Nothing was saved. Either the Azure Blob or Google Cloud Storage check got no answer (the host cannot
+            be reached, or it timed out) or a temporary failure (`408`, `429`, `5xx`), so the settings could not
+            be checked: code `HTTP_SERVICE_UNAVAILABLE`, message
+            "Azure Blob Storage could not be reached to check these settings. Nothing was saved; try again."
+            (or the same naming Google Cloud Storage);
             or the stored settings could not be read or written just now: code `CONFIG_STORE_UNAVAILABLE`,
             `CONFIG_UNREADABLE` or `SECRET_KEY_MISMATCH`, as described for the shared `ConfigUnavailable` answer.
           headers:
@@ -90261,7 +90764,7 @@ paths:
       tags:
         - AI Models Providers
       summary: Add several models from one connection
-      description: Server-sent events. Each healthy model is saved on its own compare-and-set write. Failed models are reported and not saved.
+      description: Server-sent events. Each healthy model is saved on its own compare-and-set write. Failed models are reported and not saved. A `connectionId` whose models sign in the other way (with the server''s identity, or with a key) is refused with 400.
       operationId: batchAddAIModels
       security:
         - bearerAuth: []
@@ -90405,6 +90908,9 @@ paths:
         model of the connection. When the connection's models do not all share one endpoint and baseUrl
         (a model was moved to another endpoint), the request is refused with 400
         `credential_reentry_required` before any health check, and nothing is stored.
+        A connection whose models sign in with the server's identity (`authMethod` `entraId` or
+        `applicationDefault`) takes no key: the request is refused with 400 and nothing is stored,
+        also when a model was switched to it while the key was being checked.
       operationId: rotateConnectionCredentials
       security:
         - bearerAuth: []
@@ -90874,6 +91380,10 @@ paths:
         health check runs against the merged configuration. Send an empty string
         to clear a credential. `isMultimodal`, `isReasoning`, `isDefault` and
         `contextLength` left out keep their stored value; `contextLength` `null` clears it.
+
+        A model whose `authMethod` changes to or from the server's identity leaves its connection when
+        another model in it signs in the other way. If another save changes that while this one is being
+        checked, the request is refused with 409 and nothing is stored.
       operationId: updateAIModelProvider
       security:
         - bearerAuth: []
@@ -90959,6 +91469,7 @@ paths:
             enter the credentials again.
             It is also the answer when a save that changes only the embedding model's rate limit finds that another
             save changed which embedding model is active, or this model's default mark, since the model was read.
+            Also when another save switched the model to or from the server's identity while it was checked.
             Nothing is stored; reload the model and try again.
           content:
             application/json:
@@ -94888,7 +95399,8 @@ paths:
         '404':
           description: |
             Connector instance not found, or not visible to the caller: a team-scoped connector
-            for a member who cannot see it, or someone else's personal connector (for admins too).
+            for a member who cannot see it, or someone else's personal connector (for admins too),
+            or the caller is a connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -95011,7 +95523,8 @@ paths:
             Either the connector has no scheduled or paused job under the type given in
             `connector` (the controller's own `success: false` body with
             `data: null`), or the connector instance does not exist or is not visible
-            to the caller (standard error envelope).
+            to the caller, or the caller is a connected app whose knowledge limit does not name it whole
+            (standard error envelope).
           content:
             application/json:
               schema:
@@ -95118,7 +95631,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller. A connector without a job is not a 404; see the description.
+          description: Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole. A connector without a job is not a 404; see the description.
           content:
             application/json:
               schema:
@@ -95141,7 +95654,8 @@ paths:
         Retrieve the status of all scheduled crawling jobs across the organization,
         including org-wide connectors and other members' personal connectors.
         Only an organization admin may call this; a member is refused with 403.
-        The listing takes no parameters: query parameters are ignored, and nothing filters or pages it.
+        A connected app with a knowledge limit gets only the jobs of the connectors its limit names.
+        The listing takes no parameters: query parameters are ignored, and it is not paged.
       operationId: getAllCrawlingJobStatus
       security:
         - bearerAuth: []
@@ -95325,7 +95839,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            Connector instance not found or not visible to the caller, or the connector has no
+            Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole, or the connector has no
             schedule to pause under the type given in `connector` ("No active job found to pause").
           content:
             application/json:
@@ -95428,7 +95942,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller
+          description: Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -95459,7 +95973,8 @@ paths:
         Retrieve statistics for the crawling job queue including active, waiting, and completed job counts.
         Counts cover only the caller's organization.
         Any member of the organization can call this, not only admins, and gets the counts for
-        the whole organization. Query parameters are ignored.
+        the whole organization. A connected app with a knowledge limit gets the counts of the
+        connectors its limit names. Query parameters are ignored.
       operationId: getQueueStats
       security:
         - bearerAuth: []
@@ -95648,6 +96163,142 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/project-access/end:
+    post:
+      tags:
+        - Entity
+      summary: End a user's own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made before a user is removed and
+        before a removed user is restored, and repeated until it answers 200. Takes the
+        user's own grants and memberships on the hidden file collections of projects,
+        except the collections in `keep` and what was given from `givenBefore` on, whoever
+        created them; all of it or, on a failure, none. Access through a team or
+        the organization, and every other collection, stays. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body, and a user
+        that org does not have answers `closed: 0`.
+      operationId: endProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - keep
+                - restore
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                keep:
+                  type: array
+                  description: The file collections of the projects that stay the user's.
+                  items:
+                    type: string
+                restore:
+                  type: boolean
+                  description: |
+                    True before a removed user is restored: the collections not in `keep` are then also
+                    left out of what the restore gives back. False before a removal, which can run again
+                    after the projects have passed to somebody else.
+                givenBefore:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: |
+                    Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
+                    Sent before a restore, which another request may have made meanwhile.
+      responses:
+        '200':
+          description: Nothing of the user's own access is left outside `keep`
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - closed
+                  - taken
+                properties:
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: How many collections were closed to the user by this call.
+                  taken:
+                    type: array
+                    description: What this call took, for `/entity/internal/project-access/give-back`.
+                    items:
+                      $ref: '#/components/schemas/ProjectAccessTaken'
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `keep`, no `restore`, or anything else
+        '503':
+          description: The access could not be ended yet; call again
+  /entity/internal/project-access/give-back:
+    post:
+      tags:
+        - Entity
+      summary: Give a user back their own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made when a user was not removed after
+        `/entity/internal/project-access/end` took their access. What the user was given
+        since stays as it is. The service JWT must include `principal:erase`; the org is
+        taken from that token, and a user or a collection that org does not have gets
+        nothing.
+      operationId: giveBackProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - taken
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                taken:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ProjectAccessTaken'
+      responses:
+        '200':
+          description: The user has it again
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - given
+                properties:
+                  given:
+                    type: integer
+                    minimum: 0
+                    description: How many collections the user was given back.
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `taken`, or anything else
+        '503':
+          description: The access could not be given back yet; call again
   /entity/internal/memory/chat-nodes:
     get:
       tags:
@@ -100773,6 +101424,68 @@ paths:
         '409': { description: The attempt is not the run's current attempt }
         '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
 
+  /agent-harness/internal/runs/{runId}/memories/packet:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Gate the passages of the run's pre-run memory packet
+      operationId: internalAgentHarnessMemoryPacket
+      x-internal: true
+      description: |
+        Requires the attempt token of the attempt that owns the run (memory v2 B1). Served only while this
+        Node names `memory_packet` on its claims (`HARNESS_MEMORY_PACKET`); otherwise the route is not mounted and
+        the internal listener answers 404. Of the content keys
+        the worker's memory index found for the run's request, answers those the serve gate allows on its
+        `packet` path now: the run's person's own live words, read from the conversation store and checked
+        against the content key. A key refused, erased or unknown is left out, unnamed. No keys: whether the
+        run may be given memory at all, and the partition's change sequence. Memory off for the run is
+        `off`; anything that could not be read is `incomplete`, never an empty serve.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, contentKeys]
+              properties:
+                attemptId: { type: string, maxLength: 256 }
+                fence: { type: integer, minimum: 0 }
+                contentKeys:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '200':
+          description: The gate's answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: { type: string, enum: [checked, off, incomplete] }
+                  seq: { type: integer, minimum: 0, description: "The partition's change sequence (checked only)" }
+                  parts:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [contentKey, text, speaker, saidAt, origin]
+                      properties:
+                        contentKey: { type: string }
+                        text: { type: string }
+                        speaker: { type: string, enum: [user, assistant] }
+                        saidAt: { type: integer, description: When it was said, epoch milliseconds }
+                        origin: { type: string, enum: [typed, unknown] }
+        '400': { description: Invalid request }
+        '401': { description: Missing or invalid attempt token }
+        '404': { description: "Run not found, or this Node does not serve the memory packet (no route)" }
+        '409': { description: The attempt is not the run's current attempt }
+
   /agent-harness/internal/runs/{runId}/memories/{memoryId}/forgettable:
     get:
       tags: [Agent Harness Internal]
@@ -100825,8 +101538,8 @@ paths:
         Requires the attempt token of the attempt that owns the run (ADR-MEM-04 D3). Forgets the memory
         only when the run's journal holds the run's person's own approval of exactly this call (never an
         approver for them, a held grant or an org rule), and only a memory the run may forget. As the
-        Memories page deletes, the memory is deleted and its fact buried, so a later mention waits for
-        review. A memory already gone answers `forgotten: false, reason: gone`.
+        Memories page deletes, the memory is deleted and its fact buried, so the same words proposed
+        again wait for review. A memory already gone answers `forgotten: false, reason: gone`.
       security:
         - harnessAttemptToken: []
       parameters:
@@ -106889,7 +107602,8 @@ paths:
         '403':
           description: |
             The caller is not an organization admin, the OAuth token is missing
-            the `connector:sync` scope, or vector-store rebuild is unavailable
+            the `connector:sync` scope, the caller is a connected app with a
+            knowledge limit, or vector-store rebuild is unavailable
             or disabled on this deployment
           content:
             application/json:
@@ -106965,7 +107679,8 @@ paths:
         '403':
           description: |
             The caller is not an organization admin, the OAuth token is missing
-            the `connector:sync` scope, or vector-store rebuild is unavailable
+            the `connector:sync` scope, the caller is a connected app with a
+            knowledge limit, or vector-store rebuild is unavailable
             or disabled on this deployment
           content:
             application/json:

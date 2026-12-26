@@ -2848,6 +2848,8 @@ export class StorageController {
       set['local.localPath'] = liveUrl;
     } else if (storageType === StorageVendor.AzureBlob) {
       set['azureBlob.url'] = liveUrl;
+    } else if (storageType === (StorageVendor.Gcs as string)) {
+      set['gcs.url'] = liveUrl;
     } else {
       set['s3.url'] = liveUrl;
     }
@@ -2870,6 +2872,9 @@ export class StorageController {
             ...v,
             azureBlob: { ...(v.azureBlob ?? {}), url: versionUrl },
           };
+        }
+        if (storageType === (StorageVendor.Gcs as string)) {
+          return { ...v, gcs: { ...(v.gcs ?? {}), url: versionUrl } };
         }
         return { ...v, s3: { ...(v.s3 ?? {}), url: versionUrl } };
       });
@@ -3367,7 +3372,7 @@ export class StorageController {
           initiatedByUserId,
           createdAt: Date.now(),
         });
-        const storageUrl: Pick<Document, 's3' | 'azureBlob'> = {};
+        const storageUrl: Pick<Document, 's3' | 'azureBlob' | 'gcs'> = {};
         if (storageType === StorageVendor.S3 && currentResponse?.data) {
           storageUrl.s3 = { url: currentResponse.data };
         } else if (
@@ -3375,6 +3380,8 @@ export class StorageController {
           currentResponse?.data
         ) {
           storageUrl.azureBlob = { url: currentResponse.data };
+        } else if (storageType === StorageVendor.Gcs && currentResponse.data) {
+          storageUrl.gcs = { url: currentResponse.data };
         }
 
         // Single save at the end
@@ -3604,13 +3611,17 @@ export class StorageController {
         throw new BadRequestError(`Invalid storage type: ${storageVendor}`);
       }
 
-      const storageUrl: Pick<Document, 's3' | 'azureBlob'> = {};
+      const storageUrl: Pick<Document, 's3' | 'azureBlob' | 'gcs'> = {};
       if (storageVendor === StorageVendor.S3) {
         storageUrl.s3 = {
           url: getBaseUrl(url) as string,
         };
       } else if (storageVendor === StorageVendor.AzureBlob) {
         storageUrl.azureBlob = {
+          url: getBaseUrl(url) as string,
+        };
+      } else if (storageVendor === StorageVendor.Gcs) {
+        storageUrl.gcs = {
           url: getBaseUrl(url) as string,
         };
       }
