@@ -61,12 +61,12 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     { messageType: 'bot_response', content: `${content} answered`, createdAt: new Date(), updatedAt: new Date(), ...answer } as unknown as NewMessage,
   ];
 
-  /** The earlier owner's answers of their own runs, by what each used. */
-  const plainTurns = (): NewMessage[] => [
+  /** The earlier owner's answers of their own runs, by what each used, naming who asked as the harness-off path stores them. */
+  const plainTurns = (bob: string): NewMessage[] => [
     ...plainTurn('lark', { sourcesRead: { recordIds: [READ], complete: true } }),
     ...plainTurn('martin'),
     ...plainTurn('oriole', { sourcesRead: { recordIds: [], complete: false } }),
-  ];
+  ].map((row) => ({ ...row, ...(row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob }) }) as NewMessage);
 
   /** Those the check of what an answer names holds back; every later answer of someone else then goes with them. */
   const namingTurns = async (org: string): Promise<NewMessage[]> => {
@@ -79,7 +79,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
   /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
   const handedOver = async (org: string, bob: string, ann: string, theirs?: NewMessage[]): Promise<{ chatId: string; lastAnswer: string }> => {
-    const [first, ...rest] = theirs ?? [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...plainTurns()];
+    // The first two name nobody, as the durable harness stores its owner's turns.
+    const [first, ...rest] = theirs ?? [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...plainTurns(bob)];
     const chat = await repo.openSession(
       { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
       first!,
@@ -106,7 +107,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
   /**
    * A chat of `ann`'s, shared with `bob`, who asked in it too; its last turn is hers. Only the durable harness takes a
-   * question of his: these turns are from while it was on, and she asks on after it was turned off.
+   * question of his, and it stores his turns with him as the sender; she asks on after it was turned off.
    */
   const writtenByTwo = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
     const [first, ...rest] = await turn(org, 'plover', OWN, true);
@@ -118,7 +119,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       ...(await turn(org, 'teal', CITED, true)),
       ...(await turn(org, 'stint', READ, false)),
       ...plainTurn('knot', { sourcesRead: { recordIds: [READ], complete: true } }),
-    ].map((row) => ({ ...row, ...(row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob }) }) as NewMessage);
+    ].map((row) => ({ ...row, senderId: bob }) as NewMessage);
     const rows = await repo.appendMessages(chat._id, org, [...rest, ...bobs, ...(await turn(org, 'curlew', OWN, false)), ...plainTurn('the last')]);
     return { chatId: chat._id, lastAnswer: rows.at(-1)!._id };
   };
