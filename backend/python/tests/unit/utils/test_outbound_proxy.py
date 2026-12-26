@@ -1668,7 +1668,7 @@ def test_a_non_ascii_exemption_names_the_host_that_clients_look_up(caplog: pytes
     assert "strasse.test" not in entries
     assert ".xn--bcher-kva.test" in entries
     assert not any("n3h" in entry or "☃" in entry for entry in entries)
-    assert "PIPESHUB_NO_PROXY: entry 3 is left out" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "PIPESHUB_NO_PROXY: entry 3 is left out")
 
 
 @pytest.mark.parametrize("path", ["missing.pem", "."])
