@@ -12,6 +12,7 @@
  * for them.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
+import { LIVE_RECORD_ID_PREFIX } from '../projection/citation-source';
 import type { JournalEvent } from './journal';
 import { MEMORY_RECALLED_EVENT } from './memory';
 import type { SourcesGiven } from './sources-given';
@@ -336,4 +337,52 @@ export function withoutReadAsAgent(value: unknown): unknown {
   if (!isObject(value) || !('asAgent' in value)) return value;
   const { asAgent: _asAgent, ...rest } = value;
   return rest;
+}
+
+/**
+ * The files the replies before an answer's last one may repeat, given the messages its run took, in order: those of every
+ * message but the last, which only the last reply came after. The run's own list need not name a file it was handed.
+ * Undefined when one has no id to check.
+ */
+export function filesBehindEarlier(
+  taken: ReadonlyArray<{ attachments?: unknown }>,
+): string[] | undefined {
+  const ids = taken
+    .slice(0, -1)
+    .flatMap(({ attachments }) =>
+      Array.isArray(attachments)
+        ? attachments.map((file: unknown) =>
+            isObject(file) ? file.recordId : undefined,
+          )
+        : [],
+    );
+  return ids.every((id): id is string => typeof id === 'string' && id !== '')
+    ? [...new Set(ids)]
+    : undefined;
+}
+
+/**
+ * The records a run read, when its stored list says that it is all of them, the calls that name nothing counted;
+ * undefined for any other list, and for none. A live item is in no list that a reader can be checked against.
+ * Nor is a memory: what a run knew from one is in no record, so its list is not all of it.
+ */
+export function allItRead(value: unknown): string[] | undefined {
+  if (
+    !isObject(value) ||
+    value.complete !== true ||
+    value.callsCounted !== true ||
+    value.memories === true ||
+    !Array.isArray(value.recordIds)
+  )
+    return undefined;
+  const ids = value.recordIds as unknown[];
+  return ids.length <= MAX_SOURCES_READ &&
+    ids.every(
+      (id): id is string =>
+        typeof id === 'string' &&
+        id !== '' &&
+        !id.startsWith(LIVE_RECORD_ID_PREFIX),
+    )
+    ? ids
+    : undefined;
 }
