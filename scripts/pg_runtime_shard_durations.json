@@ -1,5 +1,5 @@
 {
- "_source": "pg-runtime runs 51746092844, 51709464041, 51709927105; cases they did not name: the values of the file before",
+ "_source": "pg-runtime runs 51746092844, 51709464041, 51709927105; cases they did not name: the values of the file before; plus, for the cases of the resume licence fence and the catch-up consumer, three times the seconds measured on PostgreSQL 17 and 18 locally, until the next refresh",
  "_units": "Seconds of pytest time (set-up, call and tear-down) per node id, relative to backend/python.",
  "tests": {
   "tests/integration/graph_db/postgres/test_access.py::test_a_call_without_an_org_fails_instead_of_denying": 0.02,
@@ -472,6 +472,7 @@
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_a_delete_racing_a_re_create_never_removes_the_new_node": 0.55,
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_a_delete_that_fails_after_the_node_is_gone_changes_nothing": 0.07,
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_begin_licence_lets_one_delivery_of_a_resume_licence_in": 0.71,
+  "tests/integration/graph_db/postgres/test_conditional_writes.py::test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_row": 0.6,
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_create_node_if_absent_has_one_winner": 0.19,
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_delete_node_if_match_has_one_winner": 0.6,
   "tests/integration/graph_db/postgres/test_conditional_writes.py::test_delete_node_if_match_leaves_a_node_that_does_not_match": 0.1,
@@ -3750,6 +3751,10 @@
   "tests/integration/graph_db/postgres/test_restricted_page_search.py::test_shared_vrid_shows_the_readable_copys_people": 1.35,
   "tests/integration/graph_db/postgres/test_restricted_page_search.py::test_too_broad_counts_only_readable_records[people]": 2.28,
   "tests/integration/graph_db/postgres/test_restricted_page_search.py::test_two_viewers_see_their_own_trails": 13.64,
+  "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_consumed_by_another_process_is_not_begun_on_a_live_run[other_process]": 6.0,
+  "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_consumed_by_another_process_is_not_begun_on_a_live_run[same_process]": 0.5,
+  "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_is_begun_on_a_run_whose_heartbeat_is_a_whole_stale_window_old": 0.5,
+  "tests/integration/graph_db/postgres/test_resume_catch_up_consumer.py::test_a_licence_over_the_run_its_publisher_judged_dead_is_begun_and_over_no_other": 0.6,
   "tests/integration/graph_db/postgres/test_retype_probe_plan.py::test_the_retype_statements_read_by_key_within_the_batch_targets_grants": 11.58,
   "tests/integration/graph_db/postgres/test_rls_key_joins.py::test_the_agents_of_a_model_or_provider_read_their_creators_by_their_keys[model]": 1.8,
   "tests/integration/graph_db/postgres/test_rls_key_joins.py::test_the_agents_of_a_model_or_provider_read_their_creators_by_their_keys[web search]": 1.87,
