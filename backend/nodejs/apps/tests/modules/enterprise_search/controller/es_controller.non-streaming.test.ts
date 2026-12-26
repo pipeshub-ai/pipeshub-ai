@@ -19,6 +19,7 @@ import { CONVERSATION_ID_HEADER, nonStreamingRunDeadlineMs } from '../../../../s
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { RedactedRecord } from '../../../../src/modules/enterprise_search/schema/redacted.record.schema'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setSlackIdentityLinksForTests } from '../../../../src/modules/configuration_manager/slack-identity/slack-linked-account'
 import {
@@ -273,6 +274,19 @@ describe('es_controller non-streaming chat routes', () => {
           expect(JSON.stringify(stored)).to.not.contain('An older answer.')
           expect(stored.some((m) => m.answerHidden !== undefined)).to.equal(true)
           expect(stored.some((m) => m.content === 'A fresh answer.' && m.answerHidden === undefined)).to.equal(true)
+        })
+
+        it('leaves out an earlier answer that names no source once a record its run read is closed to the asker', async () => {
+          sinon.stub(RedactedRecord, 'find').returns({ lean: async () => [] } as never)
+          const r = await run(flow, (ai, store) => {
+            const earlier = store.messages.find((m) => m.get('messageType') === 'bot_response')
+            earlier?.set('sourcesRead', { recordIds: ['rec-read'], complete: true })
+            ai.reply(/\/chat\/records\/access$/, 200, { accessible: [], accessibleUrls: [] })
+            ai.reply(exactPath(flow.aiPath), 200, answer('A fresh answer.'))
+          })
+          expect(r.next.called, String(r.error()?.message)).to.be.false
+          const sent = r.ai.calls.find((c) => c.url.endsWith(flow.aiPath))!.body.previousConversations as Array<{ content: string }>
+          expect(sent.map((turn) => turn.content)).to.deep.equal(['What changed in the release?', ''])
         })
       }
 
@@ -781,7 +795,7 @@ describe('es_controller non-streaming chat routes', () => {
         expect(next.called, String(next.firstCall?.args[0]?.message)).to.equal(false)
         return res
       }
-      ai.reply(exactPath('/api/v1/chat'), 200, answer('A1', { referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record', app: 'drive' }] }))
+      ai.reply(exactPath('/api/v1/chat'), 200, answer('A1', { referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record', app: 'drive' }], sourcesRead: { recordIds: [], complete: true } }))
       const first = await send(controller.createConversation(appConfig, turnDeps()) as Handler, {}, 'Q1')
       const conversationId = first.headers[CONVERSATION_ID_HEADER.toLowerCase()]!
       ai.resetReplies()
