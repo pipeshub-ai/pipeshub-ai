@@ -139,7 +139,7 @@ class TestOutlookPersonalSharedMailboxes:
 
         await personal.run_sync()
 
-        assert self.db.records["h1"].weburl == message("h1", "Printer down")["webLink"]
+        assert self.db.records["h1"].weburl == ""
         assert personal.full_sync_coverage().complete is True
 
     async def test_a_reindex_keeps_its_link(self, personal, personal_api) -> None:

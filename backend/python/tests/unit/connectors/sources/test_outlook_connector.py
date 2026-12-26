@@ -3,7 +3,7 @@
 import logging
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -5930,7 +5930,8 @@ class TestDeltaPaging:
             fetch, None, "inbox", logging.getLogger("outlook"), shared_mailbox=True)]
 
         assert read == [([mail], "delta", True)]
-        assert mail.web_link == "as-read"
+        assert mail.web_link == "", "the permanent id's link would replace a stored one that works"
+        assert fetch.await_args_list == [call(None), call(None, {"Prefer": 'IdType="RestId"'})]
         assert [r.folder_id for r in caplog.records] == ["inbox"]
         assert_text_free(caplog.records, "text from Graph")
 

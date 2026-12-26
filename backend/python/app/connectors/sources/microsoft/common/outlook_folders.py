@@ -186,9 +186,11 @@ async def _use_regular_links(
 
     A permanent id does not say which mailbox a mail is in, so its link opens nothing for the readers of a shared
     mailbox; a regular id does. It changes when the mail moves, which the sync reads as a mail of the new folder,
-    link included. A mail not found on that page keeps the link it has, and so does every mail when the page can't be
-    read: a link is no reason to lose mail that was read.
+    link included. A mail not found on that page is handed on without a link, and so is every mail when the page can't be
+    read: a stored link then stays (the record processor keeps it), where the permanent id's would replace one that works.
     """
+    for message in messages:
+        message.web_link = ""
     try:
         page = await regular_page
     except Exception as error:
@@ -202,7 +204,7 @@ async def _use_regular_links(
         return
     links = {m.change_key: m.web_link for m in page.data.value or [] if m.web_link}
     for message in messages:
-        message.web_link = links.get(message.change_key, message.web_link)
+        message.web_link = links.get(message.change_key, "")
 
 
 async def read_delta_pages(
