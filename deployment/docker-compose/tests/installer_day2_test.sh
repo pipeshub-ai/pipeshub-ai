@@ -519,7 +519,7 @@ never-in-env-pw shell-exported-secret-here
 PLANT
 PLANT="$TMP_ROOT/plant" MY_API_TOKEN=shell-exported-secret-here run_in "$work" --support-bundle
 check_exact "exits 0" "$rc" 0
-bundle="$(ls "$work"/pipeshub-support-*.tar.gz 2>/dev/null | head -1)"
+bundle="$(ls "$work"/pipeshub-support-*.tar.gz 2>/dev/null | sed -n 1p)"
 [[ -n "$bundle" ]] && pass "writes a bundle where it was run" || fail "writes a bundle where it was run"
 x="$TMP_ROOT/extracted"; mkdir -p "$x"; [[ -z "$bundle" ]] || tar -xzf "$bundle" -C "$x"
 everything="$(find "$x" -type f -exec cat {} +)"
@@ -1016,7 +1016,7 @@ envcase() { # args: same|may|R  the lines  Compose's reading of K (recorded: `do
       fail "$lc: $label reads alike everywhere and is refused"
     else
       grep -q 'line [0-9]*:' "$ENVT/err" || fail "$lc: $label is refused without its line"
-      key="$(sed -n 's/.*line [0-9]*: \([A-Za-z_][A-Za-z0-9_]*\) .*/\1/p' "$ENVT/err" | head -1)"
+      key="$(sed -n 's/.*line [0-9]*: \([A-Za-z_][A-Za-z0-9_]*\) .*/\1/p' "$ENVT/err" | sed -n 1p)"
       [[ -z "$key" || "$key" == is || "$key" == has ]] || { grep -q "docker inspect .*grep '^${key}='" "$ENVT/err" && grep -q "${key}='value'" "$ENVT/err"; } \
         || fail "$lc: $label is refused without the command that shows the value and how to write it"
     fi
