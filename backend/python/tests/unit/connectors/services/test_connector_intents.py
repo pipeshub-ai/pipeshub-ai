@@ -82,6 +82,19 @@ async def test_a_delete_recorded_during_a_reschedule_is_not_replaced() -> None:
     assert await STORE.clear(config, await read(config)) and config.kv == {}
 
 
+async def test_the_attempts_of_a_request_saved_in_parts_are_counted_on_one_entry() -> None:
+    """A store lists its keys in any order: an attempt counted on one entry and read from another would start the backoff again."""
+    config = Config()
+    for part in ("g1", "g2", "g3"):
+        await record(config, at=1, recordGroupIds=[part])
+    for attempt in range(1, 7):
+        config.kv = dict(sorted(config.kv.items(), reverse=attempt % 2 == 0))
+        assert await STORE.reschedule(config, await read(config), next_attempt_at=100 + attempt)
+        intent = await read(config)
+        assert (intent["attempts"], intent["nextAttemptAt"]) == (attempt, 100 + attempt)
+    assert sorted(intent["recordGroupIds"]) == ["g1", "g2", "g3"]
+
+
 async def test_a_retried_delete_is_one_intent_with_the_groups_of_every_attempt() -> None:
     config = Config()
     await record(config, at=1, recordGroupIds=["g1", "g2"])

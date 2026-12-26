@@ -145,6 +145,7 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingBusy,
     KnowledgeHubListingTooLarge,
     PermissionVerificationUnavailableError,
+    TaxonomyNodeGoneError,
     is_out_of_memory,
 )
 from app.models.entities import (
@@ -229,6 +230,7 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
+from app.services.graph_db.common.connector_delete import Emptied
 from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
@@ -434,6 +436,12 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j import kh_scope
+from app.services.graph_db.neo4j.connector_delete import (
+    DELETE_NOTE_LABEL,
+    LINKS_PER_DELETE,
+    NODE_DELETE_BATCH_SIZE,
+    Neo4jEmptiesConnectors,
+)
 from app.services.graph_db.neo4j.explorer import Neo4jExplorerMixin
 from app.services.graph_db.neo4j.index_retirement import (
     SCHEMA_GENERATION,
@@ -467,6 +475,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
     Neo4jClient,
     is_constraint_failure,
     is_write_conflict,
+    lost_to_a_delete,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
 from app.services.graph_db.neo4j.permission_stamps import Neo4jStampGraph
@@ -546,8 +555,6 @@ EDGE_DELETE_BATCH_SIZE = 2000  # Batch size for edge deletion to avoid huge sing
 # DETACH DELETE holds every touched node/rel in txn state; a mid-size code repo
 # is 100k+ blocks and blows dbms.memory.transaction.total.max (~70% of heap).
 BLOCK_DELETE_BATCH_SIZE = 500
-# The same limit for the nodes a cascade deletes by id: a record takes its permission, hierarchy and entity edges with it.
-NODE_DELETE_BATCH_SIZE = 500
 # A delete the server refused with one of these is split and sent again, so the refusal is not logged as a failed query.
 _DELETE_REFUSED_FOR_MEMORY = (*MEMORY_LIMIT_CODES, "Neo.TransientError.General.TransactionOutOfMemoryError")
 # Single nodes of one batch the server may refuse before the rest of the batch waits for the next delete: with that many
@@ -575,15 +582,12 @@ def _taxonomy_aliases_go_with(var: str, collection: str) -> str:
 TAXONOMY_ALIAS_HEAL_MARKER = "taxonomy_alias_nodes_v1"
 SCHEMA_MIGRATION_LABEL = "SchemaMigration"
 _ALIAS_HEAL_BATCH = 1000
-# Ids a connector delete must report, kept while its batches run; see
-# _stash_connector_delete_handles. Deleted with the connector node.
 # A type node's label -> its collection, for every record type. Keyed by label because the
 # reverse is not unique by spelling: collection_to_label("sqlTables") is "SqlTable".
 _TYPE_LABEL_TO_COLLECTION = {
     collection_to_label(collection): collection for collection in set(RECORD_TYPE_COLLECTION_MAPPING.values())
 }
 
-_CONNECTOR_DELETE_HANDLE_LABEL = "ConnectorDeleteHandle"
 _CONNECTOR_DELETE_HANDLE_CHUNK = 5000
 
 # Quantified path pattern walking child -> canonical parent. The step predicate
@@ -1725,8 +1729,12 @@ _HINTED_INDEX_DEFINITIONS.update({
 })
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
+# Type nodes without a record removed per statement: an interrupted delete of an older release left as many as it had records.
+_ORPHAN_TYPE_DELETE_BATCH = 5000
 # Virtual records whose stage states one statement removes.
 _STAGE_STATE_VRID_BATCH = 1000
+# A record's links to nodes that go with the last record they describe: one can go while a record is being linked to it.
+_TAXONOMY_LINKS = frozenset(TAXONOMY_EDGE_COLLECTIONS.values())
 
 # The sweeper scans stage states by status and age; the coordinator reads one revision;
 # a connector's delete removes its stage states by connectorId; the stored-content cleanup
@@ -1900,7 +1908,7 @@ def _existence_constraint_name(label: str, field: str) -> str:
     return f"{label.lower()}_{field}_exists".replace(".", "_")
 
 
-class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixin, IGraphDBProvider):
+class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixin, IGraphDBProvider):
     """
     Neo4j implementation of IGraphDBProvider.
 
@@ -4573,13 +4581,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 SET r = edge.props
                 {("WITH edge, from, to, r, isNew" if report else "WITH from, to, r") if refresh else ""}
                 {refresh}
-                {"RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made" if report else "RETURN count(r) AS created"}
+                RETURN count(r) AS created{", collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made" if report else ""}
                 """
 
                 rows = await self._run_under_app_lock(
-                    query, "made" if report else "created", {"edges": group_edges}, lock_grants, lock_held, transaction,
+                    query, "created, made" if report else "created", {"edges": group_edges}, lock_grants, lock_held, transaction,
                     **_bulk_rows("batch edge create", len(group_edges)),
                 )
+                if collection in _TAXONOMY_LINKS and rows and rows[0]["created"] < len(group_edges):
+                    await self._raise_if_node_gone(to_label, {edge["to_key"] for edge in group_edges}, transaction)
                 if report:
                     made = _created_ends(rows)
                     edge_effects.note_created(made, collection)
@@ -4587,8 +4597,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
             return created_total if count_created else True
 
-        except Exception:
+        except Exception as e:
+            if collection in _TAXONOMY_LINKS and lost_to_a_delete(e):
+                raise TaxonomyNodeGoneError("a node to link a record to was deleted meanwhile") from e
             raise
+
+    async def _raise_if_node_gone(self, label: str, keys: set[str], transaction: str | None) -> None:
+        """An edge to a node that is gone is not written, without an error: for a link to a taxonomy node the writer has to know."""
+        rows = await self.client.execute_query(
+            f"MATCH (n:{label}) WHERE n.id IN $keys RETURN n.id AS id", parameters={"keys": sorted(keys)}, txn_id=transaction,
+        )
+        if keys - {row["id"] for row in rows or []}:
+            raise TaxonomyNodeGoneError(f"a {label} node to link a record to was deleted meanwhile")
 
     async def create_edges_if_absent(
         self,
@@ -5060,7 +5080,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """Delete nodes and all their connected edges.
 
         Record deletes also remove type nodes (files/mails/…) by isOfType and by
-        matching id, matching ``_delete_records_with_their_types``.
+        matching id, matching ``_delete_records_with_their_types``. Other nodes go in one
+        statement unless the server refuses it for memory (a group with very many members):
+        without a caller's transaction it is then split (``_delete_in_halves``).
         """
         try:
             if not keys:
@@ -5081,10 +5103,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             RETURN count(n) AS deleted
             """
 
-            await self.client.execute_query(
-                query,
-                parameters={"keys": keys},
-                txn_id=transaction
+            await self._delete_in_halves(
+                query, keys, [], name="keys", node=f"(n:{label}) WHERE n.id IN $keys", transaction=transaction,
+                retry_conflicts=transaction is None,
             )
 
         except Exception:
@@ -14382,13 +14403,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         query = """
         MATCH ()-[r:AUTHENTICATED_AS {connectorId: $connector_id}]->()
         WHERE coalesce(r.via, 'authenticator') = 'authenticator'
+        WITH r LIMIT $limit
         DELETE r
         RETURN count(*) AS deleted
         """
-        rows = await self.client.execute_query(
-            query, parameters={"connector_id": connector_id}, txn_id=transaction
-        )
-        return bool(rows and rows[0].get("deleted"))
+        removed = 0
+        while True:
+            rows = await self.client.execute_query(
+                query, parameters={"connector_id": connector_id, "limit": LINKS_PER_DELETE}, txn_id=transaction
+            )
+            deleted = int(rows[0].get("deleted") or 0) if rows else 0
+            removed += deleted
+            if deleted < LINKS_PER_DELETE:
+                return bool(removed)
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
         require_system("remove_listed_authenticator_links")
@@ -15173,7 +15200,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         include_virtual_record_ids: bool = False,
     ) -> dict:
-        """Collect all entity IDs for a connector.
+        """Collect all entity IDs for a connector: a caller that can work page by page does not need this list.
 
         ``include_virtual_record_ids`` is off by default: the VRID list is only
         consumed by the legacy id-shipping cleanup path, and materialising one
@@ -15183,77 +15210,34 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not self.client:
             raise RuntimeError("Neo4j client not connected")
 
-        # The first WITH must contain *only* aggregates. Any non-aggregate
-        # expression there — a bare `[]` included — becomes a grouping key, and a
-        # grouped aggregation over zero matched records yields zero rows instead
-        # of one row of empty collections. That would make a connector with
-        # record groups but no records look entirely empty, and its groups,
-        # roles and edges would survive the delete. So the projection is either
-        # bound as an aggregate or left out of the pipeline altogether.
-        if include_virtual_record_ids:
-            vrid_bind = (
-                ",\n             [vid IN collect(DISTINCT r.virtualRecordId) "
-                "WHERE vid IS NOT NULL] AS virtual_record_ids"
+        # Every kind on its own, one id per row: collected into one row, the server refused the ids of some
+        # 400,000 records, and a connector with groups but no records could read as empty.
+        ids: dict[str, list[str]] = {}
+        virtual_record_ids: dict[str, None] = {}
+        for collection in (
+            CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.ROLES.value, CollectionNames.GROUPS.value,
+        ):
+            wanted = include_virtual_record_ids and collection == CollectionNames.RECORDS.value
+            rows = await self.client.execute_query(
+                f"MATCH (n:{collection_to_label(collection)} {{connectorId: $connector_id}}) "
+                f"RETURN n.id AS id{', n.virtualRecordId AS virtualRecordId' if wanted else ''}",
+                parameters={"connector_id": connector_id},
+                txn_id=transaction,
             )
-            vrid_carry = "virtual_record_ids, "
-            vrid_result = "virtual_record_ids"
-        else:
-            vrid_bind = ""
-            vrid_carry = ""
-            vrid_result = "[]"
+            ids[collection] = [row["id"] for row in rows or [] if row["id"] is not None]
+            if wanted:
+                virtual_record_ids = dict.fromkeys(row["virtualRecordId"] for row in rows or [] if row["virtualRecordId"] is not None)
 
-        query = """
-        MATCH (r:Record {connectorId: $connector_id})
-        WITH collect(r.id) AS record_ids__VRID_BIND__
-
-        OPTIONAL MATCH (rg:RecordGroup {connectorId: $connector_id})
-        WITH record_ids, __VRID_CARRY__collect(rg.id) AS record_group_ids
-
-        OPTIONAL MATCH (role:Role {connectorId: $connector_id})
-        WITH record_ids, __VRID_CARRY__record_group_ids, collect(role.id) AS role_ids
-
-        OPTIONAL MATCH (grp:Group {connectorId: $connector_id})
-        WITH record_ids, __VRID_CARRY__record_group_ids, role_ids, collect(grp.id) AS group_ids
-
-        RETURN {
-          record_keys: record_ids,
-          record_ids: record_ids,
-          virtual_record_ids: __VRID_RESULT__,
-          record_group_keys: record_group_ids,
-          role_keys: role_ids,
-          group_keys: group_ids,
-          all_node_ids:
-            [id IN record_ids | 'records/' + id] +
-            [id IN record_group_ids | 'recordGroups/' + id] +
-            [id IN role_ids | 'roles/' + id] +
-            [id IN group_ids | 'groups/' + id] +
-            ['apps/' + $connector_id]
-        } AS result
-        """
-        query = (
-            query.replace("__VRID_BIND__", vrid_bind)
-            .replace("__VRID_CARRY__", vrid_carry)
-            .replace("__VRID_RESULT__", vrid_result)
-        )
-
-        results = await self.client.execute_query(
-            query,
-            parameters={"connector_id": connector_id},
-            txn_id=transaction
-        )
-
-        if not results or len(results) == 0:
-            return {
-                "record_keys": [],
-                "record_ids": [],
-                "virtual_record_ids": [],
-                "record_group_keys": [],
-                "role_keys": [],
-                "group_keys": [],
-                "all_node_ids": []
-            }
-
-        result = results[0]["result"]
+        record_ids = ids[CollectionNames.RECORDS.value]
+        result = {
+            "record_keys": record_ids,
+            "record_ids": record_ids,
+            "virtual_record_ids": list(virtual_record_ids),
+            "record_group_keys": ids[CollectionNames.RECORD_GROUPS.value],
+            "role_keys": ids[CollectionNames.ROLES.value],
+            "group_keys": ids[CollectionNames.GROUPS.value],
+            "all_node_ids": [*(f"{collection}/{key}" for collection, keys in ids.items() for key in keys), f"apps/{connector_id}"],
+        }
 
         self.logger.debug(
             f"Collected entities for connector {connector_id}: "
@@ -15425,24 +15409,32 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not org_id or not self.client:
             return 0
         deleted = 0
+
+        async def sweep(match: str, parameters: dict[str, Any]) -> int:
+            swept = 0
+            while True:
+                rows = await self.client.execute_query(
+                    f"""
+                    {match} NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
+                      AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
+                    WITH t LIMIT {_ORPHAN_TYPE_DELETE_BATCH}
+                    DETACH DELETE t
+                    RETURN count(t) AS deleted
+                    """,
+                    parameters=parameters,
+                    txn_id=transaction,
+                )
+                found = int(rows[0].get("deleted") or 0) if rows else 0
+                swept += found
+                if found < _ORPHAN_TYPE_DELETE_BATCH:
+                    return swept
+
         # A composite index serves only a query on all its properties, so the code files' (orgId, id) index needs a filter on id too:
         # every id is above ''. The other type labels have no such index; there the filter could only draw the plan to every org's ids.
         code_file_label = collection_to_label(CollectionNames.CODE_FILES.value)
         for label in self._record_type_labels():
-            by_id = "t.id > '' AND " if label == code_file_label else ""
-            results = await self.client.execute_query(
-                f"""
-                MATCH (t:`{label}` {{orgId: $org_id}})
-                WHERE {by_id}NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
-                  AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
-                WITH t, t.id AS id
-                DETACH DELETE t
-                RETURN id
-                """,
-                parameters={"org_id": org_id},
-                txn_id=transaction,
-            )
-            deleted += len(results or [])
+            by_id = " t.id > '' AND" if label == code_file_label else ""
+            deleted += await sweep(f"MATCH (t:`{label}` {{orgId: $org_id}}) WHERE{by_id}", {"org_id": org_id})
         # Mail, Comment and Meeting nodes are not given an orgId. A node whose
         # Record is already gone is an orphan on every tenant.
         for label in (
@@ -15450,19 +15442,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             collection_to_label(CollectionNames.COMMENTS.value),
             collection_to_label(CollectionNames.MEETINGS.value),
         ):
-            results = await self.client.execute_query(
-                f"""
-                MATCH (t:`{label}`)
-                WHERE t.orgId IS NULL
-                  AND NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
-                  AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
-                WITH t, t.id AS id
-                DETACH DELETE t
-                RETURN id
-                """,
-                txn_id=transaction,
-            )
-            deleted += len(results or [])
+            deleted += await sweep(f"MATCH (t:`{label}`) WHERE t.orgId IS NULL AND", {})
         if deleted:
             self.logger.info(
                 f"Swept {deleted} orphan type node(s) for org {org_id}"
@@ -15575,9 +15555,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
         With ``retry_conflicts`` (auto-committed batches only) a batch that lost to a
         concurrent writer's lock (a deadlock) is run again: it rolled back whole. One the
-        server refused for memory is split in two, down to a single node. A single node
-        refused fails its batch, but the rest of the batch is still deleted, up to
-        ``_NODES_REFUSED_PER_BATCH`` refused nodes: a retry meets the same node again.
+        server refused for memory is split in two, down to a single node, whose links then
+        go first (``_delete_in_halves``); a batch that still fails counts as failed.
         Inside an explicit transaction a refusal ends the transaction, so nothing is split.
         ``backoff_base`` sets the wait before each retry (the cascade's 50 ms by default);
         a connector delete passes ``CONNECTOR_DELETE_BASE_SECONDS``, since indexing jobs
@@ -15600,10 +15579,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         for i in range(0, len(keys), batch_size):
             batch_keys = keys[i:i + batch_size]
             batch_num = (i // batch_size) + 1
-            deleted_in_batch = 0
-            pending = [batch_keys]
-            refused: Exception | None = None
-            nodes_refused = 0
+            rows: list[dict[str, Any]] = []
 
             # A record's keys get their token in the statement that removes it.
             query = f"""
@@ -15624,45 +15600,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """
 
             try:
-                while pending:
-                    part = pending.pop()
-                    can_split = retry_conflicts and len(part) > 1
-                    for attempt in range(CASCADE_ATTEMPTS):
-                        try:
-                            with expecting(*_DELETE_REFUSED_FOR_MEMORY) if can_split else contextlib.nullcontext():
-                                results = await self.client.execute_query(
-                                    query,
-                                    parameters={"keys": part, **link_mark_params()},
-                                    txn_id=transaction
-                                )
-                            note_marked(results)
-                            deleted_in_part = results[0]["deleted_count"] if results else 0
-                            deleted_in_batch += deleted_in_part
-                            total_deleted += deleted_in_part
-                            break
-                        except Exception as batch_error:
-                            if can_split and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
-                                half = len(part) // 2
-                                pending += [part[half:], part[:half]]
-                                splits += 1
-                                break
-                            if retry_conflicts and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
-                                refused = batch_error
-                                nodes_refused += 1
-                                if nodes_refused >= _NODES_REFUSED_PER_BATCH:
-                                    pending.clear()
-                                break
-                            if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
-                                raise
-                            if stats is not None:
-                                stats["retries"] = stats.get("retries", 0) + 1
-                            if backoff_base is None:
-                                await cascade_backoff(attempt)
-                            else:
-                                await cascade_backoff(attempt, base=backoff_base)
-
-                if refused is not None:
-                    raise refused
+                splits += await self._delete_in_halves(
+                    query, batch_keys, rows, name="keys", node=f"(n:{label}) WHERE n.id IN $keys", transaction=transaction,
+                    retry_conflicts=retry_conflicts, stats=stats, backoff_base=backoff_base,
+                )
+                deleted_in_batch = sum(row["deleted_count"] for row in rows)
                 if deleted_in_batch < len(batch_keys):
                     self.logger.warning(
                         f"Batch {batch_num}/{total_batches}: Only deleted {deleted_in_batch}/{len(batch_keys)} nodes from {collection}"
@@ -15672,6 +15614,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                         op="_delete_nodes_by_keys", step="batch_delete", collection=collection)
                 failed_batches += 1
+            total_deleted += sum(row["deleted_count"] for row in rows)
 
         if splits:
             self.logger.warning(
@@ -15683,6 +15626,76 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             self.logger.error(f"Failed {failed_batches}/{total_batches} batches for {collection}")
 
         return (total_deleted, failed_batches)
+
+    async def _delete_in_halves(
+        self,
+        query: str,
+        items: list[str],
+        rows: list[dict[str, Any]],
+        *,
+        name: str,
+        node: str,
+        parameters: dict[str, Any] | None = None,
+        transaction: str | None = None,
+        retry_conflicts: bool = True,
+        stats: dict[str, int] | None = None,
+        backoff_base: float | None = None,
+    ) -> int:
+        """Run the delete ``query`` for ``items``, its ``$name``; ``node`` is what it matches as ``n``. Its rows are added to
+        ``rows``, also when it raises. Returns how often it was split.
+
+        A run that lost to a writer's lock is sent again: it rolled back whole. One the server refused for memory is split in two,
+        down to one node, whose links then go first, and one still refused waits for other transactions to give memory back. What
+        still fails then is left: the rest goes, without a wait of its own, up to ``_NODES_REFUSED_PER_BATCH`` refused nodes, and
+        the first failure is raised. With ``retry_conflicts`` off (a caller's transaction, which a refusal ends) it is run once.
+        """
+        splits = nodes_refused = 0
+        pending = [items]
+        failure: Exception | None = None
+        while pending:
+            part = pending.pop()
+            bound = {**(parameters or {}), name: part}
+            attempt = 0
+            links_first = unlinked = False
+            while True:
+                try:
+                    if links_first:
+                        await self._unlink(node, bound)
+                        links_first = False
+                    with expecting(*_DELETE_REFUSED_FOR_MEMORY) if retry_conflicts else contextlib.nullcontext():
+                        # A token of its own for every run: a probe that read an earlier part's must not clear this one's.
+                        found = await self.client.execute_query(query, parameters={**bound, **link_mark_params()}, txn_id=transaction) or []
+                    note_marked(found)
+                    rows += found
+                    break
+                except Exception as batch_error:
+                    refused = getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY
+                    if not retry_conflicts or not (refused or self.is_write_conflict(batch_error)):
+                        raise
+                    if refused and len(part) > 1:
+                        half = len(part) // 2
+                        pending += [part[half:], part[:half]]
+                        splits += 1
+                        break
+                    if refused and not unlinked:
+                        links_first = unlinked = True
+                        continue
+                    if failure is not None or attempt + 1 == CASCADE_ATTEMPTS:
+                        failure = failure or batch_error
+                        nodes_refused += refused
+                        if nodes_refused >= _NODES_REFUSED_PER_BATCH:
+                            pending.clear()
+                        break
+                    if stats is not None:
+                        stats["retries"] = stats.get("retries", 0) + 1
+                    if backoff_base is None:
+                        await cascade_backoff(attempt)
+                    else:
+                        await cascade_backoff(attempt, base=backoff_base)
+                    attempt += 1
+        if failure is not None:
+            raise failure
+        return splits
 
     async def _delete_nodes_by_connector_id(
         self,
@@ -15741,6 +15754,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         except Exception as e:
             first_error = e
         try:
+            # Those of a delete that stopped between its app and its notes.
+            await self._drop_notes(connector_id)
+        except Exception as e:
+            first_error = first_error or e
+        try:
             removed += (await self._delete_stage_states_by_connector_id(None, connector_id))[0]
         except Exception as e:
             first_error = first_error or e
@@ -15797,27 +15815,51 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def _delete_stage_states_by_connector_id(
         self, transaction: str | None, connector_id: str
     ) -> tuple[int, bool]:
-        """Delete a connector's stage states in bounded batches, inside *transaction*."""
+        """Delete a connector's stage states in bounded batches, inside *transaction*.
+
+        The states of content that another connector of the org still holds go to that connector instead: without them
+        its copies read as content no stage ever saw, and end without the classification they wait for.
+        """
         if not self.client:
             raise RuntimeError("Neo4j client not connected")
         label = collection_to_label(CollectionNames.STAGE_STATES.value)
-        query = f"""
-        MATCH (n:{label} {{connectorId: $connector_id}})
-        WITH n LIMIT $batch
-        DETACH DELETE n
-        RETURN count(n) AS deleted
-        """
+
+        def page(hint: str) -> str:
+            return f"""
+            MATCH (n:{label} {{connectorId: $connector_id}})
+            WITH n LIMIT $batch
+            CALL (n) {{
+                OPTIONAL MATCH (r:Record {{virtualRecordId: n.virtualRecordId}})
+                {hint}
+                WHERE r.orgId = n.orgId AND r.connectorId <> $connector_id
+                RETURN r.connectorId AS heir LIMIT 1
+            }}
+            RETURN elementId(n) AS ref, heir
+            """
+        parameters = {"connector_id": connector_id, "batch": _STAGE_STATE_DELETE_BATCH}
         total = 0
         try:
             while True:
-                rows = await self.client.execute_query(
-                    query,
-                    parameters={"connector_id": connector_id, "batch": _STAGE_STATE_DELETE_BATCH},
-                    txn_id=transaction,
-                )
-                deleted = int(rows[0]["deleted"]) if rows else 0
-                total += deleted
-                if deleted < _STAGE_STATE_DELETE_BATCH:
+                rows = await self._execute_hinted(
+                    page(_VRID_COPIES_HINT), page(""), parameters, transaction,
+                    index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
+                ) or []
+                shared = [row for row in rows if row["heir"]]
+                if shared:
+                    await self.client.execute_query(
+                        f"UNWIND $shared AS row MATCH (n:{label}) WHERE elementId(n) = row.ref SET n.connectorId = row.heir",
+                        parameters={"shared": shared},
+                        txn_id=transaction,
+                    )
+                refs = [row["ref"] for row in rows if not row["heir"]]
+                if refs:
+                    await self.client.execute_query(
+                        f"MATCH (n:{label}) WHERE elementId(n) IN $refs DETACH DELETE n",
+                        parameters={"refs": refs},
+                        txn_id=transaction,
+                    )
+                total += len(refs)
+                if len(rows) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -16048,14 +16090,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     ) -> dict[str, Any]:
         """Delete a connector instance and all its related data.
 
-        Without a caller's transaction the nodes go in auto-committed batches, not one
-        transaction, and the connector node goes last, so a failed attempt leaves a
-        connector a retry finishes. The ids the vector cleanup needs are stashed before
-        anything is deleted, so the retry's result still names everything the connector
-        had, not only what the failed attempt left.
+        Without a caller's transaction the nodes go in steps that each commit on their own and
+        fit the server's transaction memory at any size (``_empty_connector``), and the
+        connector node goes last, so a failed attempt leaves a connector a retry finishes. The
+        ids the vector cleanup needs are stashed before what they name is deleted, so the
+        retry's result still names everything the connector had, not only what the failed
+        attempt left. With one, all of it is in that transaction, which has to hold it.
         """
         result = await self._delete_connector_instance(connector_id, org_id, transaction)
-        if result.get("success"):
+        if result.get("success") and transaction is None:
             try:
                 await self.kh_scope_forget(connector_id)
             except Exception as e:
@@ -16070,17 +16113,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str | None = None
     ) -> dict[str, Any]:
         created_transaction = False
-        destructive_started = False
+        # Until the notes were read, an earlier attempt may have deleted something.
+        emptied = Emptied(started=transaction is None)
 
         try:
             self.logger.info(f"Starting connector instance deletion for {connector_id}")
 
             connector = await self.get_document(
                 document_key=connector_id,
-                collection=CollectionNames.APPS.value
+                collection=CollectionNames.APPS.value,
+                transaction=transaction,
+                raise_on_error=True,
             )
 
-            if not connector:
+            # This store does not scope the read by org: another org's connector is a missing one, as on PostgreSQL.
+            if not connector or connector.get("orgId") not in (None, "", org_id):
                 return {
                     "success": False,
                     "error": f"Connector instance {connector_id} not found"
@@ -16092,6 +16139,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # the whole point on a connector with millions of records.
             needs_virtual_record_ids = not can_use_membership_cleanup(connector)
 
+            if transaction is None:
+                # Everything but the app. What follows removes what was written meanwhile, and the app.
+                await self._empty_connector(
+                    connector_id, org_id, emptied, keep_virtual_record_ids=needs_virtual_record_ids,
+                )
+
             # Phase 1: Collect data needed for return values (outside transaction)
             collected = await self.collect_connector_entities(
                 connector_id,
@@ -16101,10 +16154,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             edge_collections = await self._get_all_edge_collections()
 
             # Collect isOfType targets before opening write transaction
-            isoftype_targets, isoftype_collect_success = await self._collect_isoftype_targets(None, connector_id)
+            isoftype_targets, isoftype_collect_success = await self._collect_isoftype_targets(transaction, connector_id)
             if not isoftype_collect_success:
                 return {
                     "success": False,
+                    "partial": emptied.started,
                     "error": "Failed to collect isOfType targets. Cannot safely delete type nodes."
                 }
 
@@ -16119,15 +16173,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 f"Groups: {len(collected['group_keys'])}, TypeNodes: {len(isoftype_targets)}"
             )
 
+            named_groups = collected["record_group_keys"]
             if transaction is None:
-                # Before the first delete: a retry re-collects only what an earlier
+                # Before their delete: a retry re-collects only what an earlier
                 # attempt left, and the vector cleanup needs every id the connector had.
                 stashed_groups, stashed_vrids = await self._stash_connector_delete_handles(
                     connector_id,
                     collected["record_group_keys"],
                     collected.get("virtual_record_ids") if needs_virtual_record_ids else None,
                 )
-                collected["record_group_keys"] = stashed_groups
+                named_groups = stashed_groups
                 if stashed_vrids is not None:
                     collected["virtual_record_ids"] = stashed_vrids
 
@@ -16141,8 +16196,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # connector node in place (it is deleted last), so a retry re-collects
             # and finishes what is left.
             # With a caller's transaction the caller rolls back, so nothing is half done.
-            destructive_started = transaction is None
-            deleted_blocks = await self.delete_blocks_by_connector_id(connector_id)
+            deleted_blocks = await self.delete_blocks_by_connector_id(connector_id, transaction=transaction)
 
             # Phase 2: Delete in per-batch auto-commits (see above)
             node_collections = [
@@ -16273,6 +16327,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 # Commit transaction
                 if created_transaction:
                     await self.commit_transaction(transaction)
+                    transaction = None      # over: a cancel from here on has nothing to roll back
 
                 orphan_types = 0
                 orphan_labels = 0
@@ -16293,7 +16348,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                             self.logger.warning(
                                 f"Connector {connector_id} gained {len(late_keys)} record(s) during delete; removing them"
                             )
-                            await self._delete_records_with_their_types(late_keys, None)
+                            for start in range(0, len(late_keys), NODE_DELETE_BATCH_SIZE):
+                                await self._delete_records_with_their_types(late_keys[start:start + NODE_DELETE_BATCH_SIZE], None)
                             deleted_records += len(late_keys)
                             vrids = collected.get("virtual_record_ids")
                             if needs_virtual_record_ids and isinstance(vrids, list):
@@ -16311,13 +16367,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                                 connector_id=connector_id)
                     leftover = await self._sweep_writes_during_delete(connector_id)
                     try:
-                        orphan_types = await self._sweep_orphan_type_docs_for_org(org_id)
+                        if emptied.may_leave_type_documents(connector, deleted_records):
+                            orphan_types = await self._sweep_orphan_type_docs_for_org(org_id)
                     except Exception as sweep_err:
                         error_class.log_failure(self.logger, "graph.provider.step_failed", sweep_err, include_error_text=False,
                                                 op="_delete_connector_instance", step="orphan_type_sweep",
                                                 connector_id=connector_id)
                     try:
-                        if taxonomy_collect_success:
+                        if taxonomy_collect_success and taxonomy_targets:
                             orphan_labels = await self.delete_unlinked_taxonomy_nodes(
                                 org_id, taxonomy_targets
                             )
@@ -16334,7 +16391,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     f"Blocks: {deleted_blocks}, isOfType targets: {deleted_isoftype}"
                 )
 
-                return {
+                return emptied.add_to({
                     "success": True,
                     "deleted_records_count": deleted_records,
                     "deleted_record_groups_count": deleted_rg,
@@ -16349,7 +16406,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     # The connector's own record groups went with it. A point
                     # shared with a live connector survives the purge, so the
                     # cleanup needs these to strip them from recordGroupIds.
-                    "record_group_ids": collected["record_group_keys"],
+                    "record_group_ids": named_groups,
                     "vector_membership_backfilled": bool(
                         connector.get("vectorMembershipBackfilled", False)
                     ),
@@ -16361,10 +16418,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     # Blocks or stage states were still there when the delete returned; the
                     # late-write sweep removes them.
                     "cleanupPending": leftover != 0,
-                }
+                })
 
-            except Exception as tx_error:
-                if created_transaction:
+            except BaseException as tx_error:      # a cancel too: it would leave the session open
+                if created_transaction and transaction is not None:
                     await self.rollback_transaction(transaction)
                 raise tx_error
 
@@ -16373,7 +16430,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                     op="_delete_connector_instance", connector_id=connector_id)
             return {
                 "success": False,
-                "partial": destructive_started,
+                "partial": emptied.started,
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -16389,7 +16446,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         Written in chunks before anything is deleted; a failed write raises, so the delete
         stops before it could lose ids. ``virtual_record_ids`` None: not collected.
         """
-        label = _CONNECTOR_DELETE_HANDLE_LABEL
+        label = DELETE_NOTE_LABEL
         rows = await self.client.execute_query(
             f"MATCH (h:{label} {{connectorId: $connector_id}}) RETURN h.kind AS kind, h.ids AS ids",
             parameters={"connector_id": connector_id},
@@ -16418,21 +16475,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         return groups, vrids
 
     async def _delete_connector_with_its_delete_handles(self, connector_id: str) -> int:
-        """Delete the connector node and its stashed delete ids in one statement, so the
-        ids never outlive the node and the node never outlives them. Returns 1 or 0."""
+        """Delete the connector node, then its stashed delete ids, a few per transaction: they can be millions. The node never
+        outlives them; ids left without their node go with the late-write sweep. Returns 1 or 0."""
         app_label = collection_to_label(CollectionNames.APPS.value)
         rows = await self.client.execute_query(
             f"""
             MATCH (a:{app_label} {{id: $connector_id}})
-            OPTIONAL MATCH (h:{_CONNECTOR_DELETE_HANDLE_LABEL} {{connectorId: $connector_id}})
-            WITH a, collect(h) AS handles
-            FOREACH (h IN handles | DELETE h)
             {_cypher_log_deletion("a")}
             DETACH DELETE a
             RETURN count(a) AS deleted
             """,
             parameters={"connector_id": connector_id},
         )
+        try:
+            await self._drop_notes(connector_id)
+        except Exception as e:      # the connector is gone, and the delete's answer must still say so
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="_delete_connector_with_its_delete_handles", step="drop_notes", connector_id=connector_id)
         return int(rows[0]["deleted"]) if rows else 0
 
     async def get_message_id_header_by_key(
@@ -18766,30 +18825,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         parameters: dict[str, Any],
         transaction: str | None,
     ) -> int:
-        """Delete every block matching a Cypher ``condition`` on ``block``.
+        """Delete every block matching a Cypher ``condition`` on ``n``.
 
         ``DETACH DELETE`` takes the structural CONTAINS/METHOD/DEFINES edges and
         the cross-file CALLS/IMPORTS edges other files' blocks point in with, in
         one pass -- those name a block, never its record, so a record-scoped
         sweep never sees them.
 
-        Deletes page in batches of ``BLOCK_DELETE_BATCH_SIZE``. A single unbounded
-        DETACH DELETE on a code connector holds the whole subgraph in Neo4j txn
-        state and trips ``dbms.memory.transaction.total.max``. When ``transaction``
-        is None each page auto-commits and frees that state; when a txn is open
-        paging still caps the per-statement working set.
+        A single unbounded DETACH DELETE on a code connector holds the whole subgraph in
+        Neo4j txn state and trips ``dbms.memory.transaction.total.max``. When ``transaction``
+        is None each step auto-commits and frees that state, and takes a bounded number of
+        blocks and links: a few hundred widely used functions can hold more calls than one
+        transaction (``_delete_where``). When a txn is open, paging in batches of
+        ``BLOCK_DELETE_BATCH_SIZE`` still caps the per-statement working set.
         """
         label = collection_to_label(CollectionNames.BLOCKS.value)
         query = f"""
-        MATCH (block:{label})
+        MATCH (n:{label})
         WHERE {condition}
-        WITH block
+        WITH n
         LIMIT $limit
-        DETACH DELETE block
+        DETACH DELETE n
         RETURN count(*) AS deleted
         """
         total_deleted = 0
         try:
+            if transaction is None:
+                return await self._delete_where(label, condition, parameters)
             while True:
                 rows = await self.client.execute_query(
                     query,
@@ -18820,7 +18882,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not record_ids:
             return 0
         return await self._delete_blocks_where(
-            "block.recordId IN $record_ids", {"record_ids": record_ids}, transaction
+            "n.recordId IN $record_ids", {"record_ids": record_ids}, transaction
         )
 
     async def delete_blocks_by_connector_id(
@@ -18834,7 +18896,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not connector_id:
             return 0
         return await self._delete_blocks_where(
-            "block.connectorId = $connector_id", {"connector_id": connector_id}, transaction
+            "n.connectorId = $connector_id", {"connector_id": connector_id}, transaction
         )
 
     async def delete_records_recursive(

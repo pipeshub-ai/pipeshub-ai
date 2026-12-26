@@ -42,6 +42,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 PENDING_DIRECTORY = "/services/lateWriteSweep/pending/"
+# Record groups named in one entry: etcd refuses a request over 1.5 MB, which is some 19,000 of them.
+_GROUPS_PER_ENTRY = 5000
 LEADER_KEY = "late_write_sweep:leader"
 # The delete sweeps for itself first, and may still be running.
 GRACE_MS = 5 * 60 * 1000
@@ -99,9 +101,11 @@ async def record_pending_late_write_sweep(
         ) from e
     # A retried delete may run after the first attempt removed some groups: those are in that attempt's own entry.
     groups = list(dict.fromkeys(str(row["_key"]) for row in rows or [] if row.get("_key")))
-    await _STORE.record(
-        config_service, org_id=org_id, connector_id=connector_id, now_ms=now_ms, recordGroupIds=groups,
-    )
+    for start in range(0, max(len(groups), 1), _GROUPS_PER_ENTRY):
+        await _STORE.record(
+            config_service, org_id=org_id, connector_id=connector_id, now_ms=now_ms,
+            recordGroupIds=groups[start:start + _GROUPS_PER_ENTRY],
+        )
 
 
 async def list_pending_late_write_sweeps(config_service: ConfigurationService) -> list[dict[str, Any]]:

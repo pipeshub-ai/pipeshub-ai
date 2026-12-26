@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango.arango_http_provider import EDGE_COLLECTIONS
 from app.services.graph_db.common import orphan_nodes as orphan_rule
 from app.services.graph_db.common.full_sync_unlink import (
@@ -344,7 +345,7 @@ async def full_sync_stays_in_org(ctx: Ctx, w: World) -> None:
 async def connector_delete_edges(ctx: Ctx, w: World) -> None:
     """A connector delete leaves no edge on a node it removed: ArangoDB runs its edge pass outside the unit that
     deletes the nodes, so there a collection that fails once is tried again, and a grant a straggling sync writes after
-    the pass goes too."""
+    the pass goes too, or finds its record gone and is refused."""
     a = w.orgs["A"]
     g = ctx.graph(a)
     app = w.k("A", "app")
@@ -356,10 +357,13 @@ async def connector_delete_edges(ctx: Ctx, w: World) -> None:
         calls: list[int] = []
 
         async def grant(graph_for: Callable[[str], IGraphDBProvider]) -> None:
-            assert await graph_for(a).batch_create_edges(
-                [{"from_id": w.k("A", "active"), "from_collection": W.USERS, "to_id": late, "to_collection": W.RECORDS,
-                  "type": "USER", "role": "READER", "createdAtTimestamp": W.RECENT, "updatedAtTimestamp": W.RECENT}],
-                W.PERMISSION)
+            try:
+                assert await graph_for(a).batch_create_edges(
+                    [{"from_id": w.k("A", "active"), "from_collection": W.USERS, "to_id": late, "to_collection": W.RECORDS,
+                      "type": "USER", "role": "READER", "createdAtTimestamp": W.RECENT, "updatedAtTimestamp": W.RECENT}],
+                    W.PERMISSION)
+            except GraphWriteError:  # the sync's own failure, not the delete's
+                assert not await exists(graph_for(a), W.RECORDS, late), "a grant into a record that is there was refused"
 
         async def flaky_pass(self: Any, txn: str | None, connector_id: str, edge_collections: list[str]) -> tuple[int, list[str]]:  # noqa: ANN401
             calls.append(1)

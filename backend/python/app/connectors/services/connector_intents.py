@@ -204,7 +204,8 @@ class ConnectorIntentStore:
                 own.setdefault(at, []).append((key, value))
         intents = []
         for at in own.keys() | unscoped.keys():
-            entries = sorted(own.get(at, []), key=lambda e: int(e[1].get("requestedAt") or 0), reverse=True)
+            # By key too: entries of one request can share their time, and a store lists them in any order.
+            entries = sorted(own.get(at, []), key=lambda e: (int(e[1].get("requestedAt") or 0), e[0]), reverse=True)
             values, extra = [value for _, value in entries], {KEYS: [key for key, _ in entries]}
             earlier = unscoped.get(at)
             if earlier is not None and f"{self.prefix(*at)}{_SETTLED}{earlier.get('requestedAt')}" not in settled:

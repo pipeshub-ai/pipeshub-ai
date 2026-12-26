@@ -32,6 +32,7 @@ def p() -> ArangoHTTPProvider:
         "record_keys": ["r1"], "record_group_keys": [], "role_keys": [], "group_keys": [], "virtual_record_ids": [],
     })
     provider._get_all_edge_collections = AsyncMock(return_value=[])
+    provider._node_edge_collections = AsyncMock(return_value=[])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
     provider._delete_edges_by_connector_id = AsyncMock(return_value=(0, []))
@@ -50,6 +51,10 @@ def p() -> ArangoHTTPProvider:
     provider._delete_isoftype_targets_from_collected = AsyncMock(return_value=(0, []))
     provider.get_existing_keys = AsyncMock(return_value=set())
     provider.http_client.execute_aql = AsyncMock(return_value=[])
+    # The steps before this transaction have their own tests (test_connector_delete_steps.py).
+    provider._empty_connector = AsyncMock()
+    provider._noted_ids = AsyncMock(return_value=[])
+    provider._drop_notes = AsyncMock()
     return provider
 
 
@@ -252,7 +257,7 @@ async def test_the_links_of_a_large_repo_go_in_bounded_statements(p) -> None:
             statements.append(query)
             assert bind_vars["batch"] == _LINK_DELETE_BATCH
             return [removed.pop(0)]
-        return [3]
+        return [0 if "@links" in bind_vars else 3]
 
     p.http_client.execute_aql = AsyncMock(side_effect=aql)
     del p._count_connector_blocks_and_stage_states

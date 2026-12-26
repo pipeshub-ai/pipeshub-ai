@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from itertools import count
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -195,6 +197,23 @@ async def test_a_retried_delete_keeps_the_groups_the_first_attempt_read(monkeypa
     await record_pending_late_write_sweep(config, Graph(groups=["rg2"]), org_id=ORG, connector_id=CONNECTOR)
     [pending] = await list_pending_late_write_sweeps(config)
     assert sorted(pending["recordGroupIds"]) == ["rg1", "rg2"]
+
+
+@pytest.mark.asyncio
+async def test_the_groups_of_a_large_connector_are_saved_in_entries_every_settings_store_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """etcd refuses a request over 1.5 MB: in one entry, the groups of 20,000 chat threads stopped every delete."""
+    request = count()
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=f"r{next(request)}"))
+    groups = [f"{i:08x}-1111-4222-8333-444455556666" for i in range(20_000)]
+    config = Config()
+
+    await record_pending_late_write_sweep(config, Graph(groups=groups), org_id=ORG, connector_id=CONNECTOR, now_ms=NOW - GRACE_MS - 1)
+
+    # Values are stored encrypted, as hex: twice their size.
+    assert max(2 * len(json.dumps(value)) for value in config.kv.values()) < 1_000_000
+    graph = Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"swept": 1}
+    assert [sorted(swept) for swept in graph.swept_groups] == [groups]
 
 
 @pytest.mark.asyncio

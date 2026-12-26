@@ -289,11 +289,13 @@ class TaxonomyMixin(PgBase):
                   AND ($6::text IS NULL OR e.doc->>$7::text = $6::text) ORDER BY e.from_id LIMIT $8""", *match, _EDGE_MOVE_BATCH), transaction)
             if not batch:
                 return total
-            moved = int(await self._q(lambda tx, ids=[r["from_id"] for r in batch]: tx.fetchval("""/* pipeshub:graph.move_taxonomy_edges */ WITH m AS (
+            moved = int(await self._q(lambda tx, ids=[r["from_id"] for r in batch]: tx.fetchval("""/* pipeshub:graph.move_taxonomy_edges */ WITH t AS MATERIALIZED (
+                  SELECT t.id FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = $3 AND t.id = $9 FOR KEY SHARE),      -- held to the commit (_hold_taxonomy_nodes)
+                m AS (
                   SELECT e.from_id, e.ekey, e.doc FROM graph.edges e JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
                   WHERE e.org_id = $1 AND e.coll = $2 AND e.to_coll = $3 AND e.to_id = $4 AND e.from_coll = 'records' AND e.from_id = ANY($8::text[]) AND r.doc->>'orgId' = $5
                     AND ($6::text IS NULL OR e.doc->>$7::text = $6::text)
-                    AND EXISTS (SELECT 1 FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = $3 AND t.id = $9)
+                    AND EXISTS (SELECT 1 FROM t)
                   ORDER BY e.from_id, e.ekey FOR UPDATE OF e),
                 put AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                   SELECT $1, $2, 'records', m.from_id, $3, $9, m.ekey, CASE WHEN $11::boolean THEN d.doc - 'mergedFrom' ELSE d.doc END FROM m

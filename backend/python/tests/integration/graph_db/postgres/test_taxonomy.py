@@ -58,6 +58,10 @@ class Org:
         await self.record(record, org=org)
         await self.p.batch_create_edges([{"from_collection": "records", "from_id": record, "to_collection": coll, "to_id": node, "createdAtTimestamp": 1, **doc}], EDGE[coll])
 
+    async def lose(self, coll: str, node: str) -> None:
+        """The node's row alone goes: the edges to it stay and lead nowhere, as an old delete could leave them."""
+        await self.p._q(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3", self.org, coll, node), None, write=True)
+
     async def edges(self, record: str, coll: str = TOPICS) -> list[tuple[str, Any, Any]]:
         """(target, extractedName, mergedFrom) of the record's edges to ``coll``, by target."""
         rows = await self.p._q(lambda tx: tx.fetch("""SELECT to_id, doc FROM graph.edges WHERE org_id = $1 AND coll = $2 AND from_coll = 'records' AND from_id = $3
@@ -118,7 +122,9 @@ async def test_a_records_taxonomy_entities_come_group_by_group_with_their_level_
     for coll, node in ((CATS, "cat"), (SUB2, "sub"), (DEPTS, "dept"), (TOPICS, "mine"), (TOPICS, "legacy"), (LANGS, "nameless")):
         await w.link("r1", coll, node)
     await w.p.batch_create_edges([{"from_collection": "records", "from_id": "r1", "to_collection": CATS, "to_id": "cat"}], "belongsToTopic")   # not a topic group edge
-    await w.p.batch_create_edges([{"from_collection": "records", "from_id": "r1", "to_collection": TOPICS, "to_id": "gone"}], "belongsToTopic")  # its node is gone
+    await w.node(TOPICS, "gone")
+    await w.link("r1", TOPICS, "gone")
+    await w.lose(TOPICS, "gone")
 
     rows = await w.p.get_taxonomy_entities_for_record("r1")
 
@@ -145,7 +151,9 @@ async def test_a_records_taxonomy_entities_are_read_inside_the_callers_transacti
     finally:
         await w.p.rollback_transaction(tid)
     with in_org(orgs[1].org):
-        await orgs[1].link("r1", TOPICS, "t1")      # the record's edge in the other org, to a node it does not have
+        await orgs[1].node(TOPICS, "t1")
+        await orgs[1].link("r1", TOPICS, "t1")
+        await orgs[1].lose(TOPICS, "t1")      # the record's edge in the other org, to a node it does not have
         assert await orgs[1].p.get_taxonomy_entities_for_record("r1") == []
     assert await w.p.get_taxonomy_entities_for_record("r1") == []
 
