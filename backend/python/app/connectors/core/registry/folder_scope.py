@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple
 
+from app.config.constants.arangodb import MimeTypes
 from app.connectors.core.registry.filters import (
     Filter,
     FilterCollection,
@@ -25,7 +26,10 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     name_passes_filter,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.path_glob import name_regex
 
@@ -799,18 +803,181 @@ async def remove_records_outside_scope(
     )
 
 
+# The name of a folder for an empty key segment ("a//b" holds a folder "a/" inside "a"),
+# as the S3 console shows it; a record name may not be empty.
+EMPTY_SEGMENT_FOLDER_NAME = "/"
+
+
+def folder_record_name(folder_path: str) -> str:
+    """The record name of the folder at ``folder_path`` ("a/b" -> "b", "a/" -> "/")."""
+    return folder_path.split("/")[-1] or EMPTY_SEGMENT_FOLDER_NAME
+
+
+def marker_folder_path(key: str) -> str:
+    """The folder a folder marker stands for: its key less one trailing slash.
+
+    ``a/b/`` is the folder ``a/b``, and ``a//`` is the folder ``a/`` (named "/" inside
+    ``a``), the same folder records the keys of the files below them imply.
+    """
+    key = key.lstrip("/")
+    return key[:-1] if key.endswith("/") else key
+
+
+def folder_marker_revision(bucket_name: str, key: str) -> str:
+    """The revision of a folder marker: its key, never its content.
+
+    Every empty object has the same ETag or MD5, so a content revision would let an empty
+    file's move or copy lookup find a marker's folder record, and a lookup that returns one
+    record could find the marker and miss the file. A file's revision never ends in "/|".
+    """
+    return f"{bucket_name}/{key.lstrip('/')}|"
+
+
+def legacy_marker_id(bucket_name: str, key: str) -> str:
+    """The ID a folder marker's record had before it was the folder its key stands for: its raw key."""
+    return f"{bucket_name}/{key.lstrip('/')}"
+
+
+async def legacy_marker_record(
+    processor: DataSourceEntitiesProcessor, connector_id: str, bucket_name: str, key: str
+) -> Record | None:
+    """The record of the marker ``key`` stored under its raw key, or None.
+
+    The folder an empty key segment implies has that ID too ("bucket/d/" for "d//x"); it stores
+    no revision, or, saved from its own marker "d//", that marker's key ("bucket/d//|"). A legacy
+    marker's revision is its content's, or for one with no ETag its key less the extra slash.
+    """
+    record = await processor.get_record_by_external_id(connector_id, legacy_marker_id(bucket_name, key))
+    revision = record.external_revision_id if record else None
+    if record is None or not revision or revision == f"{record.external_record_id}/|":
+        return None
+    return record
+
+
+async def occupant_awaits_its_marker(
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    bucket_name: str,
+    occupant: Record,
+    listed_marker_ids: Container[str],
+) -> bool:
+    """Whether a live record at a nested marker's folder ID is another marker's that has yet to move.
+
+    "bucket/d/", the folder ID of "d//", is the raw key "d/" had before markers were their folders.
+    That marker has moved to "bucket/d" once a marker of this listing was saved there, or once a
+    record there carries its revision. Until then the record at "bucket/d/" is still its only one.
+    """
+    if not is_live_record(occupant):
+        return False
+    key = str(occupant.external_record_id or "")[len(bucket_name) + 1:]
+    if not key.endswith("/"):
+        return False
+    own_id = f"{bucket_name}/{marker_folder_path(key)}"
+    if own_id in listed_marker_ids:
+        return False
+    own = await processor.get_record_by_external_id(connector_id, own_id)
+    return own is None or own.external_revision_id != folder_marker_revision(bucket_name, key)
+
+
+def is_folder_record(record: Record) -> bool:
+    """Whether a stored object-store record is a folder's.
+
+    The lookups return a base Record, without ``is_file``, and a file can carry the folder MIME
+    type as its content type. A folder's ID ends in "/" when its key's last segment is empty, and
+    its revision is otherwise its marker's ("bucket/d/|") or none; a file's is its content's.
+    """
+    if record.mime_type != MimeTypes.FOLDER.value:
+        return False
+    revision = record.external_revision_id or ""
+    return (record.external_record_id or "").endswith("/") or not revision or revision.endswith("|")
+
+
+class AwaitsItsMarker(RuntimeError):
+    """A folder an object needs waits for its marker, which the listing has yet to reach."""
+
+
+def marker_may_follow(prefix: str, folder_path: str, key: str) -> bool:
+    """Whether a listing of ``prefix`` that has reached ``key`` may still list a marker of the
+    folder ``folder_path``. Keys list in byte order.
+
+    The marker's key is any number of slashes and then ``folder_path/`` (its record's ID drops
+    the slashes). A prefix with more than slashes allows only the spelling it starts with. Under
+    any other, spellings with more slashes than ``key`` sort after it when the byte that follows
+    its slashes sorts before "/" ("!d/x" lists before "/!d/").
+    """
+    marker = f"{folder_path}/".encode()
+    at = key.encode()
+    lead = len(prefix) - len(prefix.lstrip("/"))
+    if prefix[lead:]:
+        spelling = b"/" * lead + marker
+        return spelling.startswith(prefix.encode()) and spelling > at
+    key_lead = len(at) - len(at.lstrip(b"/"))
+    if any(b"/" * n + marker > at for n in range(lead, key_lead + 1)):
+        return True
+    return len(at) == key_lead or at[key_lead] < ord("/")
+
+
+async def marker_record_yet_to_move_to(
+    processor: DataSourceEntitiesProcessor, connector_id: str, bucket_name: str, folder_path: str,
+) -> Record | None:
+    """The record of the marker of ``folder_path`` that writing the folder now would leave behind, or None.
+
+    The marker "d/" stored under its raw key "bucket/d/" moves to its folder's ID "bucket/d" when
+    a listing reaches it, unless a record already stands there (that one is kept). Written before
+    the marker is reached, the folder would be that record, and the marker's own would stay behind.
+    """
+    legacy = await legacy_marker_record(processor, connector_id, bucket_name, f"{folder_path}/")
+    if legacy is None or not is_live_record(legacy):
+        return None
+    if await processor.get_record_by_external_id(connector_id, f"{bucket_name}/{folder_path}") is not None:
+        return None
+    return legacy
+
+
+async def moves_not_yet_saved(
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    records: list[tuple[Record, list]],
+    moves: list[tuple[str, Record, list]],
+) -> tuple[list[tuple[Record, list]], list[tuple[str, Record, list]]]:
+    """``(records, moves)`` with each move another record's ID already shows saved as a plain write.
+
+    A move goes from the old external ID of the record it saves in place. A batch saved again after
+    its moves were committed can find another record at that ID: a new object at the moved key, or
+    the folder whose ID a converted marker gave up. Moving that record would retire the moved one
+    as a duplicate of its new ID; the moved record is written where it already is instead.
+    """
+    if not moves:
+        return records, moves
+    holders = await processor.get_records_by_external_ids(connector_id, [old for old, _, _ in moves])
+    saved: list[tuple[Record, list]] = []
+    pending: list[tuple[str, Record, list]] = []
+    for old_id, record, permissions in moves:
+        holder = holders.get(old_id)
+        if holder is not None and holder.id != record.id:
+            saved.append((record, permissions))
+        else:
+            pending.append((old_id, record, permissions))
+    return [*saved, *records], pending
+
+
+def folders_above(folder_path: str) -> list[str]:
+    """The folders that hold the folder at ``folder_path``, outermost first ("a//b" -> ["a", "a/"])."""
+    parts = folder_path.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+
+
 def listed_record_ids(container_name: str, path: str) -> set[str]:
     """The record ids a listed object keeps: its own and those of the folders above it.
 
-    Folders are implicit in object keys, so ``a/b/c.txt`` keeps ``a`` and ``a/b``;
-    a folder object ``a/b/`` keeps both ``a/b/`` and ``a/b``.
+    Folders are implicit in object keys, so ``a/b/c.txt`` keeps ``a`` and ``a/b``. A
+    folder marker is the folder it stands for (``marker_folder_path``): ``a/b/`` keeps
+    ``a`` and ``a/b``. An empty segment is a folder of its own, as the connectors store
+    it: ``a//b`` keeps ``a`` and ``a/``, and the marker ``a//`` keeps ``a`` and ``a/``.
     """
-    key = path.lstrip("/")
-    parts = [p for p in key.rstrip("/").split("/") if p]
-    ids = {f"{container_name}/{'/'.join(parts[:i])}" for i in range(1, len(parts) + 1)}
-    if key:
-        ids.add(f"{container_name}/{key}")
-    return ids
+    body = marker_folder_path(path)
+    parts = body.split("/") if body else []
+    return {f"{container_name}/{'/'.join(parts[:i])}" for i in range(1, len(parts) + 1)}
 
 
 def _under_prefix(path: str, prefix: str) -> bool:

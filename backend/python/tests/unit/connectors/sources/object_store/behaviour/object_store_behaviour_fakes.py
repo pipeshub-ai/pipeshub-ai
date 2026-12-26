@@ -324,6 +324,11 @@ class FakeRecordsDb:
         stored = self.by_path().get(external_record_id)
         return self._base(stored) if stored else None
 
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """``{external id: Record}`` for the ids stored, as the processor's one-read lookup answers."""
+        by_path = self.by_path()
+        return {i: self._base(by_path[i]) for i in external_record_ids if i in by_path}
+
     async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Record | None:
         stored = next((r for r in self.records.values() if r.external_revision_id == external_revision_id), None)
         return self._base(stored) if stored else None

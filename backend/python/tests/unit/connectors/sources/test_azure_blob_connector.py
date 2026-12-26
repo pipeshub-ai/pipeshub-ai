@@ -20,6 +20,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator
+from app.connectors.core.registry.folder_scope import FolderScope, listed_record_ids
 from app.connectors.sources.azure_blob.connector import (
     AzureBlobConnector,
     AzureBlobDataSourceEntitiesProcessor,
@@ -2908,3 +2909,66 @@ class TestFailedBlobCheckpoint:
         await self._sync(c)
 
         assert self._saved_time(c) == _ms(_JAN[0])
+
+
+class TestAzureBlobEmptyPathSegments:
+    """A blob with an empty segment ("double//slash.txt") keeps it as a folder named "/"."""
+
+    @pytest.mark.parametrize("name", ["double//slash.txt", "a///b//c.txt", "a//b/", "a/b/c.txt"])
+    def test_a_full_listing_keeps_every_folder_the_name_implies(self, name: str) -> None:
+        implied = {f"c1/{s}" for s in get_folder_path_segments_from_blob_name(name)}
+        parent = get_parent_path_from_blob_name(name)
+        assert implied | ({f"c1/{parent}"} if parent else set()) <= listed_record_ids("c1", name)
+
+    @pytest.mark.asyncio
+    async def test_the_empty_segment_folder_is_saved_with_a_name(self, azure_connector) -> None:
+        azure_connector.account_url = "https://testacc.blob.core.windows.net"
+        azure_connector.data_entities_processor.on_new_records = AsyncMock()
+        azure_connector._create_azure_blob_permissions = AsyncMock(return_value=[])
+
+        await azure_connector._ensure_parent_folders_exist(
+            "c1", get_folder_path_segments_from_blob_name("double//slash.txt"))
+
+        saved = [
+            record
+            for c in azure_connector.data_entities_processor.on_new_records.await_args_list
+            for record, _ in c.args[0]
+        ]
+        assert [(r.external_record_id, r.record_name, r.parent_external_record_id) for r in saved] == [
+            ("c1/double", "double", None),
+            ("c1/double/", "/", "c1/double"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_blob_keeps_its_exact_name_under_that_folder(self, azure_connector) -> None:
+        azure_connector.scope = ConnectorScope.TEAM.value
+        azure_connector.account_url = "https://testacc.blob.core.windows.net"
+        azure_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        azure_connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(return_value=None)
+
+        record, _ = await azure_connector._process_azure_blob(
+            {"name": "double//slash.txt", "last_modified": datetime.now(timezone.utc),
+             "creation_time": None, "etag": '"e"', "size": 1, "content_md5": None},
+            "c1",
+        )
+
+        assert record.external_record_id == "c1/double//slash.txt"
+        assert record.parent_external_record_id == "c1/double/"
+        assert record.record_name == "slash.txt"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "folders", "kept"), [
+        ("dir/", ["dir"], {"c1/dir"}),
+        ("a//", ["a", "a/"], {"c1/a", "c1/a/"}),
+    ])
+    async def test_a_folder_marker_is_saved_as_the_folder_it_stands_for(
+            self, azure_blob_connector, name, folders, kept) -> None:
+        # "a//" is the folder "a/" (named "/") inside "a", as "a//b.txt" implies it.
+        harness = TestFailedBlobCheckpoint()
+        harness._prepare(azure_blob_connector, [(name, _JAN[0])])
+
+        listed, _ = await azure_blob_connector._sync_container_prefix(
+            "c1", "", FolderScope(), _AllRecorded(), [])
+
+        assert azure_blob_connector._ensure_parent_folders_exist.await_args.args[:2] == ("c1", folders)
+        assert listed == kept

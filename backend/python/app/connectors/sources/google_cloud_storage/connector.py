@@ -50,9 +50,21 @@ from app.connectors.core.registry.auth_builder import (
     AuthType,
 )
 from app.connectors.core.registry.folder_scope import (
+    AwaitsItsMarker,
     FolderScope,
     clean_up_scope,
+    folder_record_name,
+    folders_above,
     listed_record_ids,
+    folder_marker_revision,
+    is_folder_record,
+    legacy_marker_id,
+    legacy_marker_record,
+    moves_not_yet_saved,
+    occupant_awaits_its_marker,
+    marker_folder_path,
+    marker_may_follow,
+    marker_record_yet_to_move_to,
     path_in_container,
     recorded_record_ids,
     remove_deselected_containers,
@@ -511,6 +523,22 @@ class GCSConnector(BaseConnector):
         # two new copies of a deleted object must not both take its record before
         # the batch naming it is saved, and the save needs the old id to move it.
         self._moved_record_ids: dict[str, str] = {}
+        # Raw-key IDs (``legacy_marker_id``) whose record a marker of this run found its own.
+        self._legacy_markers_found: set[str] = set()
+        # Raw-key IDs whose marker failed this run: still that marker's, no other folder takes them.
+        self._failed_legacy_ids: set[str] = set()
+        # Folder IDs the folder markers of this listing were saved under, per bucket.
+        self._listed_marker_ids: set[str] = set()
+        # Buckets whose listing resumed from a saved position: the markers before it are unseen.
+        self._resumed_buckets: set[str] = set()
+        # Folder IDs this listing found clear of a marker record yet to move to them, per bucket.
+        self._parents_checked: set[str] = set()
+        # Folder IDs of the folder markers this listing reached, saved or not, per bucket.
+        self._seen_marker_folders: set[str] = set()
+        # Folder IDs of the folder markers set aside until the listing's end, per bucket.
+        self._parked_marker_folders: set[str] = set()
+        # The prefix each bucket's listing lists.
+        self._listing_prefixes: dict[str, str] = {}
         self.bucket_name: str | None = None
         self.project_id: str | None = None
         # Part of the source was not read (a bucket, a listing, a bucket group, or a folder or batch write failed).
@@ -938,11 +966,14 @@ class GCSConnector(BaseConnector):
                 # on_new_records finds no record at the new key and leaves the
                 # content at the old path. Moves go first so a new object at a
                 # moved record's old key is not written onto that record. A retry
-                # after a saved move finds no record at the old id and adds it.
-                if moves:
-                    await self.data_entities_processor.on_records_moved(moves)
-                if records:
-                    await self.data_entities_processor.on_new_records(records)
+                # after a saved move writes the moved record where it already is.
+                to_write, to_move = await moves_not_yet_saved(
+                    self.data_entities_processor, self.connector_id, records, moves
+                )
+                if to_move:
+                    await self.data_entities_processor.on_records_moved(to_move)
+                if to_write:
+                    await self.data_entities_processor.on_new_records(to_write)
                 return
             except Exception as e:
                 error_str = str(e)
@@ -1127,6 +1158,19 @@ class GCSConnector(BaseConnector):
 
         batch_records = []
         self._moved_record_ids = {}
+        # Only this bucket's: other buckets may be listed at the same time.
+        self._legacy_markers_found = {i for i in self._legacy_markers_found if not i.startswith(f"{bucket_name}/")}
+        self._failed_legacy_ids = {i for i in self._failed_legacy_ids if not i.startswith(f"{bucket_name}/")}
+        self._listed_marker_ids = {i for i in self._listed_marker_ids if not i.startswith(f"{bucket_name}/")}
+        self._parents_checked = {i for i in self._parents_checked if not i.startswith(f"{bucket_name}/")}
+        self._seen_marker_folders = {i for i in self._seen_marker_folders if not i.startswith(f"{bucket_name}/")}
+        self._parked_marker_folders = {i for i in self._parked_marker_folders if not i.startswith(f"{bucket_name}/")}
+        self._listing_prefixes[bucket_name] = prefix
+        self._resumed_buckets.discard(bucket_name)
+        # Objects whose folder waits for a marker the listing has yet to reach: processed at its end.
+        parked: list[tuple[dict, list[str], str, int | None]] = []
+        if resumed:
+            self._resumed_buckets.add(bucket_name)
         has_more = True
         listing_failed = False
         failed = FailedItems()
@@ -1164,6 +1208,7 @@ class GCSConnector(BaseConnector):
 
                     for obj in objects:
                         obj_ts = cutoff_ts = None
+                        legacy_id = ""
                         judged = own_processing = False
                         try:
                             key = obj.get("Key", "")
@@ -1187,6 +1232,12 @@ class GCSConnector(BaseConnector):
                             # Kept before processing: an object that fails to process still exists.
                             listed |= listed_record_ids(bucket_name, key)
                             judged = True
+                            if is_folder:
+                                self._seen_marker_folders.add(f"{bucket_name}/{marker_folder_path(key)}")
+                            if is_folder and legacy_marker_id(bucket_name, key) in recorded:
+                                # Its raw key's ID: a record of this marker from before it was the folder
+                                # its key stands for, or the folder an empty segment implies ("d//x").
+                                legacy_id = legacy_marker_id(bucket_name, key)
 
                             if last_sync_time and not self._pass_date_filters(
                                 obj, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
@@ -1206,10 +1257,23 @@ class GCSConnector(BaseConnector):
                             cutoff_ts = None if is_folder else obj_ts
 
                             # Ensure folder hierarchy exists from file path (GCS has no real folder objects)
-                            if not is_folder:
+                            if is_folder:
+                                path_segments = folders_above(marker_folder_path(key))
+                            else:
                                 path_segments = get_folder_path_segments_from_key(key)
-                                if path_segments:
-                                    await self._ensure_parent_folders_exist(bucket_name, path_segments)
+                            if path_segments:
+                                moved = self._moved_record_ids
+                                folder_ids = {f"{bucket_name}/{s}" for s in path_segments}
+                                if any(
+                                    queued.id in moved and {moved[queued.id], queued.external_record_id} & folder_ids
+                                    for queued, _ in batch_records
+                                ):
+                                    # A queued move leaves or takes one of these folders' IDs ("d/" leaving
+                                    # "bucket/d/" for "bucket/d", which "d//" or "d//x" needs): saved first, so
+                                    # a folder neither takes the record moving away nor stands where it goes.
+                                    await self._process_records_with_retry(batch_records)
+                                    batch_records = []
+                                await self._ensure_parent_folders_exist(bucket_name, path_segments, key)
 
                             own_processing = True
                             record, permissions = await self._process_gcs_object(
@@ -1217,6 +1281,10 @@ class GCSConnector(BaseConnector):
                             )
                             own_processing = False
                             if record:
+                                if legacy_id in self._legacy_markers_found:
+                                    # This marker's own record: a converted one is no longer under the ID;
+                                    # one the move leaves where it is (in the trash) stays.
+                                    listed.add(legacy_id)
                                 batch_records.append((record, permissions))
 
                                 if len(batch_records) >= self.batch_size:
@@ -1226,6 +1294,15 @@ class GCSConnector(BaseConnector):
                                 # The processor returns no record for a real key only on an error.
                                 failed.add(cutoff_ts)
                                 self._keep_stored_record(recorded, bucket_name, key)
+                                if legacy_id:
+                                    # It may be this marker's record, not yet converted.
+                                    listed.add(legacy_id)
+                                    self._failed_legacy_ids.add(legacy_id)
+                        except AwaitsItsMarker:
+                            parked.append((obj, path_segments, legacy_id, cutoff_ts))
+                            if key.endswith("/"):
+                                self._parked_marker_folders.add(f"{bucket_name}/{marker_folder_path(key)}")
+                            continue
                         except Exception as e:
                             log_skipped_part(
                                 self.logger, e, f"Error processing object {obj.get('Key', 'unknown')}: {e}",
@@ -1233,6 +1310,9 @@ class GCSConnector(BaseConnector):
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
                             unjudged = unjudged or not judged
+                            if legacy_id:
+                                listed.add(legacy_id)
+                                self._failed_legacy_ids.add(legacy_id)
                             if own_processing:
                                 self._keep_stored_record(recorded, bucket_name, obj.get("Key", ""))
                             else:
@@ -1243,7 +1323,13 @@ class GCSConnector(BaseConnector):
                     has_more = objects_data.get("IsTruncated", False)
                     page_token = objects_data.get("NextContinuationToken")
 
-                    if page_token:
+                    if page_token and not failed.count and not parked:
+                        # A saved token marks the pages before it done: their records, and a marker's
+                        # move among them, are written first, so a resumed run does not skip them.
+                        # After a failed object it stays before it, so an interrupted run retries it.
+                        if batch_records:
+                            await self._process_records_with_retry(batch_records)
+                            batch_records = []
                         await self.record_sync_point.update_sync_point(
                             sync_point_key, {"page_token": page_token, "listing_started_at": listing_started_at}
                         )
@@ -1256,6 +1342,29 @@ class GCSConnector(BaseConnector):
                 self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", type(e).__name__))
                 listing_failed = True
                 has_more = False
+
+        if parked:
+            if listing_failed:
+                # Not every key was listed: the folder's marker may still be on a page not read.
+                for _obj, _segments, legacy_id, cutoff_ts in parked:
+                    failed.add(cutoff_ts)
+                    if legacy_id:
+                        listed.add(legacy_id)
+                        self._failed_legacy_ids.add(legacy_id)
+            else:
+                if batch_records:
+                    # Saved first: a marker's move to a folder's ID lands before the folder is written.
+                    try:
+                        await self._process_records_with_retry(batch_records)
+                    except Exception:
+                        await self._clear_resume_token(sync_point_key, bucket_name)
+                        raise
+                    batch_records = []
+                try:
+                    batch_records = await self._process_parked(bucket_name, parked, failed, listed, recorded)
+                except Exception:
+                    await self._clear_resume_token(sync_point_key, bucket_name)
+                    raise
 
         if batch_records:
             try:
@@ -1295,12 +1404,67 @@ class GCSConnector(BaseConnector):
     def _keep_stored_record(self, recorded: Mapping[str, str], bucket_name: str, key: str) -> None:
         """Keep the stored record of an object that failed to process, so the unlink after a
         full sync leaves it alone; an object never stored leaves nothing to keep."""
-        record_id = recorded.get(f"{bucket_name}/{key.lstrip('/')}")
-        if record_id:
-            self.data_entities_processor.note_kept_records(self.connector_id, [record_id])
+        # A marker's record is the folder its key stands for, or, not yet converted, its raw key's.
+        stored_as = marker_folder_path(key) if key.endswith("/") else key.lstrip("/")
+        lookups = [f"{bucket_name}/{stored_as}"]
+        if key.endswith("/"):
+            lookups.append(legacy_marker_id(bucket_name, key))
+        record_ids = [record_id for record_id in map(recorded.get, dict.fromkeys(lookups)) if record_id]
+        if record_ids:
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
+
+    async def _clear_resume_token(self, sync_point_key: str, bucket_name: str) -> None:
+        """Drop the saved listing position, so the next run lists the bucket from the start."""
+        try:
+            await self.record_sync_point.update_sync_point(sync_point_key, {"page_token": None})
+        except Exception as clear_error:
+            self.logger.error(f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}")
+
+    async def _process_parked(
+        self, bucket_name: str, parked: list[tuple[dict, list[str], str, int | None]], failed: FailedItems,
+        listed: set[str], recorded: Mapping[str, str],
+    ) -> list[tuple[Record, list[Permission]]]:
+        """Process the objects whose folder waited for its marker, once the listing has listed every
+        key: a marker it reached has moved its record there, and one it did not is gone. Fewer
+        folders above first: a parked marker comes before what needs its folder ("/d//" before "//d///")."""
+        records: list[tuple[Record, list[Permission]]] = []
+        for obj, segments, legacy_id, cutoff_ts in sorted(parked, key=lambda item: len(item[1])):
+            key = obj.get("Key", "")
+            if key.endswith("/"):
+                self._parked_marker_folders.discard(f"{bucket_name}/{marker_folder_path(key)}")
+            moved = self._moved_record_ids
+            folder_ids = {f"{bucket_name}/{s}" for s in segments}
+            if any(queued.id in moved and {moved[queued.id], queued.external_record_id} & folder_ids for queued, _ in records):
+                # As in the listing: a queued move to one of these folders' IDs is saved before they are written.
+                await self._process_records_with_retry(records)
+                records = []
+            own_processing = False
+            try:
+                await self._ensure_parent_folders_exist(bucket_name, segments)
+                own_processing = True
+                record, permissions = await self._process_gcs_object(obj, bucket_name)
+            except Exception as e:
+                self.logger.error(f"Error processing object {key}: {e}", exc_info=True)
+                record, permissions = None, []
+                if not own_processing:
+                    self._sync_incomplete = True
+            if record:
+                if legacy_id in self._legacy_markers_found:
+                    listed.add(legacy_id)
+                records.append((record, permissions))
+                if len(records) >= self.batch_size:
+                    await self._process_records_with_retry(records)
+                    records = []
+                continue
+            failed.add(cutoff_ts)
+            self._keep_stored_record(recorded, bucket_name, key)
+            if legacy_id:
+                listed.add(legacy_id)
+                self._failed_legacy_ids.add(legacy_id)
+        return records
 
     async def _ensure_parent_folders_exist(
-        self, bucket_name: str, path_segments: list[str]
+        self, bucket_name: str, path_segments: list[str], key: str | None = None
     ) -> None:
         """Ensure folder records exist for each path segment (root to leaf).
 
@@ -1316,13 +1480,49 @@ class GCSConnector(BaseConnector):
 
         for i, segment in enumerate(path_segments):
             external_id = f"{bucket_name}/{segment}"
+            if external_id in self._failed_legacy_ids:
+                # Upserted here, the folder would take over the record of a marker that failed to convert.
+                raise RuntimeError(f"{external_id} still holds the record of a marker that failed to convert")
+            if bucket_name in self._resumed_buckets and external_id.endswith("/"):
+                # "bucket/d/" is also the raw key "d/" had: a resumed listing may not have moved its record yet.
+                held = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id)
+                if (held is not None and held.mime_type == MimeTypes.FOLDER.value
+                        and held.external_revision_id not in (None, "", folder_marker_revision(bucket_name, segment + "/"))
+                        and await occupant_awaits_its_marker(
+                            self.data_entities_processor, self.connector_id, bucket_name, held, self._listed_marker_ids,
+                        )):
+                    raise RuntimeError(f"{external_id} still holds the record of a marker this listing resumed past")
+            if external_id not in self._listed_marker_ids and external_id not in self._parents_checked:
+                # A marker record still under its raw key "segment/" (or "/segment/": the ID drops leading
+                # slashes) moves here when the listing reaches its marker. Written first, the folder would
+                # stand where it goes, and the move would leave that record behind. A listing from the
+                # start that has passed every key the marker could have, without saving it, needs no
+                # look: the marker is gone, and its record leaves with the keys not listed.
+                resumed = bucket_name in self._resumed_buckets
+                parked_marker = external_id in self._parked_marker_folders
+                failed_marker = external_id in self._seen_marker_folders and not parked_marker
+                may_follow = parked_marker or (key is not None and marker_may_follow(
+                    self._listing_prefixes.get(bucket_name, ""), segment, key,
+                ))
+                if (resumed or failed_marker or may_follow) and await marker_record_yet_to_move_to(
+                    self.data_entities_processor, self.connector_id, bucket_name, segment,
+                ) is not None:
+                    if resumed:
+                        # The marker may be before the saved position. The failure clears the position,
+                        # so the next run lists the bucket from the start.
+                        raise RuntimeError(f"{external_id} waits for its marker, which this listing may have resumed past")
+                    if failed_marker:
+                        raise RuntimeError(f"{external_id} waits for its marker, which failed to move its record there")
+                    # Processed once the listing has listed every key ("/d//" lists before "d/").
+                    raise AwaitsItsMarker(external_id)
+                self._parents_checked.add(external_id)
 
             # Root folder: first segment has no parent. Others: parent is previous segment.
             parent_external_id = (
                 f"{bucket_name}/{path_segments[i - 1]}" if i > 0 else None
             )
             parent_record_type = RecordType.FILE if parent_external_id else None
-            record_name = segment.split("/")[-1] if segment else segment
+            record_name = folder_record_name(segment)
             web_url = self._generate_web_url(bucket_name, segment + "/")
 
             folder_record = FileRecord(
@@ -1418,17 +1618,63 @@ class GCSConnector(BaseConnector):
             time_created = obj.get("TimeCreated")
             created_timestamp_ms = _gcs_datetime_to_epoch_ms(time_created) or timestamp_ms
 
-            external_record_id = f"{bucket_name}/{normalized_key}"
+            # A folder marker is the folder record its key stands for, which the
+            # keys of the files below it imply too.
+            folder_path = marker_folder_path(normalized_key) if is_folder else ""
+            external_record_id = f"{bucket_name}/{folder_path or normalized_key}"
 
             # Use a stable "content fingerprint" first (similar to S3 ETag usage).
             # - `Md5Hash` changes when content changes and is stable across renames/copies when content is identical
             # - fall back to generation/metageneration when no md5 is available (e.g., composite objects)
-            current_revision_id = self._get_gcs_revision_id(obj)
+            current_revision_id = (
+                folder_marker_revision(bucket_name, normalized_key) if is_folder
+                else self._get_gcs_revision_id(obj)
+            )
 
             existing_record = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, external_record_id
             )
-
+            if existing_record and self._moved_record_ids.get(existing_record.id) == external_record_id:
+                # Already moving away from this ID in this batch (a legacy marker "d/" leaving
+                # "bucket/d/" for "bucket/d"): not this object's record, which would share its id.
+                existing_record = None
+            if is_folder and external_record_id in self._failed_legacy_ids:
+                # Its ID still holds the record of a marker that failed to convert this run ("d/" under
+                # "bucket/d/" when this is "d//"): taking it over would hand that marker's record to this
+                # folder. It waits for the next sync, by which that marker has moved to its folder's ID.
+                self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
+                return None, []
+            occupant = None
+            if (is_folder and existing_record and is_folder_record(existing_record)
+                    and existing_record.external_revision_id not in (None, "", current_revision_id)):
+                # Another marker's record from before markers were their folders ("d/" still under
+                # "bucket/d/" when this is "d//"). A file's record shares the ID by design and stays.
+                if bucket_name in self._resumed_buckets and await occupant_awaits_its_marker(
+                    self.data_entities_processor, self.connector_id, bucket_name, existing_record,
+                    self._listed_marker_ids,
+                ):
+                    # That marker has not moved to its folder's ID yet and this listing resumed past it:
+                    # moving this marker's record in would retire its only record. A listing from the
+                    # start reaches that marker first, so one it did not reach is gone from the bucket.
+                    self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
+                    return None, []
+                occupant, existing_record = existing_record, None
+            if existing_record is None and is_folder:
+                # A marker stored under its raw key is moved to its folder's ID in place, so what
+                # points at its record (a saved selection) still finds it. The move retires an occupant.
+                legacy = await legacy_marker_record(
+                    self.data_entities_processor, self.connector_id, bucket_name, normalized_key
+                )
+                if legacy:
+                    existing_record = legacy
+                    self._legacy_markers_found.add(existing_record.external_record_id)
+                    self._moved_record_ids[existing_record.id] = existing_record.external_record_id
+            if occupant is not None and existing_record is None:
+                # No record of this marker's own to move in: the one there stays its record. Deleting it
+                # frees no ID (a save restores a trashed record at its ID) and detaches its children.
+                existing_record = occupant
+            if is_folder:
+                self._listed_marker_ids.add(external_record_id)
 
             if existing_record:
                 stored_revision = existing_record.external_revision_id or ""
@@ -1447,10 +1693,20 @@ class GCSConnector(BaseConnector):
                         self.logger.debug(
                             f"Stored revision missing for {normalized_key}, processing record"
                         )
-            elif current_revision_id:
+            elif current_revision_id and is_file:
+                # A folder is its key alone: no content to follow, and a marker's record id is
+                # not its key, so a presence check of that id would not find the marker.
                 existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
                     self.connector_id, current_revision_id
                 )
+                if existing_record and (
+                    getattr(existing_record, "is_file", None) is False
+                    or str(existing_record.external_record_id or "").endswith("/")
+                ):
+                    # A folder holds no content, so a file cannot have moved from one. A marker's
+                    # revision is its key; one stored before that is under its raw key ("a/"),
+                    # which no file has, and a base record (Arango, PostgreSQL) has no is_file.
+                    existing_record = None
                 if existing_record and (
                     existing_record.id in self._moved_record_ids or await self._still_in_bucket(existing_record)
                 ):
@@ -1476,14 +1732,20 @@ class GCSConnector(BaseConnector):
             mime_type = (MimeTypes.FOLDER.value if is_folder
                          else obj.get("ContentType") or get_mimetype_for_gcs(normalized_key))
 
-            parent_path = get_parent_path_from_key(normalized_key)
+            if is_folder:
+                parent_path = (folders_above(folder_path) or [None])[-1]
+            else:
+                parent_path = get_parent_path_from_key(normalized_key)
             parent_external_id = f"{bucket_name}/{parent_path}" if parent_path else None
             parent_record_type = RecordType.FILE if parent_path else None
 
             web_url = self._generate_web_url(bucket_name, normalized_key)
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
-            record_name = normalized_key.rstrip("/").split("/")[-1] or normalized_key.rstrip("/")
+            if is_folder:
+                record_name = folder_record_name(folder_path)
+            else:
+                record_name = normalized_key.rstrip("/").split("/")[-1] or normalized_key.rstrip("/")
 
 
             version = 0 if not existing_record else existing_record.version + 1
@@ -1511,7 +1773,7 @@ class GCSConnector(BaseConnector):
                 size_in_bytes=obj.get("Size", 0) if is_file else 0,
                 is_file=is_file,
                 extension=extension,
-                path=normalized_key,
+                path=folder_path or normalized_key,
                 mime_type=mime_type,
                 md5_hash=obj.get("Md5Hash"),
                 crc32_hash=obj.get("Crc32c"),
@@ -1857,6 +2119,13 @@ class GCSConnector(BaseConnector):
             non_updated_records = []
 
             for record in record_results:
+                if (isinstance(record, FileRecord) and not record.is_file) or (
+                    isinstance(record.external_record_id, str) and record.external_record_id.endswith("/")
+                ):
+                    # A folder has no content to refresh, and its id read as a key names another
+                    # object: a file of the marker's name for "a", the marker of the folder above
+                    # for the folder an empty key segment implies ("a/" for "a//b").
+                    continue
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(
                         org_id, record

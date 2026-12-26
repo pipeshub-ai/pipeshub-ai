@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.sync_point import FailedItems
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -1480,6 +1481,128 @@ class TestFailedObjectCheckpoint:
         await connector._sync_bucket_prefix("b1", "", FolderScope(), _AllRecorded(), [])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "folders"), [("d//x.txt", ["d", "d/"]), ("d//", ["d"])],
+                             ids=["needs-its-old-id", "needs-its-new-id"])
+    async def test_a_queued_marker_move_is_saved_before_a_folder_needs_its_ids(
+            self, connector, key, folders) -> None:
+        # The legacy "d/" leaves "b1/d/" for "b1/d": "d//x.txt" needs a folder "b1/d/" of its own, and
+        # "d//" the folder "b1/d" the move goes to, which must not stand there before the move does.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0]), (key, _JAN[0])])
+        legacy, file = MagicMock(id="legacy", external_record_id="b1/d"), MagicMock(id="x")
+        events: list = []
+
+        async def process(obj: dict, bucket_name: str) -> tuple:
+            if obj["Key"] == "d/":
+                connector._moved_record_ids.setdefault("b1", {})["legacy"] = "b1/d/"
+                return legacy, []
+            return file, []
+
+        processor = connector.data_entities_processor
+        processor.get_records_by_external_ids = AsyncMock(return_value={})
+        processor.on_records_moved = AsyncMock(side_effect=lambda moves: events.append(("moved", moves)))
+        connector._process_s3_object = AsyncMock(side_effect=process)
+        connector._ensure_parent_folders_exist = AsyncMock(
+            side_effect=lambda bucket, segments, key="": events.append(("folders", segments)))
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
+
+        assert events[:2] == [("moved", [("b1/d/", legacy, [])]), ("folders", folders)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", ["flush", "processing"])
+    async def test_only_a_failed_write_outside_an_objects_processing_leaves_the_bucket_unseen(
+            self, connector, failing) -> None:
+        # A batch saved early for "d//" may hold other objects' records: the full sync must not unlink them.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0]), ("d//", _JAN[0])], raising={"d//"} if failing == "processing" else ())
+        legacy = MagicMock(id="legacy", external_record_id="b1/d")
+        process = connector._process_s3_object.side_effect
+
+        async def queue_the_marker_move(obj: dict, bucket_name: str) -> tuple:
+            if obj["Key"] == "d/":
+                connector._moved_record_ids.setdefault("b1", {})["legacy"] = "b1/d/"
+                return legacy, []
+            return await process(obj, bucket_name)
+
+        connector._process_s3_object = AsyncMock(side_effect=queue_the_marker_move)
+        connector.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={})
+        connector.data_entities_processor.on_records_moved = AsyncMock(
+            side_effect=[RuntimeError("db"), None] if failing == "flush" else None)
+        connector._skipped_part_of_a_bucket = False
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
+
+        assert connector._skipped_part_of_a_bucket is (failing == "flush")
+
+    @pytest.mark.asyncio
+    async def test_objects_set_aside_are_saved_a_batch_at_a_time(self, connector) -> None:
+        connector.batch_size = 2
+        connector._ensure_parent_folders_exist = AsyncMock()
+        connector._process_s3_object = AsyncMock(side_effect=lambda obj, _b: (MagicMock(id=obj["Key"]), []))
+        connector._save_records = AsyncMock()
+        parked = [({"Key": f"!d/{n}.txt"}, ["!d"], "", None) for n in range(5)]
+
+        records = await connector._process_parked("bucket", parked, FailedItems(), set())
+
+        assert connector._save_records.await_count == 2, "two full batches saved on the way"
+        assert [r.id for r, _ in records] == ["!d/4.txt"], "the rest is left for the caller's save"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["no-record", "raises"])
+    async def test_an_object_set_aside_that_fails_keeps_the_full_sync_from_unlinking(self, connector, failure) -> None:
+        # Its stored record is kept by the listing; an unlink after a full sync would strip its links.
+        connector._ensure_parent_folders_exist = AsyncMock()
+        if failure == "raises":
+            connector._process_s3_object = AsyncMock(side_effect=RuntimeError("lookup failed"))
+        else:
+            connector._process_s3_object = AsyncMock(return_value=(None, []))
+        failed, listed = FailedItems(), set()
+
+        records = await connector._process_parked(
+            "bucket", [({"Key": "/d//"}, ["d"], "bucket/d//", None)], failed, listed)
+
+        assert records == [] and failed.count == 1
+        assert connector.full_sync_coverage().complete is False
+        assert "bucket/d//" in listed and "bucket/d//" in connector._failed_legacy_ids
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved_position", [True, False], ids=["resumed", "from-the-start"])
+    async def test_a_listing_resumed_from_a_saved_position_marks_its_bucket(self, connector, saved_position) -> None:
+        # Its markers before the saved position are unseen; one listed from the start sees them all.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("a.txt", None)])
+        if saved_position:
+            connector.record_sync_point.saved["FILE/bucket/b1"] = {"continuation_token": "t", "listing_started_at": 1}
+        seen: list[bool] = []
+
+        async def process(obj: dict, bucket_name: str) -> tuple[MagicMock, list]:
+            seen.append(bucket_name in connector._resumed_buckets)
+            return MagicMock(), []
+
+        connector._process_s3_object = AsyncMock(side_effect=process)
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), set(), [])
+
+        assert seen == [saved_position]
+
+    @pytest.mark.asyncio
+    async def test_a_listing_leaves_other_buckets_marker_reservations_alone(self, connector) -> None:
+        # Buckets are listed at the same time: one must not clear another's failed-marker reservation.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [])
+        connector._failed_legacy_ids = {"other/d/", "b1/old/"}
+        connector._legacy_markers_found = {"other/e/", "b1/older/"}
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), set(), [])
+
+        assert connector._failed_legacy_ids == {"other/d/"} and connector._legacy_markers_found == {"other/e/"}
+
+    @pytest.mark.asyncio
     async def test_a_failed_object_holds_the_checkpoint_before_it(self, connector):
         self._prepare(connector, [("a.pdf", _JAN[0]), ("b.pdf", _JAN[1]), ("c.pdf", _JAN[2])], failing={"b.pdf"})
 
@@ -1584,3 +1707,37 @@ class TestFailedObjectCheckpoint:
 
         with pytest.raises(RuntimeError, match="db"):
             await self._sync(connector)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["fails", "raises", "saved"])
+    async def test_a_marker_keeps_the_record_stored_under_its_raw_key(self, connector, outcome) -> None:
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0])], failing={"d/"} if outcome == "fails" else (),
+                      raising={"d/"} if outcome == "raises" else ())
+
+        if outcome == "saved":
+            process = connector._process_s3_object.side_effect
+
+            async def found_its_legacy_record(obj: dict, bucket_name: str) -> tuple:
+                connector._legacy_markers_found.add("b1/d/")
+                return await process(obj, bucket_name)
+            connector._process_s3_object = AsyncMock(side_effect=found_its_legacy_record)
+
+        listed, _ = await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
+
+        # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
+        assert "b1/d/" in listed
+        # Not converted, the ID stays this marker's: a later folder of this run must not take it.
+        assert ("b1/d/" in connector._failed_legacy_ids) is (outcome != "saved")
+
+    @pytest.mark.asyncio
+    async def test_a_marker_does_not_keep_the_folder_an_empty_segment_implied(self, connector) -> None:
+        # "b1/d/" was the folder of "d//x.txt", deleted since; the marker "d/" is its folder "b1/d".
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0])])
+
+        listed, _ = await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d", "b1/d/"}, [])
+
+        assert "b1/d" in listed and "b1/d/" not in listed

@@ -13,7 +13,10 @@ from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
     folder_path_problems,
+    folder_record_name,
+    folders_above,
     listed_record_ids,
+    marker_folder_path,
     remove_records_not_listed,
     remove_records_outside_scope,
 )
@@ -341,9 +344,46 @@ class TestCleanUpScope:
 class TestRemoveRecordsNotListed:
     def test_a_listed_object_keeps_the_folders_above_it(self) -> None:
         assert listed_record_ids("b1", "a/b/c.txt") == {"b1/a", "b1/a/b", "b1/a/b/c.txt"}
-        assert listed_record_ids("b1", "a/b/") == {"b1/a", "b1/a/b", "b1/a/b/"}
+        # A folder marker is the folder it stands for, so "a/b/" keeps the record "a/b" only.
+        assert listed_record_ids("b1", "a/b/") == {"b1/a", "b1/a/b"}
         assert listed_record_ids("b1", "/top.txt") == {"b1/top.txt"}
         assert listed_record_ids("b1", "") == set()
+
+    def test_an_empty_segment_is_a_folder_of_its_own(self) -> None:
+        # The connectors store "double//slash.txt" under "double" -> "double/", so a full
+        # listing keeps both folders, or the sweep would delete the inner one every run.
+        assert listed_record_ids("b1", "double//slash.txt") == {
+            "b1/double", "b1/double/", "b1/double//slash.txt"}
+        assert listed_record_ids("b1", "a//b/") == {"b1/a", "b1/a/", "b1/a//b"}
+        # The marker "a//" stands for the folder "a/", named "/" inside "a".
+        assert listed_record_ids("b1", "a//") == {"b1/a", "b1/a/"}
+
+    def test_a_folder_marker_stands_for_its_key_less_one_slash(self) -> None:
+        assert [marker_folder_path(k) for k in ("a/b/", "a//", "/a/", "a/b")] == ["a/b", "a/", "a", "a/b"]
+        assert [folders_above(p) for p in ("a", "a/", "a//b", "a/b/c")] == [[], ["a"], ["a", "a/"], ["a", "a/b"]]
+
+    @pytest.mark.asyncio
+    async def test_the_folder_of_an_empty_segment_is_kept_by_the_sweep(self) -> None:
+        record = TestRemoveRecordsOutsideScope.record
+        processor = MagicMock()
+        processor.get_records_in_record_group = AsyncMock(return_value=[
+            record("outer", "b1/double", folder=True),
+            record("inner", "b1/double/", folder=True),
+            record("file", "b1/double//slash.txt"),
+        ])
+        processor.on_record_deleted = AsyncMock()
+
+        result = await remove_records_not_listed(
+            processor, "c", "b1", [""], listed_record_ids("b1", "double//slash.txt"), logging.getLogger("t"))
+
+        processor.on_record_deleted.assert_not_awaited()
+        assert result == CleanupResult(removed=0, failed=0)
+
+    def test_the_folder_of_an_empty_segment_has_a_name(self) -> None:
+        assert folder_record_name("a/b") == "b"
+        assert folder_record_name("a") == "a"
+        assert folder_record_name("double/") == "/"
+        assert folder_record_name("a//") == "/"
 
     @pytest.mark.asyncio
     async def test_removes_only_what_the_listed_prefix_no_longer_holds(self) -> None:
@@ -419,3 +459,72 @@ class TestFolderPathProblems:
 
     def test_no_folder_filter_is_fine(self) -> None:
         assert folder_path_problems({}) == []
+
+
+class TestLegacyMarkerRecord:
+    """A marker's record from before it was the folder its key stands for, under its raw key."""
+
+    @staticmethod
+    async def _found(stored: object) -> object:
+        from app.connectors.core.registry.folder_scope import legacy_marker_record
+
+        processor = MagicMock()
+        processor.get_record_by_external_id = AsyncMock(return_value=stored)
+        found = await legacy_marker_record(processor, "c1", "bucket", "d/")
+        processor.get_record_by_external_id.assert_awaited_once_with("c1", "bucket/d/")
+        return found
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("revision", ["bucket/etag", "bucket/d/|"], ids=["content", "no-etag"])
+    async def test_a_marker_stored_under_its_raw_key_is_found(self, revision) -> None:
+        stored = MagicMock(external_record_id="bucket/d/", external_revision_id=revision)
+        assert await self._found(stored) is stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("revision", [None, "bucket/d//|"], ids=["implied", "from-its-own-marker"])
+    async def test_the_folder_an_empty_segment_implies_is_not_taken_for_one(self, revision) -> None:
+        # "bucket/d/" is also the folder "d//x" implies, saved with no revision or from the marker "d//".
+        stored = MagicMock(external_record_id="bucket/d/", external_revision_id=revision)
+        assert await self._found(stored) is None
+
+    @pytest.mark.asyncio
+    async def test_nothing_stored_is_nothing_found(self) -> None:
+        assert await self._found(None) is None
+
+
+class TestMovesNotYetSaved:
+    """A batch saved again after its moves committed must not move the record that took an old ID."""
+
+    @staticmethod
+    async def _split(holders: dict) -> tuple:
+        from app.connectors.core.registry.folder_scope import moves_not_yet_saved
+
+        processor = MagicMock()
+        processor.get_records_by_external_ids = AsyncMock(return_value=holders)
+        moved = MagicMock(id="legacy", external_record_id="bucket/d")
+        new = MagicMock(id="new", external_record_id="bucket/d/")
+        result = await moves_not_yet_saved(processor, "c1", [(new, [])], [("bucket/d/", moved, ["p"])])
+        processor.get_records_by_external_ids.assert_awaited_once_with("c1", ["bucket/d/"])
+        return result, moved, new
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("holder", [None, "legacy"], ids=["nothing-there", "the-moved-record"])
+    async def test_a_move_from_an_id_its_record_still_holds_or_nobody_holds_is_kept(self, holder) -> None:
+        holders = {"bucket/d/": MagicMock(id=holder)} if holder else {}
+        (records, moves), moved, new = await self._split(holders)
+        assert moves == [("bucket/d/", moved, ["p"])] and records == [(new, [])]
+
+    @pytest.mark.asyncio
+    async def test_a_move_whose_old_id_another_record_holds_is_written_in_place(self) -> None:
+        (records, moves), moved, new = await self._split({"bucket/d/": MagicMock(id="new")})
+        assert moves == [] and records == [(moved, ["p"]), (new, [])]
+
+    @pytest.mark.asyncio
+    async def test_no_moves_reads_nothing(self) -> None:
+        from app.connectors.core.registry.folder_scope import moves_not_yet_saved
+
+        processor = MagicMock()
+        processor.get_records_by_external_ids = AsyncMock()
+        records = [(MagicMock(), [])]
+        assert await moves_not_yet_saved(processor, "c1", records, []) == (records, [])
+        processor.get_records_by_external_ids.assert_not_awaited()
