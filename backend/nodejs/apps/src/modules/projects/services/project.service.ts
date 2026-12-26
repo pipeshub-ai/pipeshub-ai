@@ -328,6 +328,7 @@ export class ProjectService {
     patch: UpdateProjectInput,
     callerTeamIds: string[] = [],
     extension?: ProjectUpdateExtension,
+    expected?: ProjectPatch,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -385,7 +386,7 @@ export class ProjectService {
     const movesAccess =
       patch.visibility !== undefined && patch.visibility !== project.visibility;
     if (movesAccess) refuseUnkeptAclVersions();
-    const saved = await this.write(projectId, changes);
+    const saved = await this.write(projectId, changes, expected);
     if (movesAccess) {
       await bumpAclVersions('project', orgId, [projectId]);
     }
@@ -396,8 +397,12 @@ export class ProjectService {
   private static async write(
     projectId: string,
     changes: ProjectPatch,
+    expected?: ProjectPatch,
   ): Promise<ProjectDto> {
-    const saved = await getProjectRepository().update(projectId, changes);
+    const repository = getProjectRepository();
+    const saved = await (expected
+      ? repository.update(projectId, changes, expected)
+      : repository.update(projectId, changes));
     if (!saved) {
       throw new NotFoundError('Project not found');
     }

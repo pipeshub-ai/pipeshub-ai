@@ -190,6 +190,8 @@
       "ref": "pipeshubai/pipeshub-ai:latest",
       "category": "first-party",
       "files": [
+        "deployment/docker-compose/docker-compose.external-neo4j.yml",
+        "deployment/docker-compose/docker-compose.external-qdrant.yml",
         "deployment/docker-compose/docker-compose.parsing.yml",
         "deployment/docker-compose/docker-compose.prod-legacy.yml",
         "deployment/docker-compose/docker-compose.yml",

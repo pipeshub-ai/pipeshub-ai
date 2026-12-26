@@ -755,6 +755,143 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
     });
 
+    describe('a stop during a pass, which comes before running answers are saved', () => {
+      /** A pass over `a` and `b` that is held at `a` until `release`. */
+      const held = async (chatNodes?: ConstructorParameters<typeof PartReconciler>[0]['chatNodes']) => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        store.sessions.set('b', { messages: turn('b', 2000) });
+        const at: string[] = [];
+        let release = (): void => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const released: string[] = [];
+        const r = new PartReconciler({
+          ingestion: Object.assign(Object.create(ingestion) as PartIngestion, {
+            syncSession: async (org: string, s: string) => {
+              at.push(s);
+              await gate;
+              return ingestion.syncSession(org, s);
+            },
+          }),
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: { ...ALWAYS, release: (name: string) => Promise.resolve(void released.push(name)) },
+          holderId: 'h',
+          logger: silentHarnessLogger,
+          chatNodes,
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && at.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        return { r, pass, at, release, released };
+      };
+
+      it('starts no chat-node traversal for the org it stopped in: the next pass has it', async () => {
+        const traversed: string[] = [];
+        const { r, pass, release } = await held({
+          reconcileOrg: (org: string) => Promise.resolve((traversed.push(org), { put: 0, removed: 0 })),
+          eraseOrg: () => Promise.resolve(0),
+        });
+        const stopped = r.stop();
+        release();
+        await stopped;
+        await pass;
+        expect(traversed).to.deep.equal([]);
+      });
+
+      it('ends after the conversation it is at, and starts no other pass', async () => {
+        const { r, pass, at, release } = await held();
+        const stopped = r.stop();
+        r.reconcileSoon(ORG);
+        release();
+        await stopped;
+        await pass;
+        expect(at).to.deep.equal(['a']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
+        expect(await r.tick()).to.equal(null);
+      });
+
+      /** Runs `stop()` on a fake clock: whether it is still waiting just before 2 s, and that it ends at 2 s. */
+      const stopAtLimit = async (r: PartReconciler): Promise<boolean> => {
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          let ended = false;
+          const stopped = r.stop().then(() => (ended = true));
+          await clock.tickAsync(1_999);
+          const waiting = !ended;
+          await clock.tickAsync(1);
+          await stopped;
+          return waiting;
+        } finally {
+          clock.restore();
+        }
+      };
+
+      it('waits two seconds for a store that never answers, and still asks for the lease to be given up', async () => {
+        const { r, released } = await held();
+        expect(await stopAtLimit(r)).to.equal(true);
+        expect(released).to.deep.equal(['memory-part-reconciler']);
+      });
+
+      const reconciler = (over: Partial<ConstructorParameters<typeof PartReconciler>[0]>) =>
+        new PartReconciler({
+          ingestion,
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: ALWAYS,
+          holderId: 'h',
+          logger: silentHarnessLogger,
+          ...over,
+        });
+
+      it('waits no longer when the lease store never answers either', async () => {
+        const r = reconciler({ lease: { ...ALWAYS, release: () => new Promise(() => undefined) } });
+        expect(await stopAtLimit(r)).to.equal(true);
+      });
+
+      it('gives a lease back that came only after the stop', async () => {
+        const released: string[] = [];
+        let grant: (held: boolean) => void = () => undefined;
+        const r = reconciler({
+          lease: {
+            ...ALWAYS,
+            tryAcquire: () => new Promise<boolean>((resolve) => (grant = resolve)),
+            release: (name: string) => Promise.resolve(void released.push(name)),
+          },
+        });
+        const pass = r.tick();
+        await stopAtLimit(r);
+        grant(true);
+        expect(await pass).to.equal(null);
+        expect(released).to.have.length(2);
+      });
+
+      it('ends while removed orgs are swept, before the next one and before any conversation', async () => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        const asked: string[] = [];
+        let answer = (): void => undefined;
+        const r = reconciler({
+          registry: Object.assign(Object.create(registry) as typeof registry, {
+            orgs: () => Promise.resolve(['gone-1', 'gone-2']),
+          }),
+          orgDeleted: (org: string) => {
+            asked.push(org);
+            return new Promise<boolean>((resolve) => (answer = () => resolve(false)));
+          },
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && asked.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        const stopped = r.stop();
+        answer();
+        await stopped;
+        await pass;
+        expect(asked).to.deep.equal(['gone-1']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 0, holders: 0 });
+      });
+    });
+
     it('one conversation that cannot be processed is skipped and logged; the rest of its org is reconciled', async () => {
       store.sessions.set('a', { messages: turn('a', 1000) });
       store.sessions.set('b', { messages: turn('b', 2000) });
