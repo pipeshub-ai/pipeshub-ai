@@ -3326,7 +3326,6 @@ describe('UserController', () => {
         // An admin other than the person removed: there is an heir.
         req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
         mockUser.purge = { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 };
-        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         sinon.stub(Users, 'updateOne').resolves({} as any);
         mockEventService.publishEvent.callsFake(async (event: { eventType: string }) => void order.push(event.eventType));
         setProjectRepository({
