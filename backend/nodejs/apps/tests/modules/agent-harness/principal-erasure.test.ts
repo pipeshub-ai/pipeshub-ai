@@ -11,6 +11,8 @@ import sinon from 'sinon';
 import {
   ORG_JOB_WITHOUT_STEPS_WAIT_MS,
   PrincipalErasureRunner,
+  LIVE_ACCOUNT_LIMIT_MS,
+  LIVE_ACCOUNT_RECHECK_MS,
   UNSENT_SETTLE_MS,
   type OrgErasureSteps,
 } from '../../../src/modules/agent-harness/application/principal-erasure';
@@ -347,12 +349,27 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     await w.runner.tick(NOW + UNSENT_SETTLE_MS);
     expect(personalData(w)).to.deep.equal([]);
     expect(w.named('isMember')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
+    await w.runner.tick(NOW + LIVE_ACCOUNT_LIMIT_MS);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('an account still live when the wait ends may yet be marked deleted: the job looks again, and then erases', async () => {
+    let live = true;
+    const w = fullWorld(uploadsJob(), undefined, { isMember: () => Promise.resolve(live) });
+    await w.runner.tick(NOW);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 0, nextAttemptAt: NOW + LIVE_ACCOUNT_RECHECK_MS });
+    live = false;
+    await w.runner.tick(NOW + LIVE_ACCOUNT_RECHECK_MS);
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
+    expect(w.named('eraseUserCp')).to.have.length(1);
     expect(w.stored()).to.equal(null);
   });
 
   for (const step of ['control_plane', 'cost_ledger', 'engine_choices'] as const)
     it(`an account restored while the job waits at ${step} loses nothing more`, async () => {
-      const w = fullWorld(uploadsJob({ step }), undefined, { isMember: () => Promise.resolve(true) });
+      const w = fullWorld(uploadsJob({ step, requestedAt: NOW - LIVE_ACCOUNT_LIMIT_MS }), undefined, { isMember: () => Promise.resolve(true) });
       await w.runner.tick(NOW);
       expect(personalData(w)).to.deep.equal([]);
       expect(w.stored()).to.equal(null);

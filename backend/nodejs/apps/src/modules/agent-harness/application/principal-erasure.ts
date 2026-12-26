@@ -90,7 +90,7 @@ export interface PrincipalErasureDependencies<Tx> {
   orgSteps: OrgErasureSteps | null;
   recorder: SessionOwnerRecorder<Tx> | null;
   unsent: UnsentUploads | null;
-  /** Whether the account is live again (restored since the deletion); absent: no user records here. */
+  /** Whether the account is live (restored since, or not marked deleted yet); absent: no user records here. */
   members?: OrgMemberLookup | null;
   /** Absent: no control plane in this deployment, so the user owns nothing there. */
   controlPlane?: UserControlPlaneEraser | null;
@@ -116,6 +116,14 @@ const UNSENT_PAGES = 20;
  * deleted, and a message sent just before is written by then, so its files count as carried.
  */
 export const UNSENT_SETTLE_MS = 5 * 60_000;
+
+/**
+ * How long after the deletion an account that is live may still be marked deleted: the job is written first, and the
+ * deletion's later steps have no limit of their own. Until then the job looks again; after it, the account was restored
+ * (or never deleted) and keeps its data. A new deletion starts this anew.
+ */
+export const LIVE_ACCOUNT_LIMIT_MS = DAY_MS;
+export const LIVE_ACCOUNT_RECHECK_MS = 15 * 60_000;
 
 /** The steps that erase what the person holds; the ones before them finish the conversations that moved. */
 const PERSONAL_STEPS: ReadonlySet<string> = new Set<UserErasureStep>([
@@ -317,8 +325,9 @@ export class PrincipalErasureRunner<Tx> {
   }
 
   /**
-   * A step that erases what the person holds, run once the deletion has settled and only while the account is still
-   * deleted: one restored since keeps its data, so each of these steps is passed over and the job ends.
+   * A step that erases what the person holds, run once the deletion has settled and only while the account is
+   * deleted. A live one keeps its data: its deletion may still be on its way, so the step waits for it
+   * (`LIVE_ACCOUNT_LIMIT_MS`); after that each of these steps is passed over and the job ends.
    */
   private async ofDeletedPerson(
     job: PrincipalErasureJob,
@@ -333,6 +342,8 @@ export class PrincipalErasureRunner<Tx> {
       job.userId !== null &&
       (await members?.isMember(job.orgId, job.userId)) === true
     ) {
+      if (now < job.requestedAt + LIVE_ACCOUNT_LIMIT_MS)
+        return { kind: 'wait', at: now + LIVE_ACCOUNT_RECHECK_MS };
       this.logger.info(
         'principal_erasure.account_live',
         harnessLogMeta('principal_erasure.account_live', {
