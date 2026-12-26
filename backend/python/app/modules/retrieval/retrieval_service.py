@@ -82,6 +82,7 @@ from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
     is_storage_outage,
     join_flags,
+    join_published,
     merge_chunk_responses,
 )
 from app.modules.retrieval.people_filter import (
@@ -1342,6 +1343,8 @@ class RetrievalService:
         time_range: dict[str, int] | None,
         caller_user_id: str | None,
         people_self_user_id: str | None,
+        published_apart: PublishedMap | None = None,
+        published_only: PublishedMap | None = None,
     ) -> Scope:
         """``allowed_scope``, shared through ``flights`` only under people: an unfiltered or container
         search computes its own, inline."""
@@ -1350,7 +1353,9 @@ class RetrievalService:
             "caller_user_id": caller_user_id, "people_self_user_id": people_self_user_id,
         }
         if flights is None or not is_record_level(filter_groups):
-            return await self.allowed_scope(user_id, org_id, filter_groups, **kwargs)
+            return await self.allowed_scope(
+                user_id, org_id, filter_groups, **kwargs, published_apart=published_apart, published_only=published_only,
+            )
         key = scope_key(
             org_id=org_id, user_id=user_id, caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
             filter_groups=filter_groups, time_range=time_range, virtual_record_ids=virtual_record_ids_from_tool,
@@ -1369,8 +1374,14 @@ class RetrievalService:
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
         people_self_user_id: str | None = None,
+        published_apart: PublishedMap | None = None,
+        published_only: PublishedMap | None = None,
     ) -> Scope:
         """The scope ``search_with_filters`` searches in, for these inputs (see ``allowed_scope.Scope``).
+
+        ``published_apart`` receives what is published to a reader searching as themselves, and the scope is then their
+        own access alone, by its containers as without publications. ``published_only``: such a map, and the scope is
+        those records alone. Without either, the scope is both together, which lists every record the reader can read.
 
         Computed without the notes a search makes: the search notes ``trace_path`` and ``early_notices`` itself, so a
         scope shared by several searches is never noted by its computation.
@@ -1439,11 +1450,22 @@ class RetrievalService:
         # written for it: a filtered search never shares an entry with an unfiltered one.
         remembered = fallback_on and not record_level and narrow_access_memo.is_narrow(memo_key)
         try:
-            publication_scope = await self._publication_scope(
-                user_id, org_id, caller_user_id, filters, time_range,
-                record_level=record_level,
+            publication_scope = _PublicationScope(published_only, None) if published_only is not None else (
+                await self._publication_scope(
+                    user_id, org_id, caller_user_id, filters, time_range,
+                    record_level=record_level,
+                )
             )
-            if publication_scope is not None:
+            if published_apart is not None and publication_scope is not None and publication_scope.caller_own is None:
+                published_apart.update(publication_scope.published)
+                publication_scope = None
+            if published_only is not None:
+                remembered = False
+                containers = None
+                accessible_virtual_id_to_record_id = {vid: rid for vid, (rid, _) in published_only.items()}
+                published_via = {vid: publication for vid, (_, publication) in published_only.items()}
+                user = await self._get_user_cached(user_id, org_id)
+            elif publication_scope is not None:
                 # The exact record-id path: the publication union (or the caller's bound) is built up
                 # front, so the narrow-access memo, which only picks a route for own access, has no say.
                 remembered = False
@@ -1848,9 +1870,12 @@ class RetrievalService:
         several sources, one call each), so no such plan is made and the search fetches only what was asked for.
 
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
-        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
-        started = time.monotonic()
-        sink = _ChunkSink()
+        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter.
+
+        What is published to a reader searching as themselves is searched apart, over exactly those records, and joined
+        (``join_published``): their own access then keeps its container filter, whatever its size. No second search when
+        nothing is published to them.
+        shortcut: one search after the other; run them together if the second one's time shows in answers."""
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
@@ -1858,6 +1883,20 @@ class RetrievalService:
                 # Only when set, so a search without them makes the calls it always made.
                 **({"evidence_for": evidence_for} if evidence_for else {}), **({"exact": True} if exact else {}),
                 **({} if hosted_rerank else {"hosted_rerank": False})}
+        published: PublishedMap = {}
+        own = await self._search_in_chunks(args, {**opts, "_published_apart": published})
+        if not published:
+            return own
+        apart = await self._search_in_chunks(args, {**opts, "_published_only": published})
+        evidence = own.get("evidencePlan") or apart.get("evidencePlan")
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        return join_published(own, apart, size if evidence is None else max(size, evidence.search_limit))
+
+    async def _search_in_chunks(self, args: tuple[Any, ...], opts: dict[str, Any]) -> dict[str, Any]:
+        """One search, run once per chunk of an edition's narrowing (``search_with_filters``)."""
+        started = time.monotonic()
+        sink = _ChunkSink()
+        limit = args[4]
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1948,6 +1987,8 @@ class RetrievalService:
         hosted_rerank: bool = True,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
+        _published_apart: PublishedMap | None = None,
+        _published_only: PublishedMap | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
 
@@ -1988,6 +2029,7 @@ class RetrievalService:
                 user_id, org_id, filter_groups, scope_flights,
                 virtual_record_ids_from_tool=virtual_record_ids_from_tool, time_range=time_range,
                 caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
+                published_apart=_published_apart, published_only=_published_only,
             )
             if scope.trace_path is not None:
                 search_trace.note_path(scope.trace_path[0], memo=scope.trace_path[1])

@@ -154,3 +154,23 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
     if lost_to_storage(final) or lost_to_storage(earlier):
         return said_incomplete(out)
     return out
+
+
+#: What an answer says when one of its two searches (the reader's own access, what is published to them) failed.
+PUBLISHED_SEARCH_INCOMPLETE = "Some sources could not be searched, so these results may be incomplete."
+
+
+def join_published(own: dict[str, Any], published: dict[str, Any], limit: int) -> dict[str, Any]:
+    """The answer of the search over the reader's own access and that of the one over what is published to them: the best
+    ``limit`` passages, each once, one found by both as the reader's own. When one search failed, the other's passages
+    stand and the answer says it may be incomplete; with none, the failure is the answer."""
+    failed = [r for r in (own, published) if not (_is_success(r) or _is_nothing_found(r) or is_storage_outage(r))]
+    if failed:
+        other = published if failed[0] is own else own
+        if len(failed) > 1 or not _is_success(other):
+            return failed[0]
+        return {**other, "searchIncomplete": other.get("searchIncomplete") or PUBLISHED_SEARCH_INCOMPLETE, "searchDegraded": True}
+    joined = merge_chunk_responses([own, published], limit)
+    if _is_success(own) and _is_success(published):
+        joined["virtual_to_record_map"] = {**(published.get("virtual_to_record_map") or {}), **(own.get("virtual_to_record_map") or {})}
+    return joined

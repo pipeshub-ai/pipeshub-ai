@@ -16,7 +16,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
 from app.harness.knowledge.read_gate import RecordReadGate
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.interface.graph_db_provider import AccessibleContainers, IGraphDBProvider
 from harness_core.knowledge.publications import ReadGrant
 from tests.support import scope_world as sw
 
@@ -162,3 +162,109 @@ async def test_s11_a_nested_record_under_a_selected_group_is_inside_by_place(sha
     """rec-in sits in a folder under grp-1: its group comes from its own BELONGS_TO edge, not the folder."""
     filters = {"apps": [], "kb": [], "recordGroups": [sw.GRP_1], "strictScope": True}
     assert await _published_inside(shape, filters, [sw.REC_IN, sw.REC_OUT, sw.REC_G2]) == {sw.REC_IN, sw.REC_OUT}
+
+
+# What is published is searched apart from the reader's own access.
+
+
+async def _scope(**kwargs: Any) -> tuple[Any, Any]:  # noqa: ANN401
+    graph, _ = _graph()
+    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={})
+    graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(app_ids=frozenset({sw.APP_A})))
+    return graph, await _service(graph).allowed_scope(sw.USER, sw.ORG, {}, **kwargs)
+
+
+async def test_the_readers_own_access_keeps_its_containers_beside_a_publication() -> None:
+    """No list of every record the reader can read is built: a search index refuses one that is too long."""
+    published: dict[str, Any] = {}
+    graph, scope = await _scope(published_apart=published)
+    assert scope.use_containers and not scope.accessible and not scope.published_via
+    graph.get_accessible_virtual_record_ids.assert_not_awaited()
+    assert {vrid: rid for vrid, (rid, _) in published.items()} == PUBLISHED
+
+
+async def test_the_published_scope_is_those_records_alone() -> None:
+    only = {vrid: (rid, MagicMock(id="pub-1", mode="full")) for vrid, rid in PUBLISHED.items()}
+    graph, scope = await _scope(published_only=only)
+    assert not scope.use_containers
+    assert scope.accessible == PUBLISHED and set(scope.published_via) == set(PUBLISHED)
+    graph.get_accessible_virtual_record_ids.assert_not_awaited()
+    graph.get_accessible_containers.assert_not_awaited()
+
+
+async def test_each_search_filters_by_organization_and_its_own_scope() -> None:
+    graph, _ = _graph()
+    graph.get_records_by_record_ids = AsyncMock(return_value=[])
+    service = _service(graph)
+    await service.search_with_filters(queries=["q"], user_id=sw.USER, org_id=sw.ORG, filter_groups={})
+    own, published = [{**(c.kwargs.get("must") or {}), **(c.kwargs.get("should") or {})}
+                      for c in service.vector_db_service.filter_collection.await_args_list]
+    assert own["orgId"] == published["orgId"] == sw.ORG
+    assert published["virtualRecordId"] == list(PUBLISHED)
+    assert not set(PUBLISHED) & set(own.get("virtualRecordId") or [])
+
+
+async def _searches(answers: list[dict[str, Any]], published: dict[str, Any], **kwargs: Any) -> tuple[dict[str, Any], list[Any]]:  # noqa: ANN401
+    service = _service(_graph()[0])
+    calls: list[Any] = []
+
+    async def once(*_: Any, _published_apart: Any = None, _published_only: Any = None, **__: Any) -> dict[str, Any]:  # noqa: ANN401
+        calls.append(_published_only)
+        if _published_apart is not None:
+            _published_apart.update(published)
+        return answers[len(calls) - 1]
+
+    service._search_with_filters_once = once
+    return await service.search_with_filters(["q"], sw.USER, sw.ORG, {}, **kwargs), calls
+
+
+def _answer(*hits: tuple[str, float], status: str = "success", via: str = "own") -> dict[str, Any]:
+    return {
+        "status": status, "message": status, "records": [{"_key": f"r-{v}"} for v, _ in hits],
+        "searchResults": [{"score": s, "content": v, "via": via,
+                           "metadata": {"point_id": v, "virtualRecordId": v, "recordId": f"r-{v}"}} for v, s in hits],
+        "virtual_to_record_map": {v: {"via": via} for v, _ in hits},
+    }
+
+
+async def test_nothing_published_makes_no_second_search() -> None:
+    answer, calls = await _searches([_answer(("a", 0.5))], {})
+    assert calls == [None]
+    assert answer == _answer(("a", 0.5))
+
+
+async def test_the_two_answers_are_joined_within_the_limit_each_passage_once() -> None:
+    published = {"b": ("r-b", MagicMock())}
+    answer, calls = await _searches(
+        [_answer(("a", 0.9), ("b", 0.5), ("c", 0.1)), _answer(("d", 0.7), ("b", 0.5), via="published")], published, limit=3,
+    )
+    assert calls == [None, published]
+    assert [(h["content"], h["via"]) for h in answer["searchResults"]] == [("a", "own"), ("d", "published"), ("b", "own")]
+    assert answer["virtual_to_record_map"]["b"] == {"via": "own"}
+    assert {r["_key"] for r in answer["records"]} == {"r-a", "r-b", "r-d"}
+    assert "searchIncomplete" not in answer
+
+
+@pytest.mark.parametrize("failed", ["own", "published"])
+@pytest.mark.parametrize("status", ["error", "permission_check_unavailable"])
+async def test_one_failed_search_leaves_the_other_marked_incomplete(failed: str, status: str) -> None:
+    found, broken = _answer(("a", 0.5)), _answer(status=status)
+    answer, calls = await _searches([broken, found] if failed == "own" else [found, broken], {"b": ("r-b", MagicMock())})
+    assert len(calls) == 2, "never searched again more widely"
+    assert [h["content"] for h in answer["searchResults"]] == ["a"]
+    assert answer["searchIncomplete"] and answer["searchDegraded"] is True
+
+
+@pytest.mark.parametrize("other", ["error", "empty_response", "accessible_records_not_found"])
+async def test_a_failure_is_the_answer_when_the_other_search_found_nothing(other: str) -> None:
+    answer, _ = await _searches([_answer(status="permission_check_unavailable"), _answer(status=other)], {"b": ("r-b", MagicMock())})
+    assert answer["status"] == "permission_check_unavailable"
+    assert "searchIncomplete" not in answer
+
+
+async def test_a_search_on_a_callers_behalf_stays_one_bounded_search() -> None:
+    graph, _ = _graph()
+    service = _service(graph)
+    apart: dict[str, Any] = {}
+    scope = await service.allowed_scope("agent-creator", sw.ORG, {}, caller_user_id=sw.USER, published_apart=apart)
+    assert apart == {} and not scope.use_containers
