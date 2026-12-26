@@ -114,8 +114,8 @@ async def _structured_site(
         template=template,
         rendered=rendered if rendered is not None else _rendered(messages),
         params=params,
-        # An outage is raised, not returned as "no headers"; the parsers turn a call that was sent and failed into that.
-        call=lambda: invoke_with_structured_output_and_reflection(llm, messages, schema, raise_unavailable=True),
+        # The first call's failure is raised, not returned as "no headers"; the parsers turn all but an outage into that.
+        call=lambda: invoke_with_structured_output_and_reflection(llm, messages, schema, raise_call_errors=True),
         encode=lambda answer: answer.model_dump(),
         decode=schema.model_validate,
         cacheable=cacheable,

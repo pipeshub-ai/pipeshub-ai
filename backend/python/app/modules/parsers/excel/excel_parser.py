@@ -1886,15 +1886,24 @@ class ExcelParser:
 
                 # Limit parallel processing to at most 10 concurrent batches
                 semaphore = asyncio.Semaphore(10)
+                # Set by a batch that stops the record: its slot goes to a queued batch before the others are cancelled.
+                stopped = asyncio.Event()
 
                 async def limited_get_rows_text(
                     batch: list[Any],
                     _sem: asyncio.Semaphore = semaphore,
+                    _stopped: asyncio.Event = stopped,
                     _ts: str = table_summary,
                     _budget: RetryBudget = table_retry_budget,
                 ) -> list[str]:
                     async with _sem:
-                        texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
+                        if _stopped.is_set():
+                            return []
+                        try:
+                            texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
+                        except STOPS_THE_RECORD:
+                            _stopped.set()
+                            raise
                     # charged as the batch arrives, before the other batches' texts are gathered
                     self._output.charge_text(*texts)
                     return texts

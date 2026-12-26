@@ -384,7 +384,7 @@ class ParsingClient(BaseServiceClient):
             if (
                 code == ParseErrorCode.PARSE_BACKPRESSURE
                 and (rate_limited or details.get("sent") is False)
-                and not earlier_attempt_delivered(response)
+                and not (earlier_delivered or earlier_attempt_delivered(response))
             ):
                 # The model provider refused before any request left (its circuit is open), or is throttling and named a wait:
                 # carried as the cause, so the record waits for it without an attempt (``provider_refusal_wait``,

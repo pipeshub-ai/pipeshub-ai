@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from openpyxl import Workbook
 
+from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -42,6 +45,7 @@ from app.utils import table_enrichment
 from tests.support.paid_cache import MemoryResultStore, record_in_flight
 from tests.support.provider_errors import openai_error
 from tests.support.table_model import HEAD, FakeTableModel, make_rows
+from tests.unit.events.test_empty_file_ends_empty import _graph, _processor
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -219,6 +223,30 @@ async def test_the_record_waits_for_a_provider_that_cannot_serve_now(
     assert wait(raised.value) == WAIT_S
 
 
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@CANNOT_SERVE_NOW
+async def test_a_file_read_in_the_indexer_itself_hands_the_wait_on(kind: str, error: Callable[[], Exception]) -> None:
+    """With no parsing service the processor wraps what a parser raises: the wait must still be found in it."""
+    proc = _processor(_graph(f"a.{kind}", kind, "text/csv"))
+    proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+    proc._get_llm_for_role = AsyncMock(return_value=(_Down(error), {}))
+    proc.parsers |= {"csv": CSVParser(MagicMock()), "xlsx": ExcelParser(LOG, MagicMock())}
+    if kind == "csv":
+        events = proc.process_delimited_document("a.csv", "rec-1", b"Name,Offset\nREG1,0x01\nREG2,0x02\n", "vr-1")
+    else:
+        book = Workbook()
+        for row in _grid(1):
+            book.active.append(row)
+        book.save(raw := io.BytesIO())
+        events = proc.process_excel_document("a.xlsx", "rec-1", 1, "src", "org-1", raw.getvalue(), "vr-1")
+
+    with _record(), pytest.raises(DocumentProcessingError) as raised:
+        _ = [e async for e in events]
+
+    assert (provider_rate_limit_wait if error is throttled else provider_refusal_wait)(raised.value) == WAIT_S
+    proc._pipeline.return_value.apply.assert_not_awaited()  # nothing is stored as complete
+
+
 @pytest.mark.parametrize("path", [p for p in PATHS.args[1] if p is not _block_tables])
 async def test_a_call_that_was_sent_and_failed_keeps_its_plain_text(path: Callable[[object], Awaitable[object]]) -> None:
     """The block path raises when all its tables fail, as before: ``test_block_tables_keep_...`` covers it."""
@@ -293,23 +321,64 @@ async def test_a_throttled_row_batch_of_a_large_table_makes_the_record_wait(monk
         await table_enrichment.enrich_table_grid(model, [HEAD, *make_rows(40)], logger=LOG, known_header_row_count=1)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("error", "waits"), [(throttled, True), (refused, True), (failed_after_sending, False)])
-async def test_the_correction_of_an_unreadable_reply_follows_the_same_rule(error: Callable[[], Exception], waits: bool) -> None:
-    """The first reply did not parse and the call that asks for a correction is the one the provider does not serve."""
+@CANNOT_SERVE_NOW
+async def test_an_unreadable_reply_whose_correction_is_not_served_is_not_bought_again(
+    error: Callable[[], Exception], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With storing off nothing of the first reply is kept: the table gets plain text instead of a second bill for it."""
+    monkeypatch.delenv("PAID_CACHE_WRITE")
 
     class _Unreadable(_Down):
         async def ainvoke(self, messages: list, **kw: object) -> object:
-            if self.calls % 2 == 0:
+            if self.calls == 0:
                 self.calls += 1
                 return MagicMock(content="not json {", response_metadata={}, additional_kwargs={})
             return await super().ainvoke(messages, **kw)
 
+    with _record() as run:
+        [table] = await table_enrichment.enrich_tables(_Unreadable(error), [_grid(1)], logger=LOG)  # type: ignore[arg-type]
+    assert table.degraded and run.unstored
+
+
+async def test_an_answer_the_store_failed_to_keep_is_not_bought_again(
+    store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(store, "put", AsyncMock(side_effect=OSError("the store is down")))
     with _record():
-        if waits:
-            with pytest.raises(RecordMustWait):
-                await _docling_tables(_Unreadable(error))
-        else:
-            assert await _docling_tables(_Unreadable(error))
+        done, plain = await table_enrichment.enrich_tables(
+            _failing_from(2, throttled), [_grid(1), _grid(2)], logger=LOG, max_concurrent=1,  # type: ignore[arg-type]
+        )
+    assert not done.degraded and plain.failed
+
+
+async def test_a_reply_not_worth_storing_does_not_stop_the_record_from_waiting() -> None:
+    """A model that leaves a row out is asked again on the retry; every whole answer is stored, so the retry gets further."""
+    model = FakeTableModel(lambda _k, _ids, n: "skip:1" if n == 1 else "nonretryable", stop=throttled())
+    with _record(), pytest.raises(RecordMustWait):
+        await table_enrichment.enrich_tables(model, [_grid(1), _grid(2)], logger=LOG, max_concurrent=1)  # type: ignore[arg-type]
+
+
+async def test_the_queued_row_batches_of_a_sheet_never_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEXING_TABLE_ROW_BATCH_SIZE", "1")
+    parser = _excel(MagicMock())
+    parser.workbook = MagicMock(sheetnames=["S"])
+    rows = [[{"header": "Name", "value": f"REG{i}", "row": i}] for i in range(30)]
+    monkeypatch.setattr(parser, "get_tables_in_sheet", AsyncMock(return_value=[{**_SHEET_TABLE, "data": rows}]))
+    monkeypatch.setattr(parser, "get_table_summary", AsyncMock(return_value="Registers"))
+    started = 0
+
+    async def get_rows_text(_batch: list, _summary: str, **_kw: object) -> list[str]:
+        nonlocal started
+        started += 1
+        if started == 10:
+            raise RecordMustWait(throttled())
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(parser, "get_rows_text", get_rows_text)
+    with _record(), pytest.raises(RecordMustWait):
+        await parser.process_sheet_with_summaries(MagicMock(), "S", [0])
+    assert started == 10
 
 
 async def test_the_tables_in_flight_are_cancelled_and_the_queued_ones_never_start() -> None:
@@ -326,7 +395,7 @@ async def test_the_tables_in_flight_are_cancelled_and_the_queued_ones_never_star
                 await asyncio.sleep(0)
                 raise throttled()
             try:
-                await asyncio.sleep(30)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cancelled.append(table)
                 raise
