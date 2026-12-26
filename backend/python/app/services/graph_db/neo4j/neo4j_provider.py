@@ -26362,12 +26362,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                   AND NOT {hides(p, state=state)}
                   AND {self._kh_v3_seed_hop(c, p, state=state)} AND {walk_seeded} AND {below_member_seeded}
                   AND ({seed} OR {self._kh_v3_below_a_seed(p, state=state, inline=grant_once if inline_seeds is None else inline_seeds, reached=parent_reached)}))
-                OR (NOT {deleted(c, state=state)}
-                  AND NOT {hides(p, state=state)}
+                OR (NOT {deleted(c, state=state)} AND NOT {hides(p, state=state)}
                   AND ({c}.id IN $declaredScope
-                       OR ({c}:Record AND size($declaredScope) > 0 AND EXISTS {{
-                           ({c})-[:BELONGS_TO]->(sg:RecordGroup) WHERE sg.id IN $declaredScope
-                       }}))))
+                    OR ({c}:Record AND size($declaredScope) > 0 AND EXISTS {{ ({c})-[:BELONGS_TO]->(sg:RecordGroup) WHERE sg.id IN $declaredScope }}))))
                 AND {visible}))"""
 
     def _kh_v3_below_a_seed(self, p: str, *, state: bool, inline: bool = False, reached: str = "false") -> str:
