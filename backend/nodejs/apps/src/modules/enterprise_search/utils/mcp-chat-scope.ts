@@ -38,6 +38,10 @@ const asPicked = (node: IAppliedFilterNode): IAppliedFilterNode => {
   return rest;
 };
 
+/** Whether a question was asked in a project, also one the chat has left since: only those say if they were narrowed. */
+const isOfProject = (stored: IAppliedFilters, inProject: boolean): boolean =>
+  inProject || stored.narrowed !== undefined;
+
 /**
  * Whether a question was asked with every source turned off. A project chat's question says so (`narrowed`), or, on an
  * older row, holds empty lists.
@@ -58,31 +62,35 @@ const placesOf = (
   stored: IAppliedFilters,
   inProject: boolean,
 ): IAppliedFilters => {
-  if (allTurnedOff(stored, inProject))
-    return { apps: [], kb: [], narrowed: true };
-  // Nobody narrowed this project chat: it goes on with the project's own sources.
-  if (inProject && stored.narrowed === false) return {};
   const nodes = nodesOf(stored);
   const picked = nodes.filter(isPicked);
-  if (picked.length > 0 && !picked.some(hasId))
-    throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
-  // Empty lists beside named sources, or on a row from before a missing list was kept absent, are no choice of none.
-  if (
-    picked.length === 0 &&
-    (nodes.length > 0 || BELOW_APP_LISTS.some((key) => stored[key] != null))
-  )
-    return {};
-  const places: IAppliedFilters = {};
-  for (const key of LISTS) {
-    const list = stored[key];
-    if (list == null) continue;
-    places[key] = list
-      .filter((node) => isPicked(node) && hasId(node))
-      .map(asPicked);
+  if (!picked.some(hasId)) {
+    // A project's own sources that nobody narrowed are the project's to give.
+    if (picked.length > 0 && !(inProject && stored.narrowed === false))
+      throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
+    if (isOfProject(stored, inProject))
+      return { apps: [], kb: [], narrowed: allTurnedOff(stored, inProject) };
+    // Empty lists beside named sources, or on a row from before a missing list was kept absent, are no choice of none.
+    if (nodes.length > 0 || BELOW_APP_LISTS.some((key) => stored[key] != null))
+      return {};
   }
-  if (Object.keys(places).length > 0 && stored.narrowed !== undefined)
-    places.narrowed = stored.narrowed;
-  return places;
+  return {
+    ...Object.fromEntries(
+      LISTS.flatMap((key) =>
+        stored[key] == null
+          ? []
+          : [
+              [
+                key,
+                stored[key]
+                  .filter((node) => isPicked(node) && hasId(node))
+                  .map(asPicked),
+              ],
+            ],
+      ),
+    ),
+    ...(stored.narrowed !== undefined && { narrowed: stored.narrowed }),
+  };
 };
 
 /** The request fields that ask with a stored question's sources, people and dates again, as the page does on reopening. */
@@ -99,6 +107,9 @@ export const requestScopeOf = (
         : [],
     ),
   );
+  // With no source to name, the project is what the question keeps to, also when it can't be loaded.
+  if (isOfProject(stored, inProject) && nodesOf(appliedFilters).length === 0)
+    filters.strictScope = true;
   if (stored.people?.length) {
     filters.people = stored.people.map(({ roles, ids }) => ({ roles, ids }));
     appliedFilters.people = stored.people;
@@ -111,7 +122,7 @@ export const requestScopeOf = (
   };
 };
 
-/** Whether a project chat's question says which sources the chat is on: an older one that only names some does not. */
+/** Whether a question says which sources its chat is on: one that only names some does not, unless it is marked. */
 const saysPlaces = (stored: IAppliedFilters): boolean =>
   stored.narrowed !== undefined ||
   nodesOf(stored).length === 0 ||
@@ -161,9 +172,9 @@ export async function keepChatScopeForMcp(
     const inProject =
       session?.sessionType !== 'agent' && session?.session.projectId != null;
     let latest: IAppliedFilters | undefined;
-    let scope: IAppliedFilters | undefined;
+    let places: IAppliedFilters | undefined;
     // To the start of the chat if need be: others may have asked since, and stopping early would search everything.
-    for (let skip = 0; session; skip += QUESTIONS_PER_READ) {
+    for (let skip = 0; session && !places; skip += QUESTIONS_PER_READ) {
       const rows = await repo.listMessages(sessionId, {
         orgId,
         order: 'desc',
@@ -177,24 +188,21 @@ export async function keepChatScopeForMcp(
           (row) =>
             startsTurn(row as Parameters<typeof startsTurn>[0]) &&
             rowAuthorOf(row, idOf(session.session.userId)) === userId,
-        );
-      if (latest === undefined && own[0]) {
-        latest = own[0].appliedFilters;
-        if (!latest) break;
-      }
-      const deciding = own.find(
-        ({ appliedFilters }) =>
-          appliedFilters && (!inProject || saysPlaces(appliedFilters)),
-      )?.appliedFilters;
-      if (latest && deciding) scope = withPlacesOf(latest, deciding);
-      if (scope || rows.length < QUESTIONS_PER_READ) break;
+        )
+        .map((row) => row.appliedFilters);
+      if (own.length > 0) latest ??= own[0] ?? {};
+      // In a project a question without a scope (one asked of the web) says nothing of the chat's sources.
+      const deciding = own.findIndex((stored) =>
+        stored ? saysPlaces(stored) : !inProject,
+      );
+      if (deciding >= 0) places = own[deciding] ?? {};
+      if (rows.length < QUESTIONS_PER_READ) break;
     }
-    scope ??= latest;
-    if (scope) {
+    if (latest || inProject) {
       // Dates sent with this question win over the stored ones.
       req.body = {
         ...body,
-        ...requestScopeOf(scope, inProject),
+        ...requestScopeOf(withPlacesOf(latest ?? {}, places ?? {}), inProject),
         ...turnDatesOf(body),
       };
     }

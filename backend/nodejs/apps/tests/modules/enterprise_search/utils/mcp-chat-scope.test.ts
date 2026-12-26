@@ -122,39 +122,73 @@ describe('a chat continued by the MCP chat tool', () => {
         .to.deep.equal({ durable: filters, older: filters, strictScope: true });
     });
 
+    /** The older route's filters without the mark that keeps the question in its project. */
+    const sources = ({ older }: { older: unknown }) => {
+      const { strictScope: _strict, ...rest } = older as Record<string, unknown>;
+      return rest;
+    };
+
     it('every source of a project chat turned off stays off, in the next follow-up too', async () => {
-      const off = { durable: null, older: { apps: [], kb: [] }, strictScope: true };
       for (const appliedFilters of [
         { apps: [], kb: [], narrowed: true },
         { apps: [], kb: [] },
         { apps: [], kb: [node(A, true)], narrowed: true },
       ]) {
+        const isOff = (body: Record<string, unknown>, chatProject?: object) => {
+          const run = asked(body, chatProject);
+          expect([run.durable, sources(run), run.strictScope], JSON.stringify(appliedFilters)).to.deep.equal([null, { apps: [], kb: [] }, true]);
+        };
         const { body } = await inProject([{ appliedFilters }]);
-        expect(asked(body, project), JSON.stringify(appliedFilters)).to.deep.equal(off);
-        const again = await inProject([{ appliedFilters: storedScopeOf(body) }]);
-        expect(asked(again.body, project)).to.deep.equal(off);
-        const left = await turn([{ appliedFilters: storedScopeOf(body) }]);
-        expect(asked(left.body), 'the chat left its project').to.deep.equal(off);
+        isOff(body, project);
+        isOff((await inProject([{ appliedFilters: storedScopeOf(body) }])).body, project);
+        // The chat left its project since.
+        isOff((await turn([{ appliedFilters: storedScopeOf(body) }])).body);
       }
     });
 
-    it("a project chat nobody narrowed goes on with the project's own sources", async () => {
-      const { body } = await inProject([{ appliedFilters: { apps: [], kb: [node(A), node(B)], narrowed: false, people: [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }] } }]);
-      expect(body.noSources).to.equal(undefined);
-      expect(asked(body, project)).to.deep.equal({
-        durable: { people: [{ roles: ['author'], ids: ['p-1'] }] },
-        older: { apps: [], kb: [A, B], people: [{ roles: ['author'], ids: ['p-1'] }] },
-        strictScope: true,
-      });
+    it("a project chat nobody narrowed goes on with the project's own sources, as listed, and stores them", async () => {
+      const people = [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }];
+      const stored = { apps: [], kb: [node(A), node(B)], narrowed: false, people };
+      const { body } = await inProject([{ appliedFilters: stored }]);
+      const filters = { apps: [], kb: [A, B], people: [{ roles: ['author'], ids: ['p-1'] }] };
+      expect(body.appliedFilters).to.deep.equal(stored);
+      expect(asked(body, project)).to.deep.equal({ durable: filters, older: filters, strictScope: true });
+      expect(asked(body).older, 'the project is not loaded').to.deep.equal(filters);
+      expect(asked((await turn([{ appliedFilters: storedScopeOf(body) }])).body).older, 'the chat left its project').to.deep.equal(filters);
     });
 
-    it('an older project question that only names sources leaves it to the one before it', async () => {
+    it('a project question with no source to name keeps to its project, also when that is not loaded', async () => {
+      for (const rows of [
+        [{ appliedFilters: { apps: [], kb: [node(A, true)], narrowed: false } }],
+        [{ appliedFilters: { apps: [], kb: [{ redacted: true }], narrowed: false } }],
+        [{ appliedFilters: { apps: [], kb: [node(A, true)] } }],
+        [{}],
+        [{ authorUserId: OTHER }],
+      ]) {
+        const { body } = await inProject(rows);
+        expect(sources(asked(body, project)), JSON.stringify(rows)).to.deep.equal({ apps: [], kb: [A, B] });
+        const left = (await turn([{ appliedFilters: storedScopeOf(body) }])).body;
+        for (const kept of [body, left]) {
+          const run = asked(kept);
+          expect([run.durable, sources(run), run.strictScope]).to.deep.equal([null, { apps: [], kb: [] }, true]);
+        }
+      }
+    });
+
+    it('a question that does not say which sources the chat is on leaves it to the one before it', async () => {
       const onlyNames = { appliedFilters: { apps: [], kb: [node(B, true)], createdAfter: '2026-02-02' } };
-      const rows = [onlyNames, ...Array.from({ length: 60 }, () => ({ authorUserId: OTHER })), { appliedFilters: { apps: [], kb: [node(A)], createdAfter: '2026-01-01' } }];
-      const { body } = await inProject(rows);
-      expect(asked(body, project).older).to.deep.equal({ apps: [], kb: [A] });
-      expect(body.createdAfter, "the latest question's dates").to.equal('2026-02-02');
-      expect((await inProject([onlyNames])).body, 'none before it').to.deep.equal({ query: 'next', createdAfter: '2026-02-02' });
+      const others = Array.from({ length: 60 }, () => ({ authorUserId: OTHER }));
+      const limited = { appliedFilters: { apps: [], kb: [node(A)], createdAfter: '2026-01-01' } };
+      for (const run of [(rows: object[]) => turn(rows), inProject]) {
+        const { body } = await run([onlyNames, ...others, limited]);
+        expect(asked(body, project).older).to.deep.equal({ apps: [], kb: [A] });
+        expect(body.createdAfter, "the latest question's dates").to.equal('2026-02-02');
+      }
+      // In a project: a question asked of the web stores no scope.
+      expect(asked((await inProject([{}, limited])).body, project).older).to.deep.equal({ apps: [], kb: [A] });
+      expect(asked((await inProject([{}, { appliedFilters: { apps: [], kb: [], narrowed: true } }])).body, project).older)
+        .to.deep.include({ apps: [], kb: [] });
+      expect((await turn([onlyNames])).body, 'none before it').to.deep.equal({ query: 'next', createdAfter: '2026-02-02' });
     });
 
     it('a source stored without its id: left out beside one that is open, and refused alone', async () => {
