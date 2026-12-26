@@ -71,6 +71,7 @@ from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     IPAddress,
     _ip_is_blocked,
+    announce_refused,
     is_never_allowed_address,
     literal_ip,
     private_addresses_blocked,
@@ -311,6 +312,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
         return  # nothing a client could connect to; a provider that needs it fails on its own
     ip = literal_ip(host)
     if (ip is not None and is_never_allowed_address(ip)) or host == "metadata.google.internal":
+        announce_refused(host if ip is None else ip)
         raise ValueError(
             f"Model endpoint {_shown(endpoint)} is a link-local or cloud metadata address, which is never allowed."
         )
@@ -319,6 +321,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
         and not is_platform_endpoint(endpoint)
         and (_ip_is_blocked(ip) if ip is not None else _is_locally_served_endpoint(f"//{host}"))
     ):
+        announce_refused(host if ip is None else ip)
         raise ValueError(
             f"Model endpoint {_shown(endpoint)} is a private or internal address, which this deployment "
             f"does not allow ({PRIVATE_ADDRESS_SWITCH_ENV})."

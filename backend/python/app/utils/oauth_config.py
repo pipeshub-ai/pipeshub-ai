@@ -23,6 +23,7 @@ from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     FetchError,
+    announce_refused,
     check_http_url_without_resolving,
     is_never_allowed_address,
     literal_ip,
@@ -480,6 +481,7 @@ def _refuse_unreachable_destination(key: str, host: str) -> None:
     ip = literal_ip(name) if name else None
     if is_allowed_host(name):
         if ip is not None and is_never_allowed_address(ip):
+            announce_refused(ip)
             raise ValueError(_oauth_destination_error(key))
         return
     allow_private = not private_addresses_blocked()
