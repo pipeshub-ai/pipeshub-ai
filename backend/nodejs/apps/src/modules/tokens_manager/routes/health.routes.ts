@@ -115,6 +115,45 @@ const probeFailure = (error: unknown): Record<string, unknown> =>
         error,
       };
 
+/** What a store check's line says when the check threw or did not answer in time. */
+const storeFailure = (error: unknown): Record<string, unknown> => {
+  const errorClass = classifyError(error);
+  return {
+    reason: errorClass === 'timeout' ? 'timeout' : 'check_failed',
+    error_class: errorClass,
+    error,
+  };
+};
+
+/** The same for a store client that answers false instead of throwing. */
+const storeAnswer = (healthy: boolean): Record<string, unknown> =>
+  healthy ? {} : { reason: 'check_failed' };
+
+/** What a service's line on GET /services says. Of an answer only its status and a fixed reason, never its body. */
+const serviceProbeFields = (
+  result: PromiseSettledResult<{ status: number; data?: unknown }>,
+): Record<string, unknown> => {
+  if (result.status === 'fulfilled') {
+    const { status, data } = result.value;
+    if (status !== 200) return probeAnswer(status);
+    const said = (data as { status?: unknown } | null | undefined)?.status;
+    if (said === 'healthy') return { status };
+    return {
+      status,
+      reason: said === 'degraded' ? 'degraded' : 'unexpected_answer',
+    };
+  }
+  const error: unknown = result.reason;
+  // axios rejects an answer that is not a 2xx: the service did answer.
+  const answered = (error as { response?: { status?: unknown } } | null)
+    ?.response?.status;
+  if (typeof answered === 'number') return probeAnswer(answered);
+  // Not probeFailure's `connector_refused`: here the service itself was asked.
+  return connectorRefused(error)
+    ? { reason: 'connection_refused', error_class: classifyError(error) }
+    : probeFailure(error);
+};
+
 const logger = Logger.getInstance({
   service: 'HealthStatus',
 });
@@ -607,9 +646,11 @@ export function createHealthRouter(
         try {
           await within(redis.get('health-check'), 'redis');
           services.redis = 'healthy';
+          noteCheck('redis', 'healthy');
           return true;
         } catch (error) {
           services.redis = 'unhealthy';
+          noteCheck('redis', 'unhealthy', storeFailure(error));
           return false;
         }
       };
@@ -621,10 +662,13 @@ export function createHealthRouter(
             tokenEventProducer.healthCheck(),
             'message broker',
           );
-          services.messageBroker = isBrokerHealthy ? 'healthy' : 'unhealthy';
+          const state: CheckState = isBrokerHealthy ? 'healthy' : 'unhealthy';
+          services.messageBroker = state;
+          noteCheck('message_broker', state, storeAnswer(isBrokerHealthy));
           return isBrokerHealthy;
         } catch (error) {
           services.messageBroker = 'unhealthy';
+          noteCheck('message_broker', 'unhealthy', storeFailure(error));
           return false;
         }
       };
@@ -636,10 +680,13 @@ export function createHealthRouter(
               mongooseService.healthCheck(),
               'mongodb',
             );
-            services.mongodb = isMongoHealthy ? 'healthy' : 'unhealthy';
+            const state: CheckState = isMongoHealthy ? 'healthy' : 'unhealthy';
+            services.mongodb = state;
+            noteCheck('mongodb', state, storeAnswer(isMongoHealthy));
             return isMongoHealthy;
           } catch (error) {
             services.mongodb = 'unhealthy';
+            noteCheck('mongodb', 'unhealthy', storeFailure(error));
             return false;
           }
         }
@@ -650,9 +697,11 @@ export function createHealthRouter(
         try {
           await within(readStoreEpoch(pgRuntime()), 'postgres');
           services.postgres = 'healthy';
+          noteCheck('postgres', 'healthy');
           return true;
-        } catch {
+        } catch (error) {
           services.postgres = 'unhealthy';
+          noteCheck('postgres', 'unhealthy', storeFailure(error));
           return false;
         }
       };
@@ -665,12 +714,15 @@ export function createHealthRouter(
             keyValueStoreService.healthCheck(),
             'kv store',
           );
-          services.KVStoreservice = isKVServiceHealthy
+          const state: CheckState = isKVServiceHealthy
             ? 'healthy'
             : 'unhealthy';
+          services.KVStoreservice = state;
+          noteCheck('kv_store', state, storeAnswer(isKVServiceHealthy));
           return isKVServiceHealthy;
-        } catch (exception) {
+        } catch (error) {
           services.KVStoreservice = 'unhealthy';
+          noteCheck('kv_store', 'unhealthy', storeFailure(error));
           return false;
         }
       };
@@ -899,6 +951,18 @@ export function createHealthRouter(
       const indexingOk = isServiceHealthy(indexingResp);
       const doclingOk = isServiceHealthy(doclingResp);
       const embeddingOk = isServiceHealthy(embeddingResp);
+
+      // The two services whose failure makes this answer unhealthy: the log says which one, and why.
+      noteCheck(
+        'query',
+        aiOk ? 'healthy' : 'unhealthy',
+        serviceProbeFields(aiResp),
+      );
+      noteCheck(
+        'connector',
+        connectorOk ? 'healthy' : 'unhealthy',
+        serviceProbeFields(connectorResp),
+      );
 
       // Only critical added checks: the rest are an admin's, at GET /services/extra.
       const extra = serviceHealthChecks()
