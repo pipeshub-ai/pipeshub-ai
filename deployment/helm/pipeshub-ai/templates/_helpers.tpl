@@ -3432,6 +3432,7 @@ An extraEnv entry of the same name wins. */}}
             {{- $composeEnv := dict
                   "HIDE_EMAIL" .Values.config.hideEmail
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN" .Values.config.janitorConversationRecordRedactionDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url

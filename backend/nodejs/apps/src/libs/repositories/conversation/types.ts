@@ -1998,11 +1998,13 @@ export interface ConversationRepository {
   /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
    * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   * `among`: only those of these records.
    */
   listCitedRecordIds(
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /**
    * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`

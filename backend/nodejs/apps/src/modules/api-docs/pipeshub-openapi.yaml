@@ -68253,7 +68253,9 @@ paths:
         by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
         connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
         only the text of records a redaction was requested for. An id here says the request was recorded, not that the
-        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+        text is gone: the request is recorded before the text is cleared. `cited` lists those among the asked ids that
+        a citation of the org, not yet redacted, names: the sweep leaves such a record until its redaction was asked
+        for or an admin allowed it. Not callable with a user's bearer token.
       operationId: internalRedactedConversationRecords
       security:
         - scopedToken: []
@@ -68277,15 +68279,20 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: The ids among those asked that a redaction was already requested for.
+          description: The ids among those asked that a redaction was already requested for, and those still cited.
           content:
             application/json:
               schema:
                 type: object
                 required:
                   - redacted
+                  - cited
                 properties:
                   redacted:
+                    type: array
+                    items:
+                      type: string
+                  cited:
                     type: array
                     items:
                       type: string

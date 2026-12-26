@@ -4083,16 +4083,15 @@ export class MongoConversationRepository implements ConversationRepository {
         (sessions.has(session) || legacySessions.has(session))
       );
     };
-    // What a named row loses: an answer that cites or read the records goes whole, as one that cannot say what it read
-    // (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an earlier one, go to the caller to
-    // refuse in their own stores.
+    // What a named row loses: an answer that cites or read the records goes whole, one that cannot say what it read loses
+    // its tool results and reasoning (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an
+    // earlier one, go to the caller to refuse in their own stores.
     const approvals: SettledApproval[] = [];
     const redact = (row: RedactRow): RowRedaction | null => {
       const change = rowWithoutRecords(
         row,
         goneRecords,
-        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)) ||
-          row.sourcesRead === undefined,
+        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)),
       );
       approvals.push(...redactionExpiredApprovals(change?.parts ?? row.parts));
       return change;
@@ -4195,8 +4194,9 @@ export class MongoConversationRepository implements ConversationRepository {
           const set: Record<string, unknown> = {};
           let changed = 0;
           messages.forEach((m, at) => {
-            // These rows carry no `sourcesRead`: each one in a chat that cites the record may hold it.
-            const change = rowWithoutRecords(m, goneRecords, true);
+            // These rows carry no `sourcesRead`: the ones that cite the record go whole, the others lose tool results and
+            // reasoning.
+            const change = rowWithoutRecords(m, goneRecords, false);
             if (change === null) return;
             changed += 1;
             for (const [k, v] of Object.entries(change))
@@ -4337,13 +4337,16 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
     const docs = await Citation.find(
       {
         'metadata.orgId': orgId,
-        'metadata.recordId':
-          after === null ? { $exists: true } : { $gt: after },
+        'metadata.recordId': {
+          ...(after === null ? { $exists: true } : { $gt: after }),
+          ...(among !== undefined && { $in: redactableRecordIds(among) }),
+        },
         'metadata.recordDeleted': { $ne: true },
         // Before the limit: a page ending on a chat citation would skip a graph citation with the same record id.
         'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },

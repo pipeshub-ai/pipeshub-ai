@@ -4038,17 +4038,77 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect({ ...(await read()), updatedAt: undefined }).to.deep.equal({ ...removed, updatedAt: undefined });
         });
 
-        it("goes whole beside a citing answer when it cannot say what it read, though it has no steps", async () => {
+        it("stays beside a citing answer when it cannot say what it read and has no steps", async () => {
           const org = fx.newId(), user = fx.newId();
           const [gone] = await repo.createCitations([{ content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') }]);
           const s = await open(org, user);
           const [, older] = await repo.appendMessages(s._id, org, [
             botMsg('Carol earns 185k [1].', { citations: [{ citationId: gone!._id }], sourcesRead: { recordIds: ['gone'], complete: true } } as unknown as Partial<NewMessage>),
-            // Migrated from before `sourcesRead`: no steps kept, its reasoning still says what it read.
+            // Migrated from before `sourcesRead`: no steps kept.
             botMsg('An older answer.', { reasoning: [{ content: 'Carol is paid most' }] } as unknown as Partial<NewMessage>),
           ]);
           await repo.redactRecordText(org, ['gone']);
-          expect(await rowOf({ org, s }, older!._id)).to.deep.include({ content: '', reasoning: [], sourceRemoved: true });
+          const kept = await rowOf({ org, s }, older!._id);
+          expect(kept.content).to.equal('An older answer.');
+          expect(kept.reasoning ?? []).to.deep.equal([]);
+          expect(kept).to.not.have.property('sourceRemoved');
+        });
+
+        /** One chat with rows that hold no `sourcesRead`: an answer citing the record, and answers that name nothing of it. */
+        const unreadWorld = async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [gone, kept] = await repo.createCitations([
+            { content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') },
+            { content: 'Q3 grew 12%', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'kept') },
+          ]);
+          const s = await open(org, user);
+          const text = (content: string) => ({ type: 'text', content, isFinal: true });
+          const [citing, plain, steps, bare] = await repo.appendMessages(s._id, org, [
+            botMsg('Carol earns 185k [1].', {
+              contentFormat: 'MARKDOWN', citations: [{ citationId: gone!._id }], followUpQuestions: [],
+              parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', args: '{"q":"pay"}', resultPreview: 'Carol 185k' }, text('Carol earns 185k [1].')],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Paris is the capital of France.', {
+              contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [{ question: 'And of Italy?', confidence: 'High' }],
+              parts: [text('Paris is the capital of France.')],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Q3 grew 12% [1].', {
+              contentFormat: 'MARKDOWN', citations: [{ citationId: kept!._id }], followUpQuestions: [],
+              reasoning: [{ content: 'Look at Q3' }],
+              parts: [{ type: 'reasoning', content: 'Look at Q3' }, { type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}', resultPreview: 'Q3 12%' }, text('Q3 grew 12% [1].')],
+              referenceData: [{ name: 'gone.pdf', webUrl: 'https://x.test/gone' }, { name: 'Q3 deck', id: 'kept' }],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Hello!', { contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [] } as unknown as Partial<NewMessage>),
+          ]);
+          return { org, s, citing: citing!, plain: plain!, steps: steps!, bare: bare! };
+        };
+
+        it('beside a citing answer, what is left of each answer that cannot say what it read', async () => {
+          const w = await unreadWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          expect(await rowOf(w, w.citing._id)).to.deep.include({ content: '', sourceRemoved: true });
+          const plain = await rowOf(w, w.plain._id);
+          expect(plain).to.not.have.property('sourceRemoved');
+          expect(plain.content).to.equal('Paris is the capital of France.');
+          expect(textsOf(plain.parts)).to.deep.equal(['Paris is the capital of France.']);
+          expect(plain.followUpQuestions).to.have.length(1);
+          // Its tool results and reasoning may hold the record's text, and a reference names the record: those go, its answer stays.
+          const steps = await rowOf(w, w.steps._id);
+          expect(steps).to.not.have.property('sourceRemoved');
+          expect(steps.content).to.equal('Q3 grew 12% [1].');
+          expect(textsOf(steps.parts)).to.deep.equal(['Q3 grew 12% [1].']);
+          expect(steps.parts[0]).to.deep.equal({ type: 'reasoning', content: '' });
+          expect(steps.parts[1]).to.deep.equal({ type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}' });
+          expect(steps.reasoning ?? []).to.deep.equal([]);
+          expect(steps.referenceData).to.deep.equal([{ name: 'Q3 deck', id: 'kept' }]);
+          expect(linkedIds(steps)).to.have.length(1);
+          // It holds no step, reasoning, follow-up question or reference: nothing in it is looked at.
+          const bare = await rowOf(w, w.bare._id);
+          expect(bare.content).to.equal('Hello!');
+          expect(bare).to.not.have.property('sourceRemoved');
+          const question = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto).find((m) => m.messageType === 'user_query')!;
+          expect(question.content).to.equal('hi');
+          expect((await repo.redactRecordText(w.org, ['gone'])).messages).to.equal(0);
         });
 
         it("clears the results of its run's cards, and of a card that names no run but names the record; another run's stay", async () => {
@@ -4245,9 +4305,30 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const first = await repo.listCitedRecordIds(org, null, 2);
         expect(first).to.deep.equal({ recordIds: ['r1'], next: 'r1' });
         expect(await repo.listCitedRecordIds(org, 'r1', 1)).to.deep.equal({ recordIds: ['r2'], next: 'r2' });
+        // Only some records, another org's and a web page's among them.
+        const asked = ['r3', 'r1', 'other-org', 'web-1', 'never'];
+        expect(await repo.listCitedRecordIds(org, null, 100, asked)).to.deep.equal({ recordIds: ['r1', 'r3'], next: null });
+        expect(await repo.listCitedRecordIds(org, 'r1', 100, asked)).to.deep.equal({ recordIds: ['r3'], next: null });
+        expect(await repo.listCitedRecordIds(org, null, 100, [])).to.deep.equal({ recordIds: [], next: null });
         await repo.redactRecordText(org, ['r2']);
         expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.deep.equal(['r1', 'r3']);
         expect(await repo.listCitedRecordIds(fx.newId(), null, 100)).to.deep.equal({ recordIds: [], next: null });
+      });
+
+      it('a record an answer cites and read is listed by the walk over what answers read, and said to be cited until its citations are redacted', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [cit] = await repo.createCitations([{ content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'both') }]);
+        const s = await open(org, user);
+        await repo.appendMessages(s._id, org, [
+          botMsg('Carol earns 185k [1].', { citations: [{ citationId: cit!._id }], sourcesRead: { recordIds: ['both', 'only-read'], complete: true } } as unknown as Partial<NewMessage>),
+        ]);
+        // What the clean-up asks before it redacts a record that walk found: `both` waits, `only-read` does not.
+        const found = [...(await repo.listReadRecordIds(org, null, 100)).recordIds].sort();
+        expect(found).to.deep.equal(['both', 'only-read']);
+        expect((await repo.listCitedRecordIds(org, null, 100, found)).recordIds).to.deep.equal(['both']);
+        expect((await repo.listCitedRecordIds(fx.newId(), null, 100, found)).recordIds).to.deep.equal([]);
+        await repo.redactRecordText(org, ['both']);
+        expect((await repo.listCitedRecordIds(org, null, 100, found)).recordIds).to.deep.equal([]);
       });
 
       it('a chat citation never ends a page, so a graph citation of the same record id is still listed (MEM-V2-CIT-1a)', async () => {

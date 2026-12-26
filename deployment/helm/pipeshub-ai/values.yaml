@@ -643,6 +643,11 @@ config:
   # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
   # someone changed it: set "true" to be sure that nothing is erased.
   janitorOrgPurgeDryRun: ""
+  # Chat answers that cite a file deleted by an earlier version (JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN): "false"
+  # empties them, which cannot be undone. "true" makes the whole clean-up of deleted files' text report only. Empty
+  # follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no
+  # stored switch those answers are hidden and only counted.
+  janitorConversationRecordRedactionDryRun: ""
   # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
   queryMaxTurnsPerWorker: ""
   # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record

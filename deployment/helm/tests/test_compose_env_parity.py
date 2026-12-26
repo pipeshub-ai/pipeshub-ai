@@ -20,7 +20,8 @@ from test_qdrant_vector_storage import COMPOSE, container, helm, workload
 from test_node_logging import CHART
 
 CONFIG_ENV = (
-    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
+    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN",
+    "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
 )
 PDF_TABLES = {
@@ -151,12 +152,14 @@ class ConfigEnvTest(unittest.TestCase):
         # false and 0 are settings, not empty values: "false" turns the purge on, 0 lifts the turn limit.
         env = app_env(
             "--set", "config.hideEmail=true", "--set", "config.janitorOrgPurgeDryRun=false",
+            "--set", "config.janitorConversationRecordRedactionDryRun=false",
             "--set", "config.queryMaxTurnsPerWorker=0", "--set-string", "config.searchContainerFilter=on",
             "--set-string", "config.reranker.url=http://tei:8080/rerank", "--set-string", "config.reranker.model=m",
             "--set-string", "config.reranker.wireFormat=voyage", *KEY_SECRET,
         )
         expected = {
-            "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
+            "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false",
+            "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
             "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "http://tei:8080/rerank", "RERANKER_MODEL": "m",
             "RERANKER_WIRE_FORMAT": "voyage",
         }
@@ -195,7 +198,8 @@ class ConfigEnvTest(unittest.TestCase):
 
     def test_values_of_an_older_release_still_render(self) -> None:
         # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
-        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker",
+        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun",
+                              "janitorConversationRecordRedactionDryRun", "queryMaxTurnsPerWorker",
                               "searchContainerFilter", "reranker")
                 for a in ("--set", f"config.{key}=null")]
         self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))
