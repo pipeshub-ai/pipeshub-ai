@@ -151,8 +151,10 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
         # Back to what it was. PostgreSQL's own ADMIN grant to the creator has another grantor and is not touched.
         if borrow and held:
-            conn.execute(sql.SQL("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT {}, SET {} GRANTED BY CURRENT_USER").format(
-                *(sql.SQL(str(option).upper()) for option in held)))
+            if not held[0]:
+                conn.execute("REVOKE INHERIT OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY CURRENT_USER")
+            if not held[1]:
+                conn.execute("REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY CURRENT_USER")
         elif borrow:
             conn.execute("REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY CURRENT_USER")
 
