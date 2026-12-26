@@ -1037,6 +1037,18 @@ class TestCreateFetchSlackThreadTool:
         assert access.asked_about[-1] == ("user-1", "o", "rec-1")
 
     @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
+    async def test_the_time_a_record_was_read_stays_in_the_record_map_and_out_of_the_answer(self, mock_impl):
+        vmap: dict = {}
+        tool_fn = fst.create_fetch_slack_thread_tool(vmap, org_id="o", graph_provider=AsyncMock(), blob_store=MagicMock())
+        answers = []
+        for read_at in ("2026-12-26T09:00:00.000Z", "2026-12-26T09:00:00.001Z"):
+            vmap["vr-1"] = {"id": "r1", "record_name": "Reply", "fetched_at": read_at}
+            mock_impl.return_value = {"ok": True, "records": [vmap["vr-1"]], "record_count": 1}
+            answers.append(await tool_fn.ainvoke({"record_id": "r1"}))
+            assert vmap["vr-1"]["fetched_at"] == read_at
+        assert answers[0] == answers[1] == {"ok": True, "records": [{"id": "r1", "record_name": "Reply"}], "record_count": 1}
+
+    @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
     async def test_tool_exception_returns_error_dict(self, mock_impl):
         mock_impl.side_effect = RuntimeError("unexpected")
         tool_fn = fst.create_fetch_slack_thread_tool(
