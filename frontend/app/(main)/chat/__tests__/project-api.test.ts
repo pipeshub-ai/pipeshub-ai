@@ -252,6 +252,16 @@ describe('ProjectApi.setConversationProjectVisibility', () => {
     });
   });
 
+  it('adds no toast of its own when the caller shows the failure', async () => {
+    mockedPatch.mockResolvedValueOnce({ data: {} });
+    await ProjectApi.setConversationProjectVisibility('c1', 'project', { quiet: true });
+    expect(mockedPatch).toHaveBeenCalledWith(
+      '/api/v1/conversations/c1/project-visibility',
+      { visibility: 'project' },
+      { suppressErrorToast: true },
+    );
+  });
+
   it('routes through the agent sub-router when agentKey is given', async () => {
     mockedPatch.mockResolvedValueOnce({ data: {} });
     await ProjectApi.setConversationProjectVisibility('c1', 'private', { agentKey: 'a1' });

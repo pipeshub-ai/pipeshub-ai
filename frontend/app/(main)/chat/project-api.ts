@@ -240,13 +240,14 @@ export const ProjectApi = {
   async setConversationProjectVisibility(
     conversationId: string,
     visibility: 'private' | 'project',
-    opts: { agentKey?: string } = {},
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    opts: { agentKey?: string; quiet?: boolean } = {},
   ): Promise<void> {
     const base = opts.agentKey
       ? `/api/v1/agents/${encodeURIComponent(opts.agentKey)}/conversations`
       : '/api/v1/conversations';
-    await apiClient.patch(`${base}/${encodeURIComponent(conversationId)}/project-visibility`, {
-      visibility,
-    });
+    const url = `${base}/${encodeURIComponent(conversationId)}/project-visibility`;
+    if (opts.quiet) await apiClient.patch(url, { visibility }, { suppressErrorToast: true });
+    else await apiClient.patch(url, { visibility });
   },
 };
