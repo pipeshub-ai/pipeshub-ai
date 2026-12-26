@@ -1,8 +1,4 @@
-"""Service code parses and writes JSON with the standard library json module, not orjson.
-
-orjson 3.13.0, the newest release when this was written, has memory-safety bugs in ``dumps`` and can mix up object keys
-in ``loads`` (CVE-2026-120506, CVE-2026-111186, CVE-2026-111182). What the services encode and parse can come from outside.
-"""
+"""Service code parses and writes JSON with the standard library json module, not orjson."""
 
 import re
 from pathlib import Path
