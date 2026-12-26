@@ -320,12 +320,10 @@ class FakeBlobStore:
     ) -> dict[str, Any]:
         doc = self.documents[document_id]
         version_history: list[bytes] = doc.setdefault("version_history", [])
-        prior_storage_version = None
         if not version_history:
             # Lazy v0: Node snapshots the pre-existing "current" content
             # the first time a document is ever bumped.
             version_history.append(doc["content"])
-            prior_storage_version = 0
         version_history.append(file_bytes)
         storage_version = len(version_history) - 1
 
@@ -336,7 +334,8 @@ class FakeBlobStore:
             "documentId": document_id,
             "sizeBytes": len(file_bytes),
             "storageVersion": storage_version,
-            "priorStorageVersion": prior_storage_version,
+            # The entry before it, as `BlobStorage.upload_artifact_version` reads it off Node's answer.
+            "priorStorageVersion": storage_version - 1,
         }
 
     async def purge_document(self, org_id: str, document_id: str) -> int:

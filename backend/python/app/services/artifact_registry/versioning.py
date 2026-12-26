@@ -112,17 +112,19 @@ def version_entry(versions: Any, version: int) -> dict:  # noqa: ANN401 - either
     return next((e for e in deserialize_artifact_versions(versions) if e.get("registryVersion") == version), {})
 
 
-async def read_without_index(
+async def read_version(
     *,
     version: int,
+    index: int | None,
     versions: Any,  # noqa: ANN401 - either stored shape
     content_hash: str | None,
     read: Callable[[int | None], Awaitable[bytes]],
     history: Callable[[], Awaitable[list[dict]]],
 ) -> bytes:
-    """The bytes of a `version` storage has no index for (`resolve_storage_version` gave None), never another's.
+    """The bytes of `version`, which storage keeps at `index` (`resolve_storage_version`), never another's.
 
-    The current object is all storage names for it, and a later version is written there before the graph knows of it,
+    They are compared with the hash the version was saved with: two bumps at once can write the same index. With no
+    index, the current object is all storage names for it, and a later version is written there before the graph knows of it,
     for good when that bump is cut short. So the bytes are given only when they are known to be this version's: by the
     hash the version was saved with (`content_hash` is the artifact's, the first version's until it has bookkeeping).
     Else the first version is looked for where storage puts it when a second one is written, index 0. A file from before
@@ -131,8 +133,12 @@ async def read_without_index(
     `read` gives an index's bytes, None the current object's; `history` storage's own list of versions."""
     entries = deserialize_artifact_versions(versions)
     expected = version_entry(entries, version).get("contentHash") or (None if entries or version != 1 else content_hash)
-    content = await read(None)
+    content = await read(index)
     if expected and compute_content_hash(content) == expected:
+        return content
+    if index is not None:
+        if expected:
+            raise VersionNotStoredError(f"Storage does not hold version {version} of this file")
         return content
     # Read after the bytes: a version stored since then is in it.
     stored = await history()
@@ -152,7 +158,7 @@ def resolve_storage_version(current_version: int, versions: Any, version: int | 
     storage has no index for it yet, as for a file with one version. The current
     version of any other file is read by its index too, so a version written
     after it was checked is never what the read returns. For an artifact, None
-    is read only through `read_without_index`, and never signed.
+    is read only through `read_version`, and never signed.
 
     Pure/no-I/O so both `ArtifactRegistryService._resolve_storage_version`
     (which fetches `versions` from the graph) and the connectors' stream
@@ -722,7 +728,7 @@ class VersionManager:
         mime_type: str | None, run_id: str | None,
     ) -> dict:
         """The bookkeeping of the version a file had before its first bump. With no index it is read through
-        `read_without_index`, by its hash."""
+        `read_version`, by its hash."""
         return {
             "registryVersion": version,
             "storageVersion": storage_version,

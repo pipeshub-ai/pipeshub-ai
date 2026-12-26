@@ -33,7 +33,7 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.services.artifact_registry.versioning import (
-    read_without_index,
+    read_version,
     resolve_storage_version,
 )
 from app.utils.http_client_events import aiohttp_tracing
@@ -146,11 +146,11 @@ class BlobBackedContentStrategy:
             return await BlobStorage(logger, config_service).get_document_version_history(actor.org_id, external_record_id)
 
         try:
-            if version is None or storage_version is not None or record_type != RecordTypes.ARTIFACT.value:
+            if version is None or record_type != RecordTypes.ARTIFACT.value:
                 data = await read(storage_version)
             else:
-                data = await read_without_index(
-                    version=version, versions=raw_versions,
+                data = await read_version(
+                    version=version, index=storage_version, versions=raw_versions,
                     content_hash=_record_attr(record, "contentHash", "content_hash"), read=read, history=history,
                 )
         except Exception as exc:

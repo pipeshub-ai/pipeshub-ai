@@ -612,7 +612,7 @@ class ArtifactRegistryService:
         from app.agents.actions.util.blob_staging import fetch_blob_bytes
 
         from .access import ArtifactNotFoundError
-        from .versioning import VersionNotStoredError, read_without_index
+        from .versioning import VersionNotStoredError, read_version
 
         async def read(index: int | None) -> bytes:
             return await fetch_blob_bytes(
@@ -622,11 +622,10 @@ class ArtifactRegistryService:
 
         doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
         storage_version = await self._resolve_storage_version(artifact_id, record, version, doc)
-        if storage_version is not None:
-            return await read(storage_version)
         try:
-            return await read_without_index(
-                version=version, versions=doc.get("versions"), content_hash=doc.get("contentHash"), read=read,
+            return await read_version(
+                version=version, index=storage_version, versions=doc.get("versions"),
+                content_hash=doc.get("contentHash"), read=read,
                 history=lambda: self._blob_store.get_document_version_history(actor.org_id, record["externalRecordId"]),
             )
         except VersionNotStoredError as exc:
@@ -817,7 +816,9 @@ class ArtifactRegistryService:
         version, gets the signed-in link, which is checked for each viewer when opened."""
         record, served = await self._access.authorize_version(actor, artifact_id, version)
         await _note_read_by_id(self._graph_provider, artifact_id, served, record)
-        if await self._access.opens_every_version(actor, artifact_id, newest=int(record.get("version") or 1)):
+        newest = int(record.get("version") or 1)
+        # A file's only version has no index where storage can sign.
+        if newest > 1 and await self._access.opens_every_version(actor, artifact_id, newest=newest):
             doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
             storage_version = await self._resolve_storage_version(artifact_id, record, served, doc or {})
             signed = None if storage_version is None else await self._urls.get_download_url(

@@ -707,8 +707,9 @@ async def _stream_artifact_from_storage(
             "Version-pinned stream: resolved storage_version=%s for registry version=%s",
             storage_version, version,
         )
+    of_version = version is not None and record.record_type == RecordType.ARTIFACT
     # Which object holds this version is known only from its bytes: those are read whole before any is given.
-    unindexed = version is not None and storage_version is None and record.record_type == RecordType.ARTIFACT
+    unindexed = of_version and storage_version is None
 
     endpoints = await config_service.get_config(
         config_node_constants.ENDPOINTS.value
@@ -762,12 +763,12 @@ async def _stream_artifact_from_storage(
 
     from app.services.artifact_registry.versioning import (
         VersionNotStoredError,
-        read_without_index,
+        read_version,
     )
 
     try:
-        buffer = await read(storage_version) if not unindexed else await read_without_index(
-            version=version, versions=getattr(record, "versions", None),
+        buffer = await read(storage_version) if not of_version else await read_version(
+            version=version, index=storage_version, versions=getattr(record, "versions", None),
             content_hash=getattr(record, "content_hash", None), read=read, history=history,
         )
     except VersionNotStoredError as e:
@@ -912,6 +913,14 @@ def refuse_connector_state(connector_instance: dict[str, Any] | None, *, loaded:
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail="The connector for this record no longer exists or was deleted. The record cannot be streamed.",
         )
+
+
+def _version_to_serve(record: Record, asked: int | None) -> int | None:
+    """The version of an artifact the check is made for and the content is read by: the current one of `record` when none
+    was asked."""
+    if asked is None and record.record_type == RecordType.ARTIFACT:
+        return getattr(record, "version", None) or 1
+    return asked
 
 
 async def _resolve_record_content_response(
@@ -1382,6 +1391,7 @@ async def get_record_content_internal(
         # Independent ACL check — never trust the caller. Denied reads look
         # exactly like a missing record so the route is no existence oracle.
         # The check is of the version served.
+        version = _version_to_serve(record, version)
         if not await read_or_503(can_read_record(
             graph_provider, user_id=user_id, org_id=org_id, record=record, version=version,
         )):
@@ -2513,9 +2523,10 @@ async def download_file(
                 status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
             )
 
+        version = _version_to_serve(record, None)
         if not is_scoped and not await read_or_503(can_read_record(
             graph_provider,
-            user_id=user_id, org_id=record_org, record=record,
+            user_id=user_id, org_id=record_org, record=record, version=version,
         )):
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
@@ -2540,7 +2551,7 @@ async def download_file(
             user_id=user_id,
             is_admin=False,
             convert_to=None,
-            version=None,
+            version=version,
             request=request,
             config_service=request.app.container.config_service(),
             graph_provider=graph_provider,
