@@ -26,7 +26,7 @@ from typing import Any
 ALLOWED_DELTAS_FILE = Path(__file__).with_name("allowed_deltas.json")
 
 REASONS: dict[str, str] = {
-    "new-type": "msg, odt, rtf, xlsm, docm, dotx, potx and pptm are indexable where main read nothing: gate, "
+    "new-type": "msg, eml, odt, rtf, xlsm, docm, dotx, potx and pptm are indexable where main read nothing: gate, "
           "route, parse format, tier and kind",
     "any-spelling": "extensions and mime types match in any case, with a leading dot or mime parameters; the "
           "decision is the one main made for the plain spelling",
@@ -86,9 +86,9 @@ EXISTING_CELL_EXCEPTIONS: dict[str, str] = {
     },
 }
 
-NEW_TYPES = frozenset({"msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"})
+NEW_TYPES = frozenset({"msg", "eml", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"})
 NEW_MIMES = frozenset({
-    "application/vnd.ms-outlook", "application/vnd.oasis.opendocument.text", "application/rtf",
+    "application/vnd.ms-outlook", "message/rfc822", "application/vnd.oasis.opendocument.text", "application/rtf",
     "text/rtf", "application/x-rtf", "application/vnd.ms-excel.sheet.macroenabled.12",
     "application/vnd.ms-word.document.macroenabled.12",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template",

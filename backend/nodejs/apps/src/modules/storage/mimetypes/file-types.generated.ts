@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 8;
+export const REGISTRY_VERSION = 9;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -44,6 +44,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   dwg: 'image/vnd.dwg',
   dxf: 'image/vnd.dxf',
   dylib: 'application/x-mach-o-dylib',
+  eml: 'message/rfc822',
   eot: 'application/vnd.ms-fontobject',
   epub: 'application/epub+zip',
   exe: 'application/vnd.microsoft.portable-executable',
@@ -196,6 +197,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'docm',
   'docx',
   'dotx',
+  'eml',
   'epub',
   'gif',
   'go',
@@ -275,4 +277,4 @@ export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
 };
 
 export const CONTENT_SHA256 =
-  '8342b12019691503dfddf0dc6f017ce3cb3f7b134933a2a02a9386eae7014d23';
+  '3d83f2a7b490c3f130ef0d00cb1f1e881c279114d5e1eafa3e3237b5383cbedf';

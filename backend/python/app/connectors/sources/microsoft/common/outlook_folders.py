@@ -360,6 +360,17 @@ class OutlookFolderInventoryMixin:
     _pending_removals: list[Any] | None = None
     _pending_full_reads: list[Any] | None = None
     _full_sync_incomplete: bool = False
+    _changes_to_retry: int = 0  # mail changes that failed this run; their folders keep the old delta link
+
+    def _log_sync_end(self, name: str) -> None:
+        """The run's last line: a success only when nothing failed, otherwise how much did."""
+        counts = [f"{kind} skipped {count}" for kind, count in self._skipped.items() if count]
+        if self._changes_to_retry:
+            counts.append(f"mail changes to retry {self._changes_to_retry}")
+        if counts or self._full_sync_incomplete:
+            self.logger.info("%s sync finished in part: %s", name, ", ".join(counts) or "not everything could be read")
+        else:
+            self.logger.info("%s sync completed successfully", name)
 
     def _folder_sync_point_key(self, user: AppUser, folder_id: str) -> str:
         """The sync point holding a folder's delta link."""
@@ -569,6 +580,7 @@ class OutlookFolderInventoryMixin:
         self.logger.warning(
             f"Folder {folder_id}: {len(failed_ids)} change(s) failed; keeping the delta link to retry them"
         )
+        self._changes_to_retry += len(failed_ids)
         await self.email_delta_sync_point.update_sync_point(
             sync_point_key, {OutlookSyncPointKeys.HELD_BACK_RUNS: held + 1},
         )
