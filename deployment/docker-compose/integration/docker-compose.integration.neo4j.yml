@@ -204,6 +204,8 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # the code a refused change of stores prints (backend/nodejs/apps/src/libs/config/store-record.ts)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
 
       # Graph Database config
       - DATA_STORE=neo4j

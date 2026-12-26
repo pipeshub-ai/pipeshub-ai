@@ -1,0 +1,1261 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Upgrades and day-2 commands of the Compose installers. Pure bash: docker and
+# curl are stubs on PATH; no Docker, no network.
+#
+# Run: bash deployment/docker-compose/tests/installer_day2_test.sh
+# ==============================================================================
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
+INSTALLER="$COMPOSE_DIR/install.sh"
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+
+PASS_FILE="$TMP_ROOT/.pass"; FAIL_FILE="$TMP_ROOT/.fail"
+: >"$PASS_FILE"; : >"$FAIL_FILE"
+pass() { printf '  ok   - %s\n' "$1"; echo x >>"$PASS_FILE"; }
+fail() { printf '  FAIL - %s\n' "$1"; echo "$1" >>"$FAIL_FILE"; }
+check() { # desc actual expected_substring
+  case "$2" in *"$3"*) pass "$1" ;; *) fail "$1"; printf '         wanted: %s\n         got: %s\n' "$3" "$2" ;; esac
+}
+refute() { # desc actual unwanted_substring
+  case "$2" in *"$3"*) fail "$1"; printf '         did not want: %s\n' "$3" ;; *) pass "$1" ;; esac
+}
+check_exact() { # desc actual expected
+  if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; printf '         expected: %s\n         got: %s\n' "$3" "$2"; fi
+}
+
+# A docker stand-in. HAVE: the images on this "machine". HEALTHY=1: the app answers healthy. UP_FAILS=1: nothing starts.
+# Every call is written to $DOCKER_LOG. Nothing it does reaches a real daemon.
+BIN="$TMP_ROOT/bin"; mkdir -p "$BIN"
+cat >"$BIN/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >>"${DOCKER_LOG:-/dev/null}"
+# QVOL: a folder standing for a Qdrant volume an earlier release wrote, so the installer walks it up. Q_FAIL names the
+# step that fails: stop, marker, copy, baseline, clear or open:<release>. Q_CUT names one where the installer is
+# killed instead, and Q_CUT_ALL=1 kills the run that started it too.
+q_step() { # args: step
+  if [[ "${Q_CUT:-}" == "$1" ]]; then
+    [[ "${Q_CUT_ALL:-}" != 1 ]] || kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+    kill -9 "$PPID"; exit 1
+  fi
+  [[ "${Q_FAIL:-}" != "$1" ]] || exit 1
+}
+if [[ -n "${QVOL:-}" ]]; then
+  last="${!#}"
+  case " $* " in
+    *" config --images qdrant "*) echo "qdrant/qdrant:v1.20.2"; exit 0 ;;
+    " volume inspect "*_qdrant_storage*|" image inspect qdrant/"*) exit 0 ;;
+    *" stop pipeshub-ai qdrant "*) q_step stop; exit 0 ;;
+    " run -d "*) v="${*: -2:1}"; q_step "open:${v##*:v}"; exit 0 ;;
+    *" --entrypoint du "*) printf '10\t/qdrant/storage\n'; exit 0 ;;
+    *" --entrypoint tar "*) q_step copy; echo copy; exit 0 ;;
+    *" --entrypoint rm "*) q_step clear; rm -f "$QVOL/${last##*/}"; exit 0 ;;
+    *" --entrypoint sh "*":/qdrant/storage:ro "*) [[ ! -f "$QVOL/${last##*/}" ]] || cat "$QVOL/${last##*/}"; exit 0 ;;
+    *" --entrypoint sh "*)
+      case "${last##*/}" in *qdrant-version) [[ -e "$QVOL/${last##*/}" ]] || q_step marker ;; *upgrade-baseline) q_step baseline ;; esac
+      printf '%s\n' "${*: -2:1}" >"$QVOL/${last##*/}"; exit 0 ;;
+    " inspect -f {{.State.Running}} "*) echo true; exit 0 ;;
+    *" exec -T qdrant cat "*) cat "$QVOL/${last##*/}" 2>/dev/null; exit 0 ;;
+    " exec "*"-qdrant-upgrade "*" GET /readyz "*) printf 'HTTP/1.0 200 OK\r\n'; exit 0 ;;
+    " exec "*"-qdrant-upgrade "*" GET /collections "*) printf 'HTTP/1.0 200 OK\r\n\r\n{"result":{"collections":[]},"status":"ok"}'; exit 0 ;;
+    " exec "*"-qdrant-upgrade "*) echo none; exit 0 ;;
+  esac
+fi
+case "${1:-} ${2:-}" in
+  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;
+  "compose version") echo "2.34.0"; exit 0 ;;
+  "info "*) exit 0 ;;
+  "volume inspect") exit 1 ;;
+  "volume "*|"ps "*) exit 0 ;;
+  "image inspect")
+    case "$*" in *ai.pipeshub.capabilities*) echo "sandbox-broker,secret-key-file,agent-harness"; exit 0 ;; esac
+    for i in "$@"; do
+      case " ${HAVE:-} " in *" $i "*) exit 0 ;; esac
+      if grep -qxF "$i" "${DOCKER_LOG}.pulled" 2>/dev/null; then exit 0; fi
+    done; exit 1 ;;
+  "manifest inspect") [[ "${MANIFEST_OK:-1}" == 1 ]]; exit ;;
+  "buildx "*|"run "*) exit 1 ;;
+esac
+case " $* " in
+  *" ps "*"-a "*|*" ps -a "*) echo "pipeshub-ai  Up" ;;
+  *" config -q "*) exit 0 ;;
+  *" config --services "*) printf 'pipeshub-ai\nredis\n'; exit 0 ;;
+  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
+  *" config --images "*) exit 0 ;;
+  *" config "*) printf 'services:\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
+  *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
+  *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
+  *" exec "*) [[ "${HEALTHY:-0}" == 1 ]] || exit 1; echo '{"services":{"query":"healthy"}}'; exit 0 ;;
+  # A pull that works brings the images of the tag asked for.
+  *" pull "*) [[ "${PULL_FAILS:-0}" != 1 ]] || exit 1
+    printf 'pipeshubai/pipeshub-ai:%s\npipeshubai/pipeshub-sandbox:%s\n' "${IMAGE_TAG:-latest}" "${IMAGE_TAG:-latest}" >>"${DOCKER_LOG}.pulled"; exit 0 ;;
+  *" up "*) [[ "${UP_FAILS:-0}" != 1 ]]; exit ;;
+esac
+exit 0
+STUB
+# curl: serves the files of $RELEASE_TREE as the release's raw files, $LATEST as the latest release, and answers the
+# local health probe. URL_FAILS: a URL containing it is missing.
+cat >"$BIN/curl" <<'STUB'
+#!/usr/bin/env bash
+out=""; url=""; args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[$i]}" in -o) out="${args[$((i+1))]}" ;; http://*|https://*) url="${args[$i]}" ;; esac
+done
+echo "$url" >>"${CURL_LOG:-/dev/null}"
+case "$url" in
+  http://localhost*) exit 0 ;;
+  */releases/latest) [[ -n "${LATEST:-}" ]] || exit 22; printf '{"tag_name": "%s"}\n' "$LATEST"; exit 0 ;;
+esac
+[[ -n "${URL_FAILS:-}" && "$url" == *"$URL_FAILS"* ]] && exit 22
+src="${RELEASE_TREE:-/nonexistent}/${url##*/deployment/docker-compose/}"
+[[ -f "$src" ]] || exit 22
+if [[ -n "$out" ]]; then cp "$src" "$out"; else cat "$src"; fi
+STUB
+chmod +x "$BIN/docker" "$BIN/curl"
+export PATH="$BIN:$PATH"
+export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness" PIPESHUB_GVISOR=skip \
+  PIPESHUB_UPDATE_HELPER=off HEALTH_WAIT_SECS=0
+unset PIPESHUB_VERSION PIPESHUB_REF PIPESHUB_DIR PIPESHUB_NO_PULL PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE IMAGE_TAG
+# Never the real docker: the stand-in must be the one found.
+[[ "$(command -v docker)" == "$BIN/docker" && "$(command -v curl)" == "$BIN/curl" ]] || { echo "stubs are not first on PATH" >&2; exit 1; }
+
+PIN="pipeshubai/pipeshub-ai:slim@sha256:0a0a"
+SPIN="pipeshubai/pipeshub-sandbox:slim@sha256:0b0b"
+new_install() { # args: dir [IMAGE_TAG]
+  mkdir -p "$1"; cp "$INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$1/"
+  printf '%s\n' DEPLOY_TYPE=slim "IMAGE_TAG=${2:-slim}" SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789 MONGO_PASSWORD=mongopw123 \
+    REDIS_PASSWORD=redispw123 NEO4J_PASSWORD=neo4jpw123 APP_PORT=47391 COMPOSE_PROJECT_NAME=pxh-day2-test DATA_STORE=neo4j \
+    KV_STORE_TYPE=redis MESSAGE_BROKER=redis SANDBOX_MODE=docker COMPOSE_PROFILES=graph-neo4j,sandbox \
+    "PIPESHUB_APP_PINNED=${PIN/:slim@/:${2:-slim}@}" "PIPESHUB_SANDBOX_PINNED=${SPIN/:slim@/:${2:-slim}@}" >"$1/.env"
+}
+val() { grep -E "^$2=" "$1/.env" | tail -1 | cut -d= -f2-; }
+run_in() { # args: dir installer-args...
+  local dir="$1"; shift; : >"$DOCKER_LOG"; : >"${DOCKER_LOG}.pulled"; rc=0
+  out="$(cd "$dir" && bash ./install.sh "$@" </dev/null 2>&1)" || rc=$?
+}
+export DOCKER_LOG="$TMP_ROOT/docker.log" CURL_LOG="$TMP_ROOT/curl.log"
+export HAVE="$PIN $SPIN pipeshubai/pipeshub-ai:slim pipeshubai/pipeshub-sandbox:slim redis:7 mongo:8"
+
+echo "== Root installer: no release found =="
+work="$TMP_ROOT/norelease"; mkdir -p "$work"; cp "$ROOT_INSTALLER" "$work/install.sh"
+: >"$CURL_LOG"; rc=0
+out="$(PIPESHUB_DIR="$work/pipeshub" LATEST="" bash "$work/install.sh" --yes </dev/null 2>&1)" || rc=$?
+check_exact "stops with status 1" "$rc" 1
+check "and says why and what to set" "$out" "PIPESHUB_REF=vX.Y.Z"
+refute "and asks for no file from main" "$(cat "$CURL_LOG")" "/main/"
+[[ ! -e "$work/pipeshub/install.sh" ]] && pass "and downloads nothing" || fail "and downloads nothing"
+
+echo "== A plain restart keeps the version =="
+work="$TMP_ROOT/restart"; new_install "$work"
+HEALTHY=1 run_in "$work" --yes
+check_exact "a healthy run exits 0" "$rc" 0
+refute "pulls nothing" "$(cat "$DOCKER_LOG")" " pull "
+check_exact "keeps the pinned digest" "$(val "$work" PIPESHUB_APP_PINNED)" "$PIN"
+check "starts the stack" "$(cat "$DOCKER_LOG")" " up -d"
+HEALTHY=1 run_in "$work" --upgrade --yes
+check "--upgrade pulls" "$(cat "$DOCKER_LOG")" " pull pipeshub-ai"
+new_install "$work"
+HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9" HEALTHY=1 run_in "$work" --version 9.9.9 --yes
+check_exact "--version alone changes the version" "$(val "$work" IMAGE_TAG)" 9.9.9
+check "and pulls it" "$(cat "$DOCKER_LOG")" " pull pipeshub-ai"
+new_install "$work"; grep -v PINNED "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+HAVE="" HEALTHY=1 run_in "$work" --yes
+check_exact "a rolling tag with no pin and no local image is refused" "$rc" 1
+check "naming --upgrade" "$out" "may give a newer release"
+refute "and nothing is started" "$(cat "$DOCKER_LOG")" " up -d"
+
+echo "== A pull that fails changes nothing =="
+files_of() { (cd "$1" && cat .env docker-compose.yml install.sh .pipeshub-release 2>/dev/null | cksum); }
+work="$TMP_ROOT/pull-fails"; new_install "$work"; before="$(files_of "$work")"
+PULL_FAILS=1 HEALTHY=1 run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "a clone: the run fails" "$rc" 1
+check "naming every missing image" "$out" "pipeshubai/pipeshub-ai:9.9.9"
+refute "but not one this host builds" "$out" "example/built"
+check_exact ".env and the files are as they were" "$(files_of "$work")" "$before"
+refute "nothing is started, stopped or recreated" "$(cat "$DOCKER_LOG")" " up "
+work="$TMP_ROOT/pull-fails-third"; new_install "$work"; before="$(files_of "$work")"
+HAVE="pipeshubai/pipeshub-ai:9.9.9 redis:7" PULL_FAILS=1 run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "a store image alone missing: the run fails" "$rc" 1
+check "naming it" "$out" "mongo:8"
+check_exact "with nothing changed" "$(files_of "$work")" "$before"
+
+echo "== Root installer on an existing install =="
+work="$TMP_ROOT/rerun"; mkdir -p "$work/pipeshub"; cp "$ROOT_INSTALLER" "$work/install.sh"
+printf '#!/usr/bin/env bash\necho "LOCAL args=[$*] nopull=${PIPESHUB_NO_PULL:-}"\n' >"$work/pipeshub/install.sh"
+: >"$work/pipeshub/docker-compose.yml"; echo IMAGE_TAG=slim >"$work/pipeshub/.env"; : >"$CURL_LOG"
+out="$(PIPESHUB_DIR="$work/pipeshub" LATEST=v9.9.9 bash "$work/install.sh" --yes </dev/null 2>&1)"
+check "runs the files that are there" "$out" "LOCAL args=[--yes]"
+check "telling an older installer not to pull" "$out" "nopull=1"
+check_exact "downloads nothing" "$(cat "$CURL_LOG")" ""
+
+# A release: the files an upgrade fetches. Its installer records how it was run.
+make_release() { # args: dir [exit-status] [starts: 1 to mark containers started] [lies: 1 to save no version]
+  mkdir -p "$1/neo4j" "$1/seccomp" "$1/scripts"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$1/"; echo "# release 9.9.9" >>"$1/docker-compose.yml"
+  cp "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" "$1/neo4j/"; cp "$COMPOSE_DIR/seccomp/qdrant-io-uring.json" "$1/seccomp/"
+  cp "$COMPOSE_DIR"/scripts/local-ai-model.sh "$COMPOSE_DIR"/scripts/pipeshub-updater.sh "$1/scripts/"
+  cp "$COMPOSE_DIR/rollback.sh" "$1/"; echo "# release 9.9.9" >>"$1/rollback.sh"
+  {
+    printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\n'
+    printf 'echo "NEW args=[$*] keep=${PIPESHUB_KEEP_FILES:-}"\n'
+    [[ "${3:-0}" != 1 ]] || printf ': >"$PIPESHUB_STARTED_MARK"\n'
+    # As the real installer does when it succeeds: the version asked for is the one saved.
+    [[ "${2:-0}" != 0 || "${4:-0}" == 1 ]] || cat <<'SAVE'
+prev=""
+for a in "$@"; do
+  [[ "$prev" != --version ]] || { f="$(dirname "$0")/.env"; sed "s/^IMAGE_TAG=.*/IMAGE_TAG=${a#v}/" "$f" >"$f.t" && cat "$f.t" >"$f"; rm -f "$f.t"; }
+  prev="$a"
+done
+SAVE
+    printf 'exit %s\n' "${2:-0}"
+  } >"$1/install.sh"
+}
+standalone() { # args: dir -> a standalone install from release v1.0.0
+  new_install "$1" "1.0.0"; echo v1.0.0 >"$1/.pipeshub-release"; echo "# files 1.0.0" >>"$1/docker-compose.yml"
+}
+snapshot() { (cd "$1" && cat docker-compose.yml install.sh .pipeshub-release | cksum); }
+
+echo "== An upgrade moves the deployment files with the image =="
+rel="$TMP_ROOT/release"; make_release "$rel"
+work="$TMP_ROOT/upgrade"; standalone "$work"; : >"$CURL_LOG"
+RELEASE_TREE="$rel" run_in "$work" --upgrade --version 9.9.9-slim --yes
+check_exact "exits with the new installer's status" "$rc" 0
+check "the new release's installer runs with the same arguments" "$out" "NEW args=[--upgrade --version 9.9.9-slim --yes] keep=1"
+check "files come from the release's tag" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/docker-compose.yml"
+check "compose file replaced" "$(cat "$work/docker-compose.yml")" "# release 9.9.9"
+check "rollback.sh replaced" "$(cat "$work/rollback.sh")" "# release 9.9.9"
+[[ -x "$work/neo4j/memory-entrypoint.sh" ]] && pass "helper files downloaded, executable" || fail "helper files downloaded, executable"
+check_exact "the marker names the new release" "$(cat "$work/.pipeshub-release")" v9.9.9
+check "the old set is kept" "$(cat "$work/.pipeshub-releases/v1.0.0/docker-compose.yml")" "# files 1.0.0"
+
+work="$TMP_ROOT/upgrade-pinned"; standalone "$work"; before="$(snapshot "$work")"; : >"$CURL_LOG"
+HEALTHY=1 RELEASE_TREE="$rel" run_in "$work" --upgrade --yes
+check_exact "--upgrade of a pinned release keeps its files" "$(snapshot "$work")" "$before"
+work="$TMP_ROOT/upgrade-rolling"; standalone "$work"; sed 's/^IMAGE_TAG=.*/IMAGE_TAG=slim/' "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+RELEASE_TREE="$rel" LATEST=v9.9.9 run_in "$work" --upgrade --yes
+check_exact "a rolling tag takes the latest release's files" "$(cat "$work/.pipeshub-release")" v9.9.9
+
+echo "== ... all of them or none =="
+for missing in neo4j/memory-entrypoint.sh install.sh seccomp/qdrant-io-uring.json; do
+  work="$TMP_ROOT/partial-${missing##*/}"; standalone "$work"; before="$(snapshot "$work")"
+  RELEASE_TREE="$rel" URL_FAILS="$missing" run_in "$work" --upgrade --version 9.9.9 --yes
+  check_exact "$missing missing: the run fails" "$rc" 1
+  check_exact "$missing missing: no file changed" "$(snapshot "$work")" "$before"
+  refute "$missing missing: nothing is started or pulled" "$(cat "$DOCKER_LOG")" " up "
+done
+bad="$TMP_ROOT/release-cut"; make_release "$bad"; printf 'if true; then\n' >"$bad/install.sh"
+work="$TMP_ROOT/cut"; standalone "$work"; before="$(snapshot "$work")"
+RELEASE_TREE="$bad" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "a cut script is refused, nothing changed" "$rc $(snapshot "$work")" "1 $before"
+work="$TMP_ROOT/nolatest"; standalone "$work"; sed 's/^IMAGE_TAG=.*/IMAGE_TAG=slim/' "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+before="$(snapshot "$work")"; LATEST="" run_in "$work" --upgrade --yes
+check_exact "latest release unreadable: stops, nothing changed" "$rc $(snapshot "$work")" "1 $before"
+
+work="$TMP_ROOT/pull-fails-standalone"; standalone "$work"; before="$(files_of "$work")"
+RELEASE_TREE="$rel" PULL_FAILS=1 run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "a standalone install whose pull fails: the run fails" "$rc" 1
+check_exact "with .env, compose file, installer and marker as they were" "$(files_of "$work")" "$before"
+refute "and nothing restarted" "$(cat "$DOCKER_LOG")" " up "
+[[ -z "$(find "$work" -maxdepth 1 -name '.download.*')" ]] && pass "no download folder is left" || fail "no download folder is left"
+
+echo "== An edited file is kept and named =="
+work="$TMP_ROOT/edited"; standalone "$work"
+printf '%s\tdocker-compose.yml\n' "$(cksum <"$work/docker-compose.yml")" >"$work/.pipeshub-files.cksum"
+echo "# my own change" >>"$work/docker-compose.yml"
+HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9" RELEASE_TREE="$rel" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "the upgrade goes on" "$rc" 0
+check "says which file was edited" "$out" "You edited docker-compose.yml"
+check "keeps the edited copy" "$(cat "$work"/.pipeshub-releases/edited-*/docker-compose.yml 2>/dev/null)" "# my own change"
+check "records the new files" "$(cat "$work/.pipeshub-files.cksum")" "$(cksum <"$work/docker-compose.yml")"
+work="$TMP_ROOT/unedited"; standalone "$work"
+printf '%s\tdocker-compose.yml\n' "$(cksum <"$work/docker-compose.yml")" >"$work/.pipeshub-files.cksum"
+RELEASE_TREE="$rel" run_in "$work" --upgrade --version 9.9.9 --yes
+refute "an untouched file is not reported" "$out" "You edited"
+
+refused="$TMP_ROOT/release-refused"; make_release "$refused" 7
+work="$TMP_ROOT/refused"; standalone "$work"; before="$(snapshot "$work")"
+RELEASE_TREE="$refused" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "new installer stops before starting: its status" "$rc" 7
+check_exact "and the old files are back" "$(snapshot "$work")" "$before"
+started="$TMP_ROOT/release-started"; make_release "$started" 1 1
+work="$TMP_ROOT/started"; standalone "$work"
+RELEASE_TREE="$started" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "started then unhealthy: the new files stay with the new containers" "$rc $(cat "$work/.pipeshub-release")" "1 v9.9.9"
+
+work="$TMP_ROOT/keep"; standalone "$work"; before="$(snapshot "$work")"; : >"$CURL_LOG"
+HEALTHY=1 RELEASE_TREE="$rel" run_in "$work" --yes
+check_exact "a plain restart of a standalone install moves no file" "$(snapshot "$work")" "$before"
+refute "and downloads none" "$(cat "$CURL_LOG")" "raw.githubusercontent"
+
+fn_of() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
+for fn in compose_download_files installer_download_files; do
+  check_exact "$fn is the same in both installers" "$(fn_of "$fn" "$INSTALLER")" "$(fn_of "$fn" "$ROOT_INSTALLER")"
+done
+
+echo "== Root installer: --upgrade keeps the old set and ships rollback.sh =="
+work="$TMP_ROOT/wrapper-upgrade"; mkdir -p "$work/pipeshub"; cp "$ROOT_INSTALLER" "$work/install.sh"
+echo IMAGE_TAG=1.0.0-slim >"$work/pipeshub/.env"; echo "# old installer" >"$work/pipeshub/install.sh"; echo "# old compose" >"$work/pipeshub/docker-compose.yml"
+wrel="$TMP_ROOT/release-wrapper"; make_release "$wrel"
+cp "$COMPOSE_DIR"/scripts/*.sh "$wrel/scripts/"   # the wrapper runs only helper copies it knows
+: >"$CURL_LOG"; rc=0
+out="$(PIPESHUB_DIR="$work/pipeshub" RELEASE_TREE="$wrel" bash "$work/install.sh" --upgrade --version 9.9.9 --yes </dev/null 2>&1)" || rc=$?
+check "downloads the release of the version asked for" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/install.sh"
+refute "without asking which is latest" "$(cat "$CURL_LOG")" "releases/latest"
+[[ -x "$work/pipeshub/rollback.sh" ]] && pass "rollback.sh is installed" || fail "rollback.sh is installed"
+check_exact "the old files are kept under their release" "$(cat "$work/pipeshub/.pipeshub-releases/v1.0.0/docker-compose.yml" 2>/dev/null)" "# old compose"
+check_exact "the marker names the new one" "$(cat "$work/pipeshub/.pipeshub-release" 2>/dev/null)" v9.9.9
+: >"$CURL_LOG"; echo IMAGE_TAG=1.0.0 >"$work/pipeshub/.env"; echo v1.0.0 >"$work/pipeshub/.pipeshub-release"
+PIPESHUB_DIR="$work/pipeshub" RELEASE_TREE="$wrel" bash "$work/install.sh" --upgrade --yes </dev/null >/dev/null 2>&1
+check "--upgrade with a pinned version keeps files and image on it" "$(cat "$CURL_LOG")" "/v1.0.0/"
+
+wfail="$TMP_ROOT/release-wfail"; make_release "$wfail" 1; cp "$COMPOSE_DIR"/scripts/*.sh "$wfail/scripts/"
+work="$TMP_ROOT/wrapper-fails"; mkdir -p "$work/pipeshub"; cp "$ROOT_INSTALLER" "$work/install.sh"
+echo IMAGE_TAG=1.0.0 >"$work/pipeshub/.env"; echo "# old installer" >"$work/pipeshub/install.sh"; echo "# old compose" >"$work/pipeshub/docker-compose.yml"
+rc=0; out="$(PIPESHUB_DIR="$work/pipeshub" RELEASE_TREE="$wfail" bash "$work/install.sh" --upgrade --version 9.9.9 --yes </dev/null 2>&1)" || rc=$?
+check_exact "a new installer that stops before starting: status 1" "$rc" 1
+check_exact "and the old files are back" "$(cat "$work/pipeshub/docker-compose.yml" "$work/pipeshub/install.sh")" "# old compose
+# old installer"
+
+work="$TMP_ROOT/wrapper-edited"; mkdir -p "$work/pipeshub"; cp "$ROOT_INSTALLER" "$work/install.sh"
+echo IMAGE_TAG=1.0.0-slim >"$work/pipeshub/.env"; echo "# old installer" >"$work/pipeshub/install.sh"; echo "# old compose" >"$work/pipeshub/docker-compose.yml"
+printf '%s\tdocker-compose.yml\n' "$(cksum <"$work/pipeshub/docker-compose.yml")" >"$work/pipeshub/.pipeshub-files.cksum"
+echo "# my own change" >>"$work/pipeshub/docker-compose.yml"
+out="$(PIPESHUB_DIR="$work/pipeshub" RELEASE_TREE="$wrel" bash "$work/install.sh" --upgrade --version 9.9.9 --yes </dev/null 2>&1)"
+check "the one-line installer says which file was edited" "$out" "You edited docker-compose.yml"
+check "and keeps the edited copy" "$(cat "$work"/pipeshub/.pipeshub-releases/edited-*/docker-compose.yml 2>/dev/null)" "# my own change"
+
+echo "== rollback.sh: the configured repository, local images, and the files =="
+work="$TMP_ROOT/rollback"; mkdir -p "$work/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$work/"
+printf 'IMAGE_TAG=9.9.9\nPIPESHUB_IMAGE=registry.example/mirror/app\nAPP_PORT=3000\n' >"$work/.env"
+printf '#!/usr/bin/env bash\necho "current $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/install.sh"
+printf '#!/usr/bin/env bash\necho "old $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/.pipeshub-releases/v1.0.0/install.sh"
+echo "# compose 9.9.9" >"$work/docker-compose.yml"; echo "# compose 1.0.0" >"$work/.pipeshub-releases/v1.0.0/docker-compose.yml"
+echo v9.9.9 >"$work/.pipeshub-release"
+: >"$DOCKER_LOG"; rc=0
+out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" MANIFEST_OK=0 bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
+check_exact "images on this machine need no registry" "$rc" 0
+check "it checks the configured repository" "$(cat "$DOCKER_LOG")" "registry.example/mirror/app:1.0.0"
+refute "not the public one" "$(cat "$DOCKER_LOG")" "pipeshubai/pipeshub-ai:"
+check "the compose file of the target is back" "$(cat "$work/docker-compose.yml")" "# compose 1.0.0"
+check_exact "its installer ran, told to fetch nothing" "$(cat "$work/ran")" "old 1"
+check_exact "the marker follows" "$(cat "$work/.pipeshub-release")" v1.0.0
+check "the replaced set is kept" "$(cat "$work/.pipeshub-releases/v9.9.9/docker-compose.yml")" "# compose 9.9.9"
+printf '#!/usr/bin/env bash\ngrep -q "IMAGE_TAG=9.9.9" "%s/.env"\n' "$work" >"$work/.pipeshub-releases/v1.0.0/install.sh"
+sed 's/^IMAGE_TAG=.*/IMAGE_TAG=9.9.9/' "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+echo v9.9.9 >"$work/.pipeshub-release"; echo "# compose 9.9.9" >"$work/docker-compose.yml"
+printf '#!/usr/bin/env bash\ntrue\n' >"$work/install.sh"; cp "$work/install.sh" "$work/.pipeshub-releases/v9.9.9/install.sh"
+rc=0; out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
+check_exact "a rollback that fails exits 1" "$rc" 1
+check_exact "with the files, marker and tag as before" "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 v9.9.9 9.9.9"
+
+echo "== Exit status follows health =="
+work="$TMP_ROOT/health"; new_install "$work"
+HEALTHY=0 run_in "$work" --yes
+check_exact "an unhealthy app: status 1" "$rc" 1
+HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 run_in "$work" --yes
+check_exact "PIPESHUB_ALLOW_UNHEALTHY=1: status 0" "$rc" 0
+HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 PIPESHUB_REQUIRE_HEALTHY=1 run_in "$work" --yes
+check_exact "rollback's and the helper's demand wins" "$rc" 1
+
+echo "== .env is replaced whole, by rename =="
+work="$TMP_ROOT/atomic"; new_install "$work"
+mv "$work/.env" "$work/real.env"; ln -s real.env "$work/.env"; chmod 600 "$work/real.env"; cp "$work/real.env" "$work/env.before"
+mkdir -p "$work/bin"
+# A disk that fills while the new file is written: the write into the temporary file stops partway.
+printf '#!/usr/bin/env bash\nif [[ $# -eq 0 ]]; then head -c 10; exit 1; fi\nexec /bin/cat "$@"\n' >"$work/bin/cat"; chmod +x "$work/bin/cat"
+cat >"$work/fn.sh" <<'EOF'
+die() { echo "DIE $*"; exit 1; }
+for f in env_copy_left env_assignments write_env_file persist_env_var; do
+  eval "$(awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$1")"
+done
+ENV_FILE="$2"; persist_env_var COMPOSE_PROJECT_NAME "$3"
+EOF
+rc=0; out="$(PATH="$work/bin:$PATH" bash "$work/fn.sh" "$INSTALLER" "$work/.env" other 2>&1)" || rc=$?
+check_exact "a write cut short stops the save" "$rc" 1
+check_exact ".env is whole" "$(cmp -s "$work/real.env" "$work/env.before" && echo same)" same
+check_exact "and no partial file is left" "$(cd "$work" && ls -A | grep -c 'env\.tmp')" 0
+bash "$work/fn.sh" "$INSTALLER" "$work/.env" other >/dev/null 2>&1
+[[ -L "$work/.env" ]] && pass "a linked .env stays a link" || fail "a linked .env stays a link"
+check "its target takes the value" "$(cat "$work/real.env")" "COMPOSE_PROJECT_NAME=other"
+check_exact "mode 600" "$(ls -l "$work/real.env" | cut -c1-10)" "-rw-------"
+work="$TMP_ROOT/atomic-reconfigure"; new_install "$work"; chmod 600 "$work/.env"
+mv "$work/.env" "$work/real.env"; ln -s real.env "$work/.env"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "--reconfigure through a link exits 0" "$rc" 0
+[[ -L "$work/.env" ]] && pass "and the link is kept" || fail "and the link is kept"
+check "with the new .env behind it" "$(cat "$work/real.env")" "generated by install.sh"
+check_exact "no staging file is left" "$(cd "$work" && ls -A | grep -cE 'env\.(tmp|new)\.')" 0
+
+echo "== The upgrade lock and an unfinished restore =="
+hold() { # args: dir -> a lock owned by a live process that is not above the installer
+  sleep 600 & HOLDER=$!; mkdir -p "$1/.pipeshub-upgrade.lock"
+  # The start time written as the helper writes it, whichever way that is.
+  printf '%s\n%s\n' "$HOLDER" "$(bash -c '. "$1"; proc_start "$2"' _ "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$HOLDER")" \
+    >"$1/.pipeshub-upgrade.lock/owner"
+}
+release() { kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null || true; }
+work="$TMP_ROOT/locked"; new_install "$work"; mkdir -p "$work/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$work/scripts/"
+cp "$work/.env" "$work/env.before"; hold "$work"
+for args in "--yes" "--upgrade --yes" "--stop"; do
+  # shellcheck disable=SC2086
+  run_in "$work" $args
+  check_exact "$args while another run holds the lock: status 1" "$rc" 1
+  check "$args says so" "$out" "is running in"
+  refute "$args changes no container" "$(cat "$DOCKER_LOG")" " up "
+done
+check_exact ".env is as it was" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
+HEALTHY=1 run_in "$work" --status
+check_exact "--status only reads, so it runs" "$rc" 0
+release
+HEALTHY=1 run_in "$work" --yes
+check_exact "a lock left by a finished run is taken over" "$rc" 0
+work="$TMP_ROOT/parent-lock"; new_install "$work"; mkdir -p "$work/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$work/scripts/"
+: >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && HEALTHY=1 bash -c 'bash scripts/pipeshub-updater.sh --hold "$$" && bash ./install.sh --yes' </dev/null 2>&1)" || rc=$?
+check_exact "a lock its parent holds is this run's" "$rc" 0
+work="$TMP_ROOT/broken-helper"; new_install "$work"; mkdir -p "$work/scripts"; echo "not a script" >"$work/scripts/pipeshub-updater.sh"
+HEALTHY=1 run_in "$work" --yes
+check_exact "a damaged helper with no lock stops nothing" "$rc" 0
+mkdir -p "$work/.pipeshub-upgrade.lock"; printf '1\nlong ago\n' >"$work/.pipeshub-upgrade.lock/owner"
+run_in "$work" --yes
+check "with a lock there it is not taken as free" "$rc:$out" "1:"
+work="$TMP_ROOT/restore-marker"; new_install "$work"; : >"$work/.restore-incomplete"
+for args in "--yes" "--upgrade --yes"; do
+  # shellcheck disable=SC2086
+  run_in "$work" $args
+  check "$args after an unfinished restore is refused" "$rc:$out" "1:"
+  check "$args says to finish it" "$out" "pipeshub-backup.sh restore"
+  refute "$args starts nothing" "$(cat "$DOCKER_LOG")" " up "
+done
+run_in "$work" --stop
+check_exact "--stop goes on" "$rc" 0
+work="$TMP_ROOT/rollback-locked"; new_install "$work" 9.9.9; cp "$COMPOSE_DIR/rollback.sh" "$work/"; cp "$work/.env" "$work/env.before"
+: >"$work/.restore-incomplete"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+check "rollback.sh refuses after an unfinished restore" "$rc:$out" "1:"
+check_exact "leaving .env" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
+rm "$work/.restore-incomplete"; mkdir -p "$work/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$work/scripts/"; hold "$work"
+rc=0; out="$(cd "$work" && HAVE="$HAVE pipeshubai/pipeshub-ai:1.0.0" bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+release
+check "rollback.sh waits for the lock" "$out" "is running"
+check_exact "leaving .env" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
+work="$TMP_ROOT/wrapper-locked"; mkdir -p "$work/pipeshub/scripts"; cp "$ROOT_INSTALLER" "$work/install.sh"
+echo IMAGE_TAG=1.0.0 >"$work/pipeshub/.env"; echo "# old compose" >"$work/pipeshub/docker-compose.yml"
+cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$work/pipeshub/scripts/"; hold "$work/pipeshub"; : >"$CURL_LOG"
+rc=0; out="$(PIPESHUB_DIR="$work/pipeshub" bash "$work/install.sh" --upgrade --version 9.9.9 --yes </dev/null 2>&1)" || rc=$?
+release
+check "the one-line installer waits for the lock" "$rc:$out" "1:"
+check_exact "replacing and downloading nothing" "$(cat "$work/pipeshub/docker-compose.yml") $(cat "$CURL_LOG")" "# old compose "
+
+echo "== --status and --logs =="
+work="$TMP_ROOT/status"; new_install "$work"
+HEALTHY=1 run_in "$work" --status
+check_exact "status of a healthy app exits 0" "$rc" 0
+check "and shows the version" "$out" "Image tag:       slim"
+refute "and starts nothing" "$(cat "$DOCKER_LOG")" " up "
+HEALTHY=0 run_in "$work" --status
+check_exact "unhealthy: 1" "$rc" 1
+run_in "$work" --logs redis
+check "--logs names the service" "$(cat "$DOCKER_LOG")" "logs --tail 200 redis"
+run_in "$work" --logs
+check_exact "--logs alone exits 0" "$rc" 0
+run_in "$work" --status --upgrade
+check_exact "not combined with a change" "$rc" 1
+
+echo "== --status --json =="
+work="$TMP_ROOT/json"; new_install "$work"
+: >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && HEALTHY=1 bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "healthy: status 0" "$rc" 0
+check "one object saying so" "$out" '{"installed":true,"healthy":true'
+check "with each service's health" "$out" '"services":{"query":"healthy"}'
+python3 -I -c 'import json,sys; json.loads(sys.argv[1])' "$out" 2>/dev/null && pass "it is valid JSON" || fail "it is valid JSON"
+for s in mongopw123 redispw123 neo4jpw123 abcdefghijklmnopqrstuvwxyz0123456789; do refute "no $s in it" "$out" "$s"; done
+rc=0; out="$(cd "$work" && HEALTHY=0 bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "unhealthy: 1" "$rc $(printf '%s' "$out" | grep -o '"healthy":false')" '1 "healthy":false'
+work="$TMP_ROOT/copyleft"; new_install "$work"; cp "$work/.env" "$work/.env.pipeshub-previous"
+rc=0; out="$(cd "$work" && bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "a half-saved .env: could not tell" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
+work="$TMP_ROOT/none"; mkdir -p "$work"; cp "$INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$work/"
+rc=0; out="$(cd "$work" && bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "not installed: 3" "$rc $out" '3 {"installed":false}'
+run_in "$work" --status
+check_exact "and 3 without --json" "$rc" 3
+work="$TMP_ROOT/none-wrapper"; mkdir -p "$work"; cp "$ROOT_INSTALLER" "$work/install.sh"; : >"$CURL_LOG"
+rc=0; out="$(PIPESHUB_DIR="$work/pipeshub" bash "$work/install.sh" --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "the one-line installer says the same, and downloads nothing" "$rc $out $(cat "$CURL_LOG")" '3 {"installed":false} '
+
+echo "== --support-bundle holds only what is known to be safe =="
+work="$TMP_ROOT/bundle"; new_install "$work"
+# Passwords people choose: $, quotes, a backslash, #, spaces and a newline.
+cat >>"$work/.env" <<'ENV'
+OPENAI_API_KEY="zz-quoted-secret-value"
+export CUSTOM_THING=plainlooking-but-private
+SHORT_PASSWORD=q7Zp
+# OLD_TOKEN=commented-out-value-99
+PW_DOLLAR='pw31$leak31q'
+PW_DQUOTE='pw32"leak32q'
+PW_SQUOTE="pw33'leak33q"
+PW_BACKSLASH='pw34\leak34q'
+PW_HASH='pw35 # leak35q'
+PW_NEWLINE="pw36first36q
+pw36second36q="
+TLS_PEM="-----BEGIN CERTIFICATE-----
+MIIBmultilinesecretline=
+-----END CERTIFICATE-----"
+MONGO_URI=mongodb://admin:uri-embedded-pw@mongodb:27017/?authSource=admin
+LOG_LEVEL=redis://:hidden-in-a-safe-key@redis
+ENV
+echo "SECRET_KEY=previous-secret-from-a-backup-file" >"$work/.env.bak.1"
+# What a service, Compose or Docker could print: each secret as written, doubled, escaped, URL-encoded and in base64.
+cat >"$TMP_ROOT/plant" <<'PLANT'
+mongopw123 redispw123 neo4jpw123 abcdefghijklmnopqrstuvwxyz0123456789 zz-quoted-secret-value plainlooking-but-private
+pw31$leak31q pw31$$leak31q pw32"leak32q pw32\"leak32q pw33'leak33q pw33''leak33q pw34\leak34q pw34\\leak34q
+pw35 # leak35q pw36first36q pw36second36q= MIIBmultilinesecretline= uri-embedded-pw hidden-in-a-safe-key
+pw31%24leak31q cHczMSRsZWFrMzFx bW9uZ29wdzEyMw== q7Zp commented-out-value-99 previous-secret-from-a-backup-file
+never-in-env-pw shell-exported-secret-here
+PLANT
+PLANT="$TMP_ROOT/plant" MY_API_TOKEN=shell-exported-secret-here run_in "$work" --support-bundle
+check_exact "exits 0" "$rc" 0
+bundle="$(ls "$work"/pipeshub-support-*.tar.gz 2>/dev/null | head -1)"
+[[ -n "$bundle" ]] && pass "writes a bundle where it was run" || fail "writes a bundle where it was run"
+x="$TMP_ROOT/extracted"; mkdir -p "$x"; [[ -z "$bundle" ]] || tar -xzf "$bundle" -C "$x"
+everything="$(find "$x" -type f -exec cat {} +)"
+check "shows the settings that only name a choice" "$everything" "DATA_STORE=neo4j"
+check "and that others are set" "$everything" "OPENAI_API_KEY=<set>"
+check "a safe key holding something else is only set" "$everything" "LOG_LEVEL=<set>"
+check "lists the services" "$(cat "$x"/*/services.txt 2>/dev/null)" "redis"
+check "and the images" "$(cat "$x"/*/images.txt 2>/dev/null)" "mongo:8"
+for s in mongopw123 redispw123 neo4jpw123 abcdefghijklmnopqrstuvwxyz0123456789 zz-quoted-secret-value plainlooking-but-private \
+         q7Zp commented-out-value-99 previous-secret-from-a-backup-file uri-embedded-pw hidden-in-a-safe-key \
+         never-in-env-pw shell-exported-secret-here leak31q leak32q leak33q leak34q leak35q pw36first36q pw36second36q \
+         MIIBmultilinesecretline cHczMSRsZWFrMzFx bW9uZ29wdzEyMw==; do
+  refute "no $s anywhere in it" "$everything" "$s"
+done
+refute "no rendered configuration or log text" "$(ls -R "$x")" "compose-config"
+refute "no log folder" "$(ls -R "$x")" ".log"
+refute "docker is not asked to render the configuration or print logs" "$(grep -E ' (config|logs)( |$)' "$DOCKER_LOG" | grep -vE 'config (--services|--images|-q)')" "compose"
+[[ -z "$(find "$x" -name '.env*')" ]] && pass "no .env file in it" || fail "no .env file in it"
+mode="$(stat -c %a "$bundle" 2>/dev/null || stat -f %Lp "$bundle" 2>/dev/null)"
+check_exact "readable by its owner only" "$mode" 600
+: >"$CURL_LOG"; PLANT="$TMP_ROOT/plant" run_in "$work" --support-bundle
+check_exact "it calls curl for nothing" "$(cat "$CURL_LOG")" ""
+check "git ignores a bundle" "$(cd "$COMPOSE_DIR" && git check-ignore pipeshub-support-20000101T000000Z.tar.gz 2>/dev/null || echo "not ignored (or not a checkout)")" "pipeshub-support"
+
+echo "== A public URL over plain HTTP =="
+fresh() { # args: url extra-args...
+  local url="$1"; shift
+  work="$TMP_ROOT/url"; rm -rf "$work"; mkdir -p "$work"; cp "$INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$work/"
+  PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_PROJECT=pxh-url PIPESHUB_PORT=47393 PIPESHUB_PUBLIC_URL="$url" \
+    run_in "$work" --yes --print-env-only "$@"
+}
+fresh http://pipeshub.example.com
+check_exact "refused" "$rc" 1
+check "naming the HTTPS options" "$out" "Caddy"
+check "and the flag" "$out" "--allow-http"
+[[ ! -f "$work/.env" ]] && pass "before .env is written" || fail "before .env is written"
+fresh HTTP://10.0.0.5:3000
+check_exact "a private address is plain HTTP too" "$rc" 1
+fresh http://pipeshub.example.com --allow-http
+check_exact "--allow-http accepts it" "$rc $(val "$work" FRONTEND_PUBLIC_URL)" "0 http://pipeshub.example.com"
+PIPESHUB_ALLOW_HTTP=1 fresh http://pipeshub.example.com
+check_exact "so does PIPESHUB_ALLOW_HTTP=1" "$rc" 0
+fresh https://pipeshub.example.com
+check_exact "https is accepted" "$rc" 0
+fresh http://localhost:3000
+check_exact "so is http on this machine" "$rc" 0
+fresh http://pipeshub.example.com --allow-http
+run_in "$work" --reconfigure --yes --print-env-only
+check_exact "an install that already uses the URL can be reconfigured" "$rc" 0
+
+# A standalone install pins the digest of its own tag.
+NEW_REL="$TMP_ROOT/release-r"; make_release "$NEW_REL"
+WREL="$TMP_ROOT/release-rw"; make_release "$WREL"; cp "$COMPOSE_DIR"/scripts/*.sh "$WREL/scripts/"
+with_updater() { mkdir -p "$1/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$1/scripts/"; }
+no_lock() { [[ ! -e "$2/.pipeshub-upgrade.lock" ]] && pass "$1" || fail "$1"; }
+wrapper_install() { # args: dir -> a standalone install for the one-line installer, from release v1.0.0
+  mkdir -p "$1/pipeshub"; cp "$ROOT_INSTALLER" "$1/install.sh"; with_updater "$1/pipeshub"
+  printf 'IMAGE_TAG=1.0.0\n' >"$1/pipeshub/.env"; echo v1.0.0 >"$1/pipeshub/.pipeshub-release"
+  echo "# old installer" >"$1/pipeshub/install.sh"; echo "# old compose" >"$1/pipeshub/docker-compose.yml"
+}
+wrapper() { # args: dir installer-args...
+  local dir="$1"; shift; rc=0
+  out="$(PIPESHUB_DIR="$dir/pipeshub" RELEASE_TREE="${TREE:-$WREL}" bash "$dir/install.sh" "$@" </dev/null 2>&1)" || rc=$?
+}
+rollback_install() { # args: dir -> an install on 9.9.9 with the files of 1.0.0 kept
+  mkdir -p "$1/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$1/"; with_updater "$1"
+  printf 'IMAGE_TAG=9.9.9\nAPP_PORT=3000\n' >"$1/.env"
+  printf '#!/usr/bin/env bash\ntrue\n' >"$1/install.sh"; cp "$1/install.sh" "$1/.pipeshub-releases/v1.0.0/install.sh"
+  echo "# compose 9.9.9" >"$1/docker-compose.yml"; echo "# compose 1.0.0" >"$1/.pipeshub-releases/v1.0.0/docker-compose.yml"
+  echo v9.9.9 >"$1/.pipeshub-release"
+}
+rb() { # args: dir target
+  rc=0; out="$(cd "$1" && HAVE="pipeshubai/pipeshub-ai:$2 pipeshubai/pipeshub-sandbox:$2 pipeshubai/pipeshub-ai:v$2" MANIFEST_OK=0 \
+    bash ./rollback.sh "$2" </dev/null 2>&1)" || rc=$?
+}
+
+echo "== The upgrade lock is given back =="
+work="$TMP_ROOT/rel-ok"; new_install "$work"; with_updater "$work"
+HEALTHY=1 run_in "$work" --yes; no_lock "after a run that works" "$work"
+PULL_FAILS=1 run_in "$work" --upgrade --version 9.9.9 --yes; no_lock "after a run that stops" "$work"
+work="$TMP_ROOT/rel-files"; standalone "$work"; with_updater "$work"
+RELEASE_TREE="$NEW_REL" run_in "$work" --upgrade --version 9.9.9 --yes; no_lock "after an upgrade that moves the files" "$work"
+work="$TMP_ROOT/rel-wrapper"; wrapper_install "$work"
+wrapper "$work" --upgrade --version 9.9.9 --yes; no_lock "after the one-line installer's upgrade" "$work/pipeshub"
+work="$TMP_ROOT/rel-wrapper-err"; wrapper_install "$work"
+TREE="$TMP_ROOT/nothing" wrapper "$work" --upgrade --version 9.9.9 --yes; no_lock "after its download fails" "$work/pipeshub"
+work="$TMP_ROOT/rel-rollback"; rollback_install "$work"; rb "$work" 1.0.0; check_exact "rollback exits 0" "$rc" 0; no_lock "after rollback.sh" "$work"
+
+echo "== A lock nobody holds and this user cannot take over =="
+stuck() { # args: dir -> a lock of a dead owner in a folder this user cannot write to, like root's
+  mkdir -p "$1/.pipeshub-upgrade.lock"; printf '999999\nlong ago\n' >"$1/.pipeshub-upgrade.lock/owner"; chmod 555 "$1/.pipeshub-upgrade.lock"
+}
+work="$TMP_ROOT/stuck"; new_install "$work"; with_updater "$work"; stuck "$work"
+run_in "$work" --yes; chmod 755 "$work/.pipeshub-upgrade.lock"
+check "the installer says it was left behind" "$rc:$out" "left behind"
+check "and names what to remove" "$out" "rm -rf '$work/.pipeshub-upgrade.lock'"
+work="$TMP_ROOT/stuck-w"; wrapper_install "$work"; stuck "$work/pipeshub"
+wrapper "$work" --upgrade --version 9.9.9 --yes; chmod 755 "$work/pipeshub/.pipeshub-upgrade.lock"
+check "so does the one-line installer" "$rc:$out" "rm -rf '$work/pipeshub/.pipeshub-upgrade.lock'"
+work="$TMP_ROOT/stuck-r"; rollback_install "$work"; stuck "$work"
+rb "$work" 1.0.0; chmod 755 "$work/.pipeshub-upgrade.lock"
+check "so does rollback.sh" "$rc:$out" "rm -rf '$work/.pipeshub-upgrade.lock'"
+work="$TMP_ROOT/takeover"; new_install "$work"; with_updater "$work"; mkdir -p "$work/.pipeshub-upgrade.lock/takeover"
+printf '999999\nlong ago\n' >"$work/.pipeshub-upgrade.lock/owner"
+run_in "$work" --yes
+check "a half-done takeover: says what to remove" "$rc:$out" "rm -rf '$work/.pipeshub-upgrade.lock'"
+
+echo "== A lock taken as root belongs to the owner of the folder =="
+rootbin="$TMP_ROOT/rootbin"; mkdir -p "$rootbin"
+printf '#!/bin/sh\n[ "$1" = -u ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n' >"$rootbin/id"
+printf '#!/bin/sh\necho "$*" >>"%s/chown.log"\n' "$TMP_ROOT" >"$rootbin/chown"; chmod +x "$rootbin/id" "$rootbin/chown"
+work="$TMP_ROOT/rootlock"; new_install "$work"; with_updater "$work"
+owner="$(stat -c '%u:%g' "$work" 2>/dev/null || stat -f '%u:%g' "$work")"; : >"$TMP_ROOT/chown.log"
+PATH="$rootbin:$PATH" bash "$work/scripts/pipeshub-updater.sh" --hold "$$" >/dev/null 2>&1
+check "the helper's lock" "$(cat "$TMP_ROOT/chown.log")" "-R $owner $work/.pipeshub-upgrade.lock"
+rm -rf "$work/.pipeshub-upgrade.lock"; : >"$TMP_ROOT/chown.log"
+PATH="$rootbin:$PATH" bash -c 'compose_dir="$1"; die() { exit 1; }; say() { :; }
+  eval "$(awk "/^(proc_start|take_upgrade_lock)\(\)/{g=1} g{print} g&&(/^}/||/^proc_start.*}/){g=0}" "$2")"; take_upgrade_lock' \
+  _ "$work" "$COMPOSE_DIR/scripts/pipeshub-backup.sh" >/dev/null 2>&1
+check "the backup's lock" "$(cat "$TMP_ROOT/chown.log")" "-R $owner $work/.pipeshub-upgrade.lock"
+
+echo "== An unfinished restore is looked for once the lock is held =="
+restore_starts_then() { # args: dir -> a helper whose --hold finds a restore begun just before
+  mkdir -p "$1/scripts"; printf '#!/bin/sh\n: >"%s/.restore-incomplete"\nexit 0\n' "$1" >"$1/scripts/pipeshub-updater.sh"
+}
+work="$TMP_ROOT/late-marker"; new_install "$work"; restore_starts_then "$work"
+run_in "$work" --yes; check "the installer" "$rc:$out" "1:"; refute "starts nothing" "$(cat "$DOCKER_LOG")" " up "
+work="$TMP_ROOT/late-marker-w"; wrapper_install "$work"; restore_starts_then "$work/pipeshub"; : >"$CURL_LOG"
+wrapper "$work" --upgrade --version 9.9.9 --yes
+check "the one-line installer" "$rc:$out" "A restore did not finish"; check_exact "downloads nothing" "$(cat "$CURL_LOG")" ""
+work="$TMP_ROOT/late-marker-r"; rollback_install "$work"; restore_starts_then "$work"
+rb "$work" 1.0.0; check "rollback.sh" "$rc:$out" "restore did not finish"
+work="$TMP_ROOT/marker-w"; wrapper_install "$work"; : >"$work/pipeshub/.restore-incomplete"; : >"$CURL_LOG"
+wrapper "$work" --upgrade --version 9.9.9 --yes
+check "the one-line installer refuses an unfinished restore" "$rc:$out" "A restore did not finish"
+check_exact "replacing nothing" "$(cat "$work/pipeshub/docker-compose.yml") $(cat "$CURL_LOG")" "# old compose "
+wrapper "$work" --yes
+check "also when it runs the files as they are" "$rc:$out" "A restore did not finish"
+wrapper "$work" --stop; check "--stop goes on" "$out" "running it as it is"
+work="$TMP_ROOT/uninstall-marker"; new_install "$work"; : >"$work/.restore-incomplete"
+run_in "$work" --uninstall --yes --delete-postgres
+check_exact "removing everything removes the restore marker" "$rc $(ls -a "$work" | grep -c restore-incomplete)" "0 0"
+
+echo "== An upgrade that is cut off =="
+crash="$TMP_ROOT/crash"; mkdir -p "$crash"
+for c in mv cp; do
+  printf '#!/bin/bash\nif [[ "${CRASH%%:*}" == %s ]]; then n=$(( $(cat "$CRASH_N" 2>/dev/null || echo 0) + 1 )); echo $n >"$CRASH_N"; [[ $n != "${CRASH#*:}" ]] || { kill -9 $PPID; sleep 1; exit 9; }; fi\nexec %s "$@"\n' \
+    "$c" "$(command -v $c)" >"$crash/$c"; chmod +x "$crash/$c"
+done
+export CRASH_N="$TMP_ROOT/crash.n"
+state() { # args: dir -> "files/marker": which release the compose file and installer are of, and the marker
+  local f=1.0.0
+  ! grep -q "release 9.9.9" "$1/docker-compose.yml" || f=9.9.9
+  if grep -q "^echo \"NEW" "$1/install.sh"; then [[ $f == 9.9.9 ]] || f=mixed; else [[ $f == 1.0.0 ]] || f=mixed; fi
+  echo "$f/$(cat "$1/.pipeshub-release")"
+}
+for c in mv cp; do
+  n=0; bad=""; cut=0
+  while (( ++n < 40 )); do
+    work="$TMP_ROOT/cut-$c-$n"; standalone "$work"; with_updater "$work"; rm -f "$CRASH_N"
+    PATH="$crash:$PATH" CRASH="$c:$n" RELEASE_TREE="$NEW_REL" run_in "$work" --upgrade --version 9.9.9 --yes 2>/dev/null
+    (( $(cat "$CRASH_N" 2>/dev/null || echo 0) >= n )) || break
+    cut=$((cut + 1))
+    HEALTHY=1 RELEASE_TREE="$NEW_REL" run_in "$work" --yes
+    s="$(state "$work")"
+    [[ "$s" == 1.0.0/v1.0.0 || "$s" == 9.9.9/v9.9.9 ]] || bad="$bad plain:$c$n:$s"
+    kept="$work/.pipeshub-releases/v1.0.0/docker-compose.yml"
+    [[ ! -f "$kept" ]] || ! grep -q "release 9.9.9" "$kept" || bad="$bad kept-after-plain:$c$n"
+    # The same upgrade again, then back.
+    RELEASE_TREE="$NEW_REL" run_in "$work" --upgrade --version 9.9.9 --yes
+    s="$(state "$work")"; [[ "$s" == 9.9.9/v9.9.9 ]] || bad="$bad again:$c$n:$s"
+    grep -q "# files 1.0.0" "$kept" 2>/dev/null || bad="$bad kept:$c$n"
+  done
+  check_exact "killed at each $c ($cut points): files of one release, the old set whole" "$bad" ""
+  (( cut > 1 )) && pass "$c: the kill was reached" || fail "$c: the kill was reached"
+done
+# Killed while the new installer runs, before it starts anything: the next run has the old files back.
+killer="$TMP_ROOT/release-killer"; make_release "$killer"; printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\necho "NEW"\nkill -9 $PPID\n' >"$killer/install.sh"
+work="$TMP_ROOT/cut-child"; standalone "$work"; with_updater "$work"; before="$(snapshot "$work")"
+RELEASE_TREE="$killer" run_in "$work" --upgrade --version 9.9.9 --yes 2>/dev/null
+HEALTHY=1 run_in "$work" --yes
+check_exact "killed before anything started: the old files are back" "$rc $(snapshot "$work")" "0 $before"
+for c in mv cp; do
+  n=0; bad=""; cut=0
+  while (( ++n < 40 )); do
+    work="$TMP_ROOT/wcut-$c-$n"; wrapper_install "$work"; rm -f "$CRASH_N"
+    PATH="$crash:$PATH" CRASH="$c:$n" wrapper "$work" --upgrade --version 9.9.9 --yes 2>/dev/null
+    (( $(cat "$CRASH_N" 2>/dev/null || echo 0) >= n )) || break
+    cut=$((cut + 1)); d="$work/pipeshub"
+    wrapper "$work" --yes
+    s="$(cat "$d/.pipeshub-release"):$(grep -c 'old compose' "$d/docker-compose.yml"):$(grep -c 'old installer' "$d/install.sh")"
+    [[ "$s" == v1.0.0:1:1 || "$s" == v9.9.9:0:0 ]] || bad="$bad plain:$c$n:$s"
+    wrapper "$work" --upgrade --version 9.9.9 --yes
+    grep -q "old compose" "$d/.pipeshub-releases/v1.0.0/docker-compose.yml" 2>/dev/null || bad="$bad kept:$c$n"
+  done
+  check_exact "the one-line installer killed at each $c ($cut points)" "$bad" ""
+  (( cut > 1 )) && pass "$c: the kill was reached" || fail "$c: the kill was reached"
+done
+for c in mv cp; do
+  n=0; bad=""; cut=0
+  while (( ++n < 40 )); do
+    work="$TMP_ROOT/rcut-$c-$n"; rollback_install "$work"; rm -f "$CRASH_N"
+    PATH="$crash:$PATH" CRASH="$c:$n" rb "$work" 1.0.0 2>/dev/null
+    (( $(cat "$CRASH_N" 2>/dev/null || echo 0) >= n )) || break
+    cut=$((cut + 1))
+    rb "$work" 1.0.0
+    s="$rc:$(cat "$work/.pipeshub-release"):$(cat "$work/docker-compose.yml"):$(val "$work" IMAGE_TAG)"
+    [[ "$s" == "0:v1.0.0:# compose 1.0.0:1.0.0" ]] || bad="$bad $c${n}[$s]"
+    grep -q "compose 9.9.9" "$work/.pipeshub-releases/v9.9.9/docker-compose.yml" 2>/dev/null || bad="$bad kept:$c$n"
+  done
+  check_exact "rollback.sh killed at each $c ($cut points), run again: done" "$bad" ""
+  (( cut > 1 )) && pass "$c: the kill was reached" || fail "$c: the kill was reached"
+done
+
+echo "== An edited IMAGE_TAG is not ignored =="
+work="$TMP_ROOT/edited-tag"; new_install "$work" 9.9.9
+sed "s|^PIPESHUB_APP_PINNED=.*|PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.0.0@sha256:0a0a|" "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+cp "$work/.env" "$work/env.before"
+HEALTHY=1 run_in "$work" --yes
+check_exact "stops" "$rc" 1
+check "saying both versions" "$out" "IMAGE_TAG in .env is 9.9.9, but this install runs 1.0.0"
+check "and the command" "$out" "--upgrade --version 9.9.9"
+check_exact "changes nothing" "$(cmp -s "$work/.env" "$work/env.before" && echo same) $(grep -c ' up \| pull ' "$DOCKER_LOG")" "same 0"
+HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9" HEALTHY=1 run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "which works" "$rc" 0
+
+echo "== An unreadable .env stops before any change =="
+work="$TMP_ROOT/unread-w"; wrapper_install "$work"; chmod 000 "$work/pipeshub/.env"; : >"$CURL_LOG"
+LATEST=v9.9.9 wrapper "$work" --upgrade --yes
+check "the one-line installer says so" "$rc:$out" "Cannot read"
+check_exact "downloading and replacing nothing" "$(cat "$work/pipeshub/docker-compose.yml") $(cat "$CURL_LOG")" "# old compose "
+chmod 600 "$work/pipeshub/.env"
+work="$TMP_ROOT/unread"; new_install "$work"; chmod 000 "$work/.env"
+run_in "$work" --yes; check "the installer" "$rc:$out" "Cannot read"; refute "starts nothing" "$(cat "$DOCKER_LOG")" " up "
+rc=0; out="$(cd "$work" && bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "--status --json: could not tell, not unhealthy" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
+run_in "$work" --status
+check "--status says why" "$rc:$out" "4:"
+check "and to use sudo" "$out" "with sudo"
+run_in "$work" --logs; check_exact "--logs: status 1" "$rc" 1
+cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"  # away from a checkout, it looks only at PIPESHUB_DIR
+rc=0; out="$(PIPESHUB_DIR="$work" bash "$TMP_ROOT/one-line.sh" --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "the one-line installer answers the same" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
+cp "$COMPOSE_DIR/rollback.sh" "$work/"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+check "rollback.sh" "$rc:$out" "Cannot read"
+chmod 600 "$work/.env"
+
+echo "== The read-only commands never ask for a password =="
+# A socket the user cannot use: the installer looks for /var/run/docker.sock, so this copy looks elsewhere.
+sock="$TMP_ROOT/s"; (cd "$TMP_ROOT" && python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).bind("s")')
+deny="$TMP_ROOT/deny"; mkdir -p "$deny"
+printf '#!/bin/sh\n[ "$1" = info ] && exit 1\ncase "$*" in "compose version"*|--version*) exec "%s" "$@" ;; esac\nexit 1\n' "$BIN/docker" >"$deny/docker"
+printf '#!/bin/sh\necho "$*" >>"%s/sudo.log"\nexit 1\n' "$TMP_ROOT" >"$deny/sudo"; chmod +x "$deny/docker" "$deny/sudo"
+work="$TMP_ROOT/nosudo"; new_install "$work"; sed "s|/var/run/docker.sock|$sock|g" "$work/install.sh" >"$work/i" && mv "$work/i" "$work/install.sh"
+for args in "--status --json" "--status" "--logs" "--support-bundle"; do
+  : >"$TMP_ROOT/sudo.log"; rc=0
+  # shellcheck disable=SC2086
+  out="$(cd "$work" && PATH="$deny:$PATH" bash ./install.sh $args </dev/null 2>/dev/null)" || rc=$?
+  check_exact "$args: sudo only with -n" "$(grep -cv '^-n ' "$TMP_ROOT/sudo.log")" 0
+  [[ "$args" != "--status --json" ]] || check "and it reports that Docker does not answer" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":false,'
+  [[ "$args" != "--status" ]] || check_exact "--status without Docker: could not tell" "$rc" 4
+done
+printf '#!/bin/sh\necho "$*" >>"%s/sudo.log"\nexit 0\n' "$TMP_ROOT" >"$deny/sudo"; : >"$TMP_ROOT/sudo.log"
+(cd "$work" && PATH="$deny:$PATH" bash ./install.sh --status </dev/null >/dev/null 2>&1) || true
+check_exact "where sudo needs no password it is used" "$(grep -c '^-n .*\./install\.sh --status$' "$TMP_ROOT/sudo.log")" 1
+
+echo "== curl | bash without a terminal reads no line of the script as an answer =="
+# This copy finds no terminal, whatever the tests run on.
+sed 's|/dev/tty|/nonexistent/tty|g' "$ROOT_INSTALLER" >"$TMP_ROOT/piped.sh"
+asks='#!/usr/bin/env bash
+read -r answer || answer=""
+echo "answer=[$answer]"'
+work="$TMP_ROOT/piped-asis"; wrapper_install "$work"; printf '%s\n' "$asks" >"$work/pipeshub/install.sh"
+out="$(cat "$TMP_ROOT/piped.sh" | PIPESHUB_DIR="$work/pipeshub" bash 2>&1)" || true
+check "running an install as it is" "$out" "answer=[]"
+work="$TMP_ROOT/piped-up"; wrapper_install "$work"; asking="$TMP_ROOT/release-asks"; make_release "$asking"; cp "$COMPOSE_DIR"/scripts/*.sh "$asking/scripts/"
+printf '%s\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\n' "$asks" >"$asking/install.sh"
+out="$(cat "$TMP_ROOT/piped.sh" | PIPESHUB_DIR="$work/pipeshub" RELEASE_TREE="$asking" bash -s -- --upgrade --version 9.9.9 2>&1)" || true
+check "upgrading" "$out" "answer=[]"
+
+echo "== Small things =="
+work="$TMP_ROOT/vprefix"; new_install "$work"
+HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9" HEALTHY=1 run_in "$work" --version v9.9.9 --yes
+check_exact "--version v9.9.9 is 9.9.9" "$rc $(val "$work" IMAGE_TAG)" "0 9.9.9"
+work="$TMP_ROOT/v-w"; wrapper_install "$work"; : >"$CURL_LOG"; wrapper "$work" --upgrade --version v9.9.9 --yes
+check "also for the one-line installer" "$(cat "$CURL_LOG")" "/v9.9.9/deployment"
+work="$TMP_ROOT/v-r"; rollback_install "$work"; rb "$work" 1.0.0 >/dev/null; rollback_install "$work"
+rc=0; out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" MANIFEST_OK=0 bash ./rollback.sh v1.0.0 </dev/null 2>&1)" || rc=$?
+check_exact "and rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 1.0.0"
+work="$TMP_ROOT/twice"; new_install "$work"; printf 'pipeshubai/pipeshub-ai:9.9.9\n' >/dev/null
+PULL_FAILS=1 HAVE="redis:7" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "each missing image is named once" "$(printf '%s' "$out" | grep -o 'mongo:8' | wc -l | tr -d ' ')" 1
+for url in "pipeshub.example.com:3000" "http:/pipeshub.example.com" "ftp://pipeshub.example.com"; do
+  fresh "$url"; check "$url is not a public URL" "$rc:$out" "1:"
+done
+work="$TMP_ROOT/quoted"; rollback_install "$work"
+printf 'IMAGE_TAG=9.9.9\nNOTE="first\nIMAGE_TAG=inside-a-value\nlast"\nAPP_PORT=3000\n' >"$work/.env"
+rb "$work" 1.0.0
+check "rollback.sh leaves a line inside a quoted value" "$(cat "$work/.env")" "IMAGE_TAG=inside-a-value"
+check_exact "and moves the setting" "$rc $(grep -c '^IMAGE_TAG=1.0.0$' "$work/.env")" "0 1"
+peek="$TMP_ROOT/peek"; mkdir -p "$peek"
+printf '#!/bin/sh\nfor f; do case "$f" in *.env.tmp.*) [ -s "$f" ] && ls -l "$f" | cut -c5-10 | grep -q r && echo open >>"%s/peek.log" ;; esac; done\nexec /bin/chmod "$@"\n' "$TMP_ROOT" >"$peek/chmod"; chmod +x "$peek/chmod"
+work="$TMP_ROOT/mode"; new_install "$work"; chmod 644 "$work/.env"; : >"$TMP_ROOT/peek.log"
+PATH="$peek:$PATH" HEALTHY=1 run_in "$work" --upgrade --yes
+rollback_install "$TMP_ROOT/mode-r"; chmod 644 "$TMP_ROOT/mode-r/.env"; PATH="$peek:$PATH" rb "$TMP_ROOT/mode-r" 1.0.0
+check_exact "no copy of .env is ever readable by others" "$(cat "$TMP_ROOT/peek.log")" ""
+
+echo "== An existing install that names no graph store keeps the one it ran =="
+# What a later default for new installs would look like.
+later() { sed 's/DEFAULT_GRAPH="neo4j";  DEFAULT_BROKER/DEFAULT_GRAPH="arango";  DEFAULT_BROKER/' "$1/install.sh" >"$1/i" && mv "$1/i" "$1/install.sh"; }
+for case_ in "" "NEO4J_URI=bolt://db.example:7687"; do
+  work="$TMP_ROOT/legacy-${#case_}"; new_install "$work"; later "$work"
+  grep -v -e '^DATA_STORE=' -e '^COMPOSE_PROFILES=' "$work/.env" >"$work/.env.t"; mv "$work/.env.t" "$work/.env"; [[ -z "$case_" ]] || echo "$case_" >>"$work/.env"
+  HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+  check_exact "--reconfigure ${case_:+with an external Neo4j }writes the store it ran" "$rc $(val "$work" DATA_STORE)" "0 neo4j"
+done
+work="$TMP_ROOT/legacy-engines"; new_install "$work"; grep -v '^DATA_STORE=' "$work/.env" >"$work/.env.t"; mv "$work/.env.t" "$work/.env"
+HEALTHY=1 run_in "$work" --disable-engines --yes
+check_exact "the engine-only path writes it before it restarts the app" "$(val "$work" DATA_STORE)" neo4j
+
+echo "== The one-line upgrade of an install made by a released installer =="
+real="$TMP_ROOT/real-release"; mkdir -p "$real"; cp -R "$COMPOSE_DIR/." "$real/"; rm -rf "$real/tests"
+released_tags_missing() { # args: repository-folder -> the release tags this test installs from that it lacks
+  local tag missing=""
+  for tag in v1.0.0 v1.2.0 v1.3.0; do
+    git -C "$1" rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null 2>&1 || missing="$missing $tag"
+  done
+  printf '%s' "${missing# }"
+}
+MISSING_TAGS="$(released_tags_missing "$COMPOSE_DIR")"
+if [[ -z "$MISSING_TAGS" ]]; then
+  for ref in v1.0.0 v1.2.0 v1.3.0 origin/main; do
+    work="$TMP_ROOT/real-${ref//\//_}"; new_install "$work/pipeshub" 1.0.0-slim; cp "$ROOT_INSTALLER" "$work/install.sh"
+    while IFS= read -r f; do
+      case "$f" in tests/*) continue ;; esac
+      mkdir -p "$work/pipeshub/$(dirname "$f")"; git -C "$COMPOSE_DIR" show "$ref:./$f" >"$work/pipeshub/$f"
+    done < <(git -C "$COMPOSE_DIR" ls-tree -r --name-only "$ref" .)
+    check "$ref: its own installer is in place" "$(head -1 "$work/pipeshub/install.sh" 2>/dev/null)" "bash"
+    : >"$DOCKER_LOG"; : >"${DOCKER_LOG}.pulled"; TREE="$real" HEALTHY=1 wrapper "$work" --upgrade --version 9.9.9-slim --yes
+    check_exact "$ref: the upgrade succeeds on the new version" "$rc $(val "$work/pipeshub" IMAGE_TAG) $(cat "$work/pipeshub/.pipeshub-release")" "0 9.9.9-slim v9.9.9"
+    cmp -s "$work/pipeshub/docker-compose.yml" "$COMPOSE_DIR/docker-compose.yml" && cmp -s "$work/pipeshub/install.sh" "$INSTALLER" \
+      && pass "$ref: with the new files" || fail "$ref: with the new files"
+    check "$ref: and starts it" "$(cat "$DOCKER_LOG")" " up -d"
+    refute "$ref: nothing is taken for a cut-off run" "$out" "was cut off"
+  done
+else
+  fail "release tags missing from this checkout: ${MISSING_TAGS}. Fetch them: git fetch origin tag v1.0.0 tag v1.2.0 tag v1.3.0 (in CI, check out with fetch-depth: 0)"
+fi
+git init -q "$TMP_ROOT/no-tags"
+check_exact "a checkout without the release tags is told which" "$(released_tags_missing "$TMP_ROOT/no-tags")" "v1.0.0 v1.2.0 v1.3.0"
+
+echo "== A storage upgrade that stops part way leaves one release, which the next run finishes or keeps =="
+# Where the new files must be left (the storage was opened by a newer Qdrant, which the old files cannot run) and where
+# the old ones must be back.
+upgrade_of() { # args: kind(one-line|self) dir -> an install on 1.0.0-slim, then `upgrade` moves it to 9.9.9-slim
+  local f
+  if [[ "$1" == one-line ]]; then
+    new_install "$2/pipeshub" 1.0.0-slim; cp "$ROOT_INSTALLER" "$2/install.sh"; grep -v PINNED "$2/pipeshub/.env" >"$2/e" && mv "$2/e" "$2/pipeshub/.env"
+    while IFS= read -r f; do
+      case "$f" in tests/*) continue ;; esac
+      mkdir -p "$2/pipeshub/$(dirname "$f")"; git -C "$COMPOSE_DIR" show "v1.3.0:./$f" >"$2/pipeshub/$f"
+    done < <(git -C "$COMPOSE_DIR" ls-tree -r --name-only v1.3.0 .)
+  else
+    new_install "$2/pipeshub" 1.0.0-slim; echo v1.0.0 >"$2/pipeshub/.pipeshub-release"; echo "# files 1.0.0" >>"$2/pipeshub/docker-compose.yml"
+  fi
+  mkdir -p "$2/qvol"
+}
+upgrade() { # args: kind dir
+  if [[ "$1" == one-line ]]; then TREE="$real" HEALTHY=1 wrapper "$2" --upgrade --version 9.9.9-slim --yes
+  else RELEASE_TREE="$real" HEALTHY=1 run_in "$2/pipeshub" --upgrade --version 9.9.9-slim --yes; fi
+}
+pair_of() { # args: dir -> which files are in place, the tag and the pin
+  local files=old
+  ! cmp -s "$1/pipeshub/docker-compose.yml" "$COMPOSE_DIR/docker-compose.yml" || files=new
+  printf '%s %s %s' "$files" "$(val "$1/pipeshub" IMAGE_TAG)" "$(val "$1/pipeshub" PIPESHUB_APP_PINNED)"
+}
+storage_case() { # args: kind old|new name env-assignments...
+  local kind="$1" want="$2" name="$3" work="$TMP_ROOT/walk-$1-$3" was; shift 3
+  upgrade_of "$kind" "$work"; was="$(pair_of "$work")"
+  local setting
+  for setting in "$@"; do export "${setting?}"; done
+  QVOL="$work/qvol" QDRANT_STEP_READY_SECS=20 upgrade "$kind" "$work"
+  for setting in "$@"; do unset "${setting%%=*}"; done
+  [[ "$rc" -ne 0 ]] && pass "$kind, $name: the upgrade fails" || fail "$kind, $name: the upgrade fails"
+  # A run that was killed with its parent is put right by the next one.
+  if [[ " $* " != *Q_CUT_ALL* ]]; then
+    if [[ "$want" == old ]]; then check_exact "$kind, $name: the old files, tag and digest are back" "$(pair_of "$work")" "$was"
+    else check_exact "$kind, $name: the new files and their tag stay together" "$(pair_of "$work" | cut -d' ' -f1-2)" "new 9.9.9-slim"; fi
+  fi
+  if [[ "$want" == new ]]; then
+    QVOL="$work/qvol" HEALTHY=1 run_in "$work/pipeshub" --yes
+    check_exact "$kind, $name: a plain run finishes it" \
+      "$rc $(pair_of "$work" | cut -d' ' -f1-2) $(cat "$work/qvol/.pipeshub-qdrant-opened" 2>/dev/null)" "0 new 9.9.9-slim 1.20.2"
+    check "$kind, $name: and starts it" "$(cat "$DOCKER_LOG")" " up -d"
+  elif [[ " $* " == *Q_CUT_ALL* ]]; then
+    # --print-env-only goes no further than undoing the cut upgrade and reading the files.
+    HEALTHY=1 run_in "$work/pipeshub" --print-env-only --yes
+    check_exact "$kind, $name: the next run puts the old files, tag and digest back" "$(pair_of "$work")" "$was"
+  else
+    QVOL="$work/qvol" upgrade "$kind" "$work"
+    check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work" | cut -d' ' -f1-2)" "0 new 9.9.9-slim"
+  fi
+}
+if [[ -z "$MISSING_TAGS" ]]; then
+  # Every step through ./install.sh, which restores for itself; the one-line installer has its own restore, so one step
+  # of each side there. The killed runs go through both.
+  for step in stop marker copy open:1.15.5 baseline; do storage_case self old "$step" "Q_FAIL=$step"; done
+  for step in open:1.16.3 open:1.17.1 open:1.18.3 open:1.19.2 open:1.20.2 clear; do storage_case self new "$step" "Q_FAIL=$step"; done
+  storage_case self new up UP_FAILS=1
+  storage_case one-line old copy Q_FAIL=copy
+  storage_case one-line new open:1.18.3 Q_FAIL=open:1.18.3
+  for kind in one-line self; do
+    storage_case "$kind" old "killed at baseline" Q_CUT=baseline
+    storage_case "$kind" new "killed at open:1.18.3" Q_CUT=open:1.18.3
+    storage_case "$kind" old "all killed at baseline" Q_CUT=baseline Q_CUT_ALL=1
+    storage_case "$kind" new "all killed at open:1.18.3" Q_CUT=open:1.18.3 Q_CUT_ALL=1
+  done
+fi
+
+echo "== A recorded branch name, and a journal that points outside the folder =="
+cut_swap() { # args: dir key=value... -> a replacement cut off: new compose file in place, the old one kept
+  local dir="$1"; shift; new_install "$dir" 1.0.0; mkdir -p "$dir/.pipeshub-releases/feat_x"; cp "$COMPOSE_DIR/rollback.sh" "$dir/"
+  echo "# old compose" >"$dir/.pipeshub-releases/feat_x/docker-compose.yml"
+  printf '%s\n' old=feat/x keep=feat_x mark=.pipeshub-started.1 env= was=1.0.0 \
+    "app_pin=PIPESHUB_APP_PINNED=$(val "$dir" PIPESHUB_APP_PINNED)" "sandbox_pin=PIPESHUB_SANDBOX_PINNED=$(val "$dir" PIPESHUB_SANDBOX_PINNED)" \
+    owner=999999 owner_since= file=docker-compose.yml "$@" >"$dir/.pipeshub-swap"
+}
+for script in inner one-line rollback; do
+  work="$TMP_ROOT/branch-$script"; cut_swap "$work"
+  case "$script" in
+    inner) HEALTHY=1 run_in "$work" --print-env-only --yes ;;
+    one-line) cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"; rc=0; out="$(PIPESHUB_DIR="$work" LATEST="" bash "$TMP_ROOT/one-line.sh" --yes </dev/null 2>&1)" || rc=$? ;;
+    rollback) rc=0; out="$(cd "$work" && bash ./rollback.sh --dry-run 1.0.0 </dev/null 2>&1)" || rc=$? ;;
+  esac
+  check_exact "$script: a cut-off replacement of a branch install is undone" \
+    "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release" 2>/dev/null)" "# old compose feat/x"
+done
+for bad in keep=.. keep=a/b mark=../m env=../e file=../outside file=/etc/outside file=a/../../outside; do
+  work="$TMP_ROOT/bad-journal"; rm -rf "${work:?}"; cut_swap "$work" "$bad"; : >"$TMP_ROOT/outside"
+  HEALTHY=1 run_in "$work" --print-env-only --yes
+  check "a journal with $bad is refused" "$rc:$out" "is damaged"
+done
+eval "$(sed -n '/^kept_name()/,/^}/p' "$INSTALLER")"
+check_exact "a branch's files are kept in one folder" "$(kept_name feat/a/b) $(kept_name ..) $(kept_name .)" "feat_a_b previous previous"
+
+echo "== A swap whose owner still runs is nobody else's to undo =="
+eval "$(sed -n '/^version_tag()/,/^}/p;/^saved_line()/,/^}/p' "$INSTALLER")"
+live_swap() { # args: dir owner-pid -> new files in place, the old ones kept, the journal of an unfinished swap
+  new_install "$1" 1.0.0; mkdir -p "$1/.pipeshub-releases/v1.0.0"; echo "# old compose" >"$1/.pipeshub-releases/v1.0.0/docker-compose.yml"
+  echo v9.9.9 >"$1/.pipeshub-release"
+  printf 'old=v1.0.0\nkeep=v1.0.0\nmark=.pipeshub-started.1\nenv=\nwas=%s\napp_pin=%s\nowner=%s\nowner_since=%s\nfile=docker-compose.yml\n' \
+    "$(version_tag "$1/.env")" "$(saved_line "$1/.env" PIPESHUB_APP_PINNED)" "$2" \
+    "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$2" 2>/dev/null | tr -s ' ')" >"$1/.pipeshub-swap"
+}
+work="$TMP_ROOT/live"; live_swap "$work" $$
+HEALTHY=1 run_in "$work" --yes
+refute "the installer leaves it" "$(cat "$work/docker-compose.yml")" "# old compose"
+check_exact "and leaves the release it names" "$(cat "$work/.pipeshub-release")" v9.9.9
+work="$TMP_ROOT/dead"; live_swap "$work" $$
+sed 's/^owner=.*/owner=999999/' "$work/.pipeshub-swap" >"$work/j" && mv "$work/j" "$work/.pipeshub-swap"
+HEALTHY=1 run_in "$work" --yes
+check "one whose owner is gone is undone" "$(cat "$work/docker-compose.yml")" "# old compose"
+work="$TMP_ROOT/reused"; live_swap "$work" $$
+sed 's/^owner_since=.*/owner_since=Mon Jan  1 00:00:00 2001/' "$work/.pipeshub-swap" >"$work/j" && mv "$work/j" "$work/.pipeshub-swap"
+HEALTHY=1 run_in "$work" --yes
+check "so is one whose number another process has now" "$(cat "$work/docker-compose.yml")" "# old compose"
+
+echo "== An installer that ends well without upgrading is not believed =="
+lying="$TMP_ROOT/lying"; make_release "$lying" 0 0 1
+work="$TMP_ROOT/lie-wrapper"; wrapper_install "$work"
+TREE="$lying" wrapper "$work" --upgrade --version 9.9.9 --yes
+check_exact "the one-line installer fails" "$rc" 1
+check "and says it was not upgraded" "$out" "not upgraded"
+check "and puts the old files back" "$(cat "$work/pipeshub/docker-compose.yml")" "# old compose"
+work="$TMP_ROOT/lie-inner"; standalone "$work"
+RELEASE_TREE="$lying" run_in "$work" --upgrade --version 9.9.9 --yes
+check_exact "so does an install upgrading itself" "$rc" 1
+
+echo "== A .env value is the one the containers had, or the run stops =="
+# Sourcing .env (which installers up to now did, exporting what Compose then used) is run here on the values of this
+# table only. Compose's reading of each line was recorded with `docker compose config`; PIPESHUB_TEST_COMPOSE=<docker>
+# checks the records against a real Compose (config only: no daemon is asked).
+ENVT="$TMP_ROOT/envcases"; mkdir -p "$ENVT"; : >"$ENVT/seen"
+sed -n '/^# ── Reading \.env/,/^# The one-line installer and rollback.sh ask this/p' "$INSTALLER" >"$ENVT/loader.sh"
+envcase() { # args: same|may|R  the lines  Compose's reading of K (recorded: `docker compose config`, 2.34)
+  local n o lc label key; label="$(printf '%q' "$2")"; printf '%s\n' "$2" >"$ENVT/e"
+  for lc in C en_US.UTF-8; do
+    o=$(cd "$ENVT" && env -i HOME=/h LC_ALL="$lc" bash -c 'set -euo pipefail; set -a; . ./e >/dev/null 2>&1; printf %s "$K"; printf .' 2>/dev/null) && o="ok:${o%.}" || o=ERR
+    n=$(cd "$ENVT" && env -i HOME=/h LC_ALL="$lc" PATH="$PATH" bash -c 'set -euo pipefail; . ./loader.sh; load_env_file ./e; printf %s "$K"; printf .' 2>err) && n="ok:${n%.}" || n=REF
+    if [[ "$n" == REF ]]; then echo refused; else echo taken; fi >>"$ENVT/seen"
+    if [[ "$n" != REF ]]; then
+      [[ "$o" == "$n" && "$3" == "$n" ]] || fail "$lc: $label is taken, but the containers had $(printf '%q' "$o") and Compose reads $(printf '%q' "$3")"
+    elif [[ "$1" == same ]]; then
+      fail "$lc: $label reads alike everywhere and is refused"
+    else
+      grep -q 'line [0-9]*:' "$ENVT/err" || fail "$lc: $label is refused without its line"
+      key="$(sed -n 's/.*line [0-9]*: \([A-Za-z_][A-Za-z0-9_]*\) .*/\1/p' "$ENVT/err" | head -1)"
+      [[ -z "$key" || "$key" == is || "$key" == has ]] || { grep -q "docker inspect .*grep '^${key}='" "$ENVT/err" && grep -q "${key}='value'" "$ENVT/err"; } \
+        || fail "$lc: $label is refused without the command that shows the value and how to write it"
+    fi
+  done
+}
+# shellcheck disable=SC2016
+env_table() {
+envcase same K=plain123 ok:plain123
+envcase same K=A_b.c:/@%+=,-d ok:A_b.c:/@%+=,-d
+envcase same K=c2VjcmV0== ok:c2VjcmV0==
+envcase same K=pa\#ss ok:pa\#ss
+envcase same K=\#Lead1ng\# ok:\#Lead1ng\#
+envcase same K=\#x ok:\#x
+envcase same K=p\{a\}\*\?\[0\] ok:p\{a\}\*\?\[0\]
+envcase same K=pa\^ss! ok:pa\^ss!
+envcase same K=https://h.example/p ok:https://h.example/p
+envcase same K=\'single\ \$x\ \`y\`\ \\z\ \"q\"\' ok:single\ \$x\ \`y\`\ \\z\ \"q\"
+envcase same K=\'two\ words\ \#\ not\ a\ comment\' ok:two\ words\ \#\ not\ a\ comment
+envcase R K=\'C:\\cache\\\' ERR
+envcase same K=\'C:\\cache\\\\\' ok:C:\\cache\\\\
+envcase same K=\'C:\\ca\\che\' ok:C:\\ca\\che
+envcase R K=\'it\\\'s\' ok:it\'s
+envcase same K=\"dq\ words\" ok:dq\ words
+envcase same K=\"pa\#ss\ !\^\*\" ok:pa\#ss\ !\^\*
+envcase same K=\"it\'s\" ok:it\'s
+envcase same K=\"\" ok:
+envcase same K=\'\' ok:
+envcase same K= ok:
+envcase R K=\ \#\ only\ a\ comment ok:\#\ only\ a\ comment
+envcase same K=val\ \#\ note ok:val
+envcase same K=\"val\"\ \#\ note ok:val
+envcase same K=\'val\'\ \#\ note ok:val
+envcase R K=\"val\"\#note ok:val
+envcase R K=\"a\"b ok:a
+envcase R K=\'a\'b ok:a
+envcase R K=back\\slash9 ok:back\\slash9
+envcase R K=it\'s\'9 ok:it\'s\'9
+envcase R K=qu\"o\"te9 ok:qu\"o\"te9
+envcase R K=pa\$\$wd ok:pa\$wd
+envcase R K=\~/dir ok:~/dir
+envcase R K=\~ ok:~
+envcase R K=a:\~/b ok:a:~/b
+envcase same K=a\~b ok:a~b
+envcase R K=pa\;ss ok:pa\;ss
+envcase R K=pa\&ss ok:pa\&ss
+envcase R K=pa\|ss ok:pa\|ss
+envcase R K=pa\<ss ok:pa\<ss
+envcase R K=pa\>ss ok:pa\>ss
+envcase R K=\(pa\) ok:\(pa\)
+envcase R K=pa\`echo\ x\` ok:pa\`echo\ x\`
+envcase R K=pa\$\(echo\ x\) ok:pa\$\(echo\ x\)
+envcase R K=two\ words ok:two\ words
+envcase R K=\ \ padded ok:padded
+envcase R K=C:\\cache ok:C:\\cache
+envcase R K=trail\\ ok:trail\\
+envcase R K=a\\\ b ok:a\\\ b
+envcase same K=\$HOME ok:/h
+envcase may K=pa\$ ok:pa\$
+envcase R K=pa\$1 ok:pa\$1
+envcase R K=pa\$n ok:pa
+envcase R K=pa\$line ok:pa
+envcase R K=pa\$key ok:pa
+envcase R K=pa\$name ok:pa
+envcase R K=pa\$rest ok:pa
+envcase R K=pa\$_le_n ok:pa
+envcase R K=pa\$word1 ok:pa
+envcase may K=\$\{X:+y\} ok:
+envcase R K=\$\{X:\?y\} ERR
+envcase may K=\$\{UNSET_ONE:-def\} ok:def
+envcase may K=\"\$\{UNSET_ONE:-def\}\" ok:def
+envcase may K=\$\{UNSET_ONE:-\~x\} ok:~x
+envcase same K=\"a\\\"b\" ok:a\"b
+envcase same K=\"a\\\$b\" ok:a\$b
+envcase same K=\"a\\\\b\" ok:a\\b
+envcase R K=\"a\\nb\" ok:a$'\n'b
+envcase R K=\"a\\tb\" ok:a$'\t'b
+envcase may K=\"a\\qb\" ok:a\\qb
+envcase R K=\"a\`b\" ok:a\`b
+envcase R K=\"a\\\`b\" ok:a\\\`b
+envcase R K=\"pa\$\$\" ok:pa\$
+envcase same K=x=y ok:x=y
+envcase R K=val$'\t'\#\ note ok:val$'\t'\#\ note
+envcase R K=val\ $'\t'\#note ok:val\ $'\t'\#note
+envcase may K=val$'\t'\ \#note ok:val
+envcase same K=\"val\"$'\t'\#\ note ok:val
+envcase same K=val\ \  ok:val
+envcase same export\ K=v ok:v
+envcase same \ \ K=v ok:v
+envcase same K=\"v\"\ \ \  ok:v
+envcase same K=a\ \#b\ \#c ok:a
+envcase R K=v\ \'x\' ok:v\ \'x\'
+envcase R K\ =v ok:v
+envcase R K+=v ERR
+envcase R K.x=v ok:
+envcase R K ok:
+envcase same K=\'first$'\n'second\' ok:first$'\n'second
+envcase same K=\"first$'\n'second\ \#\ x\" ok:first$'\n'second\ \#\ x
+envcase same K=\"first$'\n'$'\n'third\" ok:first$'\n'$'\n'third
+envcase may K=\"first$'\n'sec\\ond\" ok:first$'\n'sec\\ond
+envcase R K=\'open ERR
+envcase R K=v$'\r' ok:v
+envcase may K=\"a$'\r'$'\n'b\" ok:a$'\r'$'\n'b
+envcase same A=base$'\n'K=\$A-x ok:base-x
+envcase same A=base$'\n'K=\"\$\{A\}y\" ok:basey
+envcase R K=\$A$'\n'A=later ok:
+envcase R K=Pass12\$_ ok:Pass12
+envcase R K=pa\$SHLVL ok:pa
+envcase R K=pa\$PWD ok:pa
+envcase R K=pa\$\{RANDOM:-x\} ok:pax
+envcase R K=pa\$\{SECONDS\} ok:pa
+envcase R K=pa\$\{SCRIPT_DIR:-x\} ok:pax
+envcase R $'_=x\nK=$_' ok:x
+envcase R $'K=x\302\240' ok:x
+envcase R $'K=\302\240x' ok:x
+envcase R $'K=x\v' ok:x
+envcase R $'K=x\f' ok:x
+envcase R $'K=x\342\200\250' ok:x
+envcase R $'K=x\302\205' ok:x
+envcase R $'K=x\342\200\200 # c' ok:x
+envcase R $'K="a"\302\240' ok:a
+envcase may $'K=\'x\v\'' $'ok:x\v'
+envcase same $'K=a\302\240b' $'ok:a\302\240b'
+envcase same $'K="x\302\240"' $'ok:x\302\240'
+envcase same $'K=\'\302\240 x\'' $'ok:\302\240 x'
+envcase R export\ K=pw\{a\,b\}9 ok:pw\{a\,b\}9
+envcase R export\ K=a\{1..3\} ok:a\{1..3\}
+envcase may export\ K=a\{x\} ok:a\{x\}
+envcase may export\ K=p\* ok:p\*
+envcase same K=pw\{a\,b\}9 ok:pw\{a\,b\}9
+envcase same export\ K=plain-1 ok:plain-1
+envcase same K=\"it\'s\\\$5\" ok:it\'s\$5
+envcase same K=\"\\\$HOME\" ok:\$HOME
+envcase same K=\"\\\$\{X\}\" ok:\$\{X\}
+envcase same K=\"a\\\$\\\$b\" ok:a\$\$b
+envcase same K=\"a\\\\\$HOME\" ok:a\\/h
+envcase same K=\"\\\\\\\$a\" ok:\\\$a
+envcase same K=\"x\\\\\" ok:x\\
+envcase same K=\"a\\\\\\\"b\" ok:a\\\"b
+envcase same K=\"say\ \\\"hi\\\"\" ok:say\ \"hi\"
+envcase same $'A=base\nK="$A\\$A"' ok:base\$A
+envcase R K=\"a\\\$b\\\`c\" ok:a\$b\\\`c
+}
+env_table
+check_exact "every case of the table ran, and some were taken" "$(wc -l <"$ENVT/seen" | tr -d ' ') $(grep -c '^taken' "$ENVT/seen" | awk '{ print ($1 > 30) }')" "268 1"
+pass "the table's values are compared"
+if [[ -n "${PIPESHUB_TEST_COMPOSE:-}" ]]; then
+  printf 'services: {a: {image: x}}\n' >"$ENVT/compose.yml"
+  envcase() {
+    local c; printf '%s\n' "$2" >"$ENVT/e"
+    c="$(cd "$ENVT" && env -i PATH=/usr/bin:/bin HOME=/h DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONFIG="${DOCKER_CONFIG:-/h/.docker}" "$PIPESHUB_TEST_COMPOSE" compose -f compose.yml --env-file e config --environment 2>/dev/null)" \
+      && c="ok:$(printf '%s\n' "$c" | awk '/^K=/{p=1; sub(/^K=/,""); print; next} p && !/^(A|HOME|PATH|DOCKER_HOST|DOCKER_CONFIG|PWD|COMPOSE_PROJECT_NAME|SHLVL|_|OTEL_[A-Z_]*)=/{print}')" || c=ERR
+    check_exact "Compose still reads $(printf '%q' "$2") as recorded" "$c" "$3"
+  }
+  env_table
+fi
+
+echo "== A .env line that would change a value stops everything before it starts =="
+for bad in 'EXTRA_PASSWORD=s3cret\word' 'EXTRA_PASSWORD=#s3cret w' 'EXTRA_PASSWORD=pa$s3cretword' 'EXTRA_PASSWORD="s3cretword' "EXTRA_PASSWORD='s3cret' word"; do
+  for args in "--yes" "--upgrade --yes" "--reconfigure --yes"; do
+    work="$TMP_ROOT/badenv"; rm -rf "$work"; new_install "$work"; echo "$bad" >>"$work/.env"; line="$(wc -l <"$work/.env" | tr -d ' ')"
+    before="$(cksum <"$work/.env")"
+    # shellcheck disable=SC2086
+    HEALTHY=1 run_in "$work" $args
+    [[ "$rc" != 0 ]] && pass "$args refuses $bad" || fail "$args refuses $bad"
+    check "$args names the line and key of $bad" "$out" "line ${line}: EXTRA_PASSWORD"
+    refute "$args prints no value of $bad" "$out" "s3cret"
+    refute "$args starts nothing with $bad" "$(cat "$DOCKER_LOG")" " up -d"
+    check_exact "$args leaves .env as it was with $bad" "$(cksum <"$work/.env")" "$before"
+  done
+done
+work="$TMP_ROOT/shellenv"; new_install "$work"; echo "RUN=\$(touch $work/ran)" >>"$work/.env"
+HEALTHY=1 run_in "$work" --yes
+[[ "$rc" != 0 && ! -e "$work/ran" ]] && pass "text that looks like shell code is refused, not run" || fail "text that looks like shell code is refused, not run"
+HEALTHY=1 run_in "$work" --stop
+check_exact "--stop still goes on" "$rc $(grep -c ' down' "$DOCKER_LOG")" "0 1"
+for line in 'NEO4J_PASSWORD=back\slash9' "NEO4J_PASSWORD=it's'9" 'NEO4J_PASSWORD=pa$$wd'; do
+  work="$TMP_ROOT/oneline-bad"; rm -rf "$work"; wrapper_install "$work"; echo "$line" >>"$work/pipeshub/.env"
+  : >"$DOCKER_LOG"; TREE="$real" HEALTHY=1 wrapper "$work" --upgrade --version 9.9.9 --yes
+  [[ "$rc" != 0 ]] && pass "the one-line upgrade refuses $line" || fail "the one-line upgrade refuses $line"
+  check "$line: naming the key" "$out" "NEO4J_PASSWORD"
+  check_exact "$line: before a file is replaced" "$(cat "$work/pipeshub/docker-compose.yml") $(ls "$work/pipeshub/.pipeshub-releases" 2>/dev/null)" "# old compose "
+  refute "$line: and starts nothing" "$(cat "$DOCKER_LOG")" " up -d"
+done
+work="$TMP_ROOT/rb-bad"; rollback_install "$work"; cp "$INSTALLER" "$work/install.sh"; echo 'NEO4J_PASSWORD=back\slash9' >>"$work/.env"
+rb "$work" 1.0.0
+check "rollback.sh says what is wrong with .env" "$rc:$out" "NEO4J_PASSWORD"
+refute "and not that a version did not start" "$out" "did not become healthy"
+check_exact "and replaces nothing" "$(cat "$work/docker-compose.yml") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 9.9.9"
+
+echo "== What to do about a refused line =="
+work="$TMP_ROOT/advice"; new_install "$work"; echo 'NEO4J_PASSWORD=back\s3cret' >>"$work/.env"
+HEALTHY=1 run_in "$work" --yes
+check "the value in use may differ" "$out" "can differ from the line as typed"
+check "with the command that shows it" "$out" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \$(docker ps -aq --filter label=com.docker.compose.project=pxh-day2-test) | grep '^NEO4J_PASSWORD='"
+refute "and no value" "$out" "s3cret"
+check "a value with a quote and a dollar has a way to be written" "$out" 'write NEO4J_PASSWORD="value" with \$ for $'
+
+echo "== A start time where ps has none =="
+eval "$(sed -n '/^proc_started()/,/^}/p' "$INSTALLER")"
+nops="$TMP_ROOT/nops"; mkdir -p "$nops"; printf '#!/bin/sh\nexit 1\n' >"$nops/ps"; chmod +x "$nops/ps"
+if [[ -d /proc/$$ ]]; then
+  [[ -n "$(PATH="$nops:$PATH" proc_started $$)" ]] && pass "comes from /proc" || fail "comes from /proc"
+else
+  check_exact "is empty, not wrong, without /proc" "$(PATH="$nops:$PATH" proc_started $$)" ""
+fi
+
+echo "== A script that stops short does not exit 0 =="
+for f in "$INSTALLER" "$ROOT_INSTALLER" "$COMPOSE_DIR/rollback.sh"; do
+  { sed -n '/^_FINISHED=false$/,/^trap on_exit EXIT$/p' "$f"; grep -m1 '^set -' "$f"; printf '_AT_EXIT=true\necho "${unset_name}"\n'; } >"$TMP_ROOT/short.sh"
+  rc=0; bash "$TMP_ROOT/short.sh" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" != 0 ]] && grep -q '^trap on_exit EXIT$' "$TMP_ROOT/short.sh" && pass "${f#"$COMPOSE_DIR"/}: an unset variable" || fail "${f#"$COMPOSE_DIR"/}: an unset variable"
+done
+check_exact "the one-line installer cut off in transit does not exit 0" \
+  "$(rc=0; sed '/^note "Launching installer/,$d' "$ROOT_INSTALLER" | sed '1,/^trap on_exit EXIT/!d' | bash >/dev/null 2>&1 || rc=$?; [[ $rc != 0 ]] && echo failed)" failed
+
+echo "== The printed sudo command keeps the settings =="
+work="$TMP_ROOT/sudo-hint"; wrapper_install "$work"; chmod 000 "$work/pipeshub/.env"
+PIPESHUB_VERSION=9.9.9 PIPESHUB_PUBLIC_URL="https://a b.example" PIPESHUB_SETUP_TOKEN=s3cretvalue wrapper "$work" --upgrade --yes
+chmod 600 "$work/pipeshub/.env"
+check_exact "an unreadable .env stops it" "$rc" 1
+check "the folder is carried" "$out" "PIPESHUB_DIR=$work/pipeshub"
+check "so is the version" "$out" "PIPESHUB_VERSION=9.9.9"
+check "quoted" "$out" 'PIPESHUB_PUBLIC_URL=https://a\ b.example'
+check "a secret is named" "$out" "PIPESHUB_SETUP_TOKEN"
+refute "and not printed" "$out" "s3cretvalue"
+
+echo "== Only this machine's own address may be plain HTTP =="
+for url in "http://127.0.0.1@evil.com" "http://127.0.0.1.nip.io" "http://localhost.evil.com" "http://LOCALHOST.EVIL.COM:8080/x" "http://[::1]@evil.com" "http://evil.com/@localhost" "http://1270.0.0.1" "http://127.999.0.1" "http://evil.com\\@127.0.0.1" "http://[::1].evil.com"; do
+  work="$TMP_ROOT/url"; rm -rf "$work"; new_install "$work"
+  PIPESHUB_PUBLIC_URL="$url" HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+  check_exact "$url is refused" "$rc" 1
+  check "$url: as plain HTTP" "$out" "plain HTTP"
+done
+for url in "http://LOCALHOST:3000" "http://127.0.0.1:47391/app" "http://127.5.6.7" "http://[::1]:3000" "http://user@localhost:3000"; do
+  work="$TMP_ROOT/url"; rm -rf "$work"; new_install "$work"
+  PIPESHUB_PUBLIC_URL="$url" HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+  check_exact "$url is this machine" "$rc" 0
+done
+
+P="$(wc -l <"$PASS_FILE" | tr -d ' ')"; F="$(wc -l <"$FAIL_FILE" | tr -d ' ')"
+echo; echo "Results: ${P} passed, ${F} failed"
+[[ "$F" -eq 0 ]] || { sed 's/^/  - /' "$FAIL_FILE"; exit 1; }

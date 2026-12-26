@@ -1,9 +1,9 @@
-"""Round 15: a pod-clock start mark only says "about then" (it expires, and the correction is retried), and the start-up sweep skips
+"""A pod-clock start mark only says "about then" (it expires, and the correction is retried), and the start-up sweep skips
 exactly the runs that are alive in this process.
 
-QA-79: a row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good.
-QA-80: the sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not.
-QA-81: an older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
+A row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good.
+The sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not.
+An older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
 # ruff: noqa: ANN202
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from tests.support.resume_fake_pg import FakePg
 from tests.support.resume_world import run_virtual
 from tests.unit.test_connectors_main import _make_container
 
-LOG = logging.getLogger("round15")
+LOG = logging.getLogger("unknown_start_and_sweep")
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +40,7 @@ def _clean():
     rc.set_active_store(None)
 
 
-# --- QA-79: the unknown start is bounded, liveness is the lease or the heartbeat ---------------------------------------------------------
+# --- the unknown start is bounded, liveness is the lease or the heartbeat ---------------------------------------------------------
 def _decide(owed: int, started_rel_boot_s: float, *, unknown: bool = True, status: str = "IDLE", leased: bool | None = None,
             wait_s: float = 300.0, heartbeat_age_s: float = 10.0, heartbeat_pod: bool = False, hb_seen_age_s: float | None = None) -> list:
     """What a pod that booted ``wait_s`` ago does with a row whose start (pod clock when ``unknown``) was ``started_rel_boot_s`` after its boot."""
@@ -108,7 +108,9 @@ def test_the_same_old_start_on_the_store_clock_decides_as_the_pod_clock_one_does
 def test_a_running_row_behind_a_pod_clock_stamp_is_alive_only_while_its_lease_is_held() -> None:
     """The mark says nothing about the run: a held lease serves the resume (nothing is published), a lapsed one is a dead run's row."""
     assert _decide(OWED_ALWAYS, -300, status="SYNCING", leased=True) == []  # a live run that began about this boot serves the resume
-    assert len(_decide(OWED_ALWAYS, -3600, status="SYNCING", leased=True, unknown=False)) == 1  # a store-clock start long before the boot: a catch-up is owed
+    # a store-clock start long before the boot: a catch-up is owed, and it is recorded on the row, not published behind the live run
+    # (``test_live_run_catch_up.py``)
+    assert _decide(OWED_ALWAYS, -3600, status="SYNCING", leased=True, unknown=False) == []
     assert _decide(OWED_ALWAYS, -3600, status="SYNCING", leased=True) == [], "a pod-clock start says nothing of when: the live run serves it"
     assert len(_decide(OWED_ALWAYS, -3600, status="SYNCING", leased=False)) == 1
 
@@ -118,7 +120,7 @@ def test_a_running_row_behind_a_pod_clock_stamp_with_no_lease_reading_follows_th
     assert _decide(OWED_ALWAYS, -300, status="SYNCING", leased=None, heartbeat_age_s=10) == []  # moving: alive
 
 
-# --- QA-79: the correction is retried ---------------------------------------------------------------------------------------------------
+# --- the correction is retried ---------------------------------------------------------------------------------------------------
 class _Rows:
     """A graph whose row shows a run's start only after ``lands_after`` reads (its start write is in flight), and can fail first."""
 
@@ -217,7 +219,7 @@ async def test_a_correction_gives_up_when_the_row_shows_a_later_start_or_is_gone
     assert stamp2
 
 
-# --- QA-81: a stale store time from an earlier run is not read for a later start ----------------------------------------------------------
+# --- a stale store time from an earlier run is not read for a later start ----------------------------------------------------------
 @pytest.mark.parametrize("owed", [0, OWED_ALWAYS])
 def test_an_older_pods_run_start_is_not_read_as_the_previous_runs_store_time(owed) -> None:
     """A pod of this version corrected a pod-clock start two hours ago. A pod of the previous version then ran the connector for a
@@ -268,7 +270,7 @@ def test_a_store_time_counts_for_the_start_it_was_made_for() -> None:
     assert _row_view({**row, "syncStartedAtStoreFor": None}).last_started_ms == 1000, "an older pod wrote the row"
 
 
-# --- QA-80: the sweep skips exactly the runs alive in this process ------------------------------------------------------------------------
+# --- the sweep skips exactly the runs alive in this process ------------------------------------------------------------------------
 class _Graph:
     def __init__(self, rows: dict[str, dict]) -> None:
         self.rows = rows
@@ -504,10 +506,12 @@ def test_a_takeover_sees_an_unknown_start_only_within_the_skew_of_the_boot_for_a
     assert claim._start_visible(OWED_ALWAYS, 0, _view(rel)) is visible
 
 
-@pytest.mark.parametrize("rel", [-300, -660, -7200, 7200])
-def test_a_live_run_behind_an_unknown_start_serves_an_always_owed_resume_whenever_it_began(rel) -> None:
+@pytest.mark.parametrize(("rel", "serves"), [(-300, False), (-660, False), (-7200, False), (7200, False)])
+def test_a_live_run_behind_an_unknown_start_serves_an_always_owed_resume_never(rel, serves) -> None:
+    """A pod-clock start says nothing of when: an always-owed connector's live run is never its resume's start, whatever the stamp. The
+    catch-up it owes is recorded on the run's row and run after it."""
     claim = _claim_at()
-    assert claim._serves_the_resume(OWED_ALWAYS, _view(rel, status="SYNCING", leased=True)) is True
+    assert claim._serves_the_resume(OWED_ALWAYS, _view(rel, status="SYNCING", leased=True)) is serves
 
 
 @pytest.mark.parametrize("rel", [-300, -7200])
@@ -610,10 +614,11 @@ def test_a_pod_clock_start_is_read_on_this_pods_own_view_of_the_stores_clock(off
 
 
 @pytest.mark.parametrize("status", ["SYNCING", "FULL_SYNCING", "QUEUED"])
-def test_a_takeover_sees_a_run_in_flight_behind_a_pod_clock_start_whatever_the_clock_says(status) -> None:
-    """A start on a pod clock says nothing of when, so a run in flight (or queued) is the start the lapsed holder was after."""
+def test_a_takeover_sees_only_a_queued_row_as_the_start_behind_a_pod_clock_start(status) -> None:
+    """A start on a pod clock says nothing of when: the drain holding the row queued is the start the lapsed holder was after, a live run is
+    not (an always-owed connector's catch-up is recorded on it, ``test_takeover_over_a_live_pod_clock_run.py``)."""
     claim = _claim_at()
-    assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400, status=status)) is True
+    assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400, status=status)) is (status == "QUEUED")
     assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400)) is False
 
 

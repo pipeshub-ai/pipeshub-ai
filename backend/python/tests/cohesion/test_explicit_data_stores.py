@@ -129,6 +129,12 @@ def test_a_compose_file_states_every_store(path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", _standalone(), ids=lambda p: p.relative_to(REPO_ROOT / "deployment").as_posix())
+def test_the_code_a_store_refusal_prints_reaches_the_app(path: Path) -> None:
+    # without the variable in the container, setting it as the message says has no effect
+    assert "PIPESHUB_STORES_CHANGE" in _environment(_app(path) or {}), path.name
+
+
+@pytest.mark.parametrize("path", _standalone(), ids=lambda p: p.relative_to(REPO_ROOT / "deployment").as_posix())
 def test_a_new_code_default_changes_no_compose_deployment(path: Path) -> None:
     before, after = _code_defaults(), _code_defaults(changed=True)
     assert all(before[n] != after[n] for n in STATED)
