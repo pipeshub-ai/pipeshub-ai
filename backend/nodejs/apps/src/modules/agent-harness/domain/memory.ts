@@ -93,6 +93,11 @@ export interface MemoryEntry {
   status: MemoryStatus;
   /** The proposing turn's label (P2.5a); null while the run has not ended. */
   label: TurnLabel | null;
+  /**
+   * Whether what the proposing turn was told may rest on reads `label` does not name, worked out once when it
+   * settles. Absent: not known (stored before memories said it, or accepted by its owner with an unknown origin).
+   */
+  unnamedReads?: boolean;
   createdAt: number;
   updatedAt: number;
   reviewedBy: string | null;
@@ -295,9 +300,9 @@ export interface RecallSubject {
 }
 
 /**
- * The memories a run may be given, before the label check: accepted, complete
- * label, not superseded by a correction, and the actor's own (user; session in this conversation) or this
- * agent's when the policy allows agent memory. Ranked for the request (ADR-MEM-03 D1: standing preferences, then
+ * The memories a run may be given: accepted, learned from no source (`learnedFromNothing`), not superseded by a
+ * correction, and the actor's own (user; session in this conversation) or this agent's when the policy allows agent
+ * memory. Ranked for the request (ADR-MEM-03 D1: standing preferences, then
  * what `query` matches, then newest first) over every eligible memory, then bounded to the first
  * MAX_RECALL_CANDIDATES and the first MAX_RECALLED_MEMORIES a shared pin keeps.
  */
@@ -308,7 +313,7 @@ export function recallCandidates(
   query = '',
 ): MemoryEntry[] {
   const ranked = rankForRequest(
-    currentRecallable(entries, subject, policy),
+    currentRecallable(entries, subject, policy).filter(learnedFromNothing),
     query,
   );
   // The admission store decides whether the audience is shared, and the shared pin drops every `user` memory: the
@@ -323,7 +328,7 @@ export function recallCandidates(
   });
 }
 
-/** Every memory `subject`'s run may be given or find before the label check, newest first and unbounded. */
+/** Every memory `subject`'s run may find before the label check, newest first and unbounded. */
 export function currentRecallable(
   entries: readonly MemoryEntry[],
   subject: RecallSubject,
@@ -496,6 +501,19 @@ export const DECLASSIFIED_LABEL: Readonly<TurnLabel> = Object.freeze({
   complete: true,
   sources: [],
 });
+
+/**
+ * Whether `entry` was learned in a turn that is known to have read nothing: its label names no source, and it says that
+ * the label leaves none out (`unnamedReads`; one that does not say it is not known to). Only such a memory is given to a run
+ * unasked: one with sources would make every answer readable only by who can open them all, whatever it is about. It
+ * is found by `recall_memories`, where its sources count for the answer that used it.
+ */
+export const learnedFromNothing = (
+  entry: Pick<MemoryEntry, 'label' | 'unnamedReads'>,
+): boolean =>
+  entry.label?.complete === true &&
+  entry.label.sources.length === 0 &&
+  entry.unnamedReads === false;
 
 /** What a run's timeline shows of what memory gave it (P7.3): ids, scopes and kinds, never content or sources. */
 export interface RecalledMemoryView {

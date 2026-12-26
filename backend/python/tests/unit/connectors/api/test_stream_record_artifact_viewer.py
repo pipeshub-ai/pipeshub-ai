@@ -19,6 +19,7 @@ from fastapi.responses import Response
 from app.config.constants.arangodb import Connectors
 from app.models.entities import RecordType
 from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,7 +44,9 @@ def _request(user_id: str) -> MagicMock:
     return req
 
 
-def _graph(record: SimpleNamespace, edges: dict[tuple[str, str], str]) -> AsyncMock:
+def _graph(
+    record: SimpleNamespace, edges: dict[tuple[str, str], str], *, provenance: str | None = None,
+) -> AsyncMock:
     gp = AsyncMock()
     gp.get_document = AsyncMock(return_value={"_key": "org-1"})
     gp.get_record_by_id = AsyncMock(return_value=record)
@@ -58,6 +61,7 @@ def _graph(record: SimpleNamespace, edges: dict[tuple[str, str], str]) -> AsyncM
 
     gp.get_edge = AsyncMock(side_effect=get_edge)
     gp.get_typed_records_batch = AsyncMock(side_effect=lambda ids: {rid: record for rid in ids if rid == record.id})
+    gp.get_nodes_by_field_in = AsyncMock(return_value=[{"id": record.id, "provenance": provenance}])
     return gp
 
 
@@ -80,7 +84,7 @@ async def test_a_reader_edge_alone_does_not_stream_an_artifact() -> None:
     with pytest.raises(HTTPException) as refused:
         await _stream("viewer", gp)
 
-    assert refused.value.status_code == 403
+    assert (refused.value.status_code, refused.value.detail) == (404, "Record not found")
 
 
 async def test_the_owner_streams_their_artifact() -> None:
@@ -91,18 +95,18 @@ async def test_the_owner_streams_their_artifact() -> None:
 
 async def test_a_reader_streams_when_provenance_allows() -> None:
     """AV-12: provenance known and every source readable by the reader."""
-    from app.services.artifact_registry.viewer_access import ArtifactViewerAccess
+    gp = _graph(_record(), {("key-viewer", "art-1"): "READER"}, provenance=stored_provenance([]))
+    assert (await _stream("viewer", gp)).body == b"bytes"
 
-    class Provenance:
-        async def sources_of(self, org_id: str, artifact_ids: list[str]) -> dict[str, frozenset[str]]:
-            return dict.fromkeys(artifact_ids, frozenset())
 
+async def test_a_publication_opens_no_artifact() -> None:
+    """A chat's file is in no collection: once its own check has refused it, no other is asked."""
     gp = _graph(_record(), {("key-viewer", "art-1"): "READER"})
-    with patch(
-        "app.connectors.api.router.artifact_viewer_access",
-        lambda graph: ArtifactViewerAccess(graph, Provenance()),
-    ):
-        assert (await _stream("viewer", gp)).body == b"bytes"
+    published = AsyncMock(return_value=None)
+    with patch("app.connectors.api.router._publication_raw_read", published), pytest.raises(HTTPException) as refused:
+        await _stream("viewer", gp)
+    assert refused.value.status_code == 404
+    published.assert_not_awaited()
 
 
 async def test_a_record_that_is_not_an_artifact_is_unchanged() -> None:

@@ -35,6 +35,8 @@ export const memoryFixture = (
     content: 'Prefers answers as short bullet lists.',
     status: 'accepted',
     label: { complete: true, sources: [] },
+    // A settled memory says it beside its label; one still pending says nothing.
+    ...(overrides.label === null ? {} : { unnamedReads: false }),
     createdAt: 1_000 + counter,
     updatedAt: 1_000 + counter,
     reviewedBy: null,
@@ -66,6 +68,16 @@ export function describeMemoryStoreContract(
       expect(second.created).to.equal(false);
       expect(second.memory).to.deep.equal(entry);
       expect(await store.get(entry.orgId, entry.memoryId)).to.deep.equal(entry);
+    });
+
+    it('keeps whether its label may leave reads out, once settled; before that it says nothing', async () => {
+      const entry = memoryFixture({ status: 'pending', label: null });
+      await store.propose(entry);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.not.have.property('unnamedReads');
+      for (const unnamedReads of [true, false]) {
+        await store.update(entry.orgId, entry.memoryId, { unnamedReads, updatedAt: 9 });
+        expect((await store.get(entry.orgId, entry.memoryId))?.unnamedReads).to.equal(unnamedReads);
+      }
     });
 
     it('MEM-PAGE-1: a list pages on from the last memory it answered, ties by id, never skipping or repeating one', async () => {

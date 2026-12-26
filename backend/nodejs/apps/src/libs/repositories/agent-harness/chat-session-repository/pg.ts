@@ -149,6 +149,20 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
     };
   }
 
+  async readByOthers(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean | null> {
+    if (!hasValidIds(orgId, sessionId)) return null;
+    const row = await getConversationRepository().findHarnessSession(
+      sessionId,
+      orgId,
+    );
+    return row === null || !sessionIs.live(row)
+      ? null
+      : readByOthers(row.session);
+  }
+
   async createDurableSession(
     session: NewDurableSession,
     tx: Tx,

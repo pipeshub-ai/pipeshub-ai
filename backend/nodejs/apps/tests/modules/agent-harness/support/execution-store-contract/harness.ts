@@ -28,6 +28,7 @@ import { JournalService } from '../../../../../src/modules/agent-harness/applica
 
 import { PayloadStore } from '../../../../../src/modules/agent-harness/ports/payload-store';
 import { RunAdmissionService, SubmitDurableRun, SubmitOutcome } from '../../../../../src/modules/agent-harness/application/run-admission-service';
+import type { SenderHistoryCheck } from '../../../../../src/modules/agent-harness/application/sender-history';
 import { fixedRollout, HARNESS_ENABLED } from '../rollout';
 
 import { RecordReadAccess } from '../../../../../src/modules/agent-harness/ports/record-access';
@@ -198,6 +199,8 @@ export interface ContractHarness {
   setWorkerFeatures(availability: WorkerFeatureAvailability, guarded?: readonly WorkerFeature[]): void;
   /** Steps later admissions run after the policy steps (the control plane's pinning); none by default. */
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
+  /** What later admissions ask of their sender's earlier answers; undefined (the default): nothing. */
+  setSenderHistory(check: SenderHistoryCheck | undefined): void;
 }
 
 export const START = 1_000;
@@ -267,6 +270,7 @@ export function createContractHarness(
   let capabilities: CapabilitySource | undefined;
   let workerFeatures: WorkerFeatureAvailability | undefined;
   let policySteps: readonly AdmissionStep<PolicyContext>[] = [];
+  let senderHistory: SenderHistoryCheck | undefined;
   let definition = (agentKey: string): AgentRunDefinition =>
     agentDefinitionFixture({ agentKey });
   let agentAccess: AgentAccessPolicy | undefined;
@@ -283,6 +287,7 @@ export function createContractHarness(
       references,
       engineProfiles,
       modelAccess: testModelAccess(),
+      senderHistory: () => senderHistory,
       ...(capabilities !== undefined ? { capabilities } : {}),
       ...(workerFeatures !== undefined ? { workerFeatures } : {}),
       ...(policySteps.length > 0 ? { policySteps } : {}),
@@ -347,6 +352,9 @@ export function createContractHarness(
     },
     setPolicySteps: (steps) => {
       policySteps = steps;
+    },
+    setSenderHistory: (check) => {
+      senderHistory = check;
     },
     submit,
     readmit: (command) => admissionService().readmit(command, 'Bearer contract'),

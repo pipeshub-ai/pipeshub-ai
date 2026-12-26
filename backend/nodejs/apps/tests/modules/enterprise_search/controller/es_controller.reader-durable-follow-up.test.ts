@@ -8,6 +8,7 @@ import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/sc
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 
@@ -186,10 +187,14 @@ const answersOf = (messages: any[]) => messages.filter((m) => m.messageType === 
 const HIDDEN = { redacted: true, reason: 'no_access' }
 
 describe('durable follow-ups that reuse an earlier search without citing it, in a build whose answers carry no label', () => {
-  beforeEach(() => resetVisibility())
+  beforeEach(() => {
+    resetVisibility()
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     sinon.restore()
     resetVisibility()
+    configureHeldSources(undefined)
   })
 
   it('are hidden from a reader the earlier answer is hidden from, with no word of it or of any step in their read', async () => {
@@ -226,7 +231,8 @@ describe('durable follow-ups that reuse an earlier search without citing it, in 
 
     const forC = answersOf(await readAs(READER_C))
     expect(forC[0].content).to.equal('Room 4 [1].')
-    expect(forC.slice(1).map((a) => a.answerHidden)).to.deep.equal([HIDDEN, HIDDEN, HIDDEN])
+    const unnamed = { redacted: true, reason: 'sources_not_known' }
+    expect(forC.slice(1).map((a) => a.answerHidden)).to.deep.equal([unnamed, unnamed, unnamed])
     for (const word of [CLOSED_WORD, REUSED_WORD, AGAIN_WORD]) expect(JSON.stringify(forC)).to.not.contain(word)
     expect(answersOf(await readAs(OWNER)).map((a) => a.answerHidden)).to.deep.equal([undefined, undefined, undefined, undefined])
   })

@@ -304,23 +304,18 @@ export class SharedCitationService {
     if (this.holders === null) return 'not_configured';
     const userId = viewer.userId;
     if (userId === undefined || userId === '') return 'no_identity';
-    const entries = new Map<string, MemoryEntry | null>();
     const failingIds = new Set<string>();
     const labelled: LabelledTurn[] = [];
-    let wave = [...memoryIds];
+    let entries: Map<string, MemoryEntry | null> | undefined;
     try {
-      for (let depth = 0; wave.length > 0; depth += 1) {
-        if (depth >= MAX_HOLDER_DEPTH || entries.size > MAX_LABEL_MEMORIES)
-          return 'too_deep';
-        const found = await this.holders.memories.byIds(viewer.orgId, wave);
-        const byId = new Map(found.map((entry) => [entry.memoryId, entry]));
-        for (const id of wave) entries.set(id, byId.get(id) ?? null);
-        wave = [
-          ...new Set(wave.flatMap((id) => byId.get(id)?.label?.memories ?? [])),
-        ].filter((id) => !entries.has(id));
-      }
+      entries = await this.heldEntries(viewer.orgId, memoryIds);
+      if (entries === undefined) return 'too_deep';
+      const opened = new Map<string, boolean>();
       for (const [id, entry] of entries) {
-        if (entry === null || !(await this.mayOpen(viewer, userId, entry))) {
+        if (
+          entry === null ||
+          !(await this.mayOpen(viewer, userId, entry, opened))
+        ) {
           failingIds.add(id);
         } else labelled.push({ id, label: sourcesOnly(entry.label) });
       }
@@ -342,23 +337,85 @@ export class SharedCitationService {
     return new Set([...memoryIds].filter((id) => fails(id, new Set())));
   }
 
-  /** The viewer wrote the memory, or may open now the conversation it was learned in. */
+  /**
+   * For a view that asks about records itself: the sources each of `memoryIds` was learned from, with those of the
+   * memories it carries, or null for one the viewer may not have whatever its sources (`passingAnswers` says which).
+   * Rejects when that can't be read.
+   */
+  async heldSources(
+    viewer: Pick<CitationViewer, 'orgId' | 'sessionId'> & { userId: string },
+    memoryIds: readonly string[],
+  ): Promise<Map<string, CheckedSource[] | null>> {
+    if (this.holders === null) throw new Error('not_configured');
+    const entries = await this.heldEntries(viewer.orgId, memoryIds);
+    const opened = new Map<string, boolean>();
+    const own = new Map<string, CheckedSource[] | null>();
+    for (const [id, entry] of entries ?? [])
+      own.set(
+        id,
+        entry?.label?.complete === true &&
+          (await this.mayOpen(viewer, viewer.userId, entry, opened))
+          ? entry.label.sources
+          : null,
+      );
+    return new Map(
+      memoryIds.map((id) => {
+        const carried = new Set([id]);
+        for (const at of carried)
+          for (const next of entries?.get(at)?.label?.memories ?? [])
+            carried.add(next);
+        const sources = [...carried].map((at) => own.get(at) ?? null);
+        return [
+          id,
+          sources.includes(null) ? null : sources.flatMap((s) => s ?? []),
+        ];
+      }),
+    );
+  }
+
+  /** The memories with those their labels carry, null for one that is gone; undefined when they go too deep to follow. */
+  private async heldEntries(
+    orgId: string,
+    memoryIds: Iterable<string>,
+  ): Promise<Map<string, MemoryEntry | null> | undefined> {
+    const entries = new Map<string, MemoryEntry | null>();
+    let wave = [...new Set(memoryIds)];
+    for (let depth = 0; wave.length > 0; depth += 1) {
+      if (depth >= MAX_HOLDER_DEPTH || entries.size > MAX_LABEL_MEMORIES)
+        return undefined;
+      const found = (await this.holders?.memories.byIds(orgId, wave)) ?? [];
+      const byId = new Map(found.map((entry) => [entry.memoryId, entry]));
+      for (const id of wave) entries.set(id, byId.get(id) ?? null);
+      wave = [
+        ...new Set(wave.flatMap((id) => byId.get(id)?.label?.memories ?? [])),
+      ].filter((id) => !entries.has(id));
+    }
+    return entries;
+  }
+
+  /** The viewer wrote the memory, or may open now the conversation it was learned in; `opened` holds those asked before. */
   private async mayOpen(
-    viewer: CitationViewer,
+    viewer: Pick<CitationViewer, 'orgId' | 'sessionId'>,
     userId: string,
     entry: MemoryEntry,
+    opened: Map<string, boolean>,
   ): Promise<boolean> {
     if (entry.ownerId === userId) return true;
     if (entry.sessionId === null) return false;
     // The conversation being shown: the route that shows it has already found the viewer among its readers.
     if (entry.sessionId === viewer.sessionId) return true;
+    const key = JSON.stringify([entry.sessionId, entry.agentKey]);
+    const before = opened.get(key);
+    if (before !== undefined) return before;
     const access = await this.holders?.sessions.findStreamAccess({
       orgId: viewer.orgId,
       actorId: userId,
       sessionId: entry.sessionId,
       ...(entry.agentKey !== null ? { agentKey: entry.agentKey } : {}),
     });
-    return access !== null && access !== undefined;
+    const isOpen = access !== null && access !== undefined;
+    opened.set(key, isOpen);
+    return isOpen;
   }
 
   /** The record authorization's answer with the viewer's own credential, or why it could not be asked. */

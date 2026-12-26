@@ -163,6 +163,8 @@ import {
   rootRunDocument,
   rootRunRequirements,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   durableSessionTitle,
   earlierRunLabel,
   pinsHistory,
@@ -482,7 +484,7 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
-        command.pinnedHistory !== undefined ||
+        pinnedTurnConflicts(active, command) ||
         command.input.sandboxCommand !== undefined
       ) {
         throw new HarnessConflictError(
@@ -492,7 +494,7 @@ export class InMemoryExecutionStore
       }
       if (waitsAsNextRun(active, command)) {
         return this.enqueueNextRun(
-          { ...command, absoluteDeadlineAt },
+          { ...withoutWithheldHistory(command), absoluteDeadlineAt },
           active,
           now,
           scopeKey,
@@ -881,6 +883,19 @@ export class InMemoryExecutionStore
   /** Plays opening the conversation to its project, shared with nobody: people besides its owner read it. */
   openSessionToProject(orgId: string, sessionId: string): void {
     this.sessionsOpenToProject.add(scope(orgId, sessionId));
+  }
+
+  /** `ChatSessionRepository.readByOthers` over the shares above. */
+  async readByOthers(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean | null> {
+    const key = scope(orgId, sessionId);
+    if (!this.sessionOwners.has(key)) return null;
+    return (
+      (this.sessionShares.get(key)?.size ?? 0) > 0 ||
+      this.sessionsOpenToProject.has(key)
+    );
   }
 
   /** The role lookup the conversation module answers, over the shares above. */

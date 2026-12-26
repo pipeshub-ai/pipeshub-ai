@@ -93,6 +93,8 @@ class ResolvedRecordContent:
     content: bytes
     version: int | None
     source: Literal["blob", "connector"]
+    # A file of a chat, not a record of the knowledge.
+    is_artifact: bool = False
 
 
 @dataclass

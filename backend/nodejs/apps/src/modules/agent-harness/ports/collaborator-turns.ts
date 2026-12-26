@@ -6,3 +6,14 @@
 export interface CollaboratorTurnsSetting {
   enabled(orgId: string): Promise<boolean>;
 }
+
+/**
+ * Of these runs of a chat, those whose stored answer's own steps and list allow it to a reader who did not ask: only
+ * they may reach another person's model, where their label allows it too. A run whose answer is not found is not among
+ * them. Throws when the chat can't be read.
+ */
+export type CountedAnswers = (scope: {
+  orgId: string;
+  sessionId: string;
+  runIds: readonly string[];
+}) => Promise<ReadonlySet<string>>;

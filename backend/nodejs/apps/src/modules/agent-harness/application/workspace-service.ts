@@ -14,6 +14,7 @@ import {
   changedPaths,
   changeKinds,
   childForkOf,
+  mayBeWithheldFork,
   CommitReason,
   ConflictKind,
   conflictKind,
@@ -1158,10 +1159,12 @@ export class WorkspaceService {
    * `reseal` (the new session's key). Not a P6.4 fork: it records no origin
    * and is never merged back. Null when the source has no files yet; a fork
    * that already wrote its workspace (a resumed request) answers it again.
+   * `shown`: that revision's files as the forker is shown them; only those are copied.
    */
   async forkSession(
     request: SessionWorkspaceFork,
     reseal: () => Promise<ObjectReseal>,
+    shown: (revision: number) => Promise<Pick<WorkspaceManifestView, 'files'>>,
   ): Promise<ForkedSessionWorkspace | null> {
     const from = sessionWorkspaceId(request.fromSessionId);
     const into = sessionWorkspaceId(request.toSessionId);
@@ -1194,9 +1197,10 @@ export class WorkspaceService {
       from,
     );
     if (source.revision === 0) return null;
-    const bytes = source.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+    const { files: wanted } = await shown(source.revision);
+    const bytes = wanted.reduce((sum, file) => sum + file.sizeBytes, 0);
     if (
-      source.files.length > MAX_WORKSPACE_FILES ||
+      wanted.length > MAX_WORKSPACE_FILES ||
       bytes > SESSION_FORK_MAX_WORKSPACE_BYTES
     ) {
       throw new WorkspaceError(
@@ -1206,7 +1210,7 @@ export class WorkspaceService {
     }
     const copy = await reseal();
     const files = await mapWithConcurrency(
-      source.files,
+      wanted,
       SESSION_FORK_OBJECT_CONCURRENCY,
       copy,
     );
@@ -1228,7 +1232,7 @@ export class WorkspaceService {
         error instanceof WorkspaceError &&
         error.code === 'WORKSPACE_CONFLICT'
       ) {
-        return this.forkSession(request, reseal);
+        return this.forkSession(request, reseal, shown);
       }
       throw error;
     }
@@ -1368,7 +1372,7 @@ export class WorkspaceService {
         );
       }
       // OWD-16: in a shared conversation a run reaches only its own person's workspaces.
-      if (!workspaceOfPrincipal(await this.principalOf(run), workspaceId)) {
+      if (!(await this.reaches(run, workspaceId))) {
         this.refused(bound, 'other_principal', { workspaceId });
         throw new WorkspaceError(
           'WORKSPACE_FORBIDDEN',
@@ -1412,6 +1416,26 @@ export class WorkspaceService {
       }
     }
     return bound;
+  }
+
+  private async reaches(
+    run: HarnessRun,
+    workspaceId: string,
+  ): Promise<boolean> {
+    const principal = await this.principalOf(run);
+    if (workspaceOfPrincipal(principal, workspaceId)) return true;
+    if (!mayBeWithheldFork(principal, workspaceId)) return false;
+    // By what it was forked from, up to the workspace its root works in. One not made yet holds nothing.
+    let at = workspaceId;
+    for (let hops = 0; hops < MAX_PRINCIPAL_HOPS; hops += 1) {
+      const head = await this.repository.head(run.orgId, at);
+      if (head === null) return at === workspaceId;
+      const origin = head.forkOf?.workspaceId;
+      if (origin === undefined) return false;
+      if (workspaceOfPrincipal(principal, origin)) return true;
+      at = origin;
+    }
+    return false;
   }
 
   /** Whether `actorId` reaches the session's root tree (`RootAccess`). */
@@ -1530,7 +1554,10 @@ export class WorkspaceService {
   ): Promise<WorkspacePrincipal> {
     // A store may hold `parent: null` on a root run (`childOf`).
     if (childOf(run) === null) return run;
-    let current: Pick<WorkspacePrincipal, 'requires'> &
+    let current: Pick<
+      WorkspacePrincipal,
+      'requires' | 'historyWithheld' | 'withheldKey'
+    > &
       Pick<HarnessRun, 'parent'> = run;
     for (
       let parent = childOf(current), hops = 0;
@@ -1545,7 +1572,14 @@ export class WorkspaceService {
       current = up;
     }
     return (current.requires?.features ?? []).includes(PINNED_HISTORY)
-      ? { ...run, pinnedRoot: true }
+      ? {
+          ...run,
+          pinnedRoot: true,
+          ...(current.historyWithheld === true && {
+            historyWithheld: true,
+            withheldKey: current.withheldKey,
+          }),
+        }
       : run;
   }
 

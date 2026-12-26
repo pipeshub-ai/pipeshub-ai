@@ -15,7 +15,9 @@ import { PgConversationRepository } from '../../../src/libs/repositories/convers
 import {
   getConversationRepository,
   setConversationRepository,
+  type NewMessage,
 } from '../../../src/libs/repositories/conversation';
+import type { SourcesGiven } from '../../../src/modules/agent-harness/domain/sources-given';
 import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/pg';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
@@ -40,6 +42,7 @@ import { AuditedJournalStore } from '../../../src/modules/agent-harness/applicat
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { ChildRunService } from '../../../src/modules/agent-harness/application/child-run-service';
 import { AdmissionQuotas } from '../../../src/modules/agent-harness/domain/admission-quotas';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
 import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
 import {
   HarnessRun,
@@ -322,6 +325,7 @@ for (const bin of pgBins()) {
           // NextRunQueue and NextRunEraser are served by the production admission store.
           admissionStore: base.admissionStore as PgRunAdmissionStore,
           roles: boundStore(new PgHarnessSessionRoles()),
+          chats: boundStore(new PgHarnessChatSessionRepository()),
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {
@@ -1013,6 +1017,8 @@ for (const bin of pgBins()) {
           query: string,
           pinnedHistory?: Array<Record<string, unknown>>,
           turnRows?: TurnRowFields,
+          given?: SourcesGiven,
+          senderHistory?: SenderHistoryCheck,
         ) => {
           const outcome = await new RunAdmissionService({
             store: backend.admissionStore,
@@ -1020,6 +1026,7 @@ for (const bin of pgBins()) {
             clock,
             agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
             modelAccess: testModelAccess(),
+            senderHistory: () => senderHistory ?? (given !== undefined ? async () => ({ given }) : undefined),
           }).submit({
             orgId,
             actorId: owner,
@@ -1068,6 +1075,71 @@ for (const bin of pgBins()) {
           await answer(first.run, 'One.');
           return first.sessionId;
         };
+
+        it('an import names the records its unlabelled answers used, and stays unknown', async () => {
+          const sessionId = await firstTurn();
+          await inOrg(orgId, () =>
+            getConversationRepository().appendMessages(sessionId, orgId, [
+              { messageType: 'user_query', content: 'What is the leave policy?' },
+              { messageType: 'bot_response', content: 'Twenty-five days.', citations: [] },
+            ] as unknown as NewMessage[]),
+          );
+          await send(sessionId, 'make a file of that', undefined, undefined, { recordIds: ['rec-a'], readCut: true, complete: true });
+          const label = (await backend.journal.readStream(orgId, sessionId, 0, 100)).find(
+            (event) => event.type === 'x.pipeshub.history.labelled',
+          );
+          expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
+        });
+
+        it('a chat imported before its sources were named: the next turn of the same person names them, once', async () => {
+          const sessionId = await firstTurn();
+          await inOrg(orgId, () =>
+            getConversationRepository().appendMessages(sessionId, orgId, [
+              { messageType: 'user_query', content: 'What is the leave policy?' },
+              { messageType: 'bot_response', content: 'Twenty-five days.', citations: [] },
+            ] as unknown as NewMessage[]),
+          );
+          const moved = await send(sessionId, 'and sick leave?');
+          await answer(moved.run, 'Ten days.');
+          const given = { recordIds: ['rec-a'], readCut: true as const, complete: true };
+          const next = await send(sessionId, 'make a file of that', undefined, undefined, given);
+          expect((await send(sessionId, 'make a file of that', undefined, undefined, given)).created).to.equal(false);
+
+          const events = await backend.journal.readStream(orgId, sessionId, 0, 100);
+          expect(
+            events
+              .filter((event) => event.type === 'x.pipeshub.history.labelled')
+              .map((event) => [event.runId, event.data?.['label']]),
+          ).to.deep.equal([
+            [moved.run.runId, { complete: false, sources: [] }],
+            [next.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+          ]);
+          expect(events.filter((event) => event.type === 'session.imported')).to.have.length(1);
+        });
+
+        it('a turn given turns of its own names the records its person could open of them', async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'and the budget?', PINNED, rows, { recordIds: ['rec-a'], complete: true });
+          const labels = (await backend.journal.readStream(orgId, sessionId, 0, 100)).filter(
+            (event) => event.type === 'x.pipeshub.history.labelled',
+          );
+          expect(labels.map((event) => [event.runId, event.data?.['label']])).to.deep.equal([
+            [pinned.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+          ]);
+        });
+
+        it('an answer written after the check of the history is not taken for one whose sources are named', async () => {
+          const given = { recordIds: ['rec-1'], complete: true };
+          for (const [through, expected] of [
+            [2, given],
+            [0, { recordIds: ['rec-1'], readCut: true, tooMany: true, complete: false }],
+          ] as const) {
+            const { sessionId, run: first } = await send(undefined, `first ${String(through)}`);
+            await answer(first, 'One.');
+            const { run } = await send(sessionId, `next ${String(through)}`, undefined, undefined, undefined, async () => ({ given, through }));
+            expect((await backend.executionStore.get(orgId, run.runId))?.sourcesGiven).to.deep.equal(expected);
+          }
+        });
 
         it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
           const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });

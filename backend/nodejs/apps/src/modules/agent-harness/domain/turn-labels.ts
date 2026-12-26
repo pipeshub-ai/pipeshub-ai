@@ -157,10 +157,21 @@ const ids = (values: unknown, field?: string): string[] =>
         .filter((id): id is string => typeof id === 'string' && id !== '')
     : [];
 
+/** What a memory the run looked up is named by among its `skillLabels`, before its id: no skill's name holds a ":". */
+const MEMORY_LABEL_PREFIX = 'memory:';
+
+/** The id of the memory a `skillLabels` entry is of: named by its skill, or by a key of its own, as before. */
+const foundMemory = (entry: unknown): unknown => {
+  const { skill, memory } = record(entry) ?? {};
+  return typeof skill === 'string' && skill.startsWith(MEMORY_LABEL_PREFIX)
+    ? skill.slice(MEMORY_LABEL_PREFIX.length)
+    : memory;
+};
+
 /**
  * The kept memories whose text could have reached the run's model, from its own journal (ADR-MEM-06 E4): those its
  * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), and those its recall tool handed
- * over (`skillLabels` entries naming a `memory`). Pinned ones count even when the worker left some out: a holder too many
+ * over (`foundMemory`). Pinned ones count even when the worker left some out: a holder too many
  * only hides an answer from readers, one too few would show it.
  */
 export function memoryHolders(
@@ -184,9 +195,13 @@ export function memoryHolders(
       case MEMORY_RECALLED_EVENT:
         for (const id of ids(data?.['entries'], 'memoryId')) found.add(id);
         break;
-      case CITATIONS_EVENT:
-        for (const id of ids(data?.['skillLabels'], 'memory')) found.add(id);
+      case CITATIONS_EVENT: {
+        const labels = data?.['skillLabels'];
+        if (Array.isArray(labels))
+          for (const id of ids((labels as unknown[]).map(foundMemory)))
+            found.add(id);
         break;
+      }
       default:
         break;
     }
@@ -249,6 +264,111 @@ export function readOutsideContent(
         return false;
     }
   });
+}
+
+const holds = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const PROVENANCE_EVENT = 'x.pipeshub.provenance.recorded';
+
+/**
+ * Whether the event records a connector's call that went out and failed: it counts as something the run read that no
+ * list names. An older worker records it and a refused one alike as `connector`, naming readers: an answered call has
+ * none.
+ */
+export const isFailedConnectorCall = ({
+  type,
+  data,
+}: Pick<JournalEvent, 'type' | 'data'>): boolean =>
+  type === PROVENANCE_EVENT &&
+  (data?.['rule'] === 'connector_failed' ||
+    (data?.['rule'] === 'connector' &&
+      (data['provenance'] as { readers?: unknown } | undefined)?.readers !==
+        'unknown'));
+
+/**
+ * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
+ * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a connector's call that
+ * failed. A child run's own reads
+ * are in its own journal, which the caller reads too.
+ */
+export function mayLackReads(
+  events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
+): boolean {
+  return events.some(({ type, data }) => {
+    if (type === 'session.imported' || isFailedConnectorCall({ type, data }))
+      return true;
+    const given =
+      type === CITATIONS_EVENT
+        ? data?.['skillLabels']
+        : type === 'x.pipeshub.memory.recalled'
+          ? data?.['entries']
+          : undefined;
+    return (
+      Array.isArray(given) &&
+      given.some(
+        (entry: unknown) =>
+          !holds(entry) ||
+          !holds(entry.label) ||
+          entry.label.unnamedReads !== false,
+      )
+    );
+  });
+}
+
+/**
+ * The name under which an attempt says, among its first `skillLabels`, that it marks whatever it hands the model that no
+ * id names (`<name>/<attempt id>`). A worker from before it did says nothing.
+ */
+const MARKS_UNNAMED = 'harness/marks_unnamed';
+
+const TOOK_IN: Readonly<
+  Record<string, (data: Record<string, unknown>) => boolean>
+> = {
+  // The steps before the first model call.
+  'loop.state_saved': ({ slots }) =>
+    holds(slots) &&
+    Object.keys(slots).some((key) => key.startsWith('pre_run.')),
+  // An engine's own answer takes nothing in that its calls and its files did not.
+  'model.response': ({ provider }) => provider !== 'engine',
+  'turn.started': ({ inputs }) => Array.isArray(inputs) && inputs.length > 0,
+  'tool.outcome': ({ status }) => status !== 'cancelled',
+};
+
+/**
+ * Which attempts took something in, and which said that they mark what no id names: noted page by page, asked at the
+ * end, since an attempt says it beside what it first took in. The worker's ledger reads its session by the same rule.
+ */
+export class AttemptMarks {
+  private readonly took = new Set<string>();
+  private readonly said = new Set<string>();
+
+  note(
+    events: ReadonlyArray<
+      Pick<JournalEvent, 'type' | 'data' | 'writer' | 'runId' | 'attemptId'>
+    >,
+  ): this {
+    for (const { type, data, writer, runId, attemptId } of events) {
+      if (writer !== 'worker') continue;
+      const attempt = JSON.stringify([runId, attemptId]);
+      if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
+      const labels = type === CITATIONS_EVENT ? data?.['skillLabels'] : null;
+      if (
+        Array.isArray(labels) &&
+        labels.some(
+          (entry: unknown) =>
+            holds(entry) && entry['skill'] === `${MARKS_UNNAMED}/${attemptId}`,
+        )
+      )
+        this.said.add(attempt);
+    }
+    return this;
+  }
+
+  /** Whether an attempt that took something in never said it. */
+  get lacking(): boolean {
+    return [...this.took].some((attempt) => !this.said.has(attempt));
+  }
 }
 
 /** The child runs `runId` spawned, in spawn order. */

@@ -40,6 +40,8 @@ import {
   harnessOrgStops,
   prepareAgentHarnessAuthority,
   prepareAgentHarnessStore,
+  runMemoryCheck,
+  sharedCitations,
   startAgentHarnessBackgroundServices,
   startSessionErasureServices,
   startScheduleServices,
@@ -148,6 +150,8 @@ import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions'
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
 import { HarnessArtifactCopier } from '../adapters/harness-artifact-copier';
+import { answersShownTo, countedAnswers } from '../adapters/shown-answers';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { createSessionForkStore } from '../../../libs/repositories/agent-harness/session-forks';
 import {
   StorageObjectPurger,
@@ -173,6 +177,7 @@ import { useChatReaders } from '../utils/chat-section-change';
 import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
+import { configureHeldSources } from '../utils/viewer-redaction';
 
 const loggerConfig = {
   service: 'Enterprise Search Service',
@@ -208,6 +213,18 @@ export class EnterpriseSearchAgentContainer {
     configureVisibility({
       appConfig: () => container.get<AppConfig>('AppConfig'),
     });
+    configureHeldSources(
+      async (reader, memoryIds) => {
+        const citations = sharedCitations(container);
+        if (citations === undefined) throw new Error('not_configured');
+        return citations.heldSources(reader, memoryIds);
+      },
+      async (orgId, runId) => {
+        const check = runMemoryCheck(container);
+        if (check === undefined) throw new Error('not_configured');
+        return check(orgId, runId);
+      },
+    );
     // Initialize and bind services
     await this.initializeServices(container, appConfig);
 
@@ -443,6 +460,8 @@ export class EnterpriseSearchAgentContainer {
         ),
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
+        countedAnswers,
+        questionSources: broughtWithQuestion,
         liveBus: liveBus,
         liveFrames,
         activity: {
@@ -556,6 +575,7 @@ export class EnterpriseSearchAgentContainer {
         },
         forks: {
           store: createSessionForkStore(),
+          shown: answersShownTo(() => appConfig),
           artifacts: new HarnessArtifactCopier(() => ({
             aiBackend: appConfig.aiBackend,
             jwtSecret: appConfig.jwtSecret,

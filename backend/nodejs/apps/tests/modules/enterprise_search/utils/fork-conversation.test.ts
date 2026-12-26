@@ -29,6 +29,7 @@ import { labelContentHash, labelStateOf } from '../../../../src/modules/enterpri
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { withMemories } from '../../../../src/modules/agent-harness/domain/sources-read'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
@@ -124,6 +125,23 @@ describe('copySessionUpToMessage', () => {
     expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
   })
 
+  it('a copy keeps what its run read and what the answers it was given used', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Sources', sessionType: 'chat' })
+    const sourcesRead = { recordIds: [], complete: true }
+    const sourcesGiven = { recordIds: ['rec-1'], read: ['rec-2'], complete: true }
+    store.addMessage(source, { messageType: 'user_query', content: 'again?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'Again.', sourcesRead, sourcesGiven })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
+    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+  })
+
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
     const store = new InMemoryChatStore()
     store.install()
@@ -144,7 +162,9 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
-    const last = store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    // A run that can't say what it read, and that a memory reached.
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories(undefined) })
 
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 

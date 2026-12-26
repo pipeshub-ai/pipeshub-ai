@@ -294,6 +294,16 @@
       "id": "rec-refund",
       "name": "Refund policy.md"
      }
+    ],
+    "skillLabels": [
+     {
+      "skill": "harness/marks_unnamed/run-golden.a1",
+      "label": {
+       "complete": true,
+       "sources": [],
+       "unnamedReads": false
+      }
+     }
     ]
    },
    "runId": "run-golden",

@@ -1,4 +1,5 @@
 import { pinsHistory } from '../domain/admission';
+import { withoutOthersEngineState } from './sender-history';
 import { workerInput } from '../domain/worker-input';
 import { runTreeOf, skippedConnectsIn } from '../domain/answered-run';
 import { CONVERSATION_GRANTS_OFF_MESSAGE } from '../domain/run-policy-fields';
@@ -94,14 +95,27 @@ import {
 import { RunTranscript } from '../ports/conversation-writer';
 import { runTranscript } from '../projection/transcript';
 import {
+  AttemptMarks,
   joinLabels,
+  mayLackReads,
   MAX_LABEL_CHILD_DEPTH,
+  memoryHolders,
   runLabel,
   spawnedChildren,
   TurnLabel,
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
-import { SourcesRead, sourcesReadOfRun } from '../domain/sources-read';
+import {
+  labelWithRead,
+  SourcesRead,
+  namesARead,
+  readNothingOf,
+  sourcesReadOfRun,
+  withMemories,
+  withAllNamed,
+  withCallsCounted,
+} from '../domain/sources-read';
+import { broughtSources } from '../domain/sources-given';
 import {
   assertControlCurrent,
   requestedInteractions,
@@ -1661,25 +1675,37 @@ export class ExecutionService {
     const events = [...prior, ...pending];
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
-    const label = await this.turnLabel(run, events);
-    const keepsText =
-      transcript.kind === 'answer' ||
-      transcript.parts?.some((part) => part['type'] === 'text') === true;
-    if (!keepsText) return { ...transcript, label };
-    // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on a failure that keeps
-    // the answers it came after.
-    const read = await this.sourcesRead(run, events);
-    if (read === undefined) return { ...transcript, label };
+    const work = await this.workLabel(run, events);
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
+    const own = withCallsCounted(
+      withAllNamed(
+        (await this.sourcesRead(run, events)) ??
+          readNothingOf(events, run.runId),
+        run.sourcesGiven,
+        events,
+        run.runId,
+      ),
+      work,
+      events,
+      run.runId,
+    );
+    const label = labelWithRead(await this.turnLabel(run, events, work), own);
+    const read =
+      (label.memories?.length ?? 0) > 0 ||
+      (await this.hasMemory(run.orgId, events, run.runId))
+        ? withMemories(own)
+        : own;
+    const stored = read !== undefined ? { sourcesRead: read } : {};
     // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
     const storable = (part: Record<string, unknown>): boolean =>
-      read.complete || part['keptAnswer'] !== true;
+      read?.complete === true || part['keptAnswer'] !== true;
     if (transcript.kind !== 'answer')
       return {
         ...transcript,
         ...(transcript.parts !== undefined
           ? { parts: transcript.parts.filter(storable) }
           : {}),
-        sourcesRead: read,
+        ...stored,
         label,
       };
     // A question asked before the run has no parts.
@@ -1689,7 +1715,7 @@ export class ExecutionService {
       completion: {
         ...transcript.completion,
         ...(Array.isArray(parts) ? { parts: parts.filter(storable) } : {}),
-        sourcesRead: read,
+        ...stored,
       },
       label,
     };
@@ -1731,9 +1757,47 @@ export class ExecutionService {
         continue;
       }
       const own = await this.runEvents(orgId, child);
-      children.push(await this.sourcesReadOf(orgId, own, child, depth + 1));
+      children.push(
+        (await this.sourcesReadOf(orgId, own, child, depth + 1)) ??
+          readNothingOf(own, child) ??
+          null,
+      );
     }
     return sourcesReadOfRun(events, runId, children);
+  }
+
+  /**
+   * For an ended run whose answer was kept before its lists said so (`SourcesRead.memories`): whether a memory reached
+   * it. Yes for one whose journal is gone; rejects when that can't be read now. A run this service doesn't have is an
+   * ordinary chat's, which is given no memory: a run's own record goes only when its whole org is erased, chats too
+   * (a chat's erasure and the retention sweep keep it), and is carried with its chat to another store or a backup.
+   */
+  async memoryReached(orgId: string, runId: string): Promise<boolean> {
+    if ((await this.store.get(orgId, runId)) === null) return false;
+    const events = await this.runEvents(orgId, runId);
+    return events.length === 0 || (await this.hasMemory(orgId, events, runId));
+  }
+
+  /** Whether a memory reached `runId` or a sub-agent of it; yes where that can't be read. */
+  private async hasMemory(
+    orgId: string,
+    events: readonly JournalEvent[],
+    runId: string,
+    depth = 0,
+  ): Promise<boolean> {
+    if (memoryHolders(events, runId).length > 0) return true;
+    const children = spawnedChildren(events, runId);
+    if (children.length > 0 && depth >= MAX_LABEL_CHILD_DEPTH) return true;
+    try {
+      for (const child of children) {
+        const own = await this.runEvents(orgId, child);
+        if (await this.hasMemory(orgId, own, child, depth + 1)) return true;
+      }
+    } catch {
+      // The same read failed for the run's sources, which logged it (`sourcesRead`).
+      return true;
+    }
+    return false;
   }
 
   /** The tool calls a v2 run left open, from its journal (EV-06). */
@@ -1758,25 +1822,44 @@ export class ExecutionService {
   private async turnLabel(
     run: HarnessRun,
     events: readonly JournalEvent[],
+    work?: TurnLabel,
+  ): Promise<TurnLabel> {
+    try {
+      return joinLabels([
+        work ?? (await this.workLabel(run, events)),
+        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
+      ]);
+    } catch (error) {
+      return this.unjoined(run, error);
+    }
+  }
+
+  /** The part of `turnLabel` that is the run's own: its work and its children's, without what earlier runs read. */
+  private async workLabel(
+    run: HarnessRun,
+    events: readonly JournalEvent[],
   ): Promise<TurnLabel> {
     try {
       return joinLabels([
         runLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
-        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
     } catch (error) {
-      // A label that cannot be joined is unknown; the run's ending never waits on it.
-      this.logger.warn(
-        'turn_labels.join_failed',
-        harnessLogMeta('turn_labels.join_failed', {
-          ...runLogFields(run),
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'unknown_label',
-        }),
-      );
-      return joinLabels([null]);
+      return this.unjoined(run, error);
     }
+  }
+
+  /** A label that cannot be joined is unknown; the run's ending never waits on it. */
+  private unjoined(run: HarnessRun, error: unknown): TurnLabel {
+    this.logger.warn(
+      'turn_labels.join_failed',
+      harnessLogMeta('turn_labels.join_failed', {
+        ...runLogFields(run),
+        errorType: error instanceof Error ? error.name : typeof error,
+        choice: 'unknown_label',
+      }),
+    );
+    return joinLabels([null]);
   }
 
   private async childLabels(
@@ -2073,7 +2156,7 @@ export class ExecutionService {
     }
     const limit = Math.min(Math.max(query.limit, 1), MAX_JOURNAL_PAGE);
     try {
-      return await this.journals.readResolved(() =>
+      const events = await this.journals.readResolved(() =>
         query.scope === 'run'
           ? this.journal.readRun(run.orgId, run.runId, query.afterSeq, limit)
           : this.journal.readStream(
@@ -2083,6 +2166,9 @@ export class ExecutionService {
               limit,
             ),
       );
+      return pinsHistory(run)
+        ? withoutOthersEngineState(events, run.runId)
+        : events;
     } catch (error) {
       if (error instanceof JournalPayloadMissingError) {
         await this.failRun(
@@ -2276,6 +2362,66 @@ export class ExecutionService {
         ...own.declined,
       ],
     };
+  }
+
+  /**
+   * Whether what `runId` was told may rest on reads its label does not name (`mayLackReads`, `AttemptMarks`): the session up to the
+   * run's end, whose turns it can have seen, and the children of its runs. Undefined: the journal does not say.
+   * `namesNothing`: the label names no source at all, so anything the journal, the question or the earlier answers
+   * name is a read it leaves out.
+   */
+  async unnamedReads(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    namesNothing = false,
+  ): Promise<boolean | undefined> {
+    if (namesNothing) {
+      const run = await this.get(orgId, runId);
+      if (run === null) return undefined;
+      if (broughtSources(run)) return true;
+    }
+    const last = (await this.runEvents(orgId, runId)).pop();
+    if (last?.streamId !== sessionId) return undefined;
+    const seen: JournalEvent[] = [];
+    const marks = new AttemptMarks();
+    for (let after = 0; after < last.seq;) {
+      const from = after;
+      const page = await this.journals.readResolved(() =>
+        this.journal.readStream(orgId, sessionId, from, MAX_JOURNAL_PAGE),
+      );
+      const read = page.filter((event) => event.seq <= last.seq);
+      if (read.length === 0) return undefined;
+      if (mayLackReads(read) || (namesNothing && namesARead(read))) return true;
+      marks.note(read);
+      seen.push(...read.filter((event) => event.type === 'child.spawned'));
+      after = read[read.length - 1]?.seq ?? last.seq;
+    }
+    return (
+      marks.lacking || this.childrenLackReads(orgId, seen, 0, namesNothing)
+    );
+  }
+
+  private async childrenLackReads(
+    orgId: string,
+    events: readonly JournalEvent[],
+    depth: number,
+    namesNothing: boolean,
+  ): Promise<boolean> {
+    for (const parent of new Set(events.flatMap(({ runId }) => runId ?? []))) {
+      for (const child of spawnedChildren(events, parent)) {
+        if (depth >= MAX_LABEL_CHILD_DEPTH) return true;
+        const own = await this.runEvents(orgId, child);
+        if (
+          mayLackReads(own) ||
+          (namesNothing && namesARead(own)) ||
+          new AttemptMarks().note(own).lacking ||
+          (await this.childrenLackReads(orgId, own, depth + 1, namesNothing))
+        )
+          return true;
+      }
+    }
+    return false;
   }
 
   /** A stream's whole journal, paged. */

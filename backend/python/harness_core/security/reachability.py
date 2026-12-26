@@ -76,6 +76,11 @@ class PublicReachability:
         return cls(tuple(networks), frozenset(names), tuple(refused))
 
     @property
+    def declares(self) -> bool:
+        """Whether the org lists any address only it reaches, or may: its list could not be read."""
+        return bool(self.networks or self.names) or not self.read
+
+    @property
     def declares_ranges(self) -> bool:
         """Whether an address must be known to clear content (the org lists addresses or ranges)."""
         return bool(self.networks)
