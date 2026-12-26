@@ -68483,6 +68483,18 @@ paths:
                     type: string
                     minLength: 1
                     maxLength: 128
+                uploaders:
+                  type: object
+                  description: |
+                    Who uploaded each file, by record id, where its record says so. A message that attaches a
+                    file named here carries it, unless it was noted when the file was put there that someone
+                    else did, and the message is no copy. When that can't be told, the file counts as carried:
+                    no such note, a name filled in later, or a chat that is gone. A file not named here is
+                    carried by every message that attaches it.
+                  additionalProperties:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
       responses:
         '200':
           description: The ids among those asked that a message carries.

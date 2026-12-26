@@ -190,7 +190,6 @@ export const READERS_OUTSIDE_THE_SEAM: Readonly<Record<string, string>> = {
   'libs/repositories/agent-harness/session-forks/mongo.ts': "reads a fork's source; writes the fork through the repository",
   'libs/repositories/agent-harness/conversation-retention/mongo.ts': 'reads idle conversations and erasure requests; expires one through the repository',
   'libs/repositories/agent-harness/org-deletion/mongo.ts': "reads a departing person's conversations; hands them over and erases them through the repository",
-  'libs/repositories/agent-harness/attachment-carriers/mongo.ts': 'finds the rows that carry an attachment',
   'libs/repositories/agent-harness/audit-names/mongo.ts': 'conversation titles for audit lines',
   'libs/repositories/agent-harness/conversation-backfill-source/mongo.ts': 'reads sessions and legacy copies for the erasure backfill',
   'libs/repositories/agent-harness/conversation-reader/mongo.ts': "reads a durable run's finished conversation",

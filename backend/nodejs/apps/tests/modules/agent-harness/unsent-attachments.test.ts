@@ -112,7 +112,8 @@ describe('CLEANUP-G5: chat attachments no message carries', () => {
     );
     const carriers: AttachmentCarriers = {
       orgs: () => Promise.resolve(['org-1']),
-      carriedBy: (orgId, ids) => Promise.resolve(new Map(orgId === 'org-1' && ids.includes('r2') ? [['r2', 'c9']] : [])),
+      carriedBy: (orgId, ids, ownerOf) =>
+        Promise.resolve(new Map(orgId === 'org-1' && ids.includes('r2') && ownerOf?.get('r2') === 'u1' ? [['r2', 'c9']] : [])),
     };
     const report = await sweeperOver(uploads, carriers, clock).tick();
     expect(report?.unsentAttachments).to.equal(1);

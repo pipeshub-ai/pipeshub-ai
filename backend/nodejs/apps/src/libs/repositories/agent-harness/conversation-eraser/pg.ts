@@ -72,9 +72,10 @@ export class PgHarnessConversationEraser
         orgId,
         listed,
         (recordIds) => repo.markAttachmentsRemoved(orgId, sessionId, recordIds),
-        (recordIds) =>
+        (recordIds, ownerId) =>
           repo.listCarriedAttachments(orgId, recordIds, sessionId, {
             liveOnly: true,
+            ownerOf: new Map(recordIds.map((id) => [id, ownerId])),
           }),
       );
       const citationIds = [

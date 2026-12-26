@@ -22,9 +22,10 @@ export type MarkAttachmentsRemoved = (
   recordIds: readonly string[],
 ) => Promise<number>;
 
-/** Which of these uploads a message of another live conversation of the org still carries. */
+/** Which of these uploads of `ownerId`'s a message of another live conversation of the org still carries. */
 export type CarriedElsewhere = (
   recordIds: readonly string[],
+  ownerId: string,
 ) => Promise<readonly string[]>;
 
 /**
@@ -57,10 +58,16 @@ export async function eraseConversationAttachments(
   for (let at = 0; at < unique.length; at += ATTACHMENT_ERASE_PAGE) {
     signal?.throwIfAborted();
     const asked = unique.slice(at, at + ATTACHMENT_ERASE_PAGE);
-    const kept = new Set(
-      await carriedElsewhere([...new Set(asked.map((a) => a.recordId))]),
+    // Asked for each owner: somebody else's note on the same record does not keep this one.
+    const carried = new Map<string, Set<string>>();
+    for (const ownerId of new Set(asked.map((a) => a.ownerId))) {
+      const theirs = asked.filter((a) => a.ownerId === ownerId);
+      const ids = theirs.map((a) => a.recordId);
+      carried.set(ownerId, new Set(await carriedElsewhere(ids, ownerId)));
+    }
+    const unused = asked.filter(
+      (a) => !carried.get(a.ownerId)?.has(a.recordId),
     );
-    const unused = asked.filter((a) => !kept.has(a.recordId));
     if (unused.length === 0) continue;
     const page = await eraser.eraseAttachments(orgId, unused);
     erased += page.attachments;

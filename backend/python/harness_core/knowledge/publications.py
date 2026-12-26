@@ -110,10 +110,13 @@ def admitting(principal: Principal, publications: Iterable[Publication], now_ms:
 
 @dataclass(frozen=True, slots=True)
 class ReadGrant:
-    """A read decision and, when a publication decided it, which one (labels and shared views name it)."""
+    """A read decision and, when a publication decided it, which one (labels and shared views name it).
+    ``undecided`` marks a "denied" the check could not decide: a list goes on without the record, and who opens it
+    reports the check as failed."""
 
     decision: ReadDecision
     publication_id: str | None = None
+    undecided: bool = False
 
 
 _PUBLISHED: tuple[tuple[PublicationMode, ReadDecision], ...] = (

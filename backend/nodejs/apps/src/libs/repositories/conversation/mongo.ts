@@ -42,10 +42,13 @@ import {
   HANDED_OVER,
   keepEarlierOwners,
   putByOf,
+  carryingRow,
+  rowsCarrying,
   whoPutFiles,
   withoutHandOvers,
   placesOfOthers,
   writerOf,
+  type CarryingRow,
   type FileRow,
   type RowAuthorship,
 } from './chat-files';
@@ -4561,32 +4564,71 @@ export class MongoConversationRepository implements ConversationRepository {
     return found !== null;
   }
 
+  /** The org's rows that carry one of `recordIds` (`rowsCarrying`), outside `exceptSessionId` when given. */
+  private async carryingRows(
+    orgId: string,
+    recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string>,
+    exceptSessionId?: string,
+    liveOnly = false,
+  ): Promise<CarryingRow[]> {
+    const wanted = new Set(recordIds);
+    const messages = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'attachments.recordId': { $in: [...wanted] },
+        ...(exceptSessionId !== undefined
+          ? { sessionId: { $ne: oid(exceptSessionId) } }
+          : {}),
+      },
+      QUESTION_FILE_FIELDS,
+    )
+      .read('primary')
+      .lean<FileMessage[]>();
+    if (messages.length === 0) return [];
+    const chats = new Map(
+      (
+        await ChatSession.find(
+          {
+            orgId: oid(orgId),
+            _id: {
+              $in: [...new Set(messages.map((m) => String(m.sessionId)))].map(
+                oid,
+              ),
+            },
+          },
+          { metadata: 1, isDeleted: 1 },
+        )
+          .read('primary')
+          .lean<
+            Array<
+              Pick<FileSession, 'metadata'> & {
+                _id: mongoose.Types.ObjectId;
+                isDeleted?: boolean;
+              }
+            >
+          >()
+      ).map((chat) => [String(chat._id), chat]),
+    );
+    const rows = messages.flatMap((message): CarryingRow[] => {
+      const sessionId = String(message.sessionId);
+      const chat = chats.get(sessionId);
+      if (liveOnly && (!chat || chat.isDeleted === true)) return [];
+      return (message.attachments ?? [])
+        .filter(({ recordId }) => wanted.has(recordId))
+        .map(({ recordId }) => carryingRow(message, sessionId, recordId, chat));
+    });
+    return rowsCarrying(rows, ownerOf);
+  }
+
   async findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string> = new Map(),
   ): Promise<Map<string, string>> {
-    const carried = new Map<string, string>();
-    if (!validIds(orgId) || recordIds.length === 0) return carried;
-    const wanted = new Set(recordIds);
-    const messages = await ChatSessionMessage.find(
-      { orgId: oid(orgId), 'attachments.recordId': { $in: [...wanted] } },
-      { sessionId: 1, 'attachments.recordId': 1 },
-    )
-      .read('primary')
-      .lean<
-        Array<{
-          sessionId: mongoose.Types.ObjectId;
-          attachments?: Array<{ recordId: string }>;
-        }>
-      >();
-    for (const message of messages) {
-      for (const attachment of message.attachments ?? []) {
-        const id = attachment.recordId;
-        if (wanted.has(id) && !carried.has(id))
-          carried.set(id, String(message.sessionId));
-      }
-    }
-    return carried;
+    if (!validIds(orgId) || recordIds.length === 0) return new Map();
+    const rows = await this.carryingRows(orgId, recordIds, ownerOf);
+    return new Map(rows.map((row) => [row.recordId, row.sessionId]));
   }
 
   async listOwnedChatsHolding(
@@ -5127,46 +5169,21 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    { liveOnly = false }: { liveOnly?: boolean } = {},
+    {
+      liveOnly = false,
+      ownerOf = new Map(),
+    }: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> } = {},
   ): Promise<string[]> {
     if (!validIds(orgId) || recordIds.length === 0) return [];
     if (exceptSessionId !== undefined && !validIds(exceptSessionId)) return [];
     const wanted = new Set(recordIds);
-    const messages = await ChatSessionMessage.find(
-      {
-        orgId: oid(orgId),
-        'attachments.recordId': { $in: [...wanted] },
-        ...(exceptSessionId !== undefined
-          ? { sessionId: { $ne: oid(exceptSessionId) } }
-          : {}),
-      },
-      { sessionId: 1, 'attachments.recordId': 1 },
-    )
-      .read('primary')
-      .lean<
-        Array<{
-          sessionId?: unknown;
-          attachments?: Array<{ recordId?: string }>;
-        }>
-      >();
-    const live = liveOnly
-      ? new Set(
-          (
-            await ChatSession.find(
-              {
-                orgId: oid(orgId),
-                _id: {
-                  $in: [...new Set(messages.map((m) => m.sessionId))] as never,
-                },
-                isDeleted: { $ne: true },
-              },
-              { _id: 1 },
-            )
-              .read('primary')
-              .lean()
-          ).map((s) => String(s._id)),
-        )
-      : null;
+    const rows = await this.carryingRows(
+      orgId,
+      recordIds,
+      ownerOf,
+      exceptSessionId,
+      liveOnly,
+    );
     // A chat not migrated yet carries its attachments only in its legacy copy.
     // shortcut: no index on the legacy attachment path, so this reads the org's unmigrated chats; fine while they drain.
     const legacyFilter = {
@@ -5190,15 +5207,10 @@ export class MongoConversationRepository implements ConversationRepository {
           >(),
       ),
     );
-    const carried = new Set<string>();
-    for (const message of [
-      ...messages.filter(
-        (m) =>
-          live === null ||
-          live.has(String(m.sessionId as { toString(): string })),
-      ),
-      ...legacy.flat().flatMap((chat) => chat.messages ?? []),
-    ]) {
+    const carried = new Set(rows.map((row) => row.recordId));
+    for (const message of legacy
+      .flat()
+      .flatMap((chat) => chat.messages ?? [])) {
       for (const attachment of message.attachments ?? []) {
         if (attachment.recordId && wanted.has(attachment.recordId))
           carried.add(attachment.recordId);
