@@ -41379,6 +41379,9 @@ paths:
         ```
 
         **Admin Access Required:** Only organization admins can update auth configuration.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
       operationId: updateAuthMethod
       x-pipeshub-sdk: true
       security:
@@ -41468,6 +41471,16 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Another change to the sign-in or mail settings was still being saved after 10 seconds, or a
+            setting needed to judge whether people could sign in could not be read. Nothing is stored in
+            those cases; send the request again. If a store fails while the policy is being saved, it may
+            still keep the change: read it back before sending it again.
           content:
             application/json:
               schema:
@@ -89740,7 +89753,10 @@ paths:
 
         Configuration is encrypted before storage. The stored configuration is replaced as a
         whole (a `username` or `password` left out of the body is removed, not kept), and the
-        mail service reloads it before the response is sent.
+        mail service reloads it before the response is sent. A change to the mail settings or to the
+        sign-in methods waits for one already being saved, and after 10 seconds is answered `503`
+        with nothing stored. When the mail service does not answer the reload, the settings are
+        stored and the answer says so (`504` or `503`).
 
         The body is checked before anything is stored: a missing, empty or wrongly typed field
         answers `400 VALIDATION_ERROR` and the previous configuration stays. A request with no
@@ -89850,8 +89866,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
-
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     get:
       tags:
         - SMTP Configuration
@@ -89913,6 +89952,11 @@ paths:
         Removes the stored SMTP configuration and reloads the mail service, so the organization
         can no longer send email (invitations, password resets, notifications) until SMTP is
         configured again. Deleting when nothing is saved also answers `200`.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
+        The mail service is given 10 seconds to reload; when it does not answer, the change is stored and
+        the answer says so (`504` or `503`).
       operationId: deleteSMTPConfig
       security:
         - bearerAuth: []
@@ -89930,7 +89974,16 @@ paths:
                     type: string
                     example: SMTP config deleted successfully
         '400':
-          $ref: '#/components/responses/XssRejected'
+          description: |
+            Refused, and nothing changes: people can sign in now and could not without mail
+            (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`), because emailed codes are
+            the only sign-in method that is ready to use in at least one sign-in step. Give each such step
+            another one (password, or single sign-on with its settings saved), then delete. Also returned for markup in the body, as for
+            every route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -89947,13 +90000,37 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/smtpConfig/enabled:
     put:
       tags:
@@ -89965,6 +90042,11 @@ paths:
         `GET /configurationManager/smtpConfig/status` reports `configured: false`. Saving the
         configuration later keeps the value set here. Fields other than `enabled` are dropped
         by the validator, not rejected.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
+        The mail service is given 10 seconds to reload; when it does not answer, the change is stored and
+        the answer says so (`504` or `503`).
       operationId: setSMTPConfigEnabled
       security:
         - bearerAuth: []
@@ -89994,8 +90076,12 @@ paths:
                     type: boolean
         '400':
           description: |
-            `enabled` is missing or not a boolean (`VALIDATION_ERROR`). Also returned for
-            markup in the body, as for every route.
+            `enabled` is missing or not a boolean (`VALIDATION_ERROR`), or `enabled: false` is
+            refused because people can sign in now and could not without mail
+            (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`): emailed codes are the only
+            sign-in method that is ready to use in at least one sign-in step, so first give each such step
+            another one. Nothing changes. Also
+            returned for markup in the body, as for every route.
           content:
             application/json:
               schema:
@@ -90022,13 +90108,37 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/smtpConfig/status:
     get:
       tags:
