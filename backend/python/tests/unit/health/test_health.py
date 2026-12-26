@@ -12,7 +12,11 @@ import aiohttp
 import pytest
 from arango.exceptions import ServerVersionError
 
-from app.health.health import _STARTUP_MAX_SECONDS_DEFAULT, Health, arango_server_version
+from app.health.health import (
+    _STARTUP_MAX_SECONDS_DEFAULT,
+    Health,
+    arango_server_version,
+)
 
 
 class _Clock:
