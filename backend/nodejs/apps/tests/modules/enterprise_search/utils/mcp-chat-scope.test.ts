@@ -313,6 +313,27 @@ describe('a chat continued by the MCP chat tool', () => {
       }
     });
 
+    it('a question sent with `recordIds` alone is followed up in those records', async () => {
+      for (const run of [(rows: object[]) => turn(rows), inProject]) {
+        const { body } = await run([{ appliedFilters: storedScopeOf({ recordIds: [A] }, run === inProject) }]);
+        expect(asked(body).durable).to.deep.equal({ records: [A] });
+        expect(body).to.not.have.property('noSources');
+      }
+    });
+
+    it('a question limited by people or entity filters that are not stored is not followed up without them', async () => {
+      for (const filters of [{ people: [{ roles: ['author'], ids: ['p-1'] }] }, { kb: [A], entityFilters: { name: 'Acme' } }]) {
+        const limited = { appliedFilters: storedScopeOf({ filters }) };
+        for (const run of [(rows: object[]) => turn(rows), inProject]) {
+          const { body, error } = await run([limited]);
+          expect(error).to.include({ statusCode: 422 });
+          expect(body).to.deep.equal({ query: 'next' });
+        }
+        expect((await turn([{ appliedFilters: { apps: [], kb: [node(A)] } }, limited])).error, 'as people and dates, the last question decides').to.equal(undefined);
+        expect((await turn([{ ...limited, authorUserId: OTHER }])).error, "another person's question").to.equal(undefined);
+      }
+    });
+
     it('a source deleted since keeps its id, so the follow-up asks in that one alone', async () => {
       const filters = { apps: [], kb: [A] };
       const { body } = await turn([{ appliedFilters: { apps: [], kb: [node(A)] } }]);

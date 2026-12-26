@@ -13,6 +13,10 @@ import type {
 import { SELECTION_EMPTY_MESSAGE } from './project-context';
 import { startsTurn } from './viewer-redaction';
 
+/** Why a follow-up of a question marked `limitedFurther` is refused: without those limits it would search more. */
+export const LIMITS_NOT_KEPT_MESSAGE =
+  "The last question in this chat was limited by people or entity filters that a follow-up can't repeat. Start a new chat to go on.";
+
 const APP_LISTS = ['apps', 'kb'] as const;
 const BELOW_APP_LISTS = ['recordGroups', 'records', 'recordsExact'] as const;
 const LISTS = [...APP_LISTS, ...BELOW_APP_LISTS];
@@ -250,6 +254,8 @@ export async function keepChatScopeForMcp(
       places = decidingQuestion(own, inProject);
       if (rows.length < QUESTIONS_PER_READ) break;
     }
+    if (own[0]?.limitedFurther === true)
+      throw new UnprocessableEntityError(LIMITS_NOT_KEPT_MESSAGE);
     if (own.length > 0 || inProject) {
       // Dates sent with this question win over the stored ones.
       req.body = {

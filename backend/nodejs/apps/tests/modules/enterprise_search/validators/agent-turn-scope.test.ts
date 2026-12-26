@@ -102,6 +102,44 @@ describe('storedScopeOf: the scope a question is stored with', () => {
     const applied = { apps: [], kb: [{ id: KB_1, name: 'Hosts', nodeType: 'app', connector: 'KB' }] }
     expect(storedScopeOf({ appliedFilters: applied, filters: { kb: [KB_2] } })).to.equal(applied)
   })
+
+  it('stores `recordIds` among the records the turn was limited to, on both routes', () => {
+    const [R1, R2] = [KB_1, KB_2]
+    for (const [body, stored] of [
+      [{ recordIds: [R1] }, { records: [{ id: R1 }] }],
+      [{ recordIds: [R1, R2], filters: { kb: [], records: [R1] } }, { kb: [], records: [{ id: R1 }, { id: R2 }] }],
+      [{ recordIds: [R2], appliedFilters: { apps: [], kb: [] } }, { apps: [], kb: [], records: [{ id: R2 }] }],
+    ] as const) {
+      expect(storedScopeOf(body as never)).to.deep.equal(stored)
+      expect(appliedScopeOf(body as never)).to.deep.equal({ appliedFilters: stored })
+    }
+    const sent = { apps: [], kb: [], records: [{ id: R1, name: 'Plan' }] }
+    expect(storedScopeOf({ recordIds: [R1], appliedFilters: sent }), 'listed already').to.equal(sent)
+    expect(storedScopeOf({ recordIds: [R1] }, true)).to.deep.equal({ records: [{ id: R1 }], narrowed: true })
+    // The project's lists are only what was shown there: the turn ran with the record alone.
+    const shownLists = { apps: [], kb: [{ id: R2, name: 'Hosts' }], narrowed: false }
+    expect(storedScopeOf({ recordIds: [R1], filters: { apps: [], kb: [] }, appliedFilters: shownLists }, true))
+      .to.deep.equal({ apps: [], kb: [], records: [{ id: R1 }], narrowed: true })
+    const named = { apps: [], kb: [], records: [{ id: R1, name: 'Plan', mentioned: true }] }
+    expect(storedScopeOf({ recordIds: [R1], appliedFilters: named }), 'named with @ and picked')
+      .to.deep.equal({ apps: [], kb: [], records: [{ id: R1, name: 'Plan', mentioned: true, picked: true }] })
+    expect(storedScopeOf({ recordIds: [] })).to.equal(undefined)
+  })
+
+  it('says that a question was limited by people or entity filters it does not store', () => {
+    const people = [{ roles: ['author'], ids: ['p-1'] }]
+    for (const filters of [{ people }, { entityFilters: { name: 'Acme' } }]) {
+      expect(storedScopeOf({ filters })).to.deep.equal({ limitedFurther: true })
+      expect(appliedScopeOf({ filters: { ...filters, kb: [KB_1] } })).to.deep.equal({ appliedFilters: { kb: [{ id: KB_1 }], limitedFurther: true } })
+      expect(storedScopeOf({ filters, appliedFilters: { apps: [], kb: [] } })).to.deep.equal({ apps: [], kb: [], limitedFurther: true })
+    }
+    const shown = { apps: [], kb: [], people: [{ ...people[0]!, labels: ['A name'] }] }
+    expect(storedScopeOf({ filters: { people }, appliedFilters: shown }), 'stored as the page shows them').to.equal(shown)
+    for (const more of [{ roles: ['author'], self: true }, { roles: ['author'], ids: ['p-2'] }, { ...people[0]!, emails: ['a@example.com'] }]) {
+      expect(storedScopeOf({ filters: { people: [...people, more] }, appliedFilters: shown }), JSON.stringify(more))
+        .to.deep.equal({ ...shown, limitedFurther: true })
+    }
+  })
 })
 
 describe('appliedScopeOf: the scope a durable run stores with its question', () => {
