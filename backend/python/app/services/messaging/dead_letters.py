@@ -49,7 +49,8 @@ class DeadLetterStore(Protocol):
 async def keep_message(
     topic: str, group: str, message_id: str, message: StreamMessage | None, *, reason: str, attempts: int
 ) -> None:
-    """Keep a message whose organisation is verified. One that names none cannot be shown to anybody and is not kept."""
+    """Keep a message under its organisation: the signed one, or, where unsigned messages are accepted
+    (``ENVELOPE_CTX_REQUIRED`` off), the one its payload names. One that names none cannot be shown to anybody and is not kept."""
     store: DeadLetterStore | None = get_capability(DEAD_LETTERS)  # type: ignore[assignment]
     if store is None or message is None:
         return
@@ -66,7 +67,7 @@ async def keep_message(
 
 
 async def keep_value(topic: str, group: str, message_id: str, value: object, *, reason: str, attempts: int) -> None:
-    """As :func:`keep_message`, from the bytes on the broker. What was never a valid, signed message is not kept."""
+    """As :func:`keep_message`, from the bytes on the broker. What the consumer would refuse as invalid or forged is not kept."""
     if get_capability(DEAD_LETTERS) is None:
         return
     from app.services.messaging.config import StreamMessage

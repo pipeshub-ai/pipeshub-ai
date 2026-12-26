@@ -162,3 +162,35 @@ async def test_without_a_plugin_kafka_commits_a_dropped_message_as_before(broker
     finally:
         await consumer.stop()
     assert len(handled) == 1
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+async def test_an_indexing_event_neither_kept_nor_sent_again_is_buffered_not_committed(store, terminal) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tests.unit.services.messaging import (
+        test_kafka_indexing_poison_offset as on_kafka,
+    )
+
+    consumer = on_kafka._consumer(fair=True)
+    consumer.retry_manager = MagicMock(increment_and_check=AsyncMock(return_value=(3, True)), clear=AsyncMock())
+    consumer._requeue_message = AsyncMock(side_effect=ConnectionError("broker down"))
+    consumer._IndexingKafkaConsumer__rebuffer_after_failed_handback = rebuffer = AsyncMock()
+    consumer._IndexingKafkaConsumer__settle_noted = settle = AsyncMock(return_value=True)
+    event = {"eventType": "deleteRecord", "payload": {"orgId": "org-1", "recordId": "r"}}
+
+    async def give_up() -> None:
+        await consumer._IndexingKafkaConsumer__commit_if_appropriate(
+            on_kafka._record(event), StreamMessage(**event), success=False, is_terminal_error=terminal, error_class="SomeError",
+        )
+
+    store.failures = 1
+    await give_up()
+    rebuffer.assert_awaited_once()
+    settle.assert_not_awaited()
+    assert not store.letters
+
+    await give_up()
+    settle.assert_awaited_once()
+    [letter] = store.letters.values()
+    assert "SomeError" in letter.reason

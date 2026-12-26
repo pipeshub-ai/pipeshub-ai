@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from logging import Logger
-from typing import TYPE_CHECKING, Any, Optional, override
+from typing import TYPE_CHECKING, Any, Literal, Optional, override
 
 from aiokafka import (  # type: ignore
     AIOKafkaConsumer,
@@ -3471,20 +3471,32 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             )
         await self._clear_retry_tracking(tracking_id)
 
-    async def __kept(
-        self, message: ConsumerRecord, parsed: StreamMessage | None, tracking_id: str, *, reason: str, attempts: int
-    ) -> bool:
-        """Keep a message that is given up on (``dead_letters``). False when that failed: a copy went back to the topic
-        instead, so committing this offset loses nothing."""
+    async def __keep(
+        self, message: ConsumerRecord, parsed: StreamMessage | None, tracking_id: str,
+        in_flight: "_InFlightOffset | None", *, reason: str, attempts: int,
+    ) -> Literal["kept", "requeued", "rebuffered"]:
+        """Keep a message that is given up on (``dead_letters``).
+
+        When that fails a copy goes back to the topic (``requeued``: committing this offset loses nothing). When that fails
+        too, the message itself goes back in the buffer (``rebuffered``: its claim is settled, the caller must not commit it).
+        """
         try:
             await dead_letters.keep_message(
                 message.topic, self.kafka_config.group_id, tracking_id, parsed, reason=reason, attempts=attempts
             )
         except Exception as e:
             log_failure(self.logger, "index.keep_failed", e, level=logging.WARNING, include_error_text=False)
-            await self._requeue_message(message.topic, parsed, tracking_id, retry_count=1)
-            return False
-        return True
+            try:
+                await self._requeue_message(message.topic, parsed, tracking_id, retry_count=1)
+            except Exception as requeue_error:
+                timing.note(disposition="retry", reason="requeue_failed")
+                log_failure(self.logger, "index.requeue_failed", requeue_error, level=logging.WARNING, include_error_text=False)
+                if self._scheduler is None:
+                    raise  # the future's callback seeks back here
+                await self.__rebuffer_after_failed_handback(message, parsed, in_flight, _compute_retry_backoff_seconds(1))
+                return "rebuffered"
+            return "requeued"
+        return "kept"
 
     async def __settle_done(
         self, message: ConsumerRecord, in_flight: "_InFlightOffset | None"
@@ -3530,6 +3542,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         is_terminal_error: bool = False,
         in_flight: "_InFlightOffset | None" = None,
         before_abandon: Callable[[], Awaitable[None]] | None = None,
+        error_class: str | None = None,
     ) -> None:
         """Commit offset and re-queue message on transient failure.
 
@@ -3545,6 +3558,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             parsed_message: The parsed StreamMessage (None if parsing failed)
             success: Whether processing succeeded
             is_terminal_error: Whether the error is terminal (don't retry)
+            error_class: The failure's class name, for the reason a dropped message is kept with
         """
         message_id = f"{message.topic}-{message.partition}-{message.offset}"
         stable_message_id = self._get_stable_message_id(message, parsed_message)
@@ -3569,7 +3583,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 attempts=1,
             )
             decision = {"disposition": "dead_letter", "reason": "terminal"}
-            if not await self.__kept(message, parsed_message, stable_message_id, reason="terminal error", attempts=1):
+            kept = await self.__keep(
+                message, parsed_message, stable_message_id, in_flight,
+                reason=f"terminal error: {error_class}" if error_class else "terminal error", attempts=1,
+            )
+            if kept == "rebuffered":
+                return
+            if kept == "requeued":
                 decision = {"disposition": "retry", "reason": "keep_failed"}
         elif self.retry_manager and parsed_message:
             count, should_dead_letter = await self._increment_retry_and_check(stable_message_id)
@@ -3587,9 +3607,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     attempts=count,
                 )
                 decision = {"disposition": "dead_letter", "reason": "attempts_exhausted", "attempt": count}
-                if not await self.__kept(
-                    message, parsed_message, stable_message_id, reason=f"{count} transient failures", attempts=count
-                ):
+                kept = await self.__keep(
+                    message, parsed_message, stable_message_id, in_flight,
+                    reason=f"{count} transient failures" + (f", last was {error_class}" if error_class else ""), attempts=count,
+                )
+                if kept == "rebuffered":
+                    return
+                if kept == "requeued":
                     decision = {"disposition": "retry", "reason": "keep_failed", "attempt": count}
             else:
                 # RE-QUEUE: Publish back to same topic for retry
@@ -3807,8 +3831,10 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
                 user_reason=user_reason,
             )
-            kept = await self.__kept(message, parsed_message, stable_message_id, reason=reason, attempts=attempts)
-            if await self.__settle_noted(message, in_flight) and kept:
+            kept = await self.__keep(
+                message, parsed_message, stable_message_id, in_flight, reason=reason, attempts=attempts
+            )
+            if kept != "rebuffered" and await self.__settle_noted(message, in_flight) and kept == "kept":
                 timing.note(disposition="dead_letter")
             abandoned = True
 
@@ -4277,6 +4303,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             await self.__commit_if_appropriate(
                 message, parsed_message, success=False,
                 is_terminal_error=is_terminal, in_flight=in_flight, before_abandon=release_own_record_lease,
+                error_class=type(e).__name__,
             )
             return False
         finally:
