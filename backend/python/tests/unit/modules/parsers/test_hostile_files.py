@@ -6,7 +6,6 @@ import io
 import json
 import random
 import re
-import time
 import tracemalloc
 import zipfile
 from typing import TYPE_CHECKING
@@ -28,19 +27,21 @@ from app.modules.parsers.yaml.template_dialect import (
 )
 from app.modules.parsers.yaml.yaml_parser import YAMLParser
 from app.services.parsing.interface import ParseError, UnreadableFileError
+from tests.support.cpu_budget import CpuReading, thread_cpu
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-_SECONDS = 3.0  # each case below takes milliseconds; the patterns they replace took far longer than this
+_SECONDS = 3.0  # of CPU; each case below takes milliseconds, the patterns they replace took far longer than this
 
 
 def _in_time(work: Callable[[], object]) -> object:
-    started = time.perf_counter()
+    spent = CpuReading()
     try:
-        return work()
+        with thread_cpu() as spent:
+            return work()
     finally:
-        assert time.perf_counter() - started < _SECONDS
+        assert spent.seconds < _SECONDS
 
 
 # ----- code
