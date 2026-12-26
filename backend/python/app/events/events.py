@@ -3620,6 +3620,15 @@ class EventProcessor:
                     abandoned_virtual_record_id = virtual_record_id
                     virtual_record_id = new_time_ordered_id()
 
+            if (
+                self.stage_ingress is not None and not store_only and checkpoint is None and virtual_record_id
+                and await self.stage_ingress.held_by_another(virtual_record_id, content_rev, org_id) is True
+            ):
+                # Its stages would never be dispatched under this id: the record is indexed under one of its own.
+                rebuild_shared_vrid, prev_virtual_record_id = False, None
+                abandoned_virtual_record_id = virtual_record_id
+                virtual_record_id = new_time_ordered_id()
+
             vrid_minted_here = virtual_record_id is None
             if virtual_record_id is None:
                 virtual_record_id = new_time_ordered_id()

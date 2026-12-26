@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.modules.pipeline.fingerprint import content_facts
@@ -12,6 +12,7 @@ from app.modules.pipeline.ingress import StageIngress
 from app.modules.pipeline.models import Priority, RecordView
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.services.resource_governor.models import ParseTier
+from tests.support.followers_world import REV, VRID, World, real_coordinator
 
 
 def _record(connector: Connectors = Connectors.KNOWLEDGE_BASE) -> MagicMock:
@@ -229,3 +230,23 @@ async def test_a_sql_table_stage_state_takes_the_sql_readers_light_tier() -> Non
     record.mime_type, record.extension = "application/vnd.sql.table", None
     await ingress.on_indexed(record, trigger="newRecord")
     assert coordinator.on_external_done.await_args.args[1].tier is ParseTier.LIGHT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("states", "lost"),
+    [
+        ({"embed": "org-1"}, False), ({"embed": "org-1", "classify": "org-1"}, False),
+        ({"embed": None}, False), ({"embed": None, "classify": None}, False),
+        ({}, True), ({"embed": "org-2"}, True), ({"embed": "org-1", "classify": "org-2"}, True),
+    ],
+)
+async def test_only_a_stage_another_organization_holds_adds_a_lost_hand_off(states: dict[str, str | None], lost: bool) -> None:
+    """Where every state names the record's organization, or none, what counts as lost is what it was."""
+    world = World(copies=0)
+    for stage, org_id in states.items():
+        world.seed_state(ProgressStatus.COMPLETED, stage=stage, org_id=org_id)
+    ingress = StageIngress(real_coordinator(world)[0], AsyncMock(), MagicMock())
+    record = {**_INDEXED_QUEUED, "orgId": "org-1", "virtualRecordId": VRID, "contentRev": REV}
+    assert await ingress.handoff_lost(record) is lost
+    assert await ingress.held_by_another(VRID, REV, "org-1") is ("org-2" in states.values())

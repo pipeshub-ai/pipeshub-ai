@@ -71,6 +71,10 @@ from app.services.messaging.config import (
     StreamMessage,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.vector_db.membership import (
+    own_record_keys,
+    remaining_record_keys,
+)
 from app.utils.error_class import log_failure
 from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 
@@ -247,6 +251,19 @@ async def records_holding_enrichment_edges(graph: IGraphDBProvider, record_ids: 
     return found & set(record_ids)
 
 
+async def ran_for_another(graph: IGraphDBProvider, state: StageState) -> bool:
+    """Whether the last run of ``state`` was for records of another organization. A state names the organization it was first
+    written for and the records of its latest dispatch; its output belongs to those records. Where all of them are gone, a
+    record of another organization on the same virtual record says it."""
+    org_id = state.org_id or ""
+    records = [await graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True) for key in state.record_ids]
+    found = [document for document in records if document is not None]
+    if found:
+        return any(org_of(document) != org_id for document in found)
+    keys = remaining_record_keys(await graph.get_records_by_virtual_record_id(state.virtual_record_id, raise_on_error=True))
+    return bool(keys) and len(await own_record_keys(graph, state.virtual_record_id, org_id)) < len(keys)
+
+
 class FollowerEnrichment:
     """Settles one copy from the state of its content revision."""
 
@@ -319,6 +336,14 @@ class FollowerEnrichment:
         if not await self._write(job, copy_id, stage, state):
             return await self._orphan(copy_id, rev)
         return await self._finish(copy_id, rev, stage, self._outcome_fields(stage, ProgressStatus.COMPLETED, None))
+
+    async def ended_for_another(self, state: StageState | None) -> bool:
+        """Whether ``state`` ended with an outcome its copies must not take (``ran_for_another``): they settle as copies of a
+        revision with no state. A superseded one is run again for them instead."""
+        return (
+            state is not None and not isinstance(state.status, ForeignStatus) and state.status in _TERMINAL
+            and not state.superseded and await ran_for_another(self._graph, state)
+        )
 
     async def read_legacy_group(self, vrid: str) -> LegacyGroup:
         """The records of one virtual record, read once (the keys, then each document), for every copy of the group a pass settles: a group of
@@ -402,7 +427,10 @@ class FollowerEnrichment:
         giver = None
         try:
             state = own_state(await self._states.get(f"{vrid}:{rev}:classify"), org_id) if vrid and rev else None
-            if state is not None and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED:
+            if (
+                state is not None and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED
+                and not await self.ended_for_another(state)
+            ):
                 giver = {"extractionStatus": ProgressStatus.COMPLETED.value, "contentRev": rev}
         except Exception:
             # An unreadable state is no reason to skip the heal: without a giver it looks for a COMPLETED sibling in the group.
@@ -638,6 +666,7 @@ class FollowerEnrichment:
             document = await self._graph.get_document(candidate, CollectionNames.RECORDS.value, raise_on_error=True)
             if (
                 document is not None
+                and org_of(document) == state.org_id
                 and document.get("contentRev") == state.rev
                 and document.get("indexingStatus") == ProgressStatus.COMPLETED.value
                 and not document.get("classifyOwed")
@@ -656,6 +685,8 @@ class FollowerEnrichment:
         # An earlier copy of this revision may have kept the snapshot since this page read the state: read it afresh, so
         # the resolver runs once per revision, not once per copy of the page.
         latest = await self._states.get(state.key)
+        if latest is not None and latest.attempt != state.attempt:
+            latest = None  # another run's output
         kept_snapshot = _read_key(latest.output or "", RESOLUTION_SNAPSHOT_KEY) if latest is not None else None
         if kept_snapshot is not None and latest is not None:
             self.counters["from_kept_snapshot"] += 1
@@ -867,8 +898,9 @@ class FollowerJobHandler:
                 return
             row_key = state.followers_after_key
             after = max(after, row_key or "")
+        not_theirs = await self._enrichment.ended_for_another(state)
         if (
-            job.row and job.stage == "classify" and row_key is None and state is not None
+            job.row and job.stage == "classify" and row_key is None and state is not None and not not_theirs
             and not isinstance(state.status, ForeignStatus) and state.status is ProgressStatus.COMPLETED
         ):
             try:
@@ -886,23 +918,29 @@ class FollowerJobHandler:
         )
         more = len(fetched) > self._page
         rows = fetched[: self._page]
-        if state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev, org_id=job.org_id):
-            # Never recorded by the stage runtime: nothing to redrive, the copies take their twin's outcome.
+        if not_theirs or (
+            state is None and not await self._redriver.has_seen_revision(job.virtual_record_id, job.rev, org_id=job.org_id)
+        ):
+            # Never recorded by the stage runtime for them: nothing to redrive, the copies take their twin's outcome.
             group = await self._enrichment.read_legacy_group(job.virtual_record_id) if rows else None
             finalised = self._enrichment.legacy_finalised()
             for row in rows:
                 _ = await self._enrichment.settle_or_defer(row, job.stage, revision, legacy=True, group=group)
             if job.stage == "classify" and self._enrichment.legacy_finalised() != finalised:
                 await self._enrichment.heal_after_legacy(job.org_id, job.virtual_record_id, job.rev)
-            if more and not job.row:
-                await self._continue(job, str(rows[-1].get("id") or rows[-1].get("_key")))
-            return
-        if state is None or isinstance(state.status, ForeignStatus) or (
+            if state is None:
+                if more and not job.row:
+                    await self._continue(job, str(rows[-1].get("id") or rows[-1].get("_key")))
+                return
+            rows_left: Sequence[Mapping[str, Any]] = ()
+        elif state is None or isinstance(state.status, ForeignStatus) or (
             state.status is ProgressStatus.SKIPPED and state.superseded
         ):
             await self._redrive(job, rows, state)
             return
-        for row in rows:
+        else:
+            rows_left = rows
+        for row in rows_left:
             result = await self._enrichment.settle_or_defer(row, job.stage, revision)
             if result is SettleResult.REDRIVE:
                 await self._redrive(job, rows, state)
@@ -1026,7 +1064,9 @@ class FollowerSweep:
         vrid, rev = str(row.get("virtualRecordId") or ""), str(row.get("contentRev") or "")
         org_id = org_of(row) or ""
         state = own_state(await self._states.get(f"{vrid}:{rev}:{stage}"), org_id) if vrid and rev else None
-        legacy = state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id)
+        legacy = await self._enrichment.ended_for_another(state) or (
+            state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id)
+        )
         return await self._enrichment.settle_or_defer(
             row, stage, RevisionState(state=state, recorded=state is not None), legacy=legacy
         )
@@ -1036,8 +1076,10 @@ class FollowerSweep:
     ) -> None:
         state = own_state(await self._states.get(f"{vrid}:{rev}:{stage}"), org_id) if vrid and rev else None
         revision = RevisionState(state=state, recorded=state is not None)
-        if state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id):
-            # Never recorded by the stage runtime (legacy content, or a twin with no revision): each copy takes its
+        if await self._enrichment.ended_for_another(state) or (
+            state is None and not await self._redriver.has_seen_revision(vrid, rev, org_id=org_id)
+        ):
+            # Never recorded by the stage runtime for them (legacy content, or a twin with no revision): each copy takes its
             # twin's outcome. A copy that cannot be settled now is deferred by ``settle_or_defer``.
             group = await self._enrichment.read_legacy_group(vrid)
             finalised = self._enrichment.legacy_finalised()

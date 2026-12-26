@@ -52,7 +52,7 @@ def _make_event_processor():
     extraction_client = MagicMock()
     extraction_client.classify = AsyncMock(return_value=None)
 
-    stage_ingress = MagicMock()
+    stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
     stage_ingress.on_indexed = AsyncMock(return_value=[])
 
     ep = EventProcessor(

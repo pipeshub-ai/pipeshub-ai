@@ -29,6 +29,7 @@ from app.modules.pipeline.models import (
     StageResult,
     StageState,
     StageStatePatch,
+    names_another,
     own_state,
 )
 from app.modules.pipeline.pause_store import PauseStore
@@ -134,9 +135,12 @@ class Coordinator:
         clock_ms: Callable[[], int] = _now_ms,
         pause_store: PauseStore | None = None,
         followers: FollowerPublishing | None = None,
+        ran_for_another: Callable[[StageState], Awaitable[bool]] | None = None,
     ) -> None:
         super().__init__()
         self._followers = followers
+        # Whether a state's last run was for records of another organization (``followers.ran_for_another``).
+        self._ran_for_another = ran_for_another
         # Where a revision's pause budget lives; only a forced claim starts it over (``pause_budget``).
         self._pause_store = pause_store
         self._registry = registry
@@ -324,11 +328,19 @@ class Coordinator:
     async def has_seen_revision(self, virtual_record_id: str, rev: str, *, org_id: str | None = None) -> bool:
         """Whether an external prerequisite was recorded for this revision, i.e. the
         indexer's hand-off reached the runtime and its successors are the runtime's
-        (or the sweeper's) to dispatch. With ``org_id``, recorded for that organization."""
+        (or the sweeper's) to dispatch. With ``org_id``, recorded for that organization, with no stage of it held
+        by another: a stage held by another is never dispatched for this one."""
         states = await self._states.get_many(virtual_record_id, rev)
-        return any(
-            self._recorded(s) for s in states.values() if org_id is None or own_state(s, org_id) is not None
+        if org_id is None:
+            return any(self._recorded(s) for s in states.values())
+        return not any(names_another(s, org_id) for s in states.values()) and any(
+            self._recorded(s) for s in states.values() if own_state(s, org_id) is not None
         )
+
+    async def held_by_another(self, virtual_record_id: str, rev: str, org_id: str) -> bool:
+        """Whether a stage state of this revision is another organization's, so that stage cannot run for ``org_id``."""
+        states = await self._states.get_many(virtual_record_id, rev)
+        return any(names_another(s, org_id) for s in states.values())
 
     async def redrive_revision(
         self,
@@ -660,12 +672,16 @@ class Coordinator:
         allowed = _CLAIMABLE if only_from is None else _CLAIMABLE & only_from
         if existing is None or isinstance(existing.status, ForeignStatus) or existing.status not in allowed:
             return None
-        if await self._states.cas(
-            job.state_key,
-            expected=existing.status,
-            new=ProgressStatus.QUEUED,
-            patch=StageStatePatch.dispatch(job),
+        patch = StageStatePatch.dispatch(job)
+        if (
+            self._ran_for_another is not None and (existing.output or existing.fingerprint or existing.paused_output)
+            and set(existing.record_ids) != set(job.record_ids) and await self._ran_for_another(existing)
         ):
+            # What that run left is not this organization's: the stage runs anew.
+            patch = patch.model_copy(
+                update={"output": None, "fingerprint": None, "paused_output": None, "paused_fingerprint": None}
+            )
+        if await self._states.cas(job.state_key, expected=existing.status, new=ProgressStatus.QUEUED, patch=patch):
             return existing.status, existing.attempt
         return None
 

@@ -162,7 +162,7 @@ def _make_event_processor(
 
     sink_orchestrator.index = AsyncMock(side_effect=_index)
     # Classification is a pipeline stage; this test is about parsing backpressure.
-    stage_ingress = MagicMock()
+    stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
     stage_ingress.on_indexed = AsyncMock(return_value=[])
     return EventProcessor(
         logger=logging.getLogger("test.integration.indexing_backpressure"),

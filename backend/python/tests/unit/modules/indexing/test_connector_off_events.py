@@ -686,7 +686,7 @@ async def test_an_already_indexed_reindex_sees_a_delete_marked_before_the_guard(
             graph.set_active("conn-off", False)
         return False
 
-    event_processor.stage_ingress = MagicMock()
+    event_processor.stage_ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
     event_processor.stage_ingress.handoff_lost = AsyncMock(side_effect=flipped_meanwhile)
     payload = dict(_payload(**_CLEARS_EMBEDDINGS_FIRST))
 

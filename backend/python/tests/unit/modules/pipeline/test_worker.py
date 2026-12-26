@@ -110,6 +110,22 @@ async def test_a_missing_state_is_recreated_from_the_job() -> None:
     assert h.state(job).status is ProgressStatus.COMPLETED
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("abandoned", [False, True])
+async def test_a_job_leaves_a_state_of_another_organization_as_it_is(abandoned: bool) -> None:
+    h, job = _Harness(), _job()
+    h.seed(job, org_id="org-2")
+    before = h.state(job)
+    if abandoned:
+        message = StreamMessage(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True))
+        await h.handler.on_message_abandoned(message, reason="x", attempts=3)
+    else:
+        await h.deliver(job)
+        assert h.handler.outcomes("classify")["stale"] == 1
+    assert h.stage.runs == 0 and h.state(job) == before
+    assert h.headlines.writes == [] and h.producer.sent == []
+
+
 class _RecordsIO(StubIO):
     """An IO that knows which of the job's records are still on its revision."""
 

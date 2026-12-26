@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
+from app.core.org_context import org_of
 from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.entities import Record
 from app.modules.indexing.record_diagnostics import write_with_revision_rule
@@ -106,7 +107,8 @@ class StageIngress:
     async def handoff_lost(self, record: Mapping[str, Any]) -> bool:
         """An indexed record still QUEUED for classification whose revision the runtime
         never recorded: the indexer stopped between the indexed write and the hand-off,
-        and only re-running the record path dispatches its stages."""
+        and only re-running the record path dispatches its stages. So does one whose id has
+        a stage held by another organization: that run gives it an id of its own."""
         if record.get("indexingStatus") != ProgressStatus.COMPLETED.value:
             return False
         extraction = record.get("extractionStatus")
@@ -117,7 +119,15 @@ class StageIngress:
         vrid, rev = record.get("virtualRecordId"), record.get("contentRev")
         if not vrid or not rev:
             return True
+        if await self.held_by_another(str(vrid), str(rev), org_of(record)):
+            return True
         return not await self._coordinator.has_seen_revision(str(vrid), str(rev))
+
+    async def held_by_another(self, virtual_record_id: str | None, rev: str | None, org_id: str | None) -> bool:
+        """Whether a stage of this revision is held by an organization that is not ``org_id`` (``Coordinator``)."""
+        if not virtual_record_id or not rev or not org_id:
+            return False
+        return await self._coordinator.held_by_another(virtual_record_id, rev, org_id) is True
 
     async def on_indexed(
         self, record: Record, *, trigger: str | None, defer_classify: bool = False

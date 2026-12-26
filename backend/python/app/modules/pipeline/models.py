@@ -549,6 +549,11 @@ def own_state(state: StageState | None, org_id: str | None) -> StageState | None
     return state if state is not None and org_id and state.org_id == org_id else None
 
 
+def names_another(state: StageState, org_id: str | None) -> bool:
+    """Whether ``state`` names an organization that is not ``org_id``."""
+    return bool(state.org_id) and state.org_id != org_id
+
+
 class StageStatePatch(BaseModel):
     """Fields a CAS transition also writes. Only explicitly set fields are written,
     so ``StageStatePatch(reason=None)`` clears ``reason`` and leaves the rest alone."""

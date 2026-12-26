@@ -74,7 +74,7 @@ class _World:
         processor.process_delimited_document = MagicMock(side_effect=self._parse)
         processor.process_code_document = MagicMock(side_effect=self._parse)
         self.processor = processor
-        self.ingress = MagicMock()
+        self.ingress = MagicMock(held_by_another=AsyncMock(return_value=False))
         self.ingress.handoff_lost = AsyncMock(return_value=False)
         self.ingress.redrive_unchanged = AsyncMock(return_value=["j1"] if redrive_result is None else redrive_result)
         self.ingress.redrive = AsyncMock()

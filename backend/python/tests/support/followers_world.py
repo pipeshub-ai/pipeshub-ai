@@ -12,7 +12,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.config.constants.arangodb import ProgressStatus
-from app.modules.pipeline.coordinator import FollowerRedrive, Representative
+from app.modules.pipeline.coordinator import (
+    Coordinator,
+    FollowerRedrive,
+    Representative,
+)
 from app.modules.pipeline.followers import (
     FOLLOWER_EVENT,
     FOLLOWER_TOPIC,
@@ -23,13 +27,21 @@ from app.modules.pipeline.followers import (
     RepresentativePicker,
 )
 from app.modules.pipeline.models import StageJob, StageState
+from app.modules.pipeline.policy import DEFAULT_POLICY
+from app.modules.pipeline.registry import StageRegistry
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
     OWED_FIELDS,
 )
 from app.services.messaging.config import StreamMessage
 from app.services.resource_governor.models import ParseTier
-from tests.unit.modules.pipeline.fakes import Clock, InMemoryStageStateStore
+from tests.unit.modules.pipeline.fakes import (
+    ClassifyStage,
+    Clock,
+    InMemoryStageStateStore,
+    RecordingHeadlines,
+    RecordingProducer,
+)
 
 ORG = "org-1"
 VRID = "vr-1"
@@ -54,6 +66,9 @@ class FakeGraph:
 
     async def get_records_by_virtual_record_id(self, vrid: str, **_: object) -> list[str]:
         return [k for k, r in self.rows.items() if r.get("virtualRecordId") == vrid]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.rows.values() if r.get(field) in values]
 
     def has_owed_copy_schema_gate(self) -> bool:
         return False
@@ -213,6 +228,18 @@ class FakeRedriver:
 
     async def has_seen_revision(self, vrid: str, rev: str, *, org_id: str | None = None) -> bool:
         return True
+
+
+def real_coordinator(world: "World") -> tuple[Coordinator, RecordingProducer]:
+    """The real ``Coordinator`` over the world's states, with an external ``embed`` and a ``classify`` stage."""
+    registry, producer = StageRegistry(), RecordingProducer()
+    registry.register_external("embed")
+    registry.register(ClassifyStage())
+    coordinator = Coordinator(
+        registry, world.states, RecordingHeadlines(), producer,  # type: ignore[arg-type]
+        policy_for=lambda _org: DEFAULT_POLICY, logger=QUIET, clock_ms=world.clock,
+    )
+    return coordinator, producer
 
 
 class World:
