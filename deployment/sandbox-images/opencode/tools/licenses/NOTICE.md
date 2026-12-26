@@ -29,7 +29,7 @@ distribution packages, aggregated in the image under their own licences.
 | python-pptx | 1.0.2 | MIT |
 | scipy | 1.18.1 | BSD-3-Clause |
 | reportlab | 4.5.1 | BSD-3-Clause (its GPL DarkGarden font and unlicensed Type 1 fonts removed; Bitstream Vera fonts kept) |
-| pypdf | 6.21.4 | BSD-3-Clause |
+| pypdf | 7.2.0 | BSD-3-Clause |
 | pdfplumber | 0.11.10 | MIT |
 | pdfminer.six | 20260107 | MIT |
 | pypdfium2 | 5.14.0 | Apache-2.0 OR BSD-3-Clause |
