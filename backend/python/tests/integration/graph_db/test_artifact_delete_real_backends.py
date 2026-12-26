@@ -29,6 +29,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore
 
@@ -135,6 +136,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                 await graph.delete_nodes(w.artifacts, ARTIFACTS)
                 await graph.delete_nodes_and_edges([w.owner_key, w.reader_key], USERS)
 
+        await cleanup.enter_async_context(org_document(graph, w.org))
         cleanup.push_async_callback(_remove)
         assert await graph.batch_upsert_nodes([
             {"_key": key, "userId": actor.user_id, "orgId": w.org, "email": f"{key}@example.com", "isActive": True}

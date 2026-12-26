@@ -1474,3 +1474,50 @@ async def test_the_scan_sends_no_owed_notice_for_a_connector_no_longer_off_for_a
     service._notify_switched_off.assert_not_awaited()
     service._send_app_disabled_event.assert_not_awaited()
     assert graph.doc[_PENDING] < get_epoch_timestamp_in_ms() - SWITCH_OFF_NOTICE_LEASE_MS   # not claimed
+
+
+class _ReadFails(_StoredApp):
+    """The app's read fails as a graph provider's does: ``None`` unless the caller asks it to raise."""
+
+    async def get_document(self, key: str, collection: str, *_a: object, raise_on_error: bool = False, **_k: object) -> None:
+        self.calls.append("get_document")
+        if raise_on_error:
+            raise ConnectionError("store blip")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_owner_is_a_failed_notice_and_the_marker_stays_for_the_scan() -> None:
+    """A store failure is not "no one to tell": answered as that, the owed-notice marker went and the owner was never told."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        _SwitchedOff,
+    )
+
+    graph = _ReadFails()
+    graph.doc[_PENDING] = 5
+    service = _refresh_service(graph)
+    del service._notify_switched_off
+    service._messaging_producer = MagicMock()
+    assert await service._notify_switched_off("c1") is False
+    assert await service._tell_switched_off("c1", _SwitchedOff(pending_at=5, event_sent=True)) is False
+    assert graph.doc[_PENDING] == 5
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_toggle_leaves_the_connector_on_for_the_next_scan() -> None:
+    """Read as no app, the switch-off went out numbered 0, which the stored toggle supersedes, so the sync ran on."""
+    graph = _ReadFails()
+    graph.doc.update({"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: 7, "toggleSeq": 4})
+    service = _refresh_service(graph)
+    assert await service._finish_switch_off("c1", reason="test") is None
+    assert graph.doc["isActive"] is True and _PENDING not in graph.doc
+    service._send_app_disabled_event.assert_not_awaited()
+
+
+def test_the_toggle_routes_400_names_the_revoked_sign_in_refusal() -> None:
+    from pathlib import Path
+
+    import yaml
+
+    spec = yaml.safe_load((Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text())
+    described = spec["paths"]["/connectors/{connectorId}/toggle"]["post"]["responses"]["400"]["description"]
+    assert "signed in again" in described
