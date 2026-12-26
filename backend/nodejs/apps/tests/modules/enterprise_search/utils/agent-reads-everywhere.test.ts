@@ -448,8 +448,10 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     const verdictsOf = async (order: 'lost first' | 'unchecked first', freshOne = false) => {
       const w = await world('its own run read it')
       const ver = String(oid())
-      const { provenance, content, parts } = w.answer as unknown as { provenance: object; content: string; parts: object[] }
+      const { content, parts } = w.answer as unknown as { content: string; parts: object[] }
       const session = store.sessions.find((s) => String(s._id) === String(w.chat._id))!
+      // Its label from the store: a chat's rows are read without it.
+      const { provenance } = store.messages.find((m) => String(m._id) === String(w.answer._id)) as unknown as { provenance: object }
       const other = store.addMessage(session, {
         messageType: 'bot_response', requestedBy: dana, content, parts, citations: [], labelVer: ver, provenance: { ...provenance, ver },
         sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], readCut: true, tooMany: true, complete: false },
