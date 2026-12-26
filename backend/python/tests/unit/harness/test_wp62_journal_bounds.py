@@ -545,3 +545,63 @@ def test_a_read_record_the_journal_trims_is_still_a_grounding_hit_after_restore(
 
     assert before == [("Quarterly Plan", "r1")]
     assert [(h.name, h.record_id) for h in hits_from_state(context.tool_state)] == before
+
+
+def _restored(data: dict[str, Any]) -> dict[str, Any]:
+    import asyncio
+
+    from app.harness.citations import EVENT
+
+    context = _context([], {})
+    context.tool_state.pop("citation_ref_mapper")
+    asyncio.run(CitationJournal(context).restore([MagicMock(type=EVENT, data=data)]))
+    return context.tool_state
+
+
+def test_a_subject_only_a_trimmed_blocks_text_names_is_found_as_it_was_before_the_restore() -> None:
+    from app.harness.citations import TRIMMED_KEY, bound_delta
+    from app.harness.grounding import HIT_TEXT_MAX_CHARS, assess, hits_from_state
+
+    said = "The Orion Migrations start in May. "
+    blocks = [_block(f"b{i}", _MIB, recordName=f"Notes {i}") for i in range(5)]
+    blocks[4]["content"] = said + "filler " * _MIB
+    # Past what a live hit is matched on: found in neither state.
+    blocks[3]["content"] = "filler " * HIT_TEXT_MAX_CHARS + "Zephyr rollout"
+    live = hits_from_state({"final_results": blocks})
+    data: dict[str, Any] = {"finalResults": blocks}
+    bound_delta(data, log=MagicMock())
+    assert all(b.get(TRIMMED_KEY) and "content" not in b for b in data["finalResults"][3:])
+    restored = hits_from_state(_restored(data))
+
+    for subject, status in (("Orion Migration", "found"), ("Zephyr rollout", "not_found"), ("Notes 4", "found")):
+        assert assess(subject, live, searches=1).status == status
+        # The hits come back whole ones first, so the names nearest a subject may come in another order.
+        assert assess(subject, restored, searches=1).status == status
+
+
+def test_the_words_of_trimmed_blocks_are_bounded_and_go_before_any_source_does() -> None:
+    from app.harness.citations import (
+        STUB_WORDS_MAX_BYTES,
+        TRIMMED_KEY,
+        _bound,  # pyright: ignore[reportPrivateUsage]
+    )
+    from app.harness.grounding import SEARCHABLE_WORDS_KEY
+
+    def words(n: int) -> str:
+        return " ".join(f"w{n}x{j}" for j in range(900))
+
+    def held(data: dict[str, Any]) -> list[int]:
+        return [len(canonical_json(b[SEARCHABLE_WORDS_KEY])) for b in data["finalResults"] if SEARCHABLE_WORDS_KEY in b]
+
+    many: dict[str, Any] = {"finalResults": [_block(f"b{i}", 0) | {"content": words(i)} for i in range(1200)]}
+    _, before, after = _bound(many)
+    assert before > DELTA_MAX_BYTES >= after == len(canonical_json(many))
+    assert 0 < sum(held(many)) <= STUB_WORDS_MAX_BYTES
+    assert len(many["finalResults"]) == 1200, "every block is still named"
+
+    meta = {f"k{j}": "m" * 900 for j in range(4)}
+    crowded: dict[str, Any] = {"finalResults": [_block(f"b{i}", 0, **meta) | {"content": words(i)} for i in range(1100)]}
+    _, _, after = _bound(crowded)
+    assert after == len(canonical_json(crowded)) <= DELTA_MAX_BYTES
+    assert len(crowded["finalResults"]) == 1100 and all(b.get(TRIMMED_KEY) for b in crowded["finalResults"])
+    assert held(crowded) == []

@@ -106,6 +106,16 @@ def test_ac1_a_shown_record_is_a_hit_in_either_shape_the_run_holds_it_in() -> No
     assert assess("SaaS launch retro", hits, searches=1).status == "found"
 
 
+def test_ac1_a_record_shown_under_two_names_is_found_by_either() -> None:
+    listed = {"_key": "rec-1", "recordName": "Draft"}
+    read = {"id": "rec-1", "virtual_record_id": "vr-1", "record_name": "Quarterly Plan"}
+    hits = hits_from_state({"tool_records": [listed, read, dict(read)]})
+    assert [h.name for h in hits] == ["Draft", "Quarterly Plan"]
+    assert assess("Quarterly Plan", hits, searches=1).status == "found"
+    block = {"metadata": {"recordId": "rec-1", "recordName": "Draft"}, "content": "text"}
+    assert [h.name for h in hits_from_state({"final_results": [block], "tool_records": [listed, read]})] == ["Draft", "Quarterly Plan"]
+
+
 def test_ac1_nothing_searched_or_a_failed_search_says_nothing_is_missing() -> None:
     assert assess(None, [Hit("a", "a")], searches=3).status == "unchecked"
     assert assess("SAAS launch", [], searches=0).status == "unchecked"

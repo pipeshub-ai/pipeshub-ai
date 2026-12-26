@@ -73,7 +73,10 @@ own tool-result cap equal to that size, so it is never cut in the middle.
   Grounding reads each held record's name in the stored shape (`as_blob_record`),
   so a record that was only read counts as found, as citations already did. It
   also reads the entries the citation journal trimmed to stubs (`citation_stubs`),
-  so a resumed attempt finds what the first one found.
+  so a resumed attempt finds what the first one found: a trimmed block keeps the
+  words it is matched on, up to 256 KiB for one journal entry, and past that only
+  its record's name. A record shown under two names (renamed between the listing
+  and the read) counts under each.
 
 `FETCH_SIZE_BY_CHARS=false` turns this off: each result then stays under the
 shared 64,000-character cap (58,000 for the records) and the server's default
