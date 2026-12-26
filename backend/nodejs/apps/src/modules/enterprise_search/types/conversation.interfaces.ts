@@ -100,6 +100,8 @@ export interface IReferenceDataItem {
   webUrl?: string; // Web URL to open the item in the browser
   /** App-specific fields (e.g. key for Jira, siteId for SharePoint) — extend without schema churn */
   metadata?: Record<string, string>;
+  /** In a copy of another person's question: a reference its copier could not open, with no id and no link. */
+  redacted?: boolean;
 }
 
 /**
@@ -117,6 +119,8 @@ export interface IAppliedFilterNode {
   mentioned?: boolean;
   /** Named with @ and also part of the chat's own selection; absent otherwise and on older rows. */
   picked?: boolean;
+  /** In a copy of another person's question: a source its copier could not open, with no id. */
+  redacted?: boolean;
   /** Only when read back: the source was deleted since. */
   deleted?: boolean;
 }

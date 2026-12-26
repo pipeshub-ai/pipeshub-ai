@@ -156,6 +156,7 @@ function mongoForkBackend(): MongoForkBackend {
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
         ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
+        ...(conversation.handedOver !== undefined ? { metadata: { handedOver: conversation.handedOver } } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {
@@ -210,6 +211,7 @@ function mongoForkBackend(): MongoForkBackend {
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,
           foreignTurn: message['foreignTurn'] === true,
           copied: message['copied'] === true,
+          ...(message['appliedFilters'] ? { appliedFilters: message['appliedFilters'] as Record<string, unknown> } : {}),
           ...(Array.isArray(message['parts']) && message['parts'].length > 0 && { parts: message['parts'] as unknown[] }),
           citations: ((message['citations'] as Array<{ citationId: Record<string, unknown> | null }>) ?? []).map((link) => ({
             citationId: String((link.citationId?.['_id'] as Types.ObjectId | undefined) ?? ''),

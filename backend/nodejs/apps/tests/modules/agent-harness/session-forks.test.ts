@@ -244,14 +244,16 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
         modelInfo: { modelName: 'm' },
         ...(conversation.durable === true ? { durable: true } : {}),
         ...(conversation.memoryOff === true ? { memoryOff: true as const } : {}),
+        ...(conversation.handedOver !== undefined ? { takenOver: true as const } : {}),
         deleted: false,
-        messages: conversation.messages.map((m) => ({
+        messages: conversation.messages.map((m, i) => ({
           messageType: m.messageType,
-          senderId: m.senderId,
+          senderId: m.senderId ?? conversation.handedOver?.find((h) => i < h.seq)?.from ?? null,
           content: m.content,
           citations: (m.citations ?? []).map((data) => ({ citationId: store.addCitation(data) })),
           fields: {
             ...(typeof m.extra?.['confidence'] === 'string' && { confidence: m.extra['confidence'] }),
+            ...(m.extra?.['appliedFilters'] !== undefined && { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> }),
             ...(m.extra?.['sourcesRead'] !== undefined && { sourcesRead: m.extra['sourcesRead'] }),
           },
           earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
@@ -296,6 +298,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
             copied: m.copied === true,
+            ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),
             ...(m.parts !== undefined && { parts: m.parts }),
             fields: [

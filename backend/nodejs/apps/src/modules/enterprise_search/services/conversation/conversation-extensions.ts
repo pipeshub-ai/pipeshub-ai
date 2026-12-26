@@ -99,6 +99,14 @@ export interface ConversationViewExtension {
   /** The words of a message someone added to their run, as another reader is given them. Left out, as written. */
   addedText(text: string): string;
   /**
+   * What the runs of these messages read (`sourcesRead`), by message id, for a store whose rows come without it. Asked
+   * for the asker's own rows that keep answers an ended run gave; a failure fails the check. Left out, as on the row.
+   */
+  readsOfRows?(
+    orgId: string,
+    messageIds: string[],
+  ): Promise<ReadonlyMap<string, unknown>>;
+  /**
    * A row as an answer to `viewerId` carries it, once every check that needs its writer is made: whether it names who
    * wrote or asked for it (`authorUserId`, `requestedBy`). Left out, only to that person; who sent a collaborator's
    * turn (`senderId`) stays, which the page shows.

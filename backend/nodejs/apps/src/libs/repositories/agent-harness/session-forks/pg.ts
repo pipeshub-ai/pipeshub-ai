@@ -1,4 +1,5 @@
 import { getConversationRepository, type NewMessage } from '../../conversation';
+import { wasFirstAnothers } from '../../conversation/chat-files';
 import type { Tx } from '../../uow';
 import {
   copiedParts,
@@ -96,6 +97,9 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
       });
       return {
         participants: sessionParticipantsOf(row.session),
+        ...(wasFirstAnothers(row.session, row.session.userId)
+          ? { takenOver: true as const }
+          : {}),
         sessionType: isAgent ? 'agent' : 'chat',
         agentKey: isAgent ? (row.session.agentKey ?? null) : null,
         title: row.session.title ?? '',
