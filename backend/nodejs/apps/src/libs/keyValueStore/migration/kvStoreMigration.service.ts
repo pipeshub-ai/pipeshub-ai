@@ -287,32 +287,6 @@ export class KVStoreMigrationService {
 
   /**
    * Whether anything was saved in Redis: a key that etcd does not hold with that very value. An empty store and a copy
-   * that stopped part-way hold nothing but etcd's own bytes. True when etcd cannot be asked about the keys there, and
-   * throws when Redis cannot be read: taken as "not in use", etcd would be copied into a store in use.
-   */
-  async isRedisInUse(): Promise<boolean> {
-    const names = this.redisNames();
-    const keys: string[] = [];
-    for await (const key of this.redisProvider().scanKeys(names.pattern()))
-      keys.push(key);
-    if (keys.length === 0) return false;
-    if (!(await this.isEtcdAvailable())) return true;
-    try {
-      await this.connect();
-      const { etcdClient: etcd, redisClient: redis } = this;
-      if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
-      for (const key of keys) {
-        const held = await etcd.get(key.slice(names.prefix.length)).string();
-        if (held === null || (await redis.get(key)) !== held) return true;
-      }
-      return false;
-    } finally {
-      await this.disconnect();
-    }
-  }
-
-  /**
-   * Whether anything was saved in Redis: a key that etcd does not hold with that very value. An empty store and a copy
    * that stopped part-way hold nothing but etcd's own bytes. True when etcd cannot be asked about the keys there.
    * Throws when Redis cannot be read: taken as "not in use", etcd would be copied into a store in use.
    */
@@ -343,9 +317,14 @@ export class KVStoreMigrationService {
       const held: string[] = [];
       for await (const key of provider.scanKeys(names.pattern())) {
         const name = key.slice(names.prefix.length);
-        // -1: no expiry
-        if (name !== MIGRATION_FLAG_KEY && (await redis.ttl(key)) === -1)
-          held.push(name);
+        if (name === MIGRATION_FLAG_KEY) continue;
+        // -1: no expiry. The app needs no TTL right of its own, so a user without it has every key counted, which
+        // can only stop or warn more.
+        const expiry = await redis.ttl(key).catch((error: unknown) => {
+          if ((error as Error).message.startsWith('NOPERM')) return -1;
+          throw error;
+        });
+        if (expiry === -1) held.push(name);
       }
       return held;
     } finally {
@@ -420,7 +399,9 @@ export class KVStoreMigrationService {
       const { etcdClient: etcd, redisClient: redis } = this;
       if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
       const names = this.redisNames();
-      // another start may set it at any moment: from then on Redis is in use
+      // Another start may set it at any moment: from then on Redis is in use. Checked before each write, not atomically
+      // with it (the two keys may be in different Cluster slots): a setting deleted in the moment between another start's
+      // flag and our SET NX comes back. The write is not undone: that start may have counted the key as copied.
       const copied = async (): Promise<boolean> =>
         (await redis.get(names.key(MIGRATION_FLAG_KEY))) === 'true';
       const copiedByAnother = (): MigrationResult => {

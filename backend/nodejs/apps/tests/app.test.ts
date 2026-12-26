@@ -2073,10 +2073,12 @@ describe('Application', () => {
       // etcd keys with a lease, and Redis keys with an expiry
       let leased: Set<string>;
       let expiring: Set<string>;
+      let noTtl = false;
 
       beforeEach(() => {
         leased = new Set();
         expiring = new Set();
+        noTtl = false;
         process.env.REDIS_KEY_NAMESPACE = 'ns';
         data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'copied before']]);
         fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
@@ -2090,7 +2092,10 @@ describe('Application', () => {
             data.set(k, v);
             return 'OK';
           },
-          ttl: async (k: string) => (expiring.has(k) ? 30 : data.has(k) ? -1 : -2),
+          ttl: async (k: string) => {
+            if (noTtl) throw new Error("NOPERM this user has no permissions to run the 'ttl' command");
+            return expiring.has(k) ? 30 : data.has(k) ? -1 : -2;
+          },
           publish: async () => 0,
           quit: async () => 'OK',
         });
@@ -2276,6 +2281,15 @@ describe('Application', () => {
           expect(recorded()).to.contain('key-value=redis');
           expect(data.has('ns:pipeshub:kv:/claim')).to.equal(!leased.has('/claim'));
         });
+
+      it('moves the record for a Redis user that may not run TTL', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map();
+        noTtl = true;
+        stores(true, { '/a': '1' });
+        await start();
+        expect(recorded()).to.contain('key-value=redis');
+      });
 
       // generated at start (the spend guard's key): a parse pod on Redis may have made one before the copy
       const hmac = '/services/indexing/spendGuard/hmacKey';
