@@ -686,15 +686,21 @@ class CollectionRegistry:
         # it is confirmed was written for the model recorded here.
         ticket = await epochs.begin_reset(name, ctx.embedding_model) if relabel or rebind else None
         entry = self._manifest_entry(name, ctx, embedding_size, ctx.embedding_model)
-        if ticket is None and known is not None:
-            # No epoch orders this write against a relabel, so it replaces only the entry judged above. One recorded
-            # since, maybe for another model, is judged like any other.
-            if known != entry and not await self._manifest_store.record(entry, only_if_still=known):
+        if ticket is None:
+            # No epoch orders this write against another writer's, so it adds the entry or replaces the one judged above.
+            # One recorded since, maybe for another model, is judged like any other.
+            if known == entry or await self._manifest_store.record(
+                entry, only_if_absent=known is None, only_if_still=known
+            ):
+                return
+            now = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
+            if now is None and name not in self._manifest_store.kept():
+                # What stands there names no model: nothing to judge, and this write knows the model.
+                await self._manifest_store.record(entry)
+            else:
                 await self._record_in_manifest(name, ctx, embedding_size)
             return
         await self._manifest_store.record(entry)
-        if ticket is None:
-            return
         if relabel:
             await epochs.confirm_reset(ticket)
         token, model = await epochs.current_with_model(name)
