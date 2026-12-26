@@ -37,6 +37,7 @@ import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
 import {
   askerFields,
   failed,
+  failureSources,
   runFailedOn,
   runFailureFields,
   senderFields,
@@ -217,6 +218,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
               runFailureFields(run.runId, transcript),
             ),
             ...askerFields(run),
+            ...failureSources(run, transcript),
           }),
         ],
         failed(run, transcript.message, transcript.code),
@@ -295,6 +297,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ...(label !== undefined ? { label } : {}),
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
+        // What the earlier answers its run was given used: it is judged by them too.
+        ...(run.sourcesGiven !== undefined
+          ? { sourcesGiven: run.sourcesGiven }
+          : {}),
       });
       // A turn whose host pinned it: the host's fields, as its own routes store them.
       Object.assign(

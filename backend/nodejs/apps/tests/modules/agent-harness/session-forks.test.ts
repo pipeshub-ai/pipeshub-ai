@@ -105,6 +105,17 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
   });
 
+  it("what another person's run read counts for the forker, whoever it read as; their own copy keeps it as stored", () => {
+    const sourcesRead = { recordIds: ['rec-1'], complete: true, asAgent: true };
+    const answered = (senderId: string | null): ForkSourceMessage[] => [
+      message('user_query', senderId, 'q'),
+      { ...message('bot_response', senderId, 'a'), fields: { sourcesRead } },
+    ];
+    const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']))[1]!.fields.sourcesRead;
+    expect(read(null)).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+    expect(read(BOB)).to.deep.equal(sourcesRead);
+  });
+
   it("another person's question is copied without what it quotes; the forker's own keeps it", () => {
     const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?';
     const turn = [message('user_query', null, quoting), message('bot_response', null, 'Yes.')];
@@ -117,9 +128,9 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more });
     const authors = (...source: ForkSourceMessage[]): unknown[] =>
       forkTranscript(source, OWNER, OWNER).map((m) => m.fields.metadata?.[PART_AUTHOR_FIELD]);
-    expect(authors(copied('user_query', { authorUserId: OWNER }))).to.deep.equal([undefined]);
+    expect(authors(copied('user_query', { authorUserId: OWNER })), 'noted as nobody\'s').to.deep.equal([null]);
     expect(authors(copied('user_query', { authorUserId: OWNER, metadata: { [PART_AUTHOR_FIELD]: BOB } }))).to.deep.equal([BOB]);
-    expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, undefined]);
+    expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, null]);
   });
 
   it("an older copy that notes nobody, read from a chat handed over, is credited to nobody; noted, or never handed over, it is as it was", () => {

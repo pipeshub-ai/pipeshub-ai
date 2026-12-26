@@ -134,6 +134,23 @@ describe('copySessionUpToMessage', () => {
     expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
   })
 
+  it('a copy keeps what its run read and what the answers it was given used', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Sources', sessionType: 'chat' })
+    const sourcesRead = { recordIds: [], complete: true }
+    const sourcesGiven = { recordIds: ['rec-1'], read: ['rec-2'], complete: true }
+    store.addMessage(source, { messageType: 'user_query', content: 'again?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'Again.', sourcesRead, sourcesGiven })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
+    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+  })
+
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
     const store = new InMemoryChatStore()
     store.install()
@@ -525,7 +542,7 @@ describe('copySessionUpToMessage', () => {
       const copies = store.messagesOf(result.conversation._id) as any[]
       // Who said the turn goes with it, for the memory parts registry, whoever copies it.
       // An older copy notes nobody: no hand-over makes it the earlier owner's.
-      expect(copies.map((m) => m.metadata?.partAuthorId ?? null)).to.deep.equal(copied ? [null, null] : [String(handedOver ? other : owner), String(owner)])
+      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal(copied ? [null, null] : [String(handedOver ? other : owner), String(owner)])
       return copies[0]
     }
 
@@ -1543,6 +1560,8 @@ describe('replaceTurnWithBranch', () => {
       { _id: 'n1', messageType: 'note', content: 'Bob notes', authorUserId: OTHER },
       // A turn on the harness names its sender alone.
       ...['user_query', 'bot_response', 'error', 'tool_call'].map((messageType) => ({ _id: 's1', messageType, content: 'Bob', senderId: OTHER })),
+      // A chat that was given away and back: the owner is named as author of what someone else sent.
+      ...['user_query', 'note'].map((messageType) => ({ _id: 's2', messageType, content: 'Bob', senderId: OTHER, authorUserId: OWNER })),
     ]) {
       const repo = fakeRepo([{ _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER }, theirs])
       const out = await replaceTurnWithBranch(target, branch, 2, undefined, repo as never).then(
@@ -1556,6 +1575,8 @@ describe('replaceTurnWithBranch', () => {
   })
 
   it("replaces rows that are all the owner's, rows from before authors were stored included", async () => {
+    // Sent by the owner, with someone else named as author: the sender counts.
+    expect(await othersWroteFrom(target, 0, fakeRepo([{ _id: 'q-given', messageType: 'user_query', senderId: OWNER, authorUserId: OTHER }]) as never)).to.equal(false)
     const repo = fakeRepo([
       { _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER },
       { _id: 'a0', messageType: 'bot_response', content: 'For me', requestedBy: OWNER },

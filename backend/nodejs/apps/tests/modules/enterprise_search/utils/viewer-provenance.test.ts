@@ -169,7 +169,7 @@ describe('chat citations: provenance per viewer at read time', () => {
 
   it('the history sent to the model never asks for provenance', async () => {
     const calls = stubAccess(['rec-ok', 'rec-two', 'rec-three'])
-    const history: any[] = await historyForModel(appConfig, viewerOf(OWNER, ORG, null), [ownAnswer()] as any[])
+    const history: any[] = await historyForModel(appConfig, viewerOf(OWNER, ORG, null), OWNER, [ownAnswer()] as any[])
     expect(calls[0]!.body.include).to.equal(undefined)
     expect(meta(history[0].citations[0]).author).to.equal(undefined)
   })

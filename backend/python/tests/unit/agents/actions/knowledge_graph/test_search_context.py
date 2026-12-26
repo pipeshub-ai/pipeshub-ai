@@ -17,6 +17,7 @@ from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.agent_loop.retrieval_ledger import RetrievalContextLedger
 from app.agents.chat_modes.prefetch import prefetch_retrieval
 from app.models.blocks import BlockType
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.context.ordering import RELEVANCE_ORDERED_CONTEXT_ENV_VAR
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.image_admission import ImageAdmission, admission_from_state
@@ -295,6 +296,23 @@ class TestGrepHitOnARecordTheFitDrops:
         delta = RetrievalContextLedger().take_delta(state)
         dropped = next(r for r in delta.records if r.virtualRecordId == "v4")
         assert dropped.blockIndices == []
+
+    @pytest.mark.asyncio
+    async def test_the_folders_its_header_names_are_among_what_was_read(self) -> None:
+        """The hint prints the header alone, so the record's related records are not among them."""
+        records, units = _five_records()
+        records["v4"]["context_metadata"] += "\nLocation: Drive (App ID: app-1) -> Plans (Record ID: r-folder)"
+        records["v4"]["connector_id"] = "app-1"
+        records["v4"]["node_relations"] = [{"record_id": "r-related", "record_name": "Related"}]
+        state = _state(config_service=MagicMock())
+
+        result = await self._search_with_grep(state, [{"virtual_record_id": "v4", "match_count": 3}], records, units)
+
+        assert "v4 xxx" not in result
+        assert "Plans (Record ID: r-folder)" in result and "r-related" not in result
+        read = sources_read_of_state(state)["recordIds"]
+        assert {"rec-v4", "r-folder"} <= set(read)
+        assert not {"app-1", "r-related"} & set(read)
 
     @pytest.mark.asyncio
     async def test_naming_many_dropped_records_still_fits_the_result(self) -> None:

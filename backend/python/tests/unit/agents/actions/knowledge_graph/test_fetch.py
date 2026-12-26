@@ -13,6 +13,8 @@ from app.agents.actions.knowledge_graph.ops.fetch import (
     execute_fetch_record,
     resolve_block_cap,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
+from app.utils.chat_helpers import CitationRefMapper
 from app.utils.render_budget import MAX_RENDER_CHARS
 
 
@@ -136,6 +138,26 @@ class TestExecuteFetchRecord:
         assert output.success is True
         assert "Hello world" in output.data
         assert "rec-1" in ctx.full_records_fetched
+
+    @pytest.mark.asyncio
+    async def test_the_records_named_beside_a_read_one_are_among_what_was_read(self) -> None:
+        record = {
+            "id": "rec-1", "virtual_record_id": "vr-1", "record_name": "Orders", "context_metadata": "Record ID: rec-1",
+            "block_containers": {"blocks": [{"index": 0, "type": "text", "data": "Body"}], "block_groups": []},
+            "address_links": {"mentioned_in": [{"record_id": "rec-linked", "record_name": "Ticket 7"}]},
+            "fk_parent_record_ids": [{"record_id": "rec-table", "parentTable": "customers"}],
+        }
+        ctx = _make_context()
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=_fake_tool_returning([record]),
+        ):
+            output, _ = await execute_fetch_record(
+                context=ctx, virtual_records={}, citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+        assert "Ticket 7" in output.data and "customers" in output.data
+        assert sources_read_of_state(ctx.tool_state) == {
+            "recordIds": ["rec-1", "rec-linked", "rec-table"], "complete": True,
+        }
 
     @pytest.mark.asyncio
     async def test_string_record_id_converted_to_list(self) -> None:

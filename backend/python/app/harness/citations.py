@@ -25,10 +25,13 @@ import traceback
 from copy import copy
 from typing import TYPE_CHECKING, Any, cast
 
+from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.models.citation_source import is_live_record_id
 from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
+from harness_core.contracts import canonical_json, validate_contract
 from harness_core.journal.bounds import CONTAINER_MAX_ITEMS, json_items
+from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.kernel.durable.driver import (
     _journal_usage,  # pyright: ignore[reportPrivateUsage]
@@ -38,7 +41,7 @@ from harness_core.logs import HarnessLog
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from pydantic import JsonValue
+    from pydantic import BaseModel, JsonValue
 
     from app.harness.labels import LabelSource
     from harness_core.journal.types import JournalEvent
@@ -97,8 +100,6 @@ _NOT_COUNTED = frozenset({"_context", "_registry", "_log"})
 
 def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
     """``entry`` without its content: every short value but the content keys, ``metadata`` likewise."""
-    from harness_core.contracts import canonical_json
-
     out: dict[str, Any] = {}
     for key, value in entry.items():
         if key in _LABEL_KEYS:
@@ -131,8 +132,6 @@ def _entries(data: dict[str, Any], field: str) -> list[tuple[Any, Any]]:
 
 def _cut_down(field: str, entry: dict[str, Any]) -> dict[str, Any]:
     """``entry`` as its stub; one whose names alone are too many keeps only who wrote it, which reads as incomplete."""
-    from harness_core.contracts import canonical_json
-
     stub = _web_stub(entry) if field == "webRecords" else _stub(entry)
     if json_items(stub)[0] <= _STUB_MAX_ITEMS and len(canonical_json(stub)) <= _STUB_MAX_BYTES:
         return stub
@@ -332,8 +331,6 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
     stub that names them as the whole entry did (``_stub``); the newest web links and refs go. Only if the stubs
     still do not fit, the newest stubs go too (``_drop_while``), then ids, each accounted for (``_LeftOut``).
     """
-    from harness_core.contracts import canonical_json
-
     before = size = _size(data)
     if size <= DELTA_MAX_BYTES:
         _ = canonical_json(data)  # what the journal cannot hold fails here, not in the commit
@@ -406,6 +403,16 @@ def untrimmed(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def restore_known(state: dict[str, Any], ids: Sequence[object]) -> None:
+    """``knownRecordIds`` back into the tools' state: an empty id is the mark of ``note_unnamed``, never a record."""
+    from app.modules.agents.privacy.ledger import note_unnamed
+
+    current = state.get("known_record_ids")
+    state["known_record_ids"] = (current if isinstance(current, set) else set()) | {str(i) for i in ids if i}
+    if "" in ids:
+        note_unnamed(state)
+
+
 def trimmed_only(data: Mapping[str, Any]) -> dict[str, Any]:
     """The entries of ``data`` the trim cut down, by field: what ``untrimmed`` leaves out of the tools' state."""
     out: dict[str, Any] = {}
@@ -438,6 +445,8 @@ def keep_stubs(state: dict[str, Any], data: Mapping[str, Any]) -> None:
 def _any_id(entry: dict[str, Any]) -> str | None:
     metadata = entry.get("metadata")
     record = cast("dict[str, Any]", metadata) if isinstance(metadata, dict) else entry
+    if str(record.get("sourceKind") or "").strip().lower() == "chat":
+        return None  # a chat message's id is no record's: listed as one, it would be checked as one
     return next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
 
 
@@ -467,6 +476,101 @@ def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = 
 
 def _plain(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of tool state
     return json.loads(json.dumps(value, default=str))
+
+
+# What a value the journal cannot hold raises (NaN, a whole number past 2^53, a lone surrogate, a schema's refusal, a
+# loop): ``CanonicalJsonError`` and pydantic's ``ValidationError`` are ``ValueError``s.
+_UNRECORDABLE = (ValueError, TypeError, RecursionError)
+
+
+def _checked(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` as the event's schema takes it; raises one of ``_UNRECORDABLE``."""
+    clean = _plain(data)
+    _ = validate_contract(cast("type[BaseModel]", EVENT_MODELS[EVENT].model_fields["data"].annotation), clean)
+    return clean
+
+
+def _named_only(entry: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """What names ``entry`` (its label keys, ``metadata`` likewise), and whether all of that could be kept."""
+    out: dict[str, Any] = {}
+    whole = True
+    for key, value in entry.items():
+        if key == "metadata" and isinstance(value, dict):
+            out[key], kept = _named_only(cast("dict[str, Any]", value))
+            whole = whole and kept
+        elif key in _LABEL_KEYS or key == "url":
+            try:
+                clean = _plain(value)
+                _ = canonical_json(clean)
+                out[key] = clean
+            except Exception:  # an object's own text may raise anything
+                whole = False
+    return out, whole
+
+
+def _recorded(entry: object, plain_of: Callable[[object], Any]) -> tuple[dict[str, Any] | None, bool]:
+    """``(entry, named)`` for one record or block, copied by ``plain_of``. One the journal cannot hold is recorded as a
+    trimmed entry, by what names it, so it costs the others nothing; ``named`` is false when even that cannot say what
+    was read."""
+    try:
+        plain = plain_of(entry)
+        _ = canonical_json(plain)
+        if isinstance(plain, dict):
+            return plain, True
+    except Exception:  # an object's own text may raise anything
+        pass
+    if not isinstance(entry, dict):
+        return None, False
+    stub, whole = _named_only(cast("dict[str, Any]", entry))
+    return {**stub, TRIMMED_KEY: True}, whole
+
+
+def _ids_in(field: str, value: object) -> list[str]:
+    """The record ids a source field names that the journal can hold."""
+    if field not in _SOURCE_FIELDS and field != "knownRecordIds":
+        return []
+    entries = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    ids = [_any_id(e) if isinstance(e, dict) else e for e in entries]
+    return [i for i in ids if isinstance(i, str) and i and i.isprintable()]
+
+
+def _numbers_in(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The refs or short ids the journal can hold; the newest in any case, its text made readable: a resumed run numbers
+    on from it, so no number is given twice."""
+    clean = [{key: str(text).encode("utf-8", "replace").decode() for key, text in entry.items()} for entry in entries]
+    return [c for i, c in enumerate(clean) if c == entries[i] or i == len(clean) - 1]
+
+
+def _salvaged(data: Mapping[str, Any]) -> dict[str, Any]:
+    """What can be recorded of a delta that cannot be recorded whole: the fields that can, the record ids of those that
+    cannot, and an empty id, which says something was read that no id names (``note_unnamed``). The state the delta
+    came from has moved on, so nothing else would say the call read anything."""
+    kept: dict[str, Any] = {}
+    ids: list[str] = []
+    for field, value in data.items():
+        try:
+            clean = _checked({field: value})
+            _ = canonical_json(clean)
+        except _UNRECORDABLE:
+            if field in ("refs", "shortIds"):
+                kept[field] = _numbers_in(value)
+            else:
+                ids.extend(_ids_in(field, value))
+        else:
+            kept.update(clean)
+    kept["knownRecordIds"] = list(dict.fromkeys(["", *(kept.get("knownRecordIds") or []), *ids]))
+    return kept
+
+
+def citations_event(data: Mapping[str, Any], *, log: HarnessLog) -> NewEvent:
+    """One delta as its journal event. One the event's schema refuses is never left out (``_salvaged``)."""
+    try:
+        clean = _checked(dict(data))
+    except _UNRECORDABLE as exc:
+        log.warning("presentation.dropped", eventType=EVENT, reason="schema", errorType=type(exc).__name__)
+        clean = _salvaged(data)
+        bound_delta(clean, log=log)
+    return NewEvent(EVENT, clean, critical=False)
 
 
 def _plain_record(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of a record
@@ -534,6 +638,7 @@ class CitationJournal:
         self._tool_records: list[Any] = []  # the entries journaled, as held: the list is not only appended to
         self._known: set[str] = set()
         self._named: set[str] = set()
+        self._unnamed = False
         self._web = 0
         self._web_links = 0
         self._names: list[tuple[str, str]] = []
@@ -557,46 +662,79 @@ class CitationJournal:
     # ---- recording ----
 
     def delta(self, call_id: str | None = None) -> dict[str, JsonValue] | None:
-        """What changed since the last delta, held to its bounds (``bound_delta``); ``None`` when nothing did.
+        """What changed since the last delta, held to its bounds (``bound_delta``); ``None`` when nothing did. An
+        entry that cannot be recorded is named instead and costs the others nothing (``_recorded``, ``_salvaged``)."""
+        data = self._built(call_id, lambda whole: whole)
+        if data is not None:
+            self._log.debug(
+                "citations.recorded",
+                callId=call_id,
+                **{field: len(value) for field, value in data.items() if field not in ("callId", "asAgent")},  # type: ignore[arg-type]
+            )
+        return data
+
+    def _built(
+        self, call_id: str | None, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]
+    ) -> dict[str, JsonValue] | None:
+        """What changed since the last delta, narrowed by ``narrow``, then bounded; ``None`` when nothing did.
 
         One that cannot be built names a source nobody can check, so the run's label and the sources its answer read
         are incomplete rather than empty; what it would have carried goes with the next delta that can be built."""
         before = {name: copy(value) for name, value in vars(self).items() if name not in _NOT_COUNTED}
         try:
-            return self._delta(call_id, bounded=True)
+            whole = self._gathered(call_id)
+            return self._bounded(narrow(whole), call_id) if whole else None
         except Exception as exc:
             vars(self).update(before)
             at = traceback.extract_tb(exc.__traceback__)[-1]
             self._log.warning(
                 "citations.delta_failed", callId=call_id, errorType=type(exc).__name__, at=f"{at.name}:{at.lineno}",
             )
-            unnamed: dict[str, JsonValue] = {"toolRecords": [{TRIMMED_KEY: True}], **self._last_numbers()}
-            return unnamed if call_id is None else {**unnamed, "callId": call_id}
+            return {"toolRecords": [{TRIMMED_KEY: True}], **self._last_numbers(), **self._said_of(call_id)}
+
+    def _said_of(self, call_id: str | None) -> dict[str, JsonValue]:
+        """What a delta says of itself: its call, and that its records were read as the agent."""
+        said: dict[str, JsonValue] = {}
+        if self._names_reader and read_as_agent(self._state):
+            said["asAgent"] = True
+        if call_id is not None:
+            said["callId"] = call_id
+        return said
 
     def _last_numbers(self) -> dict[str, JsonValue]:
         """The newest ref and short id not saved yet: the model was shown them, so a resumed run numbers on from them."""
         last: dict[str, JsonValue] = {}
         mapper, shortener = self._state.get("citation_ref_mapper"), self._state.get("record_id_shortener")
         if mapper is not None and len(refs := list(mapper.url_to_ref.items())) > self._refs:
-            last["refs"] = [{"url": refs[-1][0], "ref": refs[-1][1]}]
+            last["refs"] = cast("JsonValue", _numbers_in([{"url": refs[-1][0], "ref": refs[-1][1]}]))
         if shortener is not None and len(ids := shortener.entries()) > self._shorts:
-            last["shortIds"] = [{"full": ids[-1][0], "short": ids[-1][1]}]
+            last["shortIds"] = cast("JsonValue", _numbers_in([{"full": ids[-1][0], "short": ids[-1][1]}]))
         return last
 
     def cited(self, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]) -> dict[str, JsonValue] | None:
         """The state since the last delta narrowed by ``narrow`` to what an answer cites, then bounded: narrowing comes
         before the bound by construction (WP-81: a long research run's child read 6.8 MB of pages, the bound dropped the
         newest blocks before the narrowing ran, and 21 of the 32 sources its answer cited lost their page)."""
-        whole = self._delta(None, bounded=False)
-        if not whole:
-            return None
-        narrowed = narrow(whole)
-        bound_delta(cast("dict[str, Any]", narrowed), log=self._log)
-        return narrowed
+        return self._built(None, narrow)
 
-    def _delta(self, call_id: str | None, *, bounded: bool) -> dict[str, JsonValue] | None:
+    def _bounded(self, data: dict[str, Any], call_id: str | None) -> dict[str, Any]:
+        try:
+            bound_delta(data, log=self._log, call_id=call_id)
+        except Exception as exc:
+            self._log.warning("citations.delta_failed", callId=call_id, errorType=type(exc).__name__)
+            data = _salvaged(data)
+            bound_delta(data, log=self._log, call_id=call_id)
+        return data
+
+    def _gathered(self, call_id: str | None) -> dict[str, JsonValue]:
+        """What changed since the last delta, unbounded; empty when nothing did."""
         state = self._state
         data: dict[str, Any] = {}
+        self._gather(state, data)
+        return {**data, **self._said_of(call_id)} if data else {}
+
+    def _gather(self, state: dict[str, Any], data: dict[str, Any]) -> None:
+        unnamed = False
         mapper = state.get("citation_ref_mapper")
         if mapper is not None:
             pairs = list(mapper.url_to_ref.items())
@@ -617,14 +755,20 @@ class CitationJournal:
             changed: dict[str, Any] = {}
             marks, self._marks = self._marks, {}
             for vrid, record in records.items():
+                # One the search could not fetch is held as None: nothing of it reached the model, and the event's
+                # schema has no place for it.
+                if record is None:
+                    continue
                 mark = self._marks[str(vrid)] = _mark(record)
                 if mark is not None and mark == marks.get(str(vrid)):
                     continue
-                plain = _plain_record(record)
+                plain, whole = _recorded(record, _plain_record)
                 digest = _digest(plain)
                 if self._records.get(str(vrid)) != digest:
                     self._records[str(vrid)] = digest
-                    changed[str(vrid)] = plain
+                    unnamed = unnamed or not whole
+                    if plain is not None:
+                        changed[str(vrid)] = plain
             if changed:
                 data["records"] = changed
         for key, field, attr in (
@@ -636,12 +780,16 @@ class CitationJournal:
             if key == "tool_records":  # not only appended to: a record shown again moves to the end
                 if isinstance(items, list):
                     if shown := self._tool_records_shown(items):
-                        data[field] = [_plain_record(item) for item in shown]
+                        added = [_recorded(item, _plain_record) for item in shown]
+                        unnamed = unnamed or not all(whole for _, whole in added)
+                        data[field] = [plain for plain, _ in added if plain is not None]
                     self._tool_records = list(items)
                 continue
             seen = getattr(self, attr)
             if isinstance(items, list) and len(items) > seen:
-                data[field] = [_plain(item) for item in items[seen:]]
+                added = [_recorded(item, _plain) for item in items[seen:]]
+                unnamed = unnamed or not all(whole for _, whole in added)
+                data[field] = [plain for plain, _ in added if plain is not None]
                 setattr(self, attr, len(items))
         for field in ("finalResults", "toolRecords", "webRecords"):
             items = stubs.get(field)
@@ -658,7 +806,10 @@ class CitationJournal:
         if isinstance(known, set) and known - self._known:
             data["knownRecordIds"] = sorted(str(k) for k in known - self._known)
             self._known |= {str(k) for k in known}
-        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+        from app.modules.agents.privacy.ledger import (
+            NAMED_STATE_KEY,
+            UNNAMED_STATE_KEY,
+        )
 
         named = state.get(NAMED_STATE_KEY)
         if isinstance(named, set) and named - self._named:
@@ -669,21 +820,12 @@ class CitationJournal:
             fresh = {str(k) for k in named} - self._named
             data["knownRecordIds"] = sorted({*cast("list[str]", data.get("knownRecordIds") or []), *fresh})
             self._named |= fresh
+        if unnamed or (state.get(UNNAMED_STATE_KEY) and not self._unnamed):
+            # Something no id can name (``note_unnamed``): an empty id, which every reader of the event takes for a
+            # source it cannot check, so the run's label and what it read are incomplete.
+            data["knownRecordIds"] = ["", *cast("list[str]", data.get("knownRecordIds") or [])]
+            self._unnamed = self._unnamed or bool(state.get(UNNAMED_STATE_KEY))
         self._request_state_delta(state, data)
-        if not data:
-            return None
-        if self._names_reader and read_as_agent(state):
-            data["asAgent"] = True
-        if call_id is not None:
-            data["callId"] = call_id
-        if bounded:
-            bound_delta(data, log=self._log, call_id=call_id)
-        self._log.debug(
-            "citations.recorded",
-            callId=call_id,
-            **{field: len(value) for field, value in data.items() if field not in ("callId", "asAgent")},
-        )
-        return cast("dict[str, JsonValue]", data)
 
     def _tool_records_shown(self, current: list[Any]) -> list[Any]:
         """What ``current`` holds that the journal has not: the entries a restore merges onto what it has, as the tools
@@ -820,10 +962,7 @@ class CitationJournal:
                 state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(data["toolRecords"]))
                 counts["toolRecords"] += len(data["toolRecords"])
             if data.get("knownRecordIds"):
-                known = state.get("known_record_ids")
-                state["known_record_ids"] = (known if isinstance(known, set) else set()) | set(
-                    data["knownRecordIds"]
-                )
+                restore_known(state, data["knownRecordIds"])
             if data.get("webRecords"):
                 existing_web = state.get("web_records")
                 state["web_records"] = [
@@ -866,4 +1005,4 @@ class CitationJournal:
         self._context.retrieval_ledger.resume(self._state, reported)
 
 
-__all__ = ["CHILD_SOURCES_KEY", "EVENT", "TELEMETRY_EVENT", "CitationJournal", "bound_delta"]
+__all__ = ["CHILD_SOURCES_KEY", "EVENT", "TELEMETRY_EVENT", "CitationJournal", "bound_delta", "citations_event"]

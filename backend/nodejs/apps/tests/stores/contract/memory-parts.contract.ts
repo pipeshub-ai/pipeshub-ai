@@ -387,7 +387,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           return s;
         };
         const notesOf = async (session: string) =>
-          Object.fromEntries((await messagesOf(w, session)).map((m) => [m.content, m.metadata?.partAuthorId ?? null]));
+          Object.fromEntries((await messagesOf(w, session)).map((m) => [m.content, m.metadata?.partAuthorId]));
         const NOTED = { mine: w.user, ok: w.user, 'whose is this?': null, unknown: null, 'whose is that?': null, noted: former, 'noted too': former };
         await w.as(async () => {
           // Never handed over: as before.
@@ -427,7 +427,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           for (const copy of [fork, again]) {
             await sync(w, copy);
             const row = (await messagesOf(w, copy)).find((m) => m.content === picks)!;
-            expect([row.authorUserId, row.metadata?.partAuthorId]).to.deep.equal([w.user, undefined]);
+            expect([row.authorUserId, row.metadata?.partAuthorId]).to.deep.equal([w.user, null]);
             expect((await registry.holdersOfSession(w.org, copy)).map((h) => h.messageId)).to.not.include(row._id);
           }
         });

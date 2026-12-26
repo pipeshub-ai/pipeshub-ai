@@ -8,6 +8,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
+import { sourcesGivenToOthers } from '../../agent-harness/domain/sources-given';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -369,14 +370,20 @@ function withOwnAuthor(
   authorId: string | undefined,
   source: ReaderRow,
 ): IMessage {
+  // Another person's answer: its copy is judged by all that the earlier turns it was given had read.
   if (authorId === undefined)
-    return message.sourcesRead == null
+    return message.sourcesRead == null && message.sourcesGiven == null
       ? message
       : {
           ...message,
-          sourcesRead: withoutReadAsAgent(
-            message.sourcesRead,
-          ) as IMessage['sourcesRead'],
+          ...(message.sourcesRead != null && {
+            sourcesRead: withoutReadAsAgent(
+              message.sourcesRead,
+            ) as IMessage['sourcesRead'],
+          }),
+          ...(message.sourcesGiven != null && {
+            sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
+          }),
         };
   // A question that is a former owner's, or an older copy's that says nobody's, reads as the owner's without an author
   // too, and naming one would claim its words.
@@ -389,21 +396,21 @@ function withOwnAuthor(
 
 /**
  * The copy of a turn keeps who said it, for the memory parts registry only (`metadata.partAuthorId`): the fields a
- * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays.
+ * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays. Null:
+ * who said it is not known, so the copy is nobody's.
  */
 function withPartAuthor(
   message: IMessage,
   saidBy: string | undefined,
 ): IMessage {
   if (
-    saidBy === undefined ||
     message.metadata?.partAuthorId != null ||
     !PART_MESSAGE_TYPES.includes(message.messageType)
   )
     return message;
   return {
     ...message,
-    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
+    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy ?? null },
   };
 }
 
@@ -491,7 +498,7 @@ export async function* messagesUpTo(
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       sessionId,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       tx,
     );
     const kept = rows.filter((r) => r.dto.seq <= lastSeq);
@@ -874,6 +881,8 @@ export async function copySessionUpToMessage(
           maxSeq: forkPoint.seq,
           limit: FORK_COPY_BATCH_SIZE,
           rowFilter,
+          // What its run read, and whether that is all of it, holds for the copy too.
+          withLabels: true,
         },
         unit,
       );
@@ -1183,12 +1192,10 @@ const copyOf = (
     saidBy,
   );
   // A row that does not say whose it is reads as the chat owner's unless it is marked as a copy (`registrationOf`).
-  return (
-    PART_MESSAGE_TYPES.includes(copy.messageType) &&
-    copy.metadata?.partAuthorId == null
-      ? { ...copy, copied: true }
-      : copy
-  ) as unknown as NewMessage;
+  return (PART_MESSAGE_TYPES.includes(copy.messageType) &&
+  copy.metadata?.partAuthorId == null
+    ? { ...copy, copied: true }
+    : copy) as unknown as NewMessage;
 };
 
 /** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */
@@ -1481,9 +1488,17 @@ export async function copyBranchTurnArtifacts(
  * that thread. Truncating before appending makes a repeat after a failure
  * land in the same state.
  */
-/** Whether a row is the chat owner's (`rowAuthorOf`). */
-const isOwnersRow = (row: MessageDto, ownerId: string): boolean =>
-  rowAuthorOf(row, ownerId) === ownerId;
+/**
+ * Whether a row is the chat owner's: sent, written or asked for by them, or naming nobody. The sender of a question or
+ * note counts before its author: a chat's hand-over can name an earlier owner as author of what someone else sent.
+ */
+const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
+  const sender = idOfValue((row as ReaderRow).senderId);
+  const writer = WRITTEN_ROWS.has(row.messageType) ? sender : undefined;
+  return (
+    (writer ?? rowAuthorOf(row as ReaderRow, sender ?? ownerId)) === ownerId
+  );
+};
 
 const SOMEONE_ELSES_TURN =
   'Someone else has written in this chat since the compared question, so the other answer cannot replace it';
@@ -1548,7 +1563,7 @@ export async function replaceTurnWithBranch(
   for (let skip = keep; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       branch._id,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       unit,
     );
     if (rows.length > 0) {
