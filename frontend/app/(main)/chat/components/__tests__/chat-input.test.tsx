@@ -206,8 +206,9 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { ChatInput } from '../chat-input';
-import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/store';
+import { ASSISTANT_CTX, chatSwitches, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
+import { useRunGatesStore } from '@/chat/run-gates';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
 import { sayNothingOpen } from '@/chat/utils/open-scope';
@@ -226,6 +227,7 @@ import { HARNESS_ORG_ANSWERS, SURFACES_SHOWN } from '@/lib/store/__tests__/harne
 import type { AgentHarnessRollout } from '@/lib/store/feature-flags-store';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { KnowledgeHubApi } from '@/app/(main)/knowledge-base/api';
 import { formatQuotedSelection } from '@/chat/utils/quoted-selection';
 import {
   insertMention,
@@ -302,9 +304,9 @@ function type(text: string) {
   fireEvent.change(composer(), { target: { value: text } });
 }
 
-/** The + menu opens on its trigger's press, as a pointer opens it. */
+/** The + menu opens on its trigger's press, as a pointer opens it. Its name says more while a search filter applies. */
 function openPlusMenu() {
-  const trigger = screen.getByRole('button', { name: 'Attach files and capabilities' });
+  const trigger = screen.getByRole('button', { name: /^Attach files and capabilities/ });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
   fireEvent.click(trigger);
 }
@@ -720,6 +722,25 @@ describe('ChatInput — typing and sending', () => {
     expect(composer().value).toBe('Edit me');
     expect(useChatStore.getState().slots[slotId].composerRestore).toBeNull();
     expect(useChatStore.getState().slots[slotId].composerHasText).toBe(true);
+  });
+
+  it('puts a question given back before what was typed since, and only once an edit is over', () => {
+    const slotId = startStreamingSlot({ isStreaming: false });
+    renderInput();
+    const giveBack = (text: string) => act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: text }));
+
+    type('Typed since');
+    giveBack('Refused question');
+    expect(composer().value).toBe('Refused question\nTyped since');
+    // The box has it already.
+    giveBack('Refused question');
+    expect(composer().value).toBe('Refused question\nTyped since');
+
+    act(() => useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' }));
+    giveBack('Refused during the edit');
+    expect(composer().value).toBe('Original question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(composer().value).toBe('Refused during the edit');
   });
 
   it('lets a follow-up through once the stopped run is winding down', () => {
@@ -1705,6 +1726,233 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       );
     });
 
+    const LOST = { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] };
+    /** The question's only source was refused earlier; `check` answers when it is asked about again. */
+    const loseSource = (check: () => Promise<unknown>) => {
+      vi.spyOn(KnowledgeHubApi, 'getNodeChildren').mockImplementation(check as never);
+      useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+    };
+    const refusedStill = () => Promise.reject(Object.assign(new Error('gone'), { statusCode: 404 }));
+
+    it("sends the edit when the question's source can be opened again", async () => {
+      const slotId = openActiveConversation();
+      loseSource(async () => ({ breadcrumbs: [] }));
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+        slotId, 'msg-3', undefined, { apps: ['lost'], kb: [] }, { query: 'Edited question' },
+      );
+      expect(composer().value).toBe('');
+    });
+
+    it('keeps the words for their own chat when another one is opened during that check', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      // The box can still be typed in while the check runs.
+      type('Edited question, again');
+      act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      type('For the other chat');
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
+    });
+
+    it('keeps those words in the draft of their own chat, so a reload in the other one does not lose them', async () => {
+      const key = 'pipeshub-chat-draft:u1:-:conv-1';
+      window.localStorage.clear();
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const slotId = openActiveConversation();
+        saveDraft(key, 'Typed before the edit');
+        const check = deferred<unknown>();
+        loseSource(() => check.promise);
+        renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn(), persistDraft: true });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+        });
+        type('Edited question');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        await act(async () => check.resolve({ breadcrumbs: [] }));
+
+        expect(loadDraft(key)).toBe('Edited question\nTyped before the edit');
+        expect(composer().value).toBe('');
+        // Back in it, the box has them once.
+        act(() => useChatStore.setState({ activeSlotId: slotId }));
+        expect(composer().value).toBe('Edited question\nTyped before the edit');
+      } finally {
+        useAuthStore.setState({ user: null });
+        window.localStorage.clear();
+      }
+    });
+
+    it('a question asked while no pick could be opened is not regenerated in everything', async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: ['lost'], kb: [] } } }));
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3', text: 'Original question', appliedFilters: { apps: [], kb: [], narrowed: true },
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+    });
+
+    it.each([['another chat', false], ['another chat and back', true]])(
+      'keeps its files with its words for its own chat when %s is opened during that check',
+      async (_label, back) => {
+        const slotId = openActiveConversation();
+        const check = deferred<unknown>();
+        loseSource(() => check.promise);
+        const onDeleteFile = vi.fn();
+        renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', {
+            messageId: 'msg-3', text: 'Original question', appliedFilters: LOST, attachments: [ref('rec-a')],
+          });
+        });
+        await act(async () => pick(pdf()));
+        type('Edited question');
+        act(() => useRunGatesStore.getState().set('dryRun', true));
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        act(() => useRunGatesStore.getState().clear());
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        if (back) act(() => useChatStore.setState({ activeSlotId: slotId }));
+        await act(async () => check.resolve({ breadcrumbs: [] }));
+
+        expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+        expect(onDeleteFile).not.toHaveBeenCalled();
+        const { queue, composerRestore } = useChatStore.getState().slots[slotId];
+        expect(queue).toMatchObject([
+          {
+            query: 'Edited question',
+            attachments: [ref('rec-a'), ref('rec-new')],
+            // As chosen when it was sent, not in the chat opened meanwhile.
+            requestExtras: {},
+            turn: { gates: { dryRun: true } },
+            failed: expect.any(String),
+          },
+        ]);
+        expect(composerRestore ?? null).toBeNull();
+      },
+    );
+
+    it('is not kept when the person closes it during that check', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const onDeleteFile = vi.fn();
+      renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      await act(async () => pick(pdf()));
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      fireEvent.keyDown(composer(), { key: 'Escape' });
+      act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(onDeleteFile).toHaveBeenCalledWith('rec-new');
+      expect(useChatStore.getState().slots[slotId]).not.toMatchObject({ composerRestore: expect.any(String) });
+      expect(useChatStore.getState().slots[slotId].queue ?? []).toEqual([]);
+    });
+
+    it('stays open for a file that is still uploading when the check ends, and then goes with it', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const upload = deferred<ReturnType<typeof ref>>();
+      renderInput({ onUploadFile: vi.fn(() => upload.promise), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => pick(pdf()));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+      await act(async () => upload.resolve(ref('rec-late')));
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+        slotId, 'msg-3', undefined, { apps: ['lost'], kb: [] }, { query: 'Edited question', attachments: [ref('rec-late')] },
+      );
+    });
+
+    it('stays in the edit when its files and those set aside are more than one message takes', async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      let n = 0;
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref(`rec-new-${n++}`)), onDeleteFile: vi.fn() });
+      await act(async () => pick(pdf('one.pdf'), pdf('two.pdf')));
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3',
+          text: 'Original question',
+          appliedFilters: LOST,
+          attachments: Array.from({ length: 9 }, (_, i) => ref(`rec-${i}`)),
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(toastTitles()).toContain('Maximum 10 attachments per message.');
+      expect(composer().value).toBe('Edited question');
+      expect(onSend).not.toHaveBeenCalled();
+      // Still the edit: leaving it brings the files set aside back.
+      fireEvent.keyDown(composer(), { key: 'Escape' });
+      expect(chip('one.pdf')).toBeTruthy();
+      expect(chip('rec-0.pdf')).toBeNull();
+    });
+
+    it("keeps the words and files in the box when none of the question's sources can be opened", async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      const onDeleteFile = vi.fn();
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-c')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3',
+          text: 'Original question',
+          appliedFilters: { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] },
+          attachments: [ref('rec-a')],
+        });
+      });
+      await act(async () => pick(pdf()));
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(onDeleteFile).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+
+      // No longer an edit: the same words and files go as a question of their own.
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('Edited question', [ref('rec-a'), ref('rec-c')], undefined);
+    });
+
     it('counts the stored files toward the limit of ten', () => {
       openActiveConversation();
       const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
@@ -2105,6 +2353,33 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(toasts()).toBe(before + 1);
   });
 
+  it('leaves the reason to the toast while a panel covers the line under the box', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
+
+  it('puts two refused questions back in the order they were asked', async () => {
+    const refusals: Array<(ok: boolean) => void> = [];
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
+    renderInput({ onSend });
+    for (const question of ['first', 'second']) {
+      type(question);
+      fireEvent.click(sendButton());
+    }
+    type('typed since');
+    expect(refusals).toHaveLength(2);
+    await act(async () => refusals[0](false));
+    await act(async () => refusals[1](false));
+    expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
   it('says it in a toast while a panel stands where the line would be', () => {
     useChatStore.setState({
       collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
@@ -2131,6 +2406,18 @@ describe('ChatInput — @ in agent and project chats', () => {
     await act(async () => refusals[0](false));
     await act(async () => refusals[1](false));
     expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
+  it('leaves the reason to the toast while a panel covers the line under the box', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts).toHaveLength(1);
   });
 
   it('a source deleted since shows as a chip without its name, and can be removed', () => {
@@ -2221,6 +2508,72 @@ describe('ChatInput — @ in agent and project chats', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
       expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
       expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the project chat’s own switch while the project is still loading too', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the switch of the project the chat was moved to, and leaves the one it left', () => {
+      const [left, now] = [projectCapabilitiesKey('p1'), projectCapabilitiesKey('p2')];
+      for (const key of [left, now]) useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      useChatStore.getState().moveConversationToProject('conv-1', 'p2');
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[now]?.internalSearch).toBe(true);
+      expect(useChatStore.getState().scopedAgentCapabilities[left]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it.each([
+      ['p1', 'p2'],
+      ['p2', 'p1'],
+    ])('shows Web search and Internal search as the next question of a chat moved from %s to %s sends it', (from, to) => {
+      webSearchSetup.configured = true;
+      const saved: Record<string, boolean> = { p1: true, p2: false };
+      for (const id of ['p1', 'p2']) {
+        useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey(id), { webSearch: saved[id], internalSearch: saved[id] });
+      }
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: from });
+      // The page still holds the project the chat left.
+      useChatStore.setState({ activeSlotId: slotId, projectScope: { ...projectScope({ apps: [], kb: [] }), projectId: from } });
+      useChatStore.getState().moveConversationToProject('conv-1', to);
+      renderInput();
+      openPlusMenu();
+
+      for (const name of ['Web search', 'Internal search']) {
+        expect(screen.getByRole('switch', { name }).getAttribute('data-state')).toBe(saved[to] ? 'checked' : 'unchecked');
+      }
+      const state = useChatStore.getState();
+      expect(chatSwitches(state, state.slots[slotId])).toMatchObject({ webSearch: saved[to], internalSearch: saved[to] });
+    });
+
+    it('turns on the general switch of a chat moved out of its project, while the page still holds the project', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null, activeProjectId: 'p1', addressProjectId: 'p1' });
+      useChatStore.getState().moveConversationToProject('conv-1', null);
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(true);
     });
   });
 

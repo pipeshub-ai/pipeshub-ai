@@ -8,7 +8,7 @@ import { FilterPanelFooterExtras } from '@/config';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel } from '@/chat/store';
-import type { ModelOverride, QueryMode } from '@/chat/types';
+import type { AgentCapabilities, ModelOverride, QueryMode } from '@/chat/types';
 import { CollectionsTab } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collections-tab';
 import type { CollectionScopeSelection } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collections-tab';
 import { AgentScopedResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel';
@@ -45,6 +45,8 @@ interface MobileQueryOptionsSheetProps {
    */
   selection?: CollectionScopeSelection;
   onSelectionChange?: (next: CollectionScopeSelection) => void;
+  /** The switches this composer's question is sent with (`chatSwitches`). */
+  switches?: AgentCapabilities;
   /** Offer "Answer only from" (not in web search or while regenerating). */
   showFilters?: boolean;
   /** Open straight on the filters, as a chip above the message box does. */
@@ -71,6 +73,7 @@ export function MobileQueryOptionsSheet({
   agentId,
   selection: selectionProp,
   onSelectionChange,
+  switches,
   showFilters = false,
   initialPanel = 'root',
 }: MobileQueryOptionsSheetProps) {
@@ -183,7 +186,7 @@ export function MobileQueryOptionsSheet({
           direction="column"
           style={{ flex: 1, minHeight: 0, maxHeight: 'min(70vh, 520px)', overflow: 'hidden' }}
         >
-          <UniversalAgentResourcesPanel selection={selection} onSelectionChange={setFilters} />
+          <UniversalAgentResourcesPanel switches={switches} selection={selection} onSelectionChange={setFilters} />
         </Flex>
       )}
     </MobileBottomSheet>

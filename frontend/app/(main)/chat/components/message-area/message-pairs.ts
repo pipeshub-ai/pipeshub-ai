@@ -19,6 +19,7 @@ import type { AccessNotice } from '@/app/components/feedback/access-notice';
 import type { UnavailableTool } from '../../unavailable-tools';
 import { chatExtension } from '@/config';
 import type { PairMessage, RowCustom } from '../../chat-extension';
+import { resendScope } from '../../utils/restore-applied-filters';
 import { hasAnyFilter } from '../../utils/tree-selection';
 
 export interface MessagePair {
@@ -327,6 +328,8 @@ export function keepUnchangedPairs(
 export type RetryTurn = Pick<MessagePair, 'question' | 'attachments' | 'collections' | 'appliedFilters'> & {
   /** The turn's own scope and nothing else: a turn asked with none is not given what the composer has selected. */
   exactScope?: boolean;
+  /** The failed reply the question is asked again from: its turn leaves the chat once the question goes. */
+  failedReply?: string;
 };
 
 /**
@@ -347,12 +350,22 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  * The user message that asks a failed turn again, with its attachments and knowledge scope: the scope it was sent with
  * (`resendFilters`, folders, records and groups included), not what the composer has selected since.
  */
-/** A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts). */
+/**
+ * A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts),
+ * unless it says that nobody narrowed them (an API caller's, limited by dates or people alone). A source shown without
+ * its id is not sent again, so a question that lists only those counts as one with no place too.
+ */
 export function allProjectSourcesOff(
   slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
   appliedFilters: MessagePair['appliedFilters'],
 ): boolean {
-  return Boolean(slot?.projectId && !slot.threadAgentId && appliedFilters && !hasAnyFilter(appliedFilters));
+  return Boolean(
+    slot?.projectId &&
+      !slot.threadAgentId &&
+      appliedFilters &&
+      appliedFilters.narrowed !== false &&
+      !hasAnyFilter(resendScope(appliedFilters, false))
+  );
 }
 
 export function retryTurnMessage(turn: RetryTurn) {
@@ -370,6 +383,7 @@ export function retryTurnMessage(turn: RetryTurn) {
       custom: {
         collections: collections.length > 0 ? collections : undefined,
         attachments: turn.attachments?.length ? turn.attachments : undefined,
+        failedReply: turn.failedReply,
         resendFilters: turn.exactScope
           ? turn.appliedFilters ?? { apps: [], kb: [] }
           : hasAnyFilter(turn.appliedFilters)

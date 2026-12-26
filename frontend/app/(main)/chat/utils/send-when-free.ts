@@ -63,7 +63,7 @@ export function sendNextQueued(slotId: string): boolean {
   if (!request) {
     // Every picked source is closed to the person now: it waits with the reason until they choose others and retry.
     const state = useChatStore.getState();
-    const closed = isPlainChat(state, slotId) && picksAreClosed(state);
+    const closed = isPlainChat(state, slotId) && picksAreClosed(state, slotId);
     requeueFirst(slotId, queued, closed ? nothingOpenText('picked') : undefined);
     return false;
   }

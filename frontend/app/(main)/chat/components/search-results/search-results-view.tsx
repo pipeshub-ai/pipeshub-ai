@@ -26,6 +26,7 @@ import {
   type UnindexedMatch,
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
+import { nothingOpenIn, nothingOpenText } from '@/chat/utils/open-scope';
 import { searchScopeOf } from '@/chat/utils/search-scope';
 import { currentSearchGeneration, latestSearchRefines, runSearch } from '@/chat/utils/run-search';
 import { SearchFilterRow } from './search-filter-row';
@@ -192,6 +193,12 @@ export function SearchResultsView() {
     const state = useChatStore.getState();
     const activeSlot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
     const scope = searchScopeOf(state, activeSlot?.threadAgentId?.trim() || null);
+    // As in `runSearch`: with none of the picked sources left to open, it would search everything.
+    if (!scope.projectId && nothingOpenIn(state.settings.filters, state.collectionMetaCache)) {
+      widenAbort.current = null;
+      setWidenError(nothingOpenText('picked'));
+      return;
+    }
     // Inside a project, what it lists (nothing known before its details load).
     const project = scope.projectId
       ? state.projectScope?.projectId === scope.projectId

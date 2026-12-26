@@ -48,6 +48,7 @@ import { CollectionsTab } from './connectors-collections/collections-tab';
 import { McpConnectRows, mcpServersToConnect } from './mcp-connect-rows';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { ApiActionConnectRows, apiActionsToConnect } from './api-action-connect-rows';
+import type { AgentCapabilities } from '@/chat/types';
 import type { CollectionScopeSelection } from './connectors-collections/collections-tab';
 import { FilterPanelFooterExtras, useFilterPanelExtraTab } from '@/config';
 import {
@@ -236,6 +237,8 @@ interface UniversalAgentResourcesPanelProps {
    */
   selection?: CollectionScopeSelection;
   onSelectionChange?: (next: CollectionScopeSelection) => void;
+  /** The switches this composer's question is sent with (`chatSwitches`). Defaults to the general ones. */
+  switches?: AgentCapabilities;
 }
 
 /**
@@ -255,6 +258,7 @@ export function UniversalAgentResourcesPanel({
   viewMode = 'inline',
   selection: selectionProp,
   onSelectionChange,
+  switches,
 }: UniversalAgentResourcesPanelProps) {
   const { t } = useTranslation();
   const extraTab = useFilterPanelExtraTab();
@@ -276,7 +280,7 @@ export function UniversalAgentResourcesPanel({
   const setChatFilters = useChatStore((s) => s.setFilters);
   const selection = selectionProp ?? settings.filters;
   const setFilters = onSelectionChange ?? setChatFilters;
-  const agentCapabilities = settings.agentCapabilities;
+  const agentCapabilities = switches ?? settings.agentCapabilities;
 
   const toolGroups = useChatStore((s) => s.universalAgentToolGroups);
   const toolCatalog = useChatStore((s) => s.universalAgentToolCatalogFullNames);

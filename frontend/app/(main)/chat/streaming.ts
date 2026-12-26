@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, chatSwitches, projectOfChat } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -59,15 +59,16 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { askedAgainHere } from './utils/check-sources';
-import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { isPlainChat, looksInNoSource, nothingOpenIn, refusesToAskAgain, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
 import { purgeJustClosedChat } from './utils/purge-temporary-chat';
-import { noteQuestionsSentHere } from './utils/restore-applied-filters';
+import { lostPicks, noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
 import {
+  type AppliedFilters,
   buildAssistantApiFilters,
   buildStreamRequestModeFields,
   streamChatModeToAgentApiChatMode,
@@ -134,6 +135,7 @@ import {
   type RunOnServer,
 } from './utils/follow-dropped-run';
 import {
+  giveBackText,
   holdQueue,
   keepHeldQuestion,
   queuedItemOf,
@@ -608,6 +610,16 @@ function assistantRowIdForBackendMessage(
   return last && typeof last.id === 'string' ? last.id : backendMessageId;
 }
 
+/** Where the user row before an assistant row is; -1 when either is not in the thread. */
+function questionIndexOf(messages: readonly ThreadMessageLike[], backendMessageId: string): number {
+  const idx = messages.findIndex((m) => {
+    if (m.role !== 'assistant') return false;
+    const custom = m.metadata?.custom as { messageId?: string } | undefined;
+    return m.id === backendMessageId || custom?.messageId === backendMessageId;
+  });
+  return idx > 0 && messages[idx - 1].role === 'user' ? idx - 1 : -1;
+}
+
 /**
  * The user row before an assistant row, with its text swapped for an edited question and, when
  * the edit replaced them, its files (an empty list clears them).
@@ -618,14 +630,10 @@ export function withEditedQuestion(
   text: string,
   attachments?: AttachmentRef[],
 ): ThreadMessageLike[] {
-  const idx = messages.findIndex((m) => {
-    if (m.role !== 'assistant') return false;
-    const custom = m.metadata?.custom as { messageId?: string } | undefined;
-    return m.id === backendMessageId || custom?.messageId === backendMessageId;
-  });
-  if (idx <= 0 || messages[idx - 1].role !== 'user') return messages;
+  const at = questionIndexOf(messages, backendMessageId);
+  if (at < 0) return messages;
   return messages.map((m, i) => {
-    if (i !== idx - 1) return m;
+    if (i !== at) return m;
     const custom = (m.metadata?.custom ?? {}) as Record<string, unknown>;
     return {
       ...m,
@@ -1464,8 +1472,10 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    // A project question asked with every source off keeps its empty scope: the chat goes on with it.
-                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                    // A project question asked with every source off keeps its empty scope: the chat goes on with it. So
+                    // does one asked while no picked source could be opened.
+                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters) || lostPicks(request.appliedFilters)) &&
+                    request.appliedFilters
                       ? { appliedFilters: request.appliedFilters }
                       : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),
@@ -2496,9 +2506,11 @@ export async function streamRegenerateForSlot(
   if (slot.remoteRunInProgress) return;
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
   const editBoxSlotId = store.activeSlotId ?? slotId;
+  // Read once: the check below and the request go by the same switches, though the wait for the models may change them.
+  const chatCaps = chatSwitches(store, slot);
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
-  if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
+  if (isPlainChat(store, slotId) && !looksInNoSource(store, slotId)) {
     const asked = originalFilters ?? store.settings.filters;
     if (nothingOpenIn(asked, store.collectionMetaCache)) {
       const here = await askedAgainHere(asked, slotId);
@@ -2507,12 +2519,12 @@ export async function streamRegenerateForSlot(
       if (here && !nothingOpenIn(asked, useChatStore.getState().collectionMetaCache)) {
         return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
       }
-      if (here) sayNothingOpen(originalFilters ? 'question' : 'picked');
-      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      if (here) refusesToAskAgain(slotId, originalFilters);
+      if (edit) giveBackText(editBoxSlotId, edit.query);
       return;
     }
-    originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
   }
+  if (isPlainChat(store, slotId)) originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
 
   // Rebuilding the primary answer leaves nothing to compare against.
   discardCompare(slotId);
@@ -2576,9 +2588,10 @@ export async function streamRegenerateForSlot(
   const regenCtxKey = ctxKeyFromAgent(threadAgentId ?? null);
   // The tools picked when the regenerate was asked: leaving the chat while the models load clears the pick, and none
   // picked means all of them.
-  const { agentStreamTools: agentToolsSel, projectScope } = useChatStore.getState();
-  const regenProjectId = slot.projectId ?? projectScope?.projectId ?? null;
-  const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
+  const asked = useChatStore.getState();
+  const agentToolsSel = asked.agentStreamTools;
+  const regenProjectId = projectOfChat(asked, asked.slots[slotId] ?? slot);
+  const toolsSel = assistantStreamTools(asked, regenProjectId);
   let resolvedModel: ModelOverride | null =
     modelOverride ?? getEffectiveModel(regenCtxKey);
   if (!resolvedModel) {
@@ -3022,8 +3035,7 @@ export async function streamRegenerateForSlot(
       const regenTools = agentToolsSel === null
         ? undefined
         : [...new Set(agentToolsSel.map(stripInstancePrefix))];
-      const scopedCaps = useChatStore.getState().scopedAgentCapabilities[threadAgentId]
-        ?? { internalSearch: true, webSearch: true };
+      const scopedCaps = chatSwitches(useChatStore.getState(), slot, threadAgentId);
       const agentRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamAgentRegenerate(
         threadAgentId,
@@ -3058,9 +3070,9 @@ export async function streamRegenerateForSlot(
         isUniversalAgent && toolsSel !== null
           ? [...new Set(toolsSel.map(stripInstancePrefix))]
           : undefined;
-      const regenCaps = regenProjectId
-        ? projectAgentCapabilities(useChatStore.getState().scopedAgentCapabilities, regenProjectId)
-        : store.settings.agentCapabilities;
+      const askedNarrowed = (
+        slot.messages[questionIndexOf(slot.messages, messageId)]?.metadata?.custom as { appliedFilters?: AppliedFilters } | undefined
+      )?.appliedFilters?.narrowed;
       const assistantRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamRegenerate(slot.convId, messageId, regenerateCallbacks, {
         modelKey: resolvedModel.modelKey,
@@ -3068,10 +3080,11 @@ export async function streamRegenerateForSlot(
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
         filters: originalFilters ?? buildAssistantApiFilters(withoutClosedSources(store.settings.filters, store.collectionMetaCache)),
-        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
-        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
+        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts),
+        // unless it says that nobody narrowed them.
+        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) && askedNarrowed !== false ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
-        ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
+        ...(isUniversalAgent ? { agentCapabilities: chatCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),
         // A regenerate is never a new conversation: the field says which executor it keeps.
         ...chatHarnessField(turnHarnessChoice(useChatStore.getState().slots[slotId], store.settings.queryMode, false)),

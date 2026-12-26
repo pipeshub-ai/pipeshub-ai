@@ -41,6 +41,7 @@ const { ChatStreamError } = await import('../stream-error');
 const { StreamError, sessionExpiredError } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
+const { ChatApi } = await import('../api');
 const { toast } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
 const { KnowledgeHubApi } = await import('@/app/(main)/knowledge-base/api');
@@ -205,6 +206,25 @@ describe('regenerating with an edited question', () => {
     expect(questionOf(slotId)).toBe('Old question');
   });
 
+  it('in a project, keeps every source off, but not for a question that says nobody narrowed them', async () => {
+    for (const [narrowed, off] of [[undefined, true], [true, true], [false, undefined]] as const) {
+      fetchMock.mockReset();
+      const slotId = newSlot();
+      const [asked, answer] = slot(slotId).messages;
+      const applied = { apps: [], kb: [], ...(narrowed !== undefined && { narrowed }) };
+      useChatStore.getState().updateSlot(slotId, {
+        projectId: 'p-1',
+        messages: [{ ...asked, metadata: { custom: { appliedFilters: applied } } }, answer],
+      });
+      fetchMock.mockImplementationOnce(async () => sseResponse([frame('RUN_FINISHED', { result: {} })]));
+      vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: { conversation: conversationWith('Old question', 'new answer') } });
+
+      await streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: [], kb: [] });
+
+      expect(sentBody().noSources, String(narrowed)).toBe(off);
+    }
+  });
+
   it('puts the stored question back when the request fails', async () => {
     const slotId = newSlot();
     fetchMock.mockResolvedValueOnce(jsonResponse(500, {}));
@@ -316,6 +336,34 @@ describe('regenerating with an edited question', () => {
 
       expect(slot(slotId).composerRestore ?? null).toBeNull();
     });
+  });
+
+  it.each([
+    ['a plain regenerate', undefined],
+    ['an edit', { query: 'Edited question' }],
+  ])('%s goes with the switches of the project the chat was moved to, or of none', async (_name, edit) => {
+    const inP1 = { internalSearch: false, webSearch: true };
+    const inP2 = { internalSearch: true, webSearch: false, actions: false };
+    const { settings } = useChatStore.getState();
+    const askedWith = async (place: () => void) => {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(jsonResponse(404, {}));
+      useChatStore.setState({
+        settings: { ...settings, queryMode: 'agent' },
+        scopedAgentCapabilities: { 'project:p1': inP1, 'project:p2': inP2 },
+        addressProjectId: 'p1',
+      });
+      const slotId = newSlot();
+      place();
+      await streamRegenerateForSlot(slotId, 'a1', MODEL, undefined, edit);
+      return sentBody().agentCapabilities;
+    };
+    const { confirmChatProject, moveConversationToProject } = useChatStore.getState();
+    // Where the chat is could not be read: the address says whose switches.
+    expect(await askedWith(() => {})).toEqual(inP1);
+    expect(await askedWith(() => confirmChatProject('conv-1', 'p1', 1))).toEqual(inP1);
+    expect(await askedWith(() => moveConversationToProject('conv-1', 'p2'))).toEqual(inP2);
+    expect(await askedWith(() => moveConversationToProject('conv-1', null))).toEqual(settings.agentCapabilities);
   });
 
   it('a plain regenerate that fails adds no edit toast', async () => {
@@ -920,6 +968,41 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
     await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost', 'open'], kb: [] });
     expect(sentBody().filters).toEqual({ apps: ['open'], kb: [] });
+  });
+
+  it('goes out without the closed one when internal search is off', async () => {
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: false } },
+    });
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
+    expect(sentBody()).toMatchObject({ agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).not.toHaveProperty('filters');
+  });
+
+  it.each([
+    ['a plain regenerate', undefined],
+    ['an edit', { query: 'Edited question' }],
+  ])('%s goes with the switches it was checked with, though the chat is placed while the models load', async (_name, edit) => {
+    const { settings, moveConversationToProject } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: true } },
+      scopedAgentCapabilities: { 'project:p1': { internalSearch: false, webSearch: true } },
+      addressProjectId: 'p1',
+    });
+    const models = vi.spyOn(ChatApi, 'fetchOrgLlmCatalog').mockImplementation(async () => {
+      moveConversationToProject('conv-1', null);
+      throw new Error('no list');
+    });
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+
+    await streamRegenerateForSlot(newSlot(), 'a1', undefined, { apps: ['lost'], kb: [] }, edit);
+
+    expect(models).toHaveBeenCalled();
+    // No source is left, so with internal search on it would look in everything.
+    expect(sentBody()).toMatchObject({ agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).not.toHaveProperty('filters');
   });
 
   it('sends nothing when no other is left, and gives an edit back to the box', async () => {
