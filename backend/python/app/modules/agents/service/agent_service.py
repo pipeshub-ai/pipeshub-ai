@@ -94,9 +94,16 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
 
 
+# How often a save starts again when another write changed what it was worked out from, or took what it needs.
+_SAVE_TRIES = 5
+
 # A save holds the agent for a few statements only, so a later one gets it well within these.
 _LOCK_ATTEMPTS = 6
 _LOCK_DELAY_SECONDS = 0.05
+
+
+class _StartAgainError(AgentChangedError):
+    """Raised before anything is written: what this save was worked out from has changed, so it is worked out again."""
 
 
 def _account(agent: dict[str, Any]) -> str:
@@ -104,9 +111,10 @@ def _account(agent: dict[str, Any]) -> str:
     return str(agent.get("serviceAccountUserId") or "").strip()
 
 
-def _knowledge_keys(agent: dict[str, Any]) -> set[str]:
-    """What tells one saved list of sources from another: every save of the sources stores them under new keys."""
-    return {str(k.get("_key")) for k in agent.get("knowledge") or [] if isinstance(k, dict)}
+def _stored_sources(agent: dict[str, Any]) -> set[tuple[str, str]]:
+    """What tells one stored list of sources from another: a save stores them under new keys, and the removal of a
+    collection takes its id out of the filters in place."""
+    return {(str(k.get("_key")), str(k.get("filters"))) for k in agent.get("knowledge") or [] if isinstance(k, dict)}
 
 
 @dataclass(frozen=True)
@@ -139,6 +147,8 @@ class AgentWriteHooks:
 class _HeldAgent:
     """The transaction that holds the agent while it is saved, or None."""
     transaction: str | None = None
+    # Whether the rollback of that transaction undoes every write of the save, so that nothing is left to remove.
+    undone_whole: bool = False
     # Set by a save that confirms the agent's tools: run once the save is committed, and says whether it did.
     confirm_tools: Callable[[], Awaitable[bool]] | None = None
 
@@ -693,7 +703,24 @@ class AgentService:
         agent_id: str,
         patch: AgentPatch,
     ) -> dict[str, Any]:
-        held = _HeldAgent()
+        for attempt in range(1, _SAVE_TRIES + 1):
+            held = _HeldAgent()
+            try:
+                return await self._update_once(actor, agent_id, patch, held)
+            except _StartAgainError:
+                if attempt == _SAVE_TRIES:
+                    raise
+            except Exception as error:
+                # A store may refuse a write that meets another one instead of letting it wait. Nothing of this save is
+                # stored then, so it starts again.
+                if not (held.undone_whole and self._graph.is_write_conflict(error)):
+                    raise
+                if attempt == _SAVE_TRIES:
+                    raise AgentChangedError from error
+                await asyncio.sleep(_LOCK_DELAY_SECONDS * 2 ** attempt)
+        raise AgentChangedError
+
+    async def _update_once(self, actor: AgentActor, agent_id: str, patch: AgentPatch, held: _HeldAgent) -> dict[str, Any]:
         try:
             result = await self._update(actor, agent_id, patch, held)
             if held.transaction:
@@ -959,6 +986,7 @@ class AgentService:
         names_tools = any(f in body for f in ("toolsets", "mcpServers", "apiToolsetTools"))
         if "knowledge" in body or converting or rebinding or names_tools:
             held.transaction = await self._lock_agent(agent_id)
+            held.undone_whole = graph_provider.opens_explicit_transaction(True)
             current = await graph_provider.get_agent(
                 agent_id, org_key, transaction=held.transaction, raise_on_error=True,
             )
@@ -966,10 +994,13 @@ class AgentService:
                 not current
                 or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
                 or _account(current) != _account(agent)
-                or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
+                or (final_service_account and _stored_sources(current) != _stored_sources(agent))
                 or ((converting or names_tools) and _stored_tools(current) != _stored_tools(agent))
             ):
                 raise AgentChangedError
+            # What may be attached to the agent, and which link is written, depend on whether it is shared.
+            if bool(current.get("shareWithOrg")) != bool(agent.get("shareWithOrg")):
+                raise _StartAgainError
 
         # After every check, before the first other write.
         await self._before_update_write(current, agent_id, actor, body, held.transaction)
@@ -1144,7 +1175,9 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 # Before any old toolset is unlinked the agent is still on its old set, so the
                 # new writes go. After that the new set is the intended state: keep it.
-                if not unlinked_old_ids:
+                if held.undone_whole:
+                    pass  # the rollback removed the new writes and gave back the old links
+                elif not unlinked_old_ids:
                     if new_toolset_keys or new_tool_keys:
                         await _remove_toolsets(new_toolset_keys, new_tool_keys, graph_provider, logger)
                 elif await _finish_unlinking_old(
@@ -1223,7 +1256,9 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 # Before any old server is unlinked the agent is still on its old set, so the
                 # new writes go. After that the new set is the intended state: keep it.
-                if not unlinked_old_ids:
+                if held.undone_whole:
+                    pass
+                elif not unlinked_old_ids:
                     if new_server_keys or new_tool_keys:
                         await _remove_mcp_servers(new_server_keys, new_tool_keys, graph_provider, logger)
                 elif await _finish_unlinking_old(
@@ -1298,7 +1333,9 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 # Before any old link is removed the agent is still on its old set, so the
                 # new writes go. After that the new set is the intended state: keep it.
-                if not deleted_old_ids:
+                if held.undone_whole:
+                    pass
+                elif not deleted_old_ids:
                     if new_knowledge_keys:
                         await _remove_knowledge_nodes(new_knowledge_keys, graph_provider, logger)
                 else:
