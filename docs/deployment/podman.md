@@ -68,7 +68,7 @@ exist; leave it out of the command if you do not run the local model server.
 ## Logs
 
 `LOG_DRIVER` in `.env` (`k8s-file` or `journald`) is the log driver of the app, the bundled databases and queues, the
-sandbox services and the HTTPS proxy. `postgres`, `pgbouncer`, `pipeshub-migrate`, `pg-backup`, `pipeshub-placement`,
+sandbox services and the HTTPS proxy. `postgres`, `pgbouncer`, `pipeshub-migrate`, `pg-backup`, `pg-restore-copy`, `pipeshub-placement`,
 `pipeshub-fold`, `pipeshub-upkeep`, `postgres-exporter`, `pgbouncer-exporter`, `prometheus` and `grafana` set none and
 keep Podman's own driver and limits. With `k8s-file` each log is capped
 at `LOG_MAX_SIZE` (20 MB). Podman, up to at least 6.2, ignores `LOG_MAX_FILE`, and
