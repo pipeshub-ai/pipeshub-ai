@@ -812,8 +812,10 @@ class ImageLabels(Sandbox):
         done = self.built()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    NEWER_STORES = ("external-store-tls", "kafka-env-config")
+
     def test_auto_is_what_the_chart_makes_of_it_for_a_release(self) -> None:
-        self.assertEqual(release.chart_capabilities(), {"sandbox-broker", "agent-harness", "secret-key-file"})
+        self.assertEqual(release.chart_capabilities(), {"sandbox-broker", "agent-harness", "secret-key-file", *self.NEWER_STORES})
 
     def chart_with_auto(self, tail: str) -> set[str]:
         """The capabilities the check reads when the last lines of the `auto` block are `tail`."""
@@ -833,7 +835,8 @@ class ImageLabels(Sandbox):
         new = '{{- $caps = append $caps "new-one" -}}'
         for tail in (f"{key}{{{{- end -}}}}\n{new}", f"\n{key}\n{{{{- end -}}}}\n{new}", f"\n{key}\n{{{{ end }}}}\n{new}"):
             with self.subTest(tail=tail):
-                self.assertEqual(self.chart_with_auto(tail), {"sandbox-broker", "agent-harness", "secret-key-file", "new-one"})
+                self.assertEqual(self.chart_with_auto(tail),
+                                 {"sandbox-broker", "agent-harness", "secret-key-file", "new-one", *self.NEWER_STORES})
 
     def test_a_form_of_auto_the_check_cannot_read_stops_the_release(self) -> None:
         key = '{{- $caps = append $caps "secret-key-file" -}}'

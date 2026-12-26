@@ -2,13 +2,20 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.configuration_service import NO_CHANGE, ConfigConflict
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    ConfigurationService,
+)
+from app.config.constants.service import config_node_constants
 from tests.support.log_capture import assert_text_free
 
 # ---------------------------------------------------------------------------
@@ -1670,3 +1677,65 @@ class TestStartupRefusesBracedKeyNamespace:
 
     def test_a_plain_namespace_starts(self) -> None:
         assert _build_service(extra_env={"REDIS_KEY_NAMESPACE": "team-a"}) is not None
+
+
+@pytest.mark.parametrize(("brokers", "host", "port"), [
+    ("[fd00::1]:9096,k2:9096", "fd00::1", 9096),
+    ("fd00::1", "fd00::1", 9092),
+    ("Kafka.example.com:9096", "Kafka.example.com", 9096),
+    ("kafka", "kafka", 9092),
+])
+def test_kafka_env_fallback_reads_ipv6_brokers(monkeypatch: pytest.MonkeyPatch, brokers: str, host: str, port: int) -> None:
+    monkeypatch.setenv("KAFKA_BROKERS", brokers)
+    service = ConfigurationService.__new__(ConfigurationService)
+    config = service._get_env_fallback(config_node_constants.KAFKA.value)
+    assert (config["host"], config["port"]) == (host, port)
+    assert config["brokers"] == brokers.split(",")
+
+
+class TestKafkaConfigFromEnv:
+    """KAFKA_CONFIG_FROM_ENV: brokers, TLS and login come from the environment as one set, whatever is stored."""
+
+    _STORED = {"brokers": ["old:9092"], "ssl": True, "sasl": {"mechanism": "plain", "username": "u", "password": "p"}}
+
+    async def _read(self, env: dict) -> dict:
+        store = AsyncMock()
+        store.get_key.return_value = self._STORED
+        svc = _build_service(store)
+        with patch("app.config.configuration_service.os.getenv", side_effect=lambda k, d=None: env.get(k, d)):
+            return await svc.get_config("/services/kafka", use_cache=True)
+
+    async def test_the_environment_replaces_the_stored_set(self) -> None:
+        got = await self._read({"KAFKA_CONFIG_FROM_ENV": "true", "KAFKA_BROKERS": "a:9092, b:9092", "KAFKA_SSL": "false"})
+        assert (got["brokers"], got["ssl"], got.get("sasl")) == (["a:9092", "b:9092"], False, None)
+        login = {"KAFKA_USERNAME": "n", "KAFKA_PASSWORD": "q", "KAFKA_SASL_MECHANISM": "plain"}
+        got = await self._read({"KAFKA_CONFIG_FROM_ENV": "true", "KAFKA_BROKERS": "a:9092", "KAFKA_SSL": "true", **login})
+        assert (got["ssl"], got["sasl"]) == (True, {"mechanism": "plain", "username": "n", "password": "q"})
+
+    async def test_without_brokers_it_refuses_rather_than_use_the_stored_ones(self) -> None:
+        with pytest.raises(ValueError, match="KAFKA_BROKERS"):
+            await self._read({"KAFKA_CONFIG_FROM_ENV": "true"})
+
+    @pytest.mark.parametrize(
+        "case",
+        json.loads((Path(__file__).parents[4] / "nodejs/apps/tests/fixtures/kafka-config-from-env.json").read_text())["cases"],
+    )
+    async def test_spellings_match_the_node_service(self, case) -> None:
+        env = {"KAFKA_BROKERS": "a:9092"} if case["value"] is None else {
+            "KAFKA_BROKERS": "a:9092", "KAFKA_CONFIG_FROM_ENV": case["value"]}
+        if case["means"] == "refused":
+            with pytest.raises(ValueError, match="KAFKA_CONFIG_FROM_ENV"):
+                await self._read(env)
+        else:
+            assert (await self._read(env))["brokers"] == (["a:9092"] if case["means"] == "environment" else ["old:9092"])
+
+    @pytest.mark.parametrize(
+        "brokers",
+        json.loads((Path(__file__).parents[4] / "nodejs/apps/tests/fixtures/kafka-config-from-env.json").read_text())["brokersRefused"],
+    )
+    async def test_a_list_without_a_broker_is_refused(self, brokers) -> None:
+        with pytest.raises(ValueError, match="KAFKA_BROKERS"):
+            await self._read({"KAFKA_CONFIG_FROM_ENV": "true", "KAFKA_BROKERS": brokers})
+
+    async def test_unset_keeps_the_stored_settings(self) -> None:
+        assert await self._read({"KAFKA_BROKERS": "a:9092", "KAFKA_SSL": "false"}) == self._STORED

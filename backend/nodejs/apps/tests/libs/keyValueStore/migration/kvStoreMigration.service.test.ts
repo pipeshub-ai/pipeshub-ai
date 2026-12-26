@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -8,7 +10,12 @@ import {
   MigrationResult,
   checkAndMigrateIfNeeded,
   MIGRATION_FLAG_KEY,
+  GENERATED_KEYS,
 } from '../../../../src/libs/keyValueStore/migration/kvStoreMigration.service'
+
+/** etcd's answer for these keys; a key in `leased` carries a lease. */
+const kvsOf = (keys: Record<string, string>, leased: readonly string[] = []) =>
+  Object.keys(keys).map((k) => ({ key: Buffer.from(k), lease: leased.includes(k) ? '7587' : '0' }))
 
 describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
   afterEach(() => {
@@ -334,7 +341,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'connect').resolves()
       sinon.stub(service as any, 'disconnect').resolves()
 
-      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }] }) }
       const mockGet = { string: sinon.stub().resolves(null) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
@@ -360,7 +367,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'connect').resolves()
       sinon.stub(service as any, 'disconnect').resolves()
 
-      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }] }) }
       const mockGet = { string: sinon.stub().rejects(new Error('etcd read error')) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
@@ -388,7 +395,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'setMigrationCompleted').resolves()
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
-      const mockGetAll = { keys: sinon.stub().resolves(['key1', 'key2']) }
+      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }, { key: Buffer.from('key2'), lease: '0' }] }) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns({ string: sinon.stub().resolves('value') }),
@@ -423,7 +430,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
         ;(service as any).redisClient = {}
         ;(service as any).etcdClient = {
-          getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
+          getAll: sinon.stub().returns({ exec: sinon.stub().resolves({ kvs: [] }) }),
         }
 
         const result = await service.migrate(options)
@@ -446,7 +453,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
       const mockSetStub = sinon.stub().resolves('OK')
-      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }] }) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns({ string: sinon.stub().resolves('val') }),
@@ -471,6 +478,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     interface Hooks {
       beforeRead?: () => Promise<void>
       beforeSet?: (key: string) => Promise<void>
+      leased?: readonly string[]
     }
     // one Redis and one etcd for every start, with the few commands the copy uses
     const start = (data: Map<string, string>, etcd: Record<string, string>, hooks: Hooks = {}) => {
@@ -489,7 +497,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           quit: async () => 'OK',
         }
         ;(service as any).etcdClient = {
-          getAll: () => ({ keys: async () => Object.keys(etcd) }),
+          getAll: () => ({ exec: async () => ({ kvs: kvsOf(etcd, hooks.leased) }) }),
           get: (k: string) => ({ string: async () => (await hooks.beforeRead?.(), etcd[k]) }),
           close: async () => {},
         }
@@ -608,6 +616,29 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(data.has(flag)).to.equal(false)
     })
 
+    it('keeps the generated key Redis made, and calls it no conflict', async () => {
+      const name = GENERATED_KEYS[0]!
+      const data = new Map([[`pipeshub:kv:${name}`, 'made on Redis']])
+      const result = await start(data, { '/a': '1', [name]: 'made on etcd' }).migrate()
+      expect(result.success).to.equal(true)
+      expect(result.conflicts).to.equal(undefined)
+      expect(data.get(`pipeshub:kv:${name}`)).to.equal('made on Redis')
+    })
+
+    it('names the generated keys of the shared contract', () => {
+      const contract = JSON.parse(
+        readFileSync(join(__dirname, '../../../../../../../contracts/deployment/generated-keys.json'), 'utf8'),
+      ) as { creates: { generated?: string }[] }
+      expect(contract.creates.flatMap((c) => c.generated ?? [])).to.deep.equal([...GENERATED_KEYS])
+    })
+
+    it('copies no key that has a lease: without its expiry it would stay for good', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1', '/lease': 'x' }, { leased: ['/lease'] }).migrate()
+      expect(result.success).to.equal(true)
+      expect([...data.keys()].sort()).to.deep.equal([a, flag])
+    })
+
     it('writes nothing when a key cannot be read', async () => {
       const data = new Map<string, string>()
       let reads = 0
@@ -619,6 +650,90 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.success).to.equal(false)
       expect(result.failedKeys).to.deep.equal(['/b'])
       expect(data.size).to.equal(0)
+    })
+  })
+
+  describe('REDIS_KEY_NAMESPACE', () => {
+    const before = process.env.REDIS_KEY_NAMESPACE
+    const old = `pipeshub:kv:${MIGRATION_FLAG_KEY}`
+    const flag = `ns:${old}`
+    beforeEach(() => {
+      process.env.REDIS_KEY_NAMESPACE = 'ns'
+    })
+    afterEach(() => {
+      if (before === undefined) delete process.env.REDIS_KEY_NAMESPACE
+      else process.env.REDIS_KEY_NAMESPACE = before
+    })
+
+    const published: string[] = []
+    const redisOf = (data: Map<string, string>, forbidOld = false) => ({
+      get: async (k: string) => {
+        if (forbidOld && !k.startsWith('ns:')) throw new Error('NOPERM no permissions to access a key')
+        return data.get(k) ?? null
+      },
+      set: async (k: string, v: string, ...options: unknown[]) => {
+        if (options.includes('NX') && data.has(k)) return null
+        data.set(k, v)
+        return 'OK'
+      },
+      publish: async (channel: string) => published.push(channel),
+      quit: async () => 'OK',
+    })
+    const start = (data: Map<string, string>, etcd: Record<string, string>, forbidOld = false) => {
+      const service = new KVStoreMigrationService(mockConfig)
+      sinon.stub(service, 'isEtcdAvailable').resolves(true)
+      sinon.stub(service as any, 'redisProvider').returns({
+        keyNamespace: process.env.REDIS_KEY_NAMESPACE ?? '',
+        createClient: () => redisOf(data, forbidOld),
+      })
+      sinon.stub(service as any, 'connect').callsFake(async () => {
+        ;(service as any).redisClient = redisOf(data, forbidOld)
+        ;(service as any).etcdClient = {
+          getAll: () => ({ exec: async () => ({ kvs: kvsOf(etcd) }) }),
+          get: (k: string) => ({ string: async () => etcd[k] }),
+          close: async () => {},
+        }
+      })
+      return service
+    }
+
+    it('copies the keys, the flag and the cache message into the namespace the app reads', async () => {
+      published.length = 0
+      const data = new Map<string, string>()
+      const service = start(data, { '/a': '1' })
+      expect((await service.migrate()).success).to.equal(true)
+      expect([...data.keys()].sort()).to.deep.equal(['ns:pipeshub:kv:/a', flag])
+      expect(published).to.deep.equal(['ns:pipeshub:cache:invalidate'])
+      expect(await service.isMigrationCompleted()).to.equal(true)
+    })
+
+    it('names the namespaced keys where Redis differs', async () => {
+      const result = await start(new Map([['ns:pipeshub:kv:/a', 'newer']]), { '/a': '1' }).migrate()
+      expect(result.error).to.contain('under ns:pipeshub:kv:')
+    })
+
+    it('leaves the keys and the flag outside the namespace alone', async () => {
+      const data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'theirs']])
+      const result = await start(data, { '/a': 'mine' }).migrate()
+      expect(result.success).to.equal(true)
+      expect(data.get('pipeshub:kv:/a')).to.equal('theirs')
+      expect(data.get('ns:pipeshub:kv:/a')).to.equal('mine')
+    })
+
+    for (const [name, data, namespace, expected] of [
+      ['an earlier copy left its flag outside the namespace', [[old, 'true']], 'ns', true],
+      ['the namespace has its own flag', [[old, 'true'], [flag, 'true']], 'ns', false],
+      ['no earlier copy ran', [], 'ns', false],
+      ['there is no namespace', [[old, 'true']], '', false],
+    ] as const)
+      it(`copiedOutsideNamespace is ${expected} when ${name}`, async () => {
+        process.env.REDIS_KEY_NAMESPACE = namespace
+        const service = start(new Map(data as readonly (readonly [string, string])[]), {})
+        expect(await service.copiedOutsideNamespace()).to.equal(expected)
+      })
+
+    it('copiedOutsideNamespace is unknown for a Redis user that may not read outside its namespace', async () => {
+      expect(await start(new Map([[old, 'true']]), {}, true).copiedOutsideNamespace()).to.equal('unknown')
     })
   })
 
