@@ -395,3 +395,17 @@ async def test_a_synced_ticket_with_no_due_date_is_no_possible_match_for_past_du
                                    [r["_key"] for r in rows])
     assert [r["_key"] for r in check.possible] == ["not_synced"]
     assert check.dropped == 3
+
+
+@pytest.mark.parametrize(("missing", "possible"), [(True, ["unreadable_parent", "top"]), (False, ["readable_parent"])])
+async def test_a_parent_condition_reads_only_a_parent_the_user_can_open(
+    readable: set[str], missing: bool, possible: list[str],
+) -> None:
+    rows = [{**_row("readable_parent"), "parentIds": ["epic"]}, {**_row("unreadable_parent"), "parentIds": ["hidden"]},
+            {**_row("top"), "parentIds": []}]
+    readable.update({"epic", *(r["_key"] for r in rows)})
+    query = _query([{"field": "parent", "missing": missing}])
+    check = await recall.reconcile(_Graph(rows), CONTEXT, _result(query, set()), [r["_key"] for r in rows])
+    assert sorted(r["_key"] for r in check.possible) == sorted(possible)
+    # A parent the access check refused never reaches the answer.
+    assert not any("hidden" in str(r.get("parent")) or "parentIds" in r for r in check.possible)

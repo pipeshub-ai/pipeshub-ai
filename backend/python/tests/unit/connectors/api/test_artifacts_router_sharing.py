@@ -13,6 +13,8 @@ from app.connectors.api.artifacts_router import (
     get_graph_provider,
     get_sharing_service,
 )
+from app.modules.authz.chat_content_access import NoChatContentAccess
+from app.services.artifact_registry import gallery
 from app.services.artifact_registry.access import (
     AccessDeniedError,
     ArtifactNotFoundError,
@@ -54,12 +56,17 @@ def client(graph: AsyncMock, sharing: AsyncMock) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def test_the_gallery_reports_the_count_of_every_tab(client: TestClient, graph: AsyncMock) -> None:
+def test_the_gallery_reports_the_count_of_every_tab(
+    client: TestClient, graph: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Files a person was given count here; what the build installs may leave them out.
+    monkeypatch.setattr(gallery, "get_chat_content_access", NoChatContentAccess)
     rows = [
         {"id": f"a-{i}", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": role}}
         for i, role in enumerate(["OWNER"] * 2 + ["READER"] * 3)
     ]
     graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 2, "shared": 3}))
+    graph.get_edges_to_node = AsyncMock(return_value=[])
     graph.get_nodes_by_field_in = AsyncMock(
         return_value=[{"id": row["id"], "provenance": stored_provenance([])} for row in rows],
     )

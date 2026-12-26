@@ -153,7 +153,7 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
-from app.harness.memories import MEMORY_UNAVAILABLE_NOTICE
+from app.harness.memories import MEMORY_PACKET, MEMORY_UNAVAILABLE_NOTICE
 from app.harness.memory_asks import memory_asks
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
@@ -187,6 +187,7 @@ from app.services.rate_budget import priority_for_run_kind, rate_priority_for_cl
 from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
 from app.utils.time_conversion import resolve_zone
+from app.web.addresses import user_turns
 from harness_core import bindings
 from harness_core.activity import BoundedCommandActivity
 from harness_core.budget.run_budget import RunBudget
@@ -236,6 +237,13 @@ from harness_core.memories import (
     RememberTool,
     UnavailableMemorySource,
 )
+from harness_core.memories.packet import (
+    MemoryPacketResolver,
+    MemoryPacketStep,
+    PacketContextHost,
+    PacketContextShaper,
+    RoutedNoteResolver,
+)
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
     ProvenanceLedger,
@@ -270,8 +278,10 @@ if TYPE_CHECKING:
     from app.harness.assembly.tool_environment import ToolEnvironment
     from app.harness.assembly.tool_sources import ToolSource
     from app.harness.journal_node import NodeClaim
+    from app.harness.memory_packet import IndexPacketSearch, NodePacketHost
     from app.harness.run_policy.ports import RunPolicy
     from app.harness.write_identity.disclosure import WriteIdentitySettings
+    from app.modules.memory_index.search import MemorySearch
     from harness_core.activity import CommandActivity
     from harness_core.engines.outcome.deliverable import Deliverable
     from harness_core.engines.outcome.loop import LoopSettled
@@ -282,6 +292,7 @@ if TYPE_CHECKING:
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
         AfterRunStep,
+        NoteResolver,
         PreRunStep,
         RunEnding,
         RunRestore,
@@ -652,10 +663,13 @@ class PipesHubRuntimeAssembler:
         policies: RunPolicies | None = None,
         run_code_workspace: RunCodeWorkspaceFactory | None = None,
         admission: ProviderAdmission | None = None,
+        memory_search: Callable[[], Awaitable[MemorySearch]] | None = None,
     ) -> None:
-        """``admission``: where each of the run's own model calls takes its provider slot (G-45); unset, none."""
+        """``admission``: where each of the run's own model calls takes its provider slot (G-45); unset, none.
+        ``memory_search``: the worker's memory index search, for the pre-run memory packet (memory v2 B1); unset, none."""
         self._services = services
         self.admission = admission
+        self._memory_search = memory_search
         # Where run_code's session workspace is read and saved: Node's store with the attempt, unless a test says.
         self._workspace_factory = run_code_workspace
         self.policies = policies if policies is not None else RunPolicies(services)
@@ -729,6 +743,7 @@ class PipesHubRuntimeAssembler:
                 # as beyond its ledger account, and whether the run may spend at all (``RunUsagePort``).
                 usage = await run_usage().begin(run, model, log)
                 memory = run_memory(run, claim, log)
+                packet = run_packet(run, claim, self._memory_search)
                 workspace = await self._run_code_workspace(claim, run)
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
                 await write_identity_port().prepare(run, env, policy, log)
@@ -896,12 +911,16 @@ class PipesHubRuntimeAssembler:
                 mcp_pins=first_use_pins(tools.sources),
                 presenter=built.presenter,
                 # A /run asks no model: no goal step, no gate, nothing after the answer (SLASH3 SD9).
-                pre_run=() if command else built.pre_run,
+                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log)),
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
                 shaper=_viewed(
-                    MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
+                    with_packet_shaper(
+                        MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
+                        packet,
+                        log,
+                    ),
                     tools.workspace,
                 ),
                 review=None if command else PipesHubResponseReview(built.shaper, built.hooks, log),
@@ -923,7 +942,7 @@ class PipesHubRuntimeAssembler:
                 ),
                 history=LegacyHistory(env, log, answers_only=run.history_answers_only),
                 # The standing note's text, resolved on each request (MEM-V2 V1.5); with no memories given, none.
-                notes=memory_notes(memory, log),
+                notes=run_notes(memory, packet, log),
                 audience=run.history_audience,
                 # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
                 answers_only_history=run.history_answers_only,
@@ -954,12 +973,12 @@ class PipesHubRuntimeAssembler:
                 context=build_context_compiler(
                     model,
                     model_name(run),
-                    _context_host(built.shaper, memory, tools.workspace),
+                    _context_host(built.shaper, memory, tools.workspace, packet),
                 ),
                 # The person's /compact, and the ladder's compact rung, summarise even where requests are not
                 # compiled (SLASH2 C2, LC2FIX-2).
                 compactor=(
-                    build_compactor(model, model_name(run), _context_host(built.shaper, memory, tools.workspace))
+                    build_compactor(model, model_name(run), _context_host(built.shaper, memory, tools.workspace, packet))
                     if claim.compact is not None or auto_compact
                     else None
                 ),
@@ -1929,12 +1948,73 @@ def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory
 
 
 def _context_host(
-    shaper: ContextHost, memory: _RunMemory | None, workspace: RunCodeWorkspace | None = None
+    shaper: ContextHost, memory: _RunMemory | None, workspace: RunCodeWorkspace | None = None,
+    packet: _RunPacket | None = None,
 ) -> ContextHost:
-    """The compiler's host (P4, ``HARNESS_CONTEXT_COMPILER``): a run given memories gets them in the tail, and a
-    run with a workspace its index (LONGTASK-F6)."""
+    """The compiler's host (P4, ``HARNESS_CONTEXT_COMPILER``): a run given memories gets them in the tail, a run with
+    a packet its note (memory v2 B1), and a run with a workspace its index (LONGTASK-F6)."""
     host = MemoryContextHost(shaper) if memory is not None and memory.recalled else shaper
+    host = PacketContextHost(host) if packet is not None else host
     return WorkspaceContextHost(host) if workspace is not None else host
+
+
+@dataclasses.dataclass(frozen=True)
+class _RunPacket:
+    """The pre-run memory packet of a run (memory v2 B1): its gate through Node and the person's memory index."""
+
+    host: NodePacketHost
+    search: IndexPacketSearch
+    zone: tzinfo | None
+
+
+def run_packet(
+    run: RunContext, claim: NodeClaim, memory_search: Callable[[], Awaitable[MemorySearch]] | None
+) -> _RunPacket | None:
+    """A packet only for a person's own top-level run, under a Node that serves it (its deployment turned it on): never a
+    child run (a sub-agent, a ``code_task`` engine child) nor a run a schedule or trigger fired, whose input may be an
+    outside payload. Whether this run may be given memory at all (the org's policy, the person's switch, the agent's
+    opt-in, the conversation) is the gate's, asked when the step runs."""
+    route = getattr(claim, "attempt_route", None)
+    child = claim.spec.run_kind == "child" or run.sub_agent is not None
+    if (
+        memory_search is None
+        or route is None
+        or child
+        or getattr(claim, "trigger_context", None) is not None
+        or not claim.journal_accepts(MEMORY_PACKET)
+    ):
+        return None
+    # The index's code (vector stores, embedders) loads only with a packet to serve (P0.9).
+    from app.harness.memory_packet import LOGGER, IndexPacketSearch, NodePacketHost
+
+    search = IndexPacketSearch(memory_search, org_id=run.org_id, actor_id=run.actor_id, logger=logging.getLogger(LOGGER))
+    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone))
+
+
+def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) -> tuple[PreRunStep, ...]:
+    if packet is None:
+        return ()
+    said = [t for t in user_turns(run.previous_conversations) if isinstance(t, str) and t.strip()]
+    return (MemoryPacketStep(
+        packet.host, packet.search, run_id=run.run_id, previous=said[-1] if said else None, zone=packet.zone, log=log,
+    ),)
+
+
+def with_packet_shaper(shaper: Any, packet: _RunPacket | None, log: HarnessLog) -> Any:  # noqa: ANN401 - the run's turn shaper
+    if packet is None:
+        return shaper
+    return PacketContextShaper(shaper, MemoryPacketResolver(packet.host, zone=packet.zone), log=log)
+
+
+def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: HarnessLog) -> NoteResolver | None:
+    """The run's note resolver: the standing note's (kept memories) and the packet notes' (passages), each to its own."""
+    standing = memory_notes(memory, log)
+    if packet is None:
+        return standing
+    passages = MemoryPacketResolver(packet.host, zone=packet.zone)
+    if standing is None:
+        return passages
+    return RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)])
 
 
 def _viewed(shaper: Any, workspace: RunCodeWorkspace | None) -> Any:  # noqa: ANN401 - the run's turn shaper

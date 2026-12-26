@@ -38,3 +38,5 @@ services:
         condition: service_healthy
       pipeshub-migrate:
         condition: service_completed_successfully
+        # An upgrade recreates the job: stop this service before it runs and start it after it exits 0.
+        restart: true
