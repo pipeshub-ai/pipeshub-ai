@@ -35,6 +35,20 @@ CIDR_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 CIDR4_RE="^(${CIDR_OCTET}[.]){3}${CIDR_OCTET}/(3[0-2]|[12]?[0-9])\$"
 CIDR6_RE='^[0-9a-fA-F:]*:[0-9a-fA-F:]*/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$'
 
+is_cidr6() { # one range: eight groups of up to four digits, or fewer around a single ::
+  [[ "$1" =~ $CIDR6_RE ]] || return 1
+  local address="${1%/*}" group
+  local -a groups=()
+  [[ "$address" != *:::* && "$address" != *::*::* ]] || return 1
+  [[ "$address" != :* || "$address" == ::* ]] || return 1
+  [[ "$address" != *: || "$address" == *:: ]] || return 1
+  IFS=' ' read -r -a groups <<<"${address//:/ }"
+  for group in ${groups[@]+"${groups[@]}"}; do
+    [[ "${#group}" -le 4 ]] || return 1
+  done
+  if [[ "$address" == *::* ]]; then [[ "${#groups[@]}" -le 7 ]]; else [[ "${#groups[@]}" -eq 8 ]]; fi
+}
+
 # 0.0.0.0/0 and ::/0, and the few very large ranges that together make them (0.0.0.0/1 with 128.0.0.0/1).
 inbound_cidrs_open() { # comma-separated ranges
   local one
@@ -56,7 +70,7 @@ check_inbound_cidrs() { # comma-separated ranges, load balancer scheme
   [[ "$1" != ,* && "$1" != *, && "$1" != *,,* ]] || die "the allowed address ranges '$1' have an empty entry"
   IFS=',' read -r -a ranges <<<"$1"
   for one in ${ranges[@]+"${ranges[@]}"}; do
-    [[ "$one" =~ $CIDR4_RE || "$one" =~ $CIDR6_RE ]] \
+    [[ "$one" =~ $CIDR4_RE ]] || is_cidr6 "$one" \
       || die "'${one}' is not an address range such as 203.0.113.0/24 (a single address is 203.0.113.7/32)"
   done
   [[ "$2" != internal ]] || return 0

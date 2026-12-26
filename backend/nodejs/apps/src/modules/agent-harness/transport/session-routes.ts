@@ -693,9 +693,9 @@ function createHarnessSessionRouter(
   router.post(
     `${sessionPath}/runs/:runId/interactions/:interactionId/decision`,
     auth.authenticate,
-    requireScopes(executeScope),
     requireIdentifiedCaller,
     requireAppSession,
+    requireScopes(executeScope),
     ValidationMiddleware.validate(
       isAgent
         ? decideSessionInteractionSchema
@@ -707,9 +707,9 @@ function createHarnessSessionRouter(
   router.post(
     `${sessionPath}/runs/:runId/interactions/decisions`,
     auth.authenticate,
-    requireScopes(executeScope),
     requireIdentifiedCaller,
     requireAppSession,
+    requireScopes(executeScope),
     ValidationMiddleware.validate(
       isAgent
         ? decideSessionInteractionsSchema

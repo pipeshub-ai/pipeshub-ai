@@ -1199,9 +1199,15 @@ class InboundRanges(EksCase):
         self.assertEqual(self.passed(), "0.0.0.0/0")
 
     def test_malformed_ranges_are_refused(self):
-        for ranges in ("203.0.113.0", "203.0.113.300/24", "203.0.113.0/33", "203.0.113.0/24,,10.0.0.0/8", "office"):
+        for ranges in ("203.0.113.0", "203.0.113.300/24", "203.0.113.0/33", "203.0.113.0/24,,10.0.0.0/8", "office",
+                       "2001:::1/64", "12345::/64", ":/64", "2001:db8:1/64", "2001:db8::1::/64", "1:2:3:4:5:6:7:8:9/64"):
             with self.subTest(ranges):
                 self.assert_refused(self.install(PIPESHUB_INBOUND_CIDRS=ranges))
+
+    def test_ipv6_ranges_are_accepted(self):
+        for ranges in ("2001:db8::/64", "2001:db8:0:1:2:3:4:5/128", "::1/128"):
+            with self.subTest(ranges):
+                self.assert_ok(self.install(PIPESHUB_INBOUND_CIDRS=ranges))
 
     def test_an_existing_open_release_keeps_its_access_with_a_warning(self):
         self.installed(KEY_A)

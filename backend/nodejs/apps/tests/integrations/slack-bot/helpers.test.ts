@@ -467,6 +467,15 @@ describe('slack-bot/helpers', () => {
         }
       });
 
+      it('says that a file kept outside Slack has to be uploaded, not that its type is wrong', () => {
+        const notice = buildSkippedAttachmentsNotice(
+          { unsupported: [{ id: '1', name: 'plan.pdf', mimetype: 'application/pdf', is_external: true, url_private: 'https://docs.example.com/plan.pdf' }] },
+          'none',
+        );
+        expect(notice).to.contain("This file is not stored in Slack, so I can't open it: plan.pdf");
+        expect(notice).to.not.contain('this type of file');
+      });
+
       it('explains oversized and unreadable files and says the rest are still used', () => {
         const notice = buildSkippedAttachmentsNotice(
           {

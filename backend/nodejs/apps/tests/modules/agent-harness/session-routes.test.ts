@@ -286,6 +286,7 @@ describe('agent harness session routes', () => {
     const callers: Record<string, Record<string, unknown>> = {
       session: { ...person, tokenClass: 'session' },
       oauth: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'client-9', oauthScopes: scopes },
+      unscoped: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'client-9', oauthScopes: [] },
       pat: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'pat-system:org-1', oauthScopes: scopes },
       run: { ...person, tokenClass: 'run' },
       unmarked: person,
@@ -327,7 +328,7 @@ describe('agent harness session routes', () => {
             [`${run}/interactions/decisions`, { decision, interactionIds: ['i1'] }],
           ];
           for (const [path, body] of requests) {
-            for (const token of ['oauth', 'pat', 'run', 'unmarked']) {
+            for (const token of ['oauth', 'unscoped', 'pat', 'run', 'unmarked']) {
               const refused = await post(token, path, body);
               expect(refused.status, `${token} ${path}`).to.equal(403);
               expect(await refused.text(), `${token} ${path}`).to.contain('APP_SESSION_REQUIRED');
