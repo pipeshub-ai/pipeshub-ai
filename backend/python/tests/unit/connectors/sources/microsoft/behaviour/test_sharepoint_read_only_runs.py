@@ -190,7 +190,7 @@ class TestARefusedWriteFailsTheOperation:
 
 class TestTheRunLevelBound:
     @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
-    async def test_a_site_whose_libraries_cannot_be_listed_keeps_its_access_only_inside_the_bound(
+    async def test_a_site_whose_libraries_cannot_be_listed_keeps_them_only_inside_the_bound(
         self, synced, api, db, hours: float, kept: bool  # noqa: F811
     ) -> None:
         api.on("GET", drive_path(OPS_ID), graph_error(503, "serviceNotAvailable"))
@@ -199,7 +199,86 @@ class TestTheRunLevelBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run fails; what it keeps is the point
             await synced.run_sync()
 
-        assert (f"{RECORD_GROUPS}/{OPS_ID}" in stored_nodes(db)) is kept
+        nodes = stored_nodes(db)
+        assert (f"{RECORD_GROUPS}/{OPS_DRIVE}" in nodes) is kept
+        assert f"{RECORD_GROUPS}/{OPS_ID}" in nodes, "the site's own access was read"
+
+    @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
+    async def test_a_failed_pages_listing_withdraws_the_pages_and_leaves_the_libraries_read(
+        self, synced, api, db, hours: float, kept: bool  # noqa: F811
+    ) -> None:
+        assert db.inherit_edges["pg1"] is True
+        api.on("GET", PAGES, graph_error(503, "serviceNotAvailable"))
+        await confirmed_hours_ago(synced, hours)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        nodes = stored_nodes(db)
+        assert {f"{RECORD_GROUPS}/{SITE_ID}", f"{RECORD_GROUPS}/{DRIVE_ID}", f"{RECORDS}/i1"} <= nodes
+        assert db.inherit_edges["i1"] is True
+        assert db.inherit_edges["pg1"] is kept
+        assert db.record_permissions.get("pg1") == []
+
+        serve_eng_and_ops(api)  # the pages list again: their access comes back with them
+        await synced.run_sync()
+        assert db.inherit_edges["pg1"] is True
+
+    async def test_a_first_sync_whose_pages_cannot_be_listed_keeps_the_libraries_it_read(
+        self, connector, api, db  # noqa: F811
+    ) -> None:
+        """No run confirmed anything yet, which counts as past the bound."""
+        serve_eng_and_ops(api)
+        api.on("GET", PAGES, graph_error(503, "serviceNotAvailable"))
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await connector.run_sync()
+
+        assert {f"{RECORD_GROUPS}/{SITE_ID}", f"{RECORD_GROUPS}/{DRIVE_ID}", f"{RECORDS}/i1"} <= stored_nodes(db)
+
+    async def test_a_site_that_fails_at_its_pages_keeps_the_libraries_it_read(
+        self, synced, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(synced, "_get_site_pages_scope", AsyncMock(side_effect=RuntimeError("store down")))
+        await confirmed_hours_ago(synced, 2.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert {f"{RECORD_GROUPS}/{SITE_ID}", f"{RECORD_GROUPS}/{DRIVE_ID}", f"{RECORDS}/i1"} <= stored_nodes(db)
+        assert db.inherit_edges["pg1"] is False
+
+    async def test_a_site_that_fails_after_its_pages_were_stored_keeps_the_pages_it_read(
+        self, synced, api, db, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        api.on("GET", PAGES, page([site_page("pg1", "Home"), site_page("pg2", "News")]))
+        monkeypatch.setattr(synced, "_remove_deleted_pages", AsyncMock(side_effect=RuntimeError("store down")))
+        await confirmed_hours_ago(synced, 2.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert (db.inherit_edges["pg1"], db.inherit_edges["pg-old"]) == (True, False)
+
+    async def test_a_site_that_fails_at_a_library_withdraws_that_library(
+        self, synced, db, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        original = synced._drive_root_id
+
+        async def failing(drive_id: str) -> str | None:
+            if drive_id == DRIVE_ID:
+                raise RuntimeError("store down")
+            return await original(drive_id)
+
+        monkeypatch.setattr(synced, "_drive_root_id", failing)
+        await confirmed_hours_ago(synced, 2.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        nodes = stored_nodes(db)
+        assert f"{RECORD_GROUPS}/{DRIVE_ID}" not in nodes
+        assert {f"{RECORD_GROUPS}/{SITE_ID}", f"{RECORD_GROUPS}/{OPS_ID}", f"{RECORD_GROUPS}/{OPS_DRIVE}"} <= nodes
 
     async def test_a_confirmation_stamped_in_the_future_is_past_the_bound(self, synced, api, db) -> None:  # noqa: F811
         """Stamped by a clock 3 h fast, or read after the clock was set back: it proves nothing."""
@@ -281,6 +360,52 @@ class TestARecordTheListingLeftOutThatCannotBeProbed:
 
         assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
 
+
+    @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
+    @pytest.mark.parametrize("left_out", ["page", "file"])
+    async def test_it_keeps_its_access_only_inside_the_bound_and_has_it_back_once_read(
+        self, synced, api, db, left_out: str, hours: float, kept: bool  # noqa: F811
+    ) -> None:
+        if left_out == "page":
+            external_id, probe, item = "pg1", f"{PAGES}/pg1", site_page("pg1", "Home")
+            api.on("GET", PAGES, page([site_page("pg2", "News")]))
+        else:
+            external_id, probe, item = "i1", f"/v1.0/drives/{DRIVE_ID}/items/i1", file_item("i1", "plan.pdf")
+            delta_pages(api, {None: page([root_item(), file_item("i2", "budget.pdf")], delta_link=delta_url("d2"))})
+        assert db.inherit_edges[external_id] is True
+        api.on("GET", probe, graph_error(503, "serviceNotAvailable"))
+        await confirmed_hours_ago(synced, hours)
+
+        await synced.run_sync()
+
+        assert f"{RECORDS}/{external_id}" in stored_nodes(db), "kept, not deleted"
+        assert db.inherit_edges[external_id] is kept
+        assert db.inherit_edges["i2"] is True
+
+        # Still left out of the listing, and read again: its access follows the source.
+        api.on("GET", probe, item)
+        await synced.run_sync()
+        assert db.inherit_edges[external_id] is True
+
+    @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
+    async def test_a_listed_file_the_run_could_not_process_keeps_its_access_only_inside_the_bound(
+        self, synced, db, monkeypatch: pytest.MonkeyPatch, hours: float, kept: bool
+    ) -> None:
+        original = synced._process_drive_item
+
+        async def failing(item: object, *args: object, **kwargs: object) -> object:
+            if item.id == "i1":
+                raise RuntimeError("not mapped")
+            return await original(item, *args, **kwargs)
+
+        monkeypatch.setattr(synced, "_process_drive_item", failing)
+        await confirmed_hours_ago(synced, hours)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert db.inherit_edges["i1"] is kept
+        assert db.inherit_edges["i2"] is True
 
     async def test_a_file_not_read_again_keeps_the_next_runs_unconfirmed_until_it_is(
         self, synced, api, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811

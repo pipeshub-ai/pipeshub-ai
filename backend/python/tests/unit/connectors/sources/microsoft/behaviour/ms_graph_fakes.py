@@ -461,7 +461,9 @@ class FakeRecordsDb:
             return
         self.records[record.external_record_id] = record
 
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Any], *, read_at_source: bool = True,
+    ) -> None:
         self.permission_updates.append((record, list(permissions)))
         self.record_permissions[record.external_record_id] = list(permissions)
         self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
