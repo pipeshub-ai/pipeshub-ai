@@ -95,7 +95,7 @@ const checkOver = (
     inherited?: unknown;
     open?: CheckedSource[];
     /** Access cannot be checked now. */
-    outage?: true;
+    outage?: boolean;
   } = {},
 ): ApprovalSourceCheck =>
   new ApprovalSourceCheck({
@@ -226,7 +226,7 @@ describe('what an approval is checked against', () => {
       event(runId, 'x.pipeshub.citations.recorded', {
         ...(read(['rec-board-plan'], { asAgent: true }).data as object),
       });
-    const given = { history: [complete], outage: true } as const;
+    const given = { history: [complete], outage: true };
     const agentRun = { ...run, agentKey: 'agent-1' } as HarnessRun;
     const lost = (journals: Record<string, JournalEvent[]>, of: HarnessRun) =>
       checkOver(journals, given)

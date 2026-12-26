@@ -8,7 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
-import { outsideCode, stripMarkdownAndCitations } from '@/lib/utils/formatters';
+import { outsideCode, stripMarkdownAndCitations } from '@/lib/utils/markdown-text';
 import type { ModelInfo, AppliedFilters, MessagePart } from '@/chat/types';
 import type { CitationMaps } from './response-tabs/citations';
 import { useCommandStore } from '@/lib/store/command-store';

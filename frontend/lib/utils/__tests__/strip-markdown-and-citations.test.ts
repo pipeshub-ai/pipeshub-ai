@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripMarkdownAndCitations } from '../formatters';
+import { stripMarkdownAndCitations } from '../markdown-text';
 
 describe('stripMarkdownAndCitations', () => {
   it('takes out citations, headings, emphasis, backticks and link targets, as before', () => {
@@ -49,8 +49,22 @@ describe('stripMarkdownAndCitations', () => {
     expect(stripMarkdownAndCitations('```\na[1]\n```~~~\nb[2]\n`````\nThen [3].')).toBe('a[1]\n```~~~\nb[2]\nThen.');
   });
 
-  it('reads a span between as many backticks as it opens with', () => {
+  it('ends a block only where it stands: a quoted fence in it is code', () => {
+    expect(stripMarkdownAndCitations('```md\n> ```\n```\n**Done** [1].')).toBe('> ```\nDone.');
+  });
+
+  it('finds a block that starts right after its list marker', () => {
+    expect(stripMarkdownAndCitations('1. ```bash\n   cd app[1]\n   npm ci\n   ```\n2. Then **rest** [1]')).toBe(
+      '1. cd app[1]\nnpm ci\n2. Then rest',
+    );
+  });
+
+  it('reads a span between as many backticks as it opens with, over a line end too', () => {
     expect(stripMarkdownAndCitations('Type ``a`b[1]`` or `` `x[2]` `` [3].')).toBe('Type a`b[1] or `x[2]`.');
+    // Two alone in their paragraphs are no pair.
+    expect(stripMarkdownAndCitations('Run `npm\nci x[1]` [2].\n\nA stray ` is **no** span [3].\n\nNor ` here.')).toBe(
+      'Run npm ci x[1].\n\nA stray ` is no span.\n\nNor ` here.',
+    );
   });
 
   it('stays quick with a very long answer', () => {

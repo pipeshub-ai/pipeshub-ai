@@ -798,10 +798,12 @@ async def _execute_fetch_record(
         shortener=record_id_shortener,
     ) if unresolved_now else ""
 
-    # A record still being indexed is described by name and status (KN-09) whatever branch answers below; it is named
-    # among the call's records as a read one is, so the answer's label lists it and only its readers see the answer.
-    pending = result.get("not_indexed_records") if isinstance(result, dict) else None
-    if isinstance(pending, dict) and pending:
+    def name_pending() -> None:
+        """A record still being indexed is described by name and status (KN-09): it is named among the call's records
+        as a read one is, so the answer's label lists it and only its readers see the answer."""
+        pending = result.get("not_indexed_records") if isinstance(result, dict) else None
+        if not isinstance(pending, dict) or not pending:
+            return
         remember_record_ids(
             context.tool_state, pending,
             names={str(rid): str(entry.get("name") or "") for rid, entry in pending.items() if isinstance(entry, dict)},
@@ -855,6 +857,8 @@ async def _execute_fetch_record(
         ):
             # Many records not available: one counted line keeps the room for what was read.
             unavailable_note = _UNAVAILABLE_COUNT_NOTE.format(count=len(not_available))
+        else:
+            name_pending()
         budget.charge_framing_chars(
             len(CITE_BLOCK_REFS_HINT)
             + len(unavailable_note)
@@ -1102,6 +1106,7 @@ async def _execute_fetch_record(
         return ToolOutput(success=True, data=text), ref_mapper
 
     if isinstance(result, dict) and not result.get("ok") and result.get("not_available_ids"):
+        name_pending()
         message = str(result.get("error") or "None of the requested records were available.")
         message += _unavailable_note(
             result["not_available_ids"], result.get("unavailable_reasons", {}), record_id_shortener,

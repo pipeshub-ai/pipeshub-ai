@@ -197,13 +197,19 @@ describe('a message that did not go', () => {
     expect(loadDraft(KEY)).toBe('something else');
   });
 
-  it('is not lost when the two are too long together to be stored', () => {
+  it.each([
+    ['changed', 'something else'],
+    ['deleted', ''],
+  ])('is not lost when the two are longer together than a draft may be, and is gone once %s', (_how, next) => {
     const [sent, since] = ['s'.repeat(DRAFT_MAX_CHARS - 1), 't'.repeat(DRAFT_MAX_CHARS - 1)];
     keepUnsent(KEY, sent);
     saveDraft(KEY, since);
 
     expect(takeDraft(KEY).text).toBe(`${sent}\n${since}`);
     expect(loadDraft(KEY)).toBe(`${sent}\n${since}`);
+
+    saveDraft(KEY, next);
+    expect(loadDraft(KEY)).toBe(next);
   });
 
   it('is dropped once it went after all; another one stays', () => {

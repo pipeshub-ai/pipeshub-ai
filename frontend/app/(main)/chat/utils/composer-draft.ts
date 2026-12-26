@@ -145,6 +145,10 @@ function pruneDrafts(storage: Storage, now: number): void {
 
 /** Empty text and no excerpt removes the draft. Over-long text is left unsaved. */
 export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
+  if (text.length <= DRAFT_MAX_CHARS) storeDraft(key, text, quote);
+}
+
+function storeDraft(key: string, text: string, quote?: DraftQuote): void {
   if (areChatDraftWritesBlocked()) return;
   const storage = getStorage();
   if (!storage) return;
@@ -154,7 +158,6 @@ export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
       storage.removeItem(key);
       return;
     }
-    if (text.length > DRAFT_MAX_CHARS) return;
     const now = Date.now();
     const draft: StoredDraft = {
       text,
@@ -174,8 +177,8 @@ export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
 export function takeDraft(key: string): DraftFields {
   const draft = loadDraftFields(key);
   if (readFields(unsentKey(key)).text) {
-    saveDraft(key, draft.text, { excerpt: draft.quotedExcerpt, truncated: draft.quotedExcerptTruncated });
-    // Too long together to be stored: the two stay apart.
+    // However long the two are together: left apart, the message would come back once the box had changed or deleted it.
+    storeDraft(key, draft.text, { excerpt: draft.quotedExcerpt, truncated: draft.quotedExcerptTruncated });
     if (readFields(key).text === draft.text) clearDraft(unsentKey(key));
   }
   return draft;
