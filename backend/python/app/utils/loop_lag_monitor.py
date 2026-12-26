@@ -12,9 +12,15 @@ the last line), and the figures are kept for ``/health``.
 A sleeping task cannot report a loop that never comes back, so a watchdog
 thread also checks how long ago the task last ran. Past ``stack_after`` it
 logs what the loop thread is executing at that moment, once per stall: the
-frame that is holding the loop.
+frame that is holding the loop. That is one sample, and a loop that just got going
+again shows a harmless frame, so the line also gives the CPU time the loop thread
+used since its last tick. Close to the elapsed time: the thread was busy (code on
+the loop, or a garbage collection it ran). Close to zero: it was waiting, in a
+blocking call, for the GIL or for a CPU. The figure is a lower bound: CPU time used while
+the reading thread is itself paused between its CPU and wall clock reads is left out.
 
-Overhead: one wake-up per interval on the loop and one on the thread.
+Overhead: one wake-up per interval on the loop and one on the thread, each with
+one CPU clock read.
 
 A started monitor is also the answer to "how long was this loop held while my
 call was waiting?" (``loop_held_seconds``), which the vector store's slow-call
@@ -71,6 +77,28 @@ def _env_seconds(name: str, default: float) -> float:
     return value if value >= 0 else default
 
 
+def _current_thread_cpu_clock() -> int | None:
+    """The calling thread's CPU clock, readable from any thread; ``None`` where the platform has none.
+
+    Taken by the thread itself: asking for the clock of a thread that has exited can crash the process,
+    while reading a clock taken earlier only raises ``OSError``.
+    """
+    try:
+        return time.pthread_getcpuclockid(threading.get_ident())
+    except (AttributeError, OSError):
+        return None
+
+
+def _cpu_seconds(cpu_clock: int | None) -> float | None:
+    """CPU time used so far by the thread of *cpu_clock*; ``None`` when it cannot be read."""
+    if cpu_clock is None:
+        return None
+    try:
+        return time.clock_gettime(cpu_clock)
+    except OSError:
+        return None
+
+
 class LoopLagMonitor:
     """Measures scheduling delay on one event loop."""
 
@@ -102,8 +130,11 @@ class LoopLagMonitor:
         self._stop = threading.Event()
 
         # Written by the loop task, read by the watchdog and /health. Plain
-        # float/int attribute writes are atomic under the GIL.
-        self._last_tick: float | None = None
+        # attribute writes are atomic under the GIL.
+        self._cpu_clock: int | None = None
+        # The last tick: its time and the loop thread's CPU time then. One value, so the watchdog never
+        # pairs the time of one tick with the CPU time of another.
+        self._tick: tuple[float, float | None] | None = None
         self.samples = 0
         self.last_lag = 0.0
         self.max_lag = 0.0
@@ -130,7 +161,8 @@ class LoopLagMonitor:
         self._loop = asyncio.get_running_loop()
         self._loop_thread_id = threading.get_ident()
         self._stop.clear()
-        self._last_tick = self._clock()
+        self._cpu_clock = _current_thread_cpu_clock()
+        self._tick = (self._clock(), _cpu_seconds(self._cpu_clock))
         self._due = None
         self._holds.clear()
         self._generation += 1
@@ -177,7 +209,7 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
-                self._last_tick = now
+                self._tick = (now, _cpu_seconds(self._cpu_clock))
                 # The loop ran again, so the next stall gets its own stack.
                 self._stall_reported = False
                 self.observe(lag, now)
@@ -265,18 +297,33 @@ class LoopLagMonitor:
         self._pending_max = 0.0
 
     def check_stalled(self, now: float | None = None) -> bool:
-        """Log the loop thread's stack if the loop has not run for ``stack_after``.
+        """Log the loop thread's stack and CPU time if the loop has not run for ``stack_after``.
 
         Returns True when a stack was logged. Called by the watchdog thread.
         """
-        if self.stack_after is None or self._last_tick is None:
+        # This thread can be paused between any two reads. CPU time before the wall clock: none used after
+        # the wall read is counted. A tick made meanwhile: both are read again, so they belong to the tick
+        # they are measured from. Ticks are an interval apart, so this ends.
+        given_now = now
+        while True:
+            tick = self._tick
+            cpu_now = _cpu_seconds(self._cpu_clock)
+            now = self._clock() if given_now is None else given_now
+            if self._tick is tick:
+                break
+        if self.stack_after is None or tick is None:
             return False
-        now = self._clock() if now is None else now
-        silent_for = now - self._last_tick - self.interval
+        last_tick, cpu_at_tick = tick
+        silent_for = now - last_tick - self.interval
         if silent_for < self.stack_after or self._stall_reported:
             return False
         self._stall_reported = True
         self.stalls += 1
+        cpu_used = (
+            f"its thread used {cpu_now - cpu_at_tick:.1f}s of CPU in the {now - last_tick:.1f}s since its last tick"
+            if cpu_now is not None and cpu_at_tick is not None
+            else "the CPU time of its thread is not available"
+        )
         frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
         stack = (
             "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
@@ -284,9 +331,10 @@ class LoopLagMonitor:
             else "<loop thread not found>"
         )
         self.logger.warning(
-            "Event loop %s has not run for %.1fs; it is executing:\n%s",
+            "Event loop %s has not run for %.1fs (%s); it is executing:\n%s",
             self.name,
             silent_for,
+            cpu_used,
             stack,
         )
         return True
