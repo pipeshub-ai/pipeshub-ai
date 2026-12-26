@@ -523,7 +523,9 @@ class TestUserPass:
         connector._sync_objects_by_type = AsyncMock(side_effect=ConnectionError("graph"))
         connector._reconcile_user_view = AsyncMock(return_value=True)
         connector._refresh_touched_data_sources = connector._sweep_placeholder_records = AsyncMock()
+        bind_run_stats(SyncRunStats())
         assert await connector._run_user_pass(_connection(), SimpleNamespace(id="user-node")) is False
+        assert unread_parts(), "the run is not shown as a success"
         connector._reconcile_user_view.assert_awaited_once()
         assert connector._sync_incomplete is True
 

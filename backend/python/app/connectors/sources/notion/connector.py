@@ -1552,6 +1552,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         raise
                     # What changed is read by the next pass. What the user lost is still taken back by this one.
                     walked = False
+                    note_unread_parts()
                     log_skipped_part(self.logger, e, "Notion per-user walk for user %s stopped: %s", connection.user_id, e)
                 # shortcut: every sync lists each user's whole view (users x pages / 100 calls under one
                 # workspace rate limit); upgrade to a reconcile interval setting once workspaces outgrow the hour.
