@@ -809,21 +809,6 @@ class AgentService:
                 ),
             )
 
-        # A bound one searches with its account's access. An editor who is neither does not give it more of a team
-        # connector: the connector is there for everybody, what is in it is not.
-        by_editor = bool(
-            agent.get("isServiceAccount") and agent.get("serviceAccountUserId") and perm.get("user_role") != "OWNER"
-        )
-        if "knowledge" in body and by_editor and await self._team_reach_grows(
-            _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], org_key,
-        ):
-            await self._admin_check(
-                detail=(
-                    "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
-                    "You can add one that you have access to, limited to items you can open."
-                ),
-            )
-
         # Everyone who uses a service agent runs its tools with its stored credentials, so where only an admin sets
         # those (`agent_credentials_admin_only`), only an admin changes which tools it has. An admin's change also
         # confirms the agent's tools (`agent_tool_confirmation`).
@@ -838,11 +823,27 @@ class AgentService:
             # admin's concurrent change commits, would restore the list the admin replaced.
             for field in ("toolsets", "mcpServers", "apiToolsetTools"):
                 body.pop(field, None)
+        by_editor = bool(
+            agent.get("isServiceAccount") and agent.get("serviceAccountUserId") and perm.get("user_role") != "OWNER"
+        )
         if "knowledge" in body:
             if final_service_account and self._hooks.check_limits is not None:
                 await self._hooks.check_limits(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
             await self._check_sources(
                 _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], by_editor=by_editor,
+            )
+
+        # A bound one searches with its account's access. An editor who is neither does not give it more of a team
+        # connector: the connector is there for everybody, what is in it is not. After the checks above: a connector this
+        # editor has no access to has been answered there, like one that does not exist.
+        if "knowledge" in body and by_editor and await self._team_reach_grows(
+            _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], org_key,
+        ):
+            await self._admin_check(
+                detail=(
+                    "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
+                    "You can add one that you have access to, limited to items you can open."
+                ),
             )
 
         if "serviceAccountUserId" in body:

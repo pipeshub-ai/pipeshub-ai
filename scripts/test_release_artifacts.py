@@ -812,6 +812,38 @@ class ImageLabels(Sandbox):
         done = self.built()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_auto_is_what_the_chart_makes_of_it_for_a_release(self) -> None:
+        self.assertEqual(release.chart_capabilities(), {"sandbox-broker", "agent-harness", "secret-key-file"})
+
+    def chart_with_auto(self, tail: str) -> set[str]:
+        """The capabilities the check reads when the last lines of the `auto` block are `tail`."""
+        chart = release.REPO / release.CHART
+        now = '{{- $caps = append $caps "secret-key-file" -}}{{- end -}}\n'
+        helpers = (chart / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
+        self.assertEqual(helpers.count(now), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / release.CHART
+            (copy / "templates").mkdir(parents=True)
+            (copy / "values.yaml").write_text((chart / "values.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+            (copy / "templates" / "_helpers.tpl").write_text(helpers.replace(now, tail + "\n"), encoding="utf-8")
+            return release.chart_capabilities(Path(tmp))
+
+    def test_auto_is_read_to_its_own_end_however_it_is_laid_out(self) -> None:
+        key = '{{- $caps = append $caps "secret-key-file" -}}'
+        new = '{{- $caps = append $caps "new-one" -}}'
+        for tail in (f"{key}{{{{- end -}}}}\n{new}", f"\n{key}\n{{{{- end -}}}}\n{new}", f"\n{key}\n{{{{ end }}}}\n{new}"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.chart_with_auto(tail), {"sandbox-broker", "agent-harness", "secret-key-file", "new-one"})
+
+    def test_a_form_of_auto_the_check_cannot_read_stops_the_release(self) -> None:
+        key = '{{- $caps = append $caps "secret-key-file" -}}'
+        for added in ('{{- $caps = prepend $caps "new-one" -}}', '{{- $caps = append $caps (printf "new-%s" "one") -}}',
+                      '{{- $more := list "new-one" -}}{{- $caps = concat $caps $more -}}', '{{- $caps = append $caps "New_One" -}}',
+                      '{{- with "new-one" -}}{{- $caps = append $caps . -}}{{- end -}}', '{{- range list "new-one" -}}{{- end -}}'):
+            for end in ("{{- end -}}\n", "\n{{- end -}}\n"):
+                with self.subTest(added=added, end=end), self.assertRaisesRegex(SystemExit, "cannot read what image.capabilities=auto adds"):
+                    self.chart_with_auto(key + end + added)
+
     def test_an_image_without_its_version_or_a_capability_is_not_released(self) -> None:
         chart = sorted(release.chart_capabilities())
         cases = [{release.VERSION_LABEL: None}, {release.VERSION_LABEL: ""}, {release.VERSION_LABEL: "1.3.0"},
