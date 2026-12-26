@@ -106,6 +106,12 @@ class AgentWriteHooks:
     # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
     # editor was shown without them (a connector whose access limit does not admit them).
     keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `check_sources(incoming, stored_knowledge)` refuses the sources, folders and records a save adds that the caller
+    # cannot open, in the words of one that does not exist. It runs before every other check of the sources, so none
+    # of those can answer the two differently.
+    check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
+    closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
 
 
 class AgentService:
@@ -138,6 +144,24 @@ class AgentService:
     async def _check_mcp_tools(self, mcp_servers_with_tools: dict[str, dict[str, Any]]) -> None:
         if self._hooks.check_mcp_tools is not None:
             await self._hooks.check_mcp_tools(mcp_servers_with_tools)
+
+    async def _check_sources(self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        if self._hooks.check_sources is not None:
+            await self._hooks.check_sources(incoming, stored_knowledge)
+
+    async def _settled_sources(self, source_ids: list[str], *, keep_closed: bool) -> list[str]:
+        """The sources of a service agent for its own rule to check: those the caller can open. The rule words a source
+        by what it is, so one they cannot open, or that is gone, gets one answer here: kept as it is (a run leaves out what
+        the rule does not allow), or, on a save that makes the rule apply anew, refused."""
+        if self._hooks.closed_sources is None or not source_ids:
+            return source_ids
+        closed = set(await self._hooks.closed_sources(source_ids))
+        if closed and not keep_closed:
+            raise InvalidRequestError(
+                "This agent has a source that is gone or that you can't open, so what it searches as can't be changed. "
+                "Remove that source and try again."
+            )
+        return [cid for cid in source_ids if cid not in closed]
 
     async def _document_fields(
         self, org_id: str, agent_key: str, stored: dict[str, Any] | None,
@@ -227,6 +251,7 @@ class AgentService:
         mcp_servers_with_tools = _bind_mcp_attachments_to_instances(mcp_servers_with_tools, attached_mcp_instances)
         await self._check_mcp_tools(mcp_servers_with_tools)
         knowledge_sources = _parse_knowledge_sources(spec.knowledge)
+        await self._check_sources(knowledge_sources, [])
         await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
         skill_names = _parse_skills(spec.skills)
         web_search_attachment = _parse_web_search(spec.web_search)
@@ -688,6 +713,8 @@ class AgentService:
             # admin's concurrent change commits, would restore the list the admin replaced.
             for field in ("toolsets", "mcpServers", "apiToolsetTools"):
                 body.pop(field, None)
+        if "knowledge" in body:
+            await self._check_sources(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
 
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(
@@ -757,13 +784,18 @@ class AgentService:
                 graph_provider, org_key, user_id=actor.user_id, user_key=user_key,
             )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
+            stored_account = str(agent.get("serviceAccountUserId") or "").strip()
+            account = str(body.get("serviceAccountUserId", stored_account) or "").strip()
             await _assert_service_account_knowledge(
-                _parse_knowledge_sources(body.get("knowledge")) if "knowledge" in body
-                else [k.get("connectorId") for k in agent.get("knowledge") or [] if k.get("connectorId")],
+                await self._settled_sources(
+                    list(_parse_knowledge_sources(body.get("knowledge"))) if "knowledge" in body
+                    else [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")],
+                    keep_closed=not converting and account == stored_account,
+                ),
                 graph_provider,
                 org_key,
                 user_context["userId"],
-                bound=bound,
+                bound=bool(account),
                 licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
@@ -788,30 +820,13 @@ class AgentService:
         # After every validation, before the first other write.
         await self._before_update_write(agent, agent_id, actor, body)
 
-        # Handle shareWithOrg flag changes
+        # What takes the agent away from people is written first and what opens it to more people last, once what they must
+        # not see is off it: a save that stops halfway leaves the agent with fewer readers, never with more.
         if "shareWithOrg" in body:
             new_share_with_org = bool(body.get("shareWithOrg", False))
             current_share_with_org = bool(agent.get("shareWithOrg", False))
 
-            if new_share_with_org and not current_share_with_org:
-                # Turning ON org sharing: validate no toolsets exist or being added
-
-                # Create the org permission edge
-                time = get_epoch_timestamp_in_ms()
-                org_permission_edge = {
-                    "_from": f"{CollectionNames.ORGS.value}/{org_key}",
-                    "_to": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}",
-                    "role": "READER",
-                    "type": "ORG",
-                    "createdAtTimestamp": time,
-                    "updatedAtTimestamp": time,
-                }
-                await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value
-                )
-                self._add_log(shared_with_org=True)
-
-            elif not new_share_with_org and current_share_with_org:
+            if not new_share_with_org and current_share_with_org:
                 if sa_forces_org_sharing() and bool(agent.get("isServiceAccount", False)):
                     raise InvalidRequestError(
                         "Cannot disable org-wide sharing for a service account agent. "
@@ -836,11 +851,13 @@ class AgentService:
         if "webSearch" in body:
             body["webSearch"] = _parse_web_search(body.get("webSearch"))
 
-        # Update agent document
-        # Persist update (use original body to avoid changing storage format)
-        result = await graph_provider.update_agent(agent_id, body, user_key, org_key)
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to update agent")
+        async def write_document(transaction: str | None = None) -> None:
+            # Persist update (use original body to avoid changing storage format)
+            if not await graph_provider.update_agent(agent_id, body, user_key, org_key, transaction=transaction):
+                raise HTTPException(status_code=500, detail="Failed to update agent")
+
+        if not sharing_turned_on:
+            await write_document()
 
         # Update toolsets if provided in request (even if empty array - means delete all)
         if "toolsets" in body:
@@ -1174,6 +1191,28 @@ class AgentService:
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 raise
+
+        async def open_agent(tx_store: "TransactionStore") -> None:
+            await write_document(tx_store.txn)
+            if final_shared and not agent.get("shareWithOrg"):
+                time = get_epoch_timestamp_in_ms()
+                org_permission_edge = {
+                    "_from": f"{CollectionNames.ORGS.value}/{org_key}",
+                    "_to": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}",
+                    "role": "READER",
+                    "type": "ORG",
+                    "createdAtTimestamp": time,
+                    "updatedAtTimestamp": time,
+                }
+                ensure_written(await graph_provider.batch_create_edges(
+                    [org_permission_edge], CollectionNames.PERMISSION.value, transaction=tx_store.txn,
+                ), "the agent's permissions")
+
+        if sharing_turned_on:
+            # All or nothing, on Neo4j too: a service agent is never left without the share that comes with it.
+            await GraphDataStore(logger, graph_provider).execute_in_transaction(open_agent, explicit=True)
+            if final_shared and not agent.get("shareWithOrg"):
+                self._add_log(shared_with_org=True)
 
         answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
         if tools_set_by_admin:

@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from helper import suite_extensions
 
 REPO = Path(__file__).resolve().parents[2]
 NODE_SRC = REPO / "backend" / "nodejs" / "apps" / "src"
@@ -36,6 +39,18 @@ PYTHON_APP = REPO / "backend" / "python" / "app"
 # userAdminOrSelfCheck is left out on purpose: members pass it for their own id.
 # platformAdminCheck (config.ts) guards instance-wide figures; a member never passes it.
 ADMIN_MIDDLEWARES = frozenset({"userAdminCheck", "platformAdminCheck"})
+# A build whose admin check runs under a name of its own lists it in its suite extension's admin_routes.py, with any
+# admin route the source reader and the route inventory disagree on (SOURCE_READER_DIFFERS: route -> why).
+_EXTENSIONS = suite_extensions.modules("admin_routes")
+ADMIN_MIDDLEWARES = frozenset(
+    suite_extensions.add_rows(ADMIN_MIDDLEWARES, "ADMIN_MIDDLEWARES", _EXTENSIONS, key=lambda name: name))
+SHARED_SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = {
+    (method, f"/api/v1/data-explorer{path}"): "the router adds each route through a helper whose path is a variable"
+    for method, path in (("GET", "/status"), ("POST", "/session"), ("POST", "/graph/schema"),
+                         ("POST", "/graph/search"), ("POST", "/graph/node"), ("POST", "/graph/expand"))
+}
+SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = suite_extensions.add_items(
+    SHARED_SOURCE_READER_DIFFERS, "SOURCE_READER_DIFFERS", _EXTENSIONS)  # type: ignore[assignment]
 
 _METHODS = ("get", "post", "put", "patch", "delete")
 _ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|use)\s*\(")
@@ -136,14 +151,49 @@ def _sources(node_src: Path) -> list[Path]:
     ]
 
 
-def _path_constants(sources: list[Path]) -> dict[str, str]:
-    """String constants a mount can name as its prefix. A name given two
-    values in different files is left out, so its mounts stay unread."""
-    values: dict[str, set[str]] = {}
-    for path in sources:
-        for match in _PATH_CONST.finditer(_strip_comments(_read(path))):
-            values.setdefault(match.group(1), set()).add(match.group(2))
+def _single(values: dict[str, set[str]]) -> dict[str, str]:
     return {name: next(iter(found)) for name, found in values.items() if len(found) == 1}
+
+
+def _import_name(entry: str) -> tuple[str, str]:
+    """(local name, imported name) of one ``import { ... }`` entry; a ``type`` import names no value."""
+    entry = entry.strip()
+    if not entry or entry.startswith("type "):
+        return "", ""
+    imported, _, local = entry.partition(" as ")
+    return (local or imported).strip(), imported.strip()
+
+
+class _PathConstants:
+    """String constants a mount can name as its prefix, read in the scope TypeScript gives them: in a file, its own
+    constant, else the one it imports by that name from a relative module, else a name the whole tree gives one
+    value. Two modules may give one name different values; each file still reads its own."""
+
+    def __init__(self, sources: list[Path]) -> None:
+        self._texts = {path.resolve(): _strip_comments(_read(path)) for path in sources}
+        self._found: dict[Path, dict[str, set[str]]] = {}
+        values: dict[str, set[str]] = {}
+        for path, text in self._texts.items():
+            found = self._found.setdefault(path, {})
+            for match in _PATH_CONST.finditer(text):
+                found.setdefault(match.group(1), set()).add(match.group(2))
+                values.setdefault(match.group(1), set()).add(match.group(2))
+        self._tree = _single(values)
+        self._scopes: dict[Path, dict[str, str]] = {}
+
+    def of(self, path: Path) -> dict[str, str]:
+        """Name -> value of every string constant ``path`` can read."""
+        path = path.resolve()
+        if path not in self._scopes:
+            scope = dict(self._tree)
+            for names, module in _IMPORT.findall(self._texts.get(path, "")):
+                origin = _single(self._found.get((path.parent / f"{module}.ts").resolve(), {}))
+                for local, imported in map(_import_name, names.split(",")):
+                    if local and imported in origin:
+                        scope[local] = origin[imported]
+            scope.update(_single(self._found.get(path, {})))
+            self._scopes[path] = scope
+        return self._scopes[path]
 
 
 def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
@@ -155,7 +205,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
     cannot be resolved is not recorded.
     """
     sources = _sources(node_src)
-    constants = _path_constants(sources)
+    constants = _PathConstants(sources)
     mounts: dict[str, set[str]] = {}
     for path in sources:
         text = _read(path)
@@ -168,7 +218,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
             # in a doc comment is skipped here instead.
             if line.startswith(("*", "//", "/*")):
                 continue
-            prefix = match.group(1) or constants.get(match.group(2))
+            prefix = match.group(1) or constants.of(path).get(match.group(2))
             if prefix is not None:
                 mounts.setdefault(match.group(3), set()).add(prefix)
     for path in sources:
@@ -178,10 +228,11 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
         for name in _PLUGIN_MOUNT.findall(_strip_comments(text)):
             routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
-            if name not in constants or routes_module is None or not routes_module.is_file():
+            prefix = constants.of(path).get(name)
+            if prefix is None or routes_module is None or not routes_module.is_file():
                 continue
             for factory in _FACTORY.findall(_read(routes_module)):
-                mounts.setdefault(factory, set()).add(constants[name])
+                mounts.setdefault(factory, set()).add(prefix)
     # A plug-in may hand its own factory to a function of such a routes module (``serve...With(createXRouter``),
     # which builds the router the module's plug-in mounts in place of the module's own (``replaced_router_factories``):
     # the handed factory is mounted where the module's are.
@@ -283,8 +334,9 @@ def admin_routes_in_file(
     return found
 
 
-def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
-    """Every admin-gated route the Node API serves, with its full path."""
+def discover_admin_routes_in_source(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
+    """Every admin-gated route the Node API serves, with its full path, read from the source. Kept only as a
+    cross-check of the route inventory (``discover_admin_routes``) until it is deleted (issue #8323)."""
     mounts = router_mounts(node_src)
     replaced = replaced_router_factories(node_src)
     routes: list[DiscoveredRoute] = []
@@ -314,10 +366,6 @@ def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
         )
     return routes
 
-
-# The methods whose NOT_SERVED entries routes_serving can prove on this tree (see its docstring). Issue #8323 widens it to
-# every method by comparing against a generated route inventory.
-PROVABLE_UNSERVED_METHODS = frozenset({"PATCH"})
 
 # Any route a router registers, every method included (``all``). ``receiver.router`` is not one: that is the Slack
 # bot's own server, which listens on its own port.
@@ -480,7 +528,7 @@ def _mount_prefixes(arg: str, constants: dict[str, str]) -> list[str] | None:
     return paths if paths is not None and all(paths) and not any("${" in p for p in paths) else None
 
 
-def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[str, set[str]], set[str]]:
+def _app_mounts(sources: list[Path], constants: _PathConstants) -> tuple[dict[str, set[str]], set[str]]:
     """Every ``app.use`` that mounts a router factory: (factory -> read prefixes, factories mounted somewhere unread).
 
     The router may come after other middleware (``app.use('/docs', csp, createDocsRouter())``), and may be a local
@@ -501,7 +549,7 @@ def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[st
                 continue
             routers = set(_FACTORY_NAME.findall(",".join(args[1:])))
             routers |= {bound[arg] for arg in args[1:] if arg in bound}
-            prefixes = _mount_prefixes(args[0], constants)
+            prefixes = _mount_prefixes(args[0], constants.of(path))
             if prefixes is None:
                 # A mount with no prefix argument, or one that cannot be read.
                 routers |= set(_FACTORY_NAME.findall(args[0]))
@@ -512,7 +560,7 @@ def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[st
     return mounts, unread
 
 
-def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
+def _unread_mounts(sources: list[Path], constants: _PathConstants) -> set[str]:
     """Router factories mounted at least once at a prefix that cannot be read: an ``app.use`` whose prefix is not a
     string, a string constant or an array of those names them, or a plug-in mounts their module at a constant this
     tree gives no one value."""
@@ -526,7 +574,7 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
             if _in_comment(text, match.start()):
                 continue
             args = _call_arguments(text, match.end() - 1)
-            if args and args[0] in constants:
+            if args and args[0] in constants.of(path):
                 continue
             unread.update(_FACTORY_NAME.findall(",".join(args)))
             module = imported.get(args[0]) if args else None
@@ -539,7 +587,7 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
     return unread
 
 
-def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dict[Path, str]:
+def _plugin_helper_mounts(sources: list[Path], constants: _PathConstants) -> dict[Path, str]:
     """Routes module -> the prefix its plug-in mounts it at, for a module whose routes a helper adds outside any
     factory (``addXRoute(router)``) and whose helpers only that plug-in's own files call."""
     pinned: dict[Path, str] = {}
@@ -548,7 +596,8 @@ def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dic
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
         for name in _PLUGIN_MOUNT.findall(text):
             routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
-            if name not in constants or routes_module is None or routes_module not in texts:
+            prefix = constants.of(path).get(name)
+            if prefix is None or routes_module is None or routes_module not in texts:
                 continue
             module_text = texts[routes_module]
             spans = _all_factory_spans(module_text)
@@ -561,7 +610,7 @@ def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dic
                 for helper in helpers
             )
             if helpers and not called_elsewhere:
-                pinned[routes_module] = constants[name]
+                pinned[routes_module] = prefix
     return pinned
 
 
@@ -689,7 +738,7 @@ def _body_span(text: str, start: int, end: int) -> tuple[int, int] | None:
 def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] | None, str], ...]:
     """(method, own path or None if unread, the read prefixes it is pinned to or None, source) of every route."""
     sources = _sources(node_src)
-    constants = _path_constants(sources)
+    constants = _PathConstants(sources)
     mounts = {factory: set(prefixes) for factory, prefixes in router_mounts(node_src).items()}
     for factory, prefixes in _app_mounts(sources, constants)[0].items():
         mounts.setdefault(factory, set()).update(prefixes)
@@ -701,7 +750,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
     # every prefix of that router joined to the sub-path; one a factory returns (``return createXRouter(...)``) at
     # every prefix of that factory.
     nested: dict[str, set[tuple[str, str]]] = {}
-    for text in texts.values():
+    for source, text in texts.items():
         for factory, start, end in _all_factory_spans(text):
             used: set[int] = set()
             for match in _ROUTE_CALL.finditer(text, start, end):
@@ -711,7 +760,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
                 children = _FACTORY_NAME.findall(",".join(args[1:]))
                 used.update(m.start() for m in _FACTORY_CALL.finditer(text, match.end(), end) if m.group(1) in children)
                 literal = _STRING.match(args[0]) if args else None
-                sub = literal.group(2) if literal else constants.get(args[0]) if args else None
+                sub = literal.group(2) if literal else constants.of(source).get(args[0]) if args else None
                 if sub is not None and "${" in sub:
                     sub = None
                 for child in children:
@@ -798,12 +847,12 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
         depths = depths_of(source)
         for arg in args:
             for mount in reversed(list(_PLUGIN_ROUTER.finditer(text, 0, at))):
-                if mount.group(2) != arg or mount.group(1) not in constants:
+                if mount.group(2) != arg or mount.group(1) not in constants.of(source):
                     continue
                 binding = re.compile(rf"\b(?:const|let)\s+{re.escape(arg)}\s*(?::[^=;]+)?=\s*(?:express\s*\.\s*)?Router\s*\(")
                 bound = [b for b in binding.finditer(text, 0, mount.start())]
                 if bound and min(depths[bound[-1].start():at + 1]) >= depths[bound[-1].start()]:
-                    return frozenset({constants[mount.group(1)]})
+                    return frozenset({constants.of(source)[mount.group(1)]})
         return None
 
     def pinned_at_callers(helper: str, seen: frozenset[str] = frozenset()) -> frozenset[str] | None:
@@ -864,6 +913,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
 
     index = []
     for source, text in texts.items():
+        here = constants.of(source)
         depths = depths_of(source) if ("router" in text or "app." in text) else []
         helper_pin = frozenset({helper_pins[source]}) if source in helper_pins else None
         # A route is pinned to the factory whose braced body holds it. One outside every body, before, between or after the
@@ -881,13 +931,13 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
             return False, (pinned_at_callers(helper[0]) if helper else None) or helper_pin
 
         def own_paths(args: list[str], at: int) -> list[str | None]:
-            owns = _paths_of(args[0], constants) if args else None
+            owns = _paths_of(args[0], here) if args else None
             if owns is None and args and args[0].startswith("["):
-                owns = _mount_prefixes(args[0], constants)  # ``app.get(['/a', '/a/'], ...)``
+                owns = _mount_prefixes(args[0], here)  # ``app.get(['/a', '/a/'], ...)``
             if owns is None and args and re.fullmatch(r"\w+", args[0]):
-                owns = _local_paths(text, args[0], at, constants, depths)
+                owns = _local_paths(text, args[0], at, here, depths)
             if owns is not None:
-                owns = [whole for own in owns for whole in _expand(own, text, at, constants, depths)]
+                owns = [whole for own in owns for whole in _expand(own, text, at, here, depths)]
             return list(owns) if owns is not None else [None]
 
         def add(verb: str, owns: list[str | None], pinned: frozenset[str] | None) -> None:
@@ -923,7 +973,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
             args = _call_arguments(text, match.end() - 1)
             if len(args) < 2 or _FACTORY_NAME.search(",".join(args[1:])):
                 continue
-            subs = _paths_of(args[0], constants)
+            subs = _paths_of(args[0], here)
             if subs is None:
                 continue  # no path: middleware for the whole router, or a router held in a name (read above)
             if all(_passes_on(text, handler) for handler in args[1:]):
@@ -937,7 +987,14 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
     return tuple(index)
 
 
-def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
+def _answering_methods(method: str) -> frozenset[str]:
+    """The route methods, lower case, that answer a request: its own, ``all``, and for HEAD also GET (Express serves a
+    HEAD request with a GET route when no HEAD route matches)."""
+    method = method.lower()
+    return frozenset({method, "all", *(("get",) if method == "head" else ())})
+
+
+def routes_serving_in_source(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
     """The source files with a route, admin-gated or not, that may answer ``method path``.
 
     A route of a router mounted only at prefixes that were read matches when one of them joined to its path is
@@ -952,22 +1009,116 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
     either side matches any one segment. What the reader cannot pin down reads as served, never as gone. The Slack
     bot's ``receiver.router`` is its own server, not this app.
 
-    shortcut: a few routers have a root, template or unreadable path behind a mount this reader does not follow, and
-    each such route reads as serving every path of its method it could match. On this tree that is every GET and POST
-    path and some PUT and DELETE ones (a parameter in the last segment overlaps a template route). So until the
-    generated route inventory of issue #8323 replaces this source reading, only a PATCH row can be proven unserved
-    (``PROVABLE_UNSERVED_METHODS``); the inventory check refuses a NOT_SERVED entry for any other method, whatever
-    this function answers for it.
+    Kept only as a cross-check of ``routes_serving``, which reads the route inventory, until it is deleted (issue
+    #8323): a few routers have a root, template or unreadable path behind a mount it does not follow, so it cannot
+    prove most GET, POST, PUT and DELETE routes unserved.
     """
     listed = _tokens(path)
     found: set[str] = set()
     for verb, own, pinned, source in _route_index(node_src):
-        if verb not in ("all", method.lower()):
+        if verb not in _answering_methods(method):
             continue
         heads = [_tokens(prefix) for prefix in pinned] if pinned is not None else [(_ANY,)]
         if any(_overlap(head + _tokens(own), listed) for head in heads):
             found.add(source)
     return sorted(found)
+
+
+# The routes the Node API serves, generated from its routers by backend/nodejs/apps/scripts/route-inventory and kept
+# current by its --check in CI. A build with more routes puts its own next to its suite extensions.
+NODE_ROUTES = Path(__file__).resolve().parent / "node_routes.json"
+
+
+def node_routes(path: Path | None = None) -> list[dict]:
+    """Each route of the inventory: ``{"method", "path", "middleware"}``, the middleware in the order it runs."""
+    if path is None:
+        found = [d / "node_routes.json" for d in suite_extensions.extension_dirs() if (d / "node_routes.json").is_file()]
+        if len(found) > 1:
+            raise ValueError(f"more than one route inventory: {found}")
+        path = found[0] if found else NODE_ROUTES
+    return json.loads(path.read_text(encoding="utf-8"))["routes"]
+
+
+def discover_admin_routes(inventory: list[dict] | None = None) -> list[DiscoveredRoute]:
+    """Every admin-gated route of the route inventory, with the middleware before and after its admin check. A route
+    registered more than once with different middleware gives one entry per chain."""
+    found: dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], DiscoveredRoute] = {}
+    for route in node_routes() if inventory is None else inventory:
+        chain = route["middleware"]
+        at = next((i for i, name in enumerate(chain) if name in ADMIN_MIDDLEWARES), None)
+        if at is None:
+            continue
+        found[(route["method"], route["path"], tuple(chain[:at]), tuple(chain[at + 1:]))] = DiscoveredRoute(
+            method=route["method"],
+            path=route["path"],
+            source="node_routes.json",
+            before_admin=tuple(chain[:at]),
+            after_admin=tuple(chain[at + 1:]),
+        )
+    return list(found.values())
+
+
+def validated_after_admin(method: str, path: str, inventory: list[dict] | None = None) -> bool:
+    """Whether every chain the inventory lists for exactly ``method path`` runs ``validateRequest`` after its admin check, or
+    anywhere in a chain with no admin check. Every chain counts, the ones without an admin check too: Express hands a
+    request to whichever registration answers it, so an admin's malformed request may reach any of them. False when
+    the inventory lists none."""
+    chains = [
+        route["middleware"] for route in (node_routes() if inventory is None else inventory)
+        if route["method"] == method and route["path"] == path
+    ]
+
+    def validated(chain: list[str]) -> bool:
+        at = next((i for i, name in enumerate(chain) if name in ADMIN_MIDDLEWARES), -1)
+        return "validateRequest" in chain[at + 1:]
+
+    return bool(chains) and all(validated(chain) for chain in chains)
+
+
+def reader_differences(
+    inventory: list[DiscoveredRoute], source: list[DiscoveredRoute], unserved: set[tuple[str, str]],
+    differs: dict[tuple[str, str], str] | None = None,
+) -> list[str]:
+    """Where the source reader and the inventory disagree on admin routes, beyond the listed differences (``differs``,
+    by default ``SOURCE_READER_DIFFERS``) and the ``NOT_SERVED`` keys (``unserved``): a route only one finds, a
+    validator after the admin check one reads and the other does not (on every chain of a route), and a listed
+    difference that is gone. A listed difference whose route is ``NOT_SERVED`` is not one that is gone: a build that
+    no longer serves it cannot take the shared entry out (``suite_extensions.add_items`` only adds)."""
+    differs = SOURCE_READER_DIFFERS if differs is None else differs
+    by_reader = []
+    for routes, validator in ((inventory, "validateRequest"), (source, "ValidationMiddleware.validate")):
+        flags: dict[tuple[str, str], set[bool]] = {}
+        for route in routes:
+            flags.setdefault((route.method, route.path), set()).add(validator in route.after_admin)
+        by_reader.append(flags)
+    found, read = by_reader
+    problems = [
+        f"admin route only the {'inventory' if key in found else 'source'} finds: {key[0]} {key[1]}"
+        for key in sorted(set(found) ^ set(read)) if key not in differs and key not in unserved
+    ]
+    problems += [
+        f"the readers disagree on a validator after the admin check: {key[0]} {key[1]}"
+        for key in sorted(set(found) & set(read)) if found[key] != read[key]
+    ]
+    problems += [
+        f"this listed difference is gone; remove it: {key[0]} {key[1]}"
+        for key in sorted(set(differs) - (set(found) ^ set(read)) - unserved)
+    ]
+    return problems
+
+
+def routes_serving(method: str, path: str, inventory: list[dict] | None = None) -> list[str]:
+    """The inventory's routes (``"METHOD path"``) that answer ``method path``, admin-gated or not.
+
+    Paths are compared as patterns (``_tokens``): a route counts when some request path fits both it and ``path``, so
+    a parameter on either side matches any one segment. An ``ALL`` route answers every method.
+    """
+    listed = _tokens(path)
+    return sorted({
+        f"{route['method']} {route['path']}"
+        for route in (node_routes() if inventory is None else inventory)
+        if route["method"].lower() in _answering_methods(method) and _overlap(_tokens(route["path"]), listed)
+    })
 
 
 # Calls that ask whether the caller is an org admin in the Python services.
@@ -997,6 +1148,12 @@ def _names_called(node: ast.AST) -> set[str]:
                 # Another object's method that shares a name with a function here
                 # (graph_provider.get_agent vs the get_agent route) is not that function.
                 called.add(func.attr)
+            elif isinstance(func, (ast.BoolOp, ast.IfExp)):
+                # A call of whichever check is given: ``(check or _check_user_is_admin)(...)``.
+                called.update(
+                    part.id for part in ast.walk(func)
+                    if isinstance(part, ast.Name) and part.id in PYTHON_ADMIN_CHECKS
+                )
     return called
 
 

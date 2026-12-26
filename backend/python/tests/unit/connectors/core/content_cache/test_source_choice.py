@@ -558,6 +558,58 @@ def test_the_first_byte_wait_grows_with_the_size_of_the_work_and_never_with_anyt
     assert first_byte_limit_s(ObservedRates(), 0) == 2 * 12.5, "the prior until something has been seen"
 
 
+def test_a_chunk_is_not_priced_by_what_a_listing_taught() -> None:
+    """A listing's first byte (0.4 s for 23,662 tree entries) taught nothing about building a pack of 9,333 blobs, which the
+    host took 3.84 s to start sending: the chunk's wait is per want, at least the prior, and never below the floor."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.4, elapsed_s=1.6, units=23_662, bytes_received=800_000))
+    first = fetch_limits(rates, units=9_333, expected_bytes=9_333 * 2**20, key="run_bps", kind="chunk").first_byte_s
+    assert first >= SLACK * 3.84, first
+    assert first >= SLACK * 12.5, "a chunk is never given less than the slowest honest first byte the priors measure"
+
+
+def test_a_finished_chunk_teaches_its_per_want_wait() -> None:
+    """A host three times slower than the prior: after the sync's listing (first byte 0.4 s), one finished chunk (9,333 wants,
+    first byte at 11.5 s) prices a 50,000-want chunk at what it showed per want beyond that latency, not at the prior."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.4, elapsed_s=1.6, units=23_662, bytes_received=800_000))
+    observe_fetch(rates, chunk_fetch(first_progress_s=11.5, elapsed_s=20.0, units=9_333))
+    per_want = (11.5 - 0.4) / 9_333
+    assert first_byte_limit_s(rates, 50_000, kind="chunk") >= SLACK * per_want * 50_000
+    assert first_byte_limit_s(rates, 50_000, kind="chunk") > first_byte_limit_s(ObservedRates(), 50_000, kind="chunk")
+    assert len(rates.to_dict()["first_byte_per_unit_s"]) == 1, "a chunk taught the listing's per-entry wait"
+
+
+def test_small_finished_chunks_teach_latency_not_a_per_want_wait() -> None:
+    """Three 1-want chunks whose first byte (0.13 s) is round trip, not pack build: divided by one want it would have priced a
+    silent 9,333-want chunk at about 2,400 s a kill. The wait beyond the fastest first byte is zero, so the prior prices it."""
+    rates = ObservedRates()
+    for _ in range(3):
+        observe_fetch(rates, chunk_fetch(first_progress_s=0.13, elapsed_s=0.2, units=1))
+    assert first_byte_limit_s(rates, 9_333, kind="chunk") == pytest.approx(SLACK * 12.5)
+    grown = fetch_limits(rates, units=9_333, expected_bytes=9_333 * 2**20, key="run_bps", factor=4.0, kind="chunk").first_byte_s
+    assert grown <= 4 * SLACK * 12.5, grown
+
+
+def test_a_small_chunk_slower_than_the_listing_teaches_no_per_want_wait() -> None:
+    """A 1-want chunk that starts 0.14 s after the listing did is round-trip jitter: priced per want it would give a silent
+    9,333-want chunk about 2,600 s a kill instead of the floor."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.06, elapsed_s=0.5, units=500, bytes_received=20_000))
+    for first in (0.20, 0.35, 0.11):
+        observe_fetch(rates, chunk_fetch(first_progress_s=first, elapsed_s=first + 0.1, units=1))
+    assert "first_byte_per_want_s" not in rates.to_dict()
+    assert first_byte_limit_s(rates, 9_333, kind="chunk") == pytest.approx(SLACK * 12.5)
+
+
+def test_rates_saved_before_the_per_want_key_price_listings_as_before_and_chunks_at_the_prior() -> None:
+    rates = ObservedRates.from_dict({"connect_s": [0.4], "first_byte_per_unit_s": [1e-5]})
+    assert first_byte_limit_s(rates, 97_000) == pytest.approx(SLACK * (0.4 + 97_000 * 1e-5))
+    assert first_byte_limit_s(rates, 9_333, kind="chunk") == pytest.approx(max(SLACK * (0.4 + 9_333 * 0.5e-3), SLACK * 12.5))
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.5, elapsed_s=2.0, units=1_000, bytes_received=35_000))
+    assert "first_byte_per_want_s" not in rates.to_dict(), "a listing taught the chunk's per-want wait"
+
+
 def test_the_data_deadline_is_the_expected_bytes_over_a_low_percentile_of_the_observed_rate() -> None:
     rates = ObservedRates()
     assert data_deadline_s(rates, 1_100_000_000, "run_bps") >= 2_000, "prior: the slowest gate measured (1.1 GB in about 1,000 s)"
@@ -615,6 +667,31 @@ async def test_what_an_account_learned_is_saved_and_loaded_and_an_unreadable_sto
     assert got_rates.to_dict() == rates.to_dict() and got_rss.to_list() == rss.to_list()
     fresh_rates, fresh_rss = await learned.load(FakeKV(fail="get"), "org1", "acct/1", RssModel(1, 1, 1))
     assert fresh_rates.to_dict() == {} and fresh_rss.to_list() == []
+    unread = await learned.stalled_syncs(FakeKV(fail="get"), "org1", "acct/1", "github", connector_id="a", repo_id="1")
+    assert unread is None, "an unreadable store answered a count"
+
+
+async def test_each_stall_count_is_written_alone_and_never_read_by_another_connector() -> None:
+    """Two connectors on one account share the learned record, and one connector's workers share its counts: a save sets only
+    the repositories it names (0 ends one) and keeps every other count as stored, so a worker never writes back an older copy
+    of another sync's count. A malformed count is dropped, not read."""
+    kv = FakeKV()
+    rates, rss = ObservedRates(), FittedRss(RssModel(1, 1, 1))
+
+    async def count(connector: str, repo: str) -> int | None:
+        return await learned.stalled_syncs(kv, "org1", "acct", "github", connector_id=connector, repo_id=repo)
+
+    assert await count("a", "1") is None, "with no saved record the caller keeps its own count"
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="a", stalled={"1": 2})
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="a", stalled={"2": 1})
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="b", stalled={"1": 1})
+    assert [await count("a", "1"), await count("a", "2"), await count("b", "1"), await count("b", "2")] == [2, 1, 1, 0]
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="a", stalled={"1": 0})
+    assert [await count("a", "1"), await count("a", "2"), await count("b", "1")] == [0, 1, 1]
+    await learned.save(kv, "org1", "acct", rates, rss)  # a save with no connector leaves every count as it was
+    assert [await count("a", "2"), await count("b", "1")] == [1, 1]
+    kv.data[learned.learned_key("org1", "acct")]["stalled"] = {"b": {"1": "3", "2": True, "3": -1, "4": 2}}
+    assert [await count("b", r) for r in "1234"] == [0, 0, 0, 2]
 
 
 async def test_the_owed_sum_is_read_at_most_as_often_as_the_read_pays_for_itself() -> None:

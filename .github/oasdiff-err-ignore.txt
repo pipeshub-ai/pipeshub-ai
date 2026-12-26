@@ -249,3 +249,6 @@ GET /skills/search API path removed without deprecation
 # A refused file upload names the file with the reason (`detail` is an object with `message`
 # and `path`), so the editor can say which file was refused.
 PUT /skills/{name}/resource/file the `detail` response's property `type` changed from `string` to `object` for status `415`
+# Creating the first organisation needs a setup token: the server refuses every such request without one, so the schema
+# says so. A client written before it is refused either way (see CHANGELOG, breaking changes).
+POST /org added the new required request property `setupToken`

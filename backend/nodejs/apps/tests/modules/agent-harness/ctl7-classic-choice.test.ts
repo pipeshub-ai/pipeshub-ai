@@ -12,6 +12,7 @@ import { RolloutRoutingDecider } from '../../../src/modules/agent-harness/applic
 import { chatTurnInput, legacyRequested } from '../../../src/modules/agent-harness/transport/chat-turn-route';
 import { agentDefinition, grantingAccess } from './support/agent-definition';
 import { ChatTurnHarness, logged, startChatTurnHarness } from './support/chat-turn-harness';
+import { getUserRepository } from '../../../src/libs/repositories/user';
 
 describe('CTL-7: the person chooses the classic chat', () => {
   let http: ChatTurnHarness | undefined;
@@ -48,10 +49,13 @@ describe('CTL-7: the person chooses the classic chat', () => {
     expect(chatTurnInput({ query: 'q', includeRetrievalContext: true }, 'chat')).to.include({ includeRetrievalContext: true });
     // Off is the default: the run input holds no field, so a default turn's admission is byte-identical.
     expect(chatTurnInput({ query: 'q', includeRetrievalContext: false }, 'chat')).to.deep.equal(chatTurnInput({ query: 'q' }, 'chat'));
+    // The measurement frames are an admin's (or a service account's): the stored role says so.
+    const role = sinon.stub(getUserRepository(), 'getRoleSnapshot').resolves({ role: 'admin', kind: 'person' } as never);
     http = await startChatTurnHarness({ publicSurface: 'web' });
     const reply = await http.post('/conversations/stream', 'session', {
       query: 'q', chatMode: 'internal_search', includeRetrievalContext: true,
     });
+    role.restore();
     expect(await reply.text()).to.not.equal('legacy');
     expect(http.submit.calledOnce).to.equal(true);
   });

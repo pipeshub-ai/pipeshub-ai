@@ -165,7 +165,8 @@ async def test_restore_validates_the_reclaimed_external_id() -> None:
 
 
 async def test_restore_accepts_legitimate_items() -> None:
-    p = _provider(rows=[{"id": "r1"}])
+    # One row: the restored ids and the link keys the restore gave a token.
+    p = _provider(rows=[{"ids": ["r1"], "linkTokened": []}])
     got = await p.restore_records(
         [{"id": "r1", "set": {"recordName": "a"}, "reclaimExternalRecordId": "ext-1"}], "b1", connector_id="c1"
     )

@@ -1795,9 +1795,11 @@ class TestGetTeamOwnerRemovalInfo:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[{
-            "ownersBeingRemoved": ["u1"], "totalOwnerCount": 2
+            "ownersBeingRemoved": ["u1"], "inactiveOwners": ["u1"], "totalOwnerCount": 2
         }])
         result = await connected_provider.get_team_owner_removal_info("t1", ["u1"])
+        assert result["inactive_owners"] == ["u1"]
+        assert "user != null AND user.isActive != false AND user.isDisabled != true" in connected_provider.execute_query.await_args.args[0]
         assert result["total_owner_count"] == 2
         assert "u1" in result["owners_being_removed"]
 
@@ -1818,9 +1820,13 @@ class TestGetTeamPermissionsAndOwnerCount:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[{
-            "team": {"_key": "t1"}, "permissions": [{"userId": "u1", "role": "OWNER"}], "ownerCount": 1
+            "team": {"_key": "t1"}, "ownerCount": 1, "permissions": [
+                {"userId": "u1", "role": "OWNER"}, {"userId": "off", "role": "OWNER", "inactive": True},
+                {"userId": "gone", "role": "READER", "inactive": True},
+            ],
         }])
         result = await connected_provider.get_team_permissions_and_owner_count("t1", ["u1"])
+        assert result["inactive_owners"] == ["off"]
         assert result["owner_count"] == 1
         assert result["permissions"]["u1"] == "OWNER"
 

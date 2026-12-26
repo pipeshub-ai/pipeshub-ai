@@ -43,12 +43,17 @@ export class ChatNodeReconciler {
     },
   ) {}
 
-  async reconcileOrg(orgId: string): Promise<ChatNodeReport> {
+  /** `stopped` is asked before each read and each write: a pass told to stop writes nothing more and answers null. */
+  async reconcileOrg(
+    orgId: string,
+    stopped: () => boolean = () => false,
+  ): Promise<ChatNodeReport | null> {
     const records = this.records(true);
     // shortcut: the org's wanted node ids are held in memory for the pass (a few MB at 100k chats); page by key
     // against the graph listing if an org outgrows that.
     const wanted = new Map<string, ChatNode>();
     for (let after: string | null = null; ;) {
+      if (stopped()) return null;
       const page = await this.deps.conversations.listSessionIdsAfter(
         orgId,
         after,
@@ -64,6 +69,7 @@ export class ChatNodeReconciler {
     }
     const stale: string[] = [];
     for (let after: string | null = null; ;) {
+      if (stopped()) return null;
       const page = await this.deps.nodes.idsAfter(orgId, after, NODE_PAGE);
       stale.push(...page.filter((id) => !wanted.has(id)));
       const last = page.at(-1);
@@ -82,14 +88,16 @@ export class ChatNodeReconciler {
       }
     };
     for (const remove of chunks(stale)) {
+      if (stopped()) break;
       await each(() => this.deps.nodes.sync(orgId, [], remove));
     }
     for (const put of chunks([...wanted.values()])) {
+      if (stopped()) break;
       await each(() => this.deps.nodes.sync(orgId, put, []));
     }
     const [first] = failures;
     if (first !== undefined) throw first;
-    return { put: wanted.size, removed: stale.length };
+    return stopped() ? null : { put: wanted.size, removed: stale.length };
   }
 
   /** Removes every node of the org, a page at a time: an org deleted while a pass wrote its nodes. How many. */

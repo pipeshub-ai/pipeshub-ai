@@ -391,7 +391,7 @@ describe('Crawling Manager Controller', () => {
 
       await handler(createMockRequest({ user: { userId: 'user-1', orgId: 'org-7' } }), createMockResponse(), createMockNext())
 
-      expect(mockService.getQueueStats.calledOnceWithExactly('org-7')).to.be.true
+      expect(mockService.getQueueStats.calledOnceWithExactly('org-7', undefined)).to.be.true
     })
 
     it('should call next on error', async () => {

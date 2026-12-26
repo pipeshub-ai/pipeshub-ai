@@ -62,7 +62,8 @@ EXPECTED: dict[str, tuple[str, tuple[str, ...]]] = {
     "md": ("COMPLETED", ()),
     "html": ("COMPLETED", ()),
     "json": ("COMPLETED", ()),
-    "tiff-multipage": ("FILE_TYPE_NOT_SUPPORTED", ()),
+    # Read by the image route: with no multimodal model configured here, it waits for one.
+    "tiff-multipage": ("ENABLE_MULTIMODAL_MODELS", ()),
     "pdf-text": ("COMPLETED", ()),
     "pdf-encrypted": ("PASSWORD_PROTECTED", ()),
     "pdf-corrupt": ("FAILED", ()),
@@ -73,7 +74,6 @@ EXPECTED: dict[str, tuple[str, tuple[str, ...]]] = {
 REASONS = {
     "xlsx-named-csv": binary_text_file("csv"),
     "ods": unsupported_file_type("ods"),
-    "tiff-multipage": unsupported_file_type("tiff"),
 }
 TEXT = {
     "docx-tables-images-tracked": ("Station 14 was serviced in March.", "Part: Impeller, Cost: 420", "Ines Ortega"),

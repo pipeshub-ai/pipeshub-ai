@@ -69,6 +69,8 @@ export function createTemporaryChatSweepTask(
       let last: ExpiredTemporaryCursor | null = null;
       for (const row of expired) {
         if (last !== null && Date.now() >= stopAt) break;
+        // The runner gave this batch up: another pass may already have the rest.
+        ctx.signal?.throwIfAborted();
         last = { expiresAt: row.expiresAt, id: row.id };
         result.processed += 1;
         if (!row.userId) {
@@ -85,12 +87,13 @@ export function createTemporaryChatSweepTask(
             `janitor.${name}`,
             async () => {
               await deleteTemporaryChatAttachments(appConfig, row.id, row);
-              const outputsGone = await eraseStoredOutputs(steps, {
-                orgId: row.orgId,
-                ownerId: row.userId,
-                id: row.id,
-              });
+              const outputsGone = await eraseStoredOutputs(
+                steps,
+                { orgId: row.orgId, ownerId: row.userId, id: row.id },
+                ctx.signal,
+              );
               if (!outputsGone) throw new Error('artifacts left to erase');
+              ctx.signal?.throwIfAborted();
               return store.hardDeleteTemporary(row.id, {
                 orgId: row.orgId,
                 userId: row.userId,

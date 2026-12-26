@@ -33,7 +33,7 @@ async def test_with_them_on_it_sweeps_every_organisation_each_round_with_a_jitte
     seen: dict = {}
 
     async def forever(sweep: object, orgs: object, interval: float, *, log: object, sleep: object, **kw: object) -> bool:
-        seen.update(interval=interval, orgs=await orgs(), sleep=sleep)
+        seen.update(interval=interval, orgs=await orgs(), sleep=sleep, refresh=kw.get("refresh"))
         await sleep(interval)
         return False
 
@@ -42,7 +42,12 @@ async def test_with_them_on_it_sweeps_every_organisation_each_round_with_a_jitte
     async def sleep(s: float) -> None:
         waits.append(s)
 
+    refresh = AsyncMock(return_value=4)
     monkeypatch.setattr(loop, "sweep_forever", forever)
-    await loop.run_scope_sweep_loop(MagicMock(), MagicMock(), AsyncMock(return_value=["o1", "o2"]), sleep=sleep)
+    monkeypatch.setattr(loop, "refresh_scope_generation", refresh)
+    container = MagicMock()
+    await loop.run_scope_sweep_loop(container, MagicMock(), AsyncMock(return_value=["o1", "o2"]), sleep=sleep)
     assert seen["interval"] == 60.0 and seen["orgs"] == ["o1", "o2"]
+    await seen["refresh"]()      # every round starts on the deployment's generation, read from this service's config
+    refresh.assert_awaited_once_with(container.config_service(), container.logger())
     assert 0 <= waits[0] <= loop.STARTUP_DELAY_SECONDS and 60 <= waits[1] <= 72      # a spread start, then the interval plus up to a fifth

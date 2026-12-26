@@ -48,7 +48,9 @@ from app.models.source_dates import (
 )
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.attributes.claims import encode_map
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
+from app.services.graph_db import attr_rev
 from app.utils.jinja_templates import one_line
 from app.utils.text_fragments.cache import TtlCache
 from app.utils.time_conversion import (
@@ -115,8 +117,9 @@ def _sources(*names: str) -> frozenset[str]:
 
 
 #: Sources whose access is never finer than the container a record sits in (a bucket, a repository, a collection,
-#: one person's own account): whoever reads the record reads every folder above it, so its stored path (which some
-#: readers open locally) and its source link are answered as stored. Not on it: SMB/CIFS (permissions can be set on
+#: one person's own account), so their source link is answered as stored, and their stored path (which some readers
+#: open locally) to a reader of the record's containers; any other reader gets a path rebuilt from their own trail
+#: (``app/api/record_parents.py``). Not on it: SMB/CIFS (permissions can be set on
 #: each file), GitLab (links carry the group path, and a project member's view of a private parent
 #: group is not proven), the demo fixtures (links are whatever a fixture holds).
 SOURCE_PATH_AS_STORED = _sources(
@@ -542,6 +545,16 @@ class SourcePerson(BaseModel):
 #: schema without the field, never meets one it would reject. The next release turns it on.
 SOURCE_ATTRIBUTES_WRITE = False
 
+#: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
+#: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
+#: keeps writing the map itself, so turning the switch on loses none of its values.
+CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA})
+
+
+def writes_claims(connector: object) -> bool:
+    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
+    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
+
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     """``TicketRecord.source_attributes`` from its stored JSON text; None when absent or unreadable."""
@@ -554,6 +567,17 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _field_line(line: str) -> str:
+    return " ".join(line.splitlines())
+
+
+def _context_block(base: str, *added: str) -> str:
+    """`base`, a block already built, then each of `added` kept on one line. A `to_llm_context()` block is read
+    line by line (by the model, the listing and the MCP server), so a value's own line breaks must not start a
+    header line, a row or a heading."""
+    return "\n".join([base, *map(_field_line, added)])
 
 
 class Record(StampedOnce):
@@ -616,6 +640,7 @@ class Record(StampedOnce):
     incarnation_id: str | None = Field(default=None, description="Names the life of the stored vertex: minted by the graph store at insert, changed only by a restore from the trash. None for a record stored before it existed.")
     source_created_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record creation in the source system")
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record update in the source system")
+    source_version: int | None = Field(default=None, description="A claims writer's version stamp of this read: the upsert's sourceVersion, which its chunk reads carry. Kept apart from source_updated_at, which such a connector may hold back to its last complete read. None: source_updated_at")
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
     source_version_at: int | None = Field(default=None, description="Epoch ms the source system saved the content version this record holds (a file version, a revision, a commit, an object's content write). Valid only while source_version_revision equals external_revision_id")
     source_version_revision: str | None = Field(default=None, description="The external_revision_id source_version_at was read for. Internal: never returned by the API")
@@ -637,6 +662,10 @@ class Record(StampedOnce):
     # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
     # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
     _version_time_written: bool = PrivateAttr(default=False)
+    # Set by the link write path (``prepare_record_links``) on the record it prepared: the link digests are written
+    # only then. A record that was only read from the store carries the digests it read, and putting them back could
+    # undo a save that committed new link facts after the read.
+    _link_digests_written: bool = PrivateAttr(default=False)
 
     @field_validator("stated_document_at")
     @classmethod
@@ -668,6 +697,10 @@ class Record(StampedOnce):
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
+    # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
+    # no link fact. Internal: never returned by an API.
+    link_keys_digest: str | None = Field(default=None, description="Digest of the link keys the record lives at")
+    link_refs_digest: str | None = Field(default=None, description="Digest of the references the record stores")
 
     # Processing flags
     is_vlm_ocr_processed: bool | None = Field(default=False, description="Flag indicating if VLM OCR processing has been used to process the record")
@@ -758,6 +791,9 @@ class Record(StampedOnce):
     def mark_version_time_written(self) -> None:
         self._version_time_written = True
 
+    def mark_link_digests_written(self) -> None:
+        self._link_digests_written = True
+
     def _format_person(self, name: str | None, email: str | None) -> str:
         """Helper to format a person with name and/or email"""
         if name and email:
@@ -813,11 +849,14 @@ class Record(StampedOnce):
 
         if self.edition_fields:
             # Imported here: that module imports this one.
-            from app.connectors.core.base.source_metadata import source_metadata
+            from app.connectors.core.base.source_metadata import (
+                shown_edition_fields,
+                source_metadata,
+            )
 
             # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
             # NEL as well, which ``str.splitlines`` breaks a line on.
-            reader_lines = source_metadata().context_lines(self.edition_fields)
+            reader_lines = source_metadata().context_lines(shown_edition_fields(self.edition_fields, self.org_id))
             lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
@@ -826,6 +865,7 @@ class Record(StampedOnce):
             elif self.semantic_metadata.summary:
                 lines.append(f"Summary: {self.semantic_metadata.summary}")
 
+        lines = [_field_line(line) for line in lines]
         return "\n".join(lines)
 
     def to_llm_linked_context(self, frontend_url: str | None = None) -> str:
@@ -921,9 +961,22 @@ class Record(StampedOnce):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # Omitted unless the link write path prepared this record and set them, so every other writer leaves the
+        # stored digests (Neo4j `SET n +=`), including one that read them before a newer save.
+        if self._link_digests_written:
+            if self.link_keys_digest is not None:
+                base["linkKeysDigest"] = self.link_keys_digest
+            if self.link_refs_digest is not None:
+                base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
-            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
+            if writes_claims(self.connector_name):
+                # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
+                # replace the keys of every other chunk. The upsert records the version its fields were read at.
+                base["sourceVersion"] = self.source_version if self.source_version is not None else self.source_updated_at
+            else:
+                # The claim writer's encoding: the stores' attribute prune reads this text as the reader compares it.
+                base["sourceAttributes"] = encode_map(self.source_attributes)
         return base
 
     @staticmethod
@@ -962,6 +1015,9 @@ class Record(StampedOnce):
         """Constructor kwargs for the version time and the stated document date of a stored record."""
         via = record_doc.get(STATED_DOCUMENT_DATE_VIA_FIELD)
         return {
+            # Read back so a rewrite of the stored record (a close, an access rewrite) keeps the version its claims were
+            # read at; without it the upsert fell back to source_updated_at, which such a rewrite may set to 0.
+            "source_version": record_doc.get("sourceVersion"),
             "source_version_at": record_doc.get(SOURCE_VERSION_TIME_FIELD),
             "source_version_revision": record_doc.get(SOURCE_VERSION_REVISION_FIELD),
             "source_version_pending_at": record_doc.get(SOURCE_VERSION_PENDING_FIELD),
@@ -1033,6 +1089,8 @@ class Record(StampedOnce):
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
+            link_keys_digest=arango_base_record.get("linkKeysDigest"),
+            link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
@@ -1089,7 +1147,7 @@ class FileRecord(Record):
             lines.append("File Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1254,7 +1312,7 @@ class MessageRecord(Record):
         if specific_lines:
             lines.append("Message Details:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict[str, Any]:
         return {
@@ -1385,7 +1443,7 @@ class MailRecord(Record):
             lines.append("Email Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1573,7 +1631,7 @@ class LinkRecord(Record):
             lines.append("Link Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1676,7 +1734,7 @@ class CommentRecord(Record):
             lines.append("Comment Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1893,7 +1951,7 @@ class TicketRecord(Record):
             lines.append("Ticket Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def _source_status_suffix(self, status_val: str) -> str:
         """`` (Jira: Backlog)`` when the source's own status name says more.
@@ -2170,7 +2228,7 @@ class ProjectRecord(Record):
             lines.append(f"{_PROJECT_KIND_LABELS.get(self.record_type, 'Project')} Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -2385,7 +2443,7 @@ class ProductRecord(Record):
         if specific_lines:
             lines.append("Product Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
 
 class DealRecord(Record):
@@ -2413,34 +2471,41 @@ class DealRecord(Record):
         )
 
     @staticmethod
-    async def fetch_sold_in_edges_with_products_to_deal(graph_provider: Any, record_id: str) -> list[dict[str, Any]]:
-        """Load soldIn edges to this deal and resolve each edge's _from product document."""
+    async def fetch_sold_in_edges_with_products_to_deal(
+        graph_provider: Any,  # noqa: ANN401
+        record_id: str,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]],
+    ) -> list[dict[str, Any]]:
+        """Load the soldIn edges to this deal whose product ``readable_ids`` keeps, each with its product document.
+
+        All products are asked for at once, before any of their documents is read."""
         node_id = f"{CollectionNames.RECORDS.value}/{record_id}"
         sold_in_edges = await graph_provider.get_edges_to_node(
             node_id=node_id,
             edge_collection=CollectionNames.SOLD_IN.value,
         )
 
-        relations: list[dict[str, Any]] = []
+        products: list[tuple[dict[str, Any], str]] = []
         for edge in sold_in_edges:
-            from_ref = edge.get("_from")
-            if not from_ref:
-                from_collection = edge.get("from_collection")
-                from_id = edge.get("from_id")
-                if from_collection and from_id:
-                    from_ref = f"{from_collection}/{from_id}"
+            from_ref = edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id') or ''}"
+            from_collection, _, from_key = from_ref.partition("/")
+            if from_collection == CollectionNames.RECORDS.value and from_key:
+                products.append((edge, from_key))
+        if not products:
+            return []
+        readable = await readable_ids({key for _, key in products})
 
-            product_doc = None
-            if from_ref and "/" in from_ref:
-                from_collection, from_key = from_ref.split("/", 1)
-                if from_collection == CollectionNames.RECORDS.value and from_key:
-                    try:
-                        product_doc = await graph_provider.get_document(
-                            document_key=from_key,
-                            collection=CollectionNames.RECORDS.value,
-                        )
-                    except (ValueError, TypeError, AttributeError):
-                        product_doc = None
+        relations: list[dict[str, Any]] = []
+        for edge, from_key in products:
+            if from_key not in readable:
+                continue
+            try:
+                product_doc = await graph_provider.get_document(
+                    document_key=from_key,
+                    collection=CollectionNames.RECORDS.value,
+                )
+            except (ValueError, TypeError, AttributeError):
+                product_doc = None
             relations.append({"edge": edge, "product": product_doc})
 
         return relations
@@ -2474,11 +2539,9 @@ class DealRecord(Record):
 
     def _sold_in_edges_products_to_llm_lines(self, relations: list[dict[str, Any]]) -> list[str]:
         """Format soldIn edge + product data for LLM context.
-        Each individual line item is emitted as its own numbered instance."""
-        lines: list[str] = ["Products in this deal:"]
-        if not relations:
-            lines.append("* No products in this deal.")
-            return lines
+        Each individual line item is emitted as its own numbered instance.
+        Without a line item there is no section, whatever the reason."""
+        lines: list[str] = []
 
         counter = 1
         for relation in relations:
@@ -2526,7 +2589,7 @@ class DealRecord(Record):
                 lines.append(f"* [{counter}] " + ("; ".join(parts) if parts else "(no attributes)"))
                 counter += 1
 
-        return lines
+        return ["Products in this deal:", *lines] if lines else []
 
     def to_llm_context(
         self,
@@ -2566,18 +2629,23 @@ class DealRecord(Record):
             lines.append("Deal Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     async def to_llm_context_with_graph(
         self,
         frontend_url: str | None = None,
         graph_provider: Any = None,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]] | None = None,
     ) -> str:
         """
         Returns full deal LLM context including graph-edge data (sales deal
         relationships and sold-in product links).  Callers that have a
         graph_provider should use this method; callers without one can fall
         back to the synchronous to_llm_context().
+
+        ``readable_ids`` gives, of a set of record ids, those the reader can
+        open: only these products are listed. Without it, or when it fails,
+        no product is.
         """
         base_context = self.to_llm_context(frontend_url=frontend_url)
         if not graph_provider:
@@ -2592,14 +2660,16 @@ class DealRecord(Record):
         except (ValueError, TypeError, AttributeError):
             pass
 
-        try:
-            sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(graph_provider, self.id)
-            if sold_in_relations is not None:
+        if readable_ids is not None:
+            try:
+                sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(
+                    graph_provider, self.id, readable_ids,
+                )
                 lines.extend(self._sold_in_edges_products_to_llm_lines(sold_in_relations))
-        except (ValueError, TypeError, AttributeError):
-            pass
+            except Exception as exc:  # the deal is still read, without its products
+                _logger.warning("Products of deal %s left out: %s", self.id, type(exc).__name__)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -3266,7 +3336,7 @@ class PullRequestRecord(Record):
             lines.append("Pull Request Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -3628,6 +3698,8 @@ class RecordGroup(StampedOnce):
     stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     web_url: str | None = Field(default=None, description="Web URL of the record group")
+    # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
+    hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3680,6 +3752,7 @@ class RecordGroup(StampedOnce):
             "accessRule": self.access_rule.value,
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
+            **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3712,6 +3785,7 @@ class RecordGroup(StampedOnce):
             access_only=bool(arango_base_record_group.get("accessOnly", False)),
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
+            hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),
@@ -3756,7 +3830,7 @@ class CodeFileRecord(Record):
         )
         if not self.file_path:
             return base
-        return f"{base}\nPath: {one_line(self.file_path)}"
+        return _context_block(base, f"Path: {one_line(self.file_path)}")
 
     def to_kafka_record(self) -> dict:
         return {
@@ -4372,7 +4446,7 @@ class MeetingRecord(Record):
         if specific_lines:
             lines.append("Meeting Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
