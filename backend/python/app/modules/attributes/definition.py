@@ -167,7 +167,7 @@ def attribute_key(scope: str, field_id: str) -> str:
     """The 1.0 key check: a scope and a field id with no ``=`` or whitespace. Kept for 1.0 callers; new code builds
     keys with ``keys.make_key``."""
     key = f"{scope}{KEY_SEPARATOR}{field_id}"
-    if not scope or not field_id or "=" in key or any(c.isspace() for c in key):
+    if not scope or not field_id or "=" in key or key.split() != [key]:
         raise InvalidAttribute(f"not an attribute key: {key!r}")
     return key
 

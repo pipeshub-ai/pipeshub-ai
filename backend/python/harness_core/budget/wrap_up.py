@@ -13,7 +13,7 @@ expires (a run longer than the ledger's longest hold) is held again before the n
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from typing import TYPE_CHECKING
 
 from harness_core.access.spend import estimate_spend
@@ -39,6 +39,11 @@ WRAP_UP_RENEW_MARGIN_S = 300
 WRAP_UP_MAX_SHARE = 0.1
 WRAP_UP_MIN_INPUT_TOKENS = 2_000
 WRAP_UP_MIN_OUTPUT_TOKENS = 1_000
+# An account with room for this many answer reserves (about 1M tokens of a full-size one) holds a saving step's share
+# of twice the answer's. A smaller one holds half the answer's beside it: the saving step then draws the larger of the
+# two, a whole answer's size, and the answer after a save gets the half.
+ROOMY_ANSWERS = 30
+TIGHT_SAVING_SHARE = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +59,14 @@ class WrapUpSize:
         if window_tokens:
             cap = min(cap, int(window_tokens * WRAP_UP_WINDOW_SHARE))
         return WrapUpSize(input_tokens=cap, output_tokens=WRAP_UP_OUTPUT_TOKENS)
+
+    def for_saving(self) -> WrapUpSize:
+        """The closing step that saves a file: twice the answer's room to write it in, and twice its prompt for the
+        data it is written from, unless the model's window already bounds the prompt."""
+        roomy = self.input_tokens >= WRAP_UP_INPUT_TOKENS
+        return WrapUpSize(
+            input_tokens=self.input_tokens * (2 if roomy else 1), output_tokens=self.output_tokens * 2
+        )
 
     def amount(self, pricing_model: str, *, charges_usd: bool) -> Amount:
         return estimate_spend(self.input_tokens, self.output_tokens, pricing_model, charges_usd=charges_usd)
@@ -97,7 +110,9 @@ class WrapUpReserve:
         self._ttl_s = ttl_s
         self._clock = clock or SystemClock()
         self._log = log or HarnessLog.named("harness_core.budget.wrap_up")
-        self._held: Reservation | None = None
+        # One reservation per closing call, with the size of the request it pays for.
+        self._held: list[tuple[Reservation, WrapUpSize]] = []
+        self._roomy = True
         # When the hold is due for renewal, on this process's monotonic clock: the ledger's own expiry is another
         # clock (Node's database), and a skew between them must not renew the hold on every call.
         self._renew_at = 0.0
@@ -105,28 +120,51 @@ class WrapUpReserve:
 
     @property
     def held(self) -> bool:
-        return self._held is not None
+        return bool(self._held)
 
     @property
     def pricing_model(self) -> str:
         """The model the reserve is priced for, whose counter sizes the wrap-up request (R15-WRAP)."""
         return self._pricing_model
 
-    async def hold(self) -> bool:
-        """Holds the reserve unless it is held and not about to expire; ``False`` when the ledger refuses it (the
-        run then wraps up with no model call if its limit runs out)."""
-        if self._held is not None:
-            if self._clock.monotonic() < self._renew_at:
-                return True
+    @property
+    def saving_size(self) -> WrapUpSize:
+        """What the second reservation pays for (``ROOMY_ANSWERS``)."""
+        return self.size.for_saving() if self._roomy else self.size.scaled(TIGHT_SAVING_SHARE)
+
+    def _largest(self) -> int:
+        return max(range(len(self._held)), key=lambda i: sum(astuple(self._held[i][1])))
+
+    @property
+    def next_size(self) -> WrapUpSize:
+        """The size of the reservation the next ``take`` hands out."""
+        return self._held[self._largest()][1] if self._held else self.size
+
+    async def hold(self, calls: int = 1) -> bool:
+        """Holds a reservation for each of ``calls`` closing calls, keeping those held and not about to expire;
+        ``False`` when the ledger refuses even one (the run then wraps up with no model call if its limit runs out).
+        ``calls=2``: the answer's and the saving step's, separate reservations, the larger drawn first; when only one
+        fits, the saving step draws it."""
+        if self._held and self._clock.monotonic() >= self._renew_at:
             await self.release()
+        if len(self._held) >= calls:
+            return True
         if not self._sized:
             await self._size_to_account()
+        while len(self._held) < calls:
+            size = self.size if not self._held else self.saving_size
+            if not await self._reserve(size):
+                break
+        return bool(self._held)
+
+    async def _reserve(self, size: WrapUpSize) -> bool:
+        amount = size.amount(self._pricing_model, charges_usd=self._charges_usd)
         try:
-            self._held = await self._accounts.reserve(
+            held = await self._accounts.reserve(
                 self._account,
                 self._ids.new_id("wrapup"),
-                self.amount,
-                minimum=self.amount,
+                amount,
+                minimum=amount,
                 ttl_s=self._ttl_s,
             )
         except BudgetRefused as refused:
@@ -135,12 +173,14 @@ class WrapUpReserve:
         except Exception as exc:
             self._log.warning("budget.wrap_up_unreserved", reason="ledger_error", errorType=type(exc).__name__)
             return False
-        self._renew_at = self._clock.monotonic() + self._ttl_s - WRAP_UP_RENEW_MARGIN_S
+        if not self._held:
+            self._renew_at = self._clock.monotonic() + self._ttl_s - WRAP_UP_RENEW_MARGIN_S
+        self._held.append((held, size))
         self._log.info(
             "budget.wrap_up_held",
             runId=self._account.run_id,
-            reserveMicroUsd=self.amount.usd_micros,
-            reserveTokens=self.amount.tokens,
+            reserveMicroUsd=amount.usd_micros,
+            reserveTokens=amount.tokens,
         )
         return True
 
@@ -153,11 +193,14 @@ class WrapUpReserve:
             self._log.warning("budget.wrap_up_unsized", errorType=type(exc).__name__)
             return
         self._sized = True
-        factors = [
-            WRAP_UP_MAX_SHARE * available / wanted
+        rooms = [
+            available / wanted
             for available, wanted in ((left.tokens, self.amount.tokens), (left.usd_micros, self.amount.usd_micros))
             if available is not None and wanted > 0
         ]
+        # The token cap says how roomy the account is; its money cap only when it has no token cap.
+        self._roomy = not rooms or rooms[0] >= ROOMY_ANSWERS
+        factors = [WRAP_UP_MAX_SHARE * room for room in rooms]
         factor = min(factors, default=1.0)
         if factor < 1:
             self.size = self.size.scaled(factor)
@@ -179,28 +222,29 @@ class WrapUpReserve:
 
     def arm(self) -> bool:
         """The next metered call draws on the held reserve; ``False`` when none is held."""
-        self._armed = self._held is not None
+        self._armed = bool(self._held)
         return self._armed
 
     def take(self) -> Reservation | None:
-        """The held reservation for the call ``arm`` named, once; ``None`` when not armed."""
-        if not self._armed or self._held is None:
+        """The reservation for the call ``arm`` named, once; ``None`` when not armed."""
+        if not self._armed or not self._held:
             return None
-        held, self._held, self._armed = self._held, None, False
-        return held
+        self._armed = False
+        return self._held.pop(self._largest())[0]
 
     async def release(self) -> None:
-        held, self._held, self._armed = self._held, None, False
-        if held is None:
-            return
-        try:
-            _ = await self._accounts.release(held)
-        except Exception as exc:
-            # It expires on its own: nothing is charged for it.
-            self._log.warning("budget.wrap_up_release_failed", errorType=type(exc).__name__)
+        held, self._held, self._armed = self._held, [], False
+        for reservation, _ in held:
+            try:
+                _ = await self._accounts.release(reservation)
+            except Exception as exc:
+                # It expires on its own: nothing is charged for it.
+                self._log.warning("budget.wrap_up_release_failed", errorType=type(exc).__name__)
 
 
 __all__ = [
+    "ROOMY_ANSWERS",
+    "TIGHT_SAVING_SHARE",
     "WRAP_UP_INPUT_TOKENS",
     "WRAP_UP_MAX_SHARE",
     "WRAP_UP_MIN_INPUT_TOKENS",

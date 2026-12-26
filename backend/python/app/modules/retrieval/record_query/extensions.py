@@ -52,8 +52,8 @@ class ConditionNotRunnable(ValueError):
 @dataclass(frozen=True)
 class Walk:
     """Records below ``root_ids`` that count: the records a root links to over
-    ``link_relations`` (one hop; none by default), then PARENT_CHILD children
-    of those and of the roots, entering only records of ``record_types``, at
+    ``link_relations`` (one hop; none by default), then the records those and
+    the roots contain (children and attachments), entering only records of ``record_types``, at
     most ``depth`` levels down. A record of any type outside ``record_types``
     ends the walk there."""
 
@@ -63,7 +63,7 @@ class Walk:
     link_relations: tuple[str, ...] = ()
     # "out" (root -> member), "in" (member -> root) or "any": the direction of the link hop.
     link_direction: str = "any"
-    # False: the roots' own PARENT_CHILD children are not members; only what the link hop reaches, and below it.
+    # False: the records the roots themselves contain are not members; only what the link hop reaches, and below it.
     root_children: bool = True
     max_nodes: int = MAX_WALK_NODES
 

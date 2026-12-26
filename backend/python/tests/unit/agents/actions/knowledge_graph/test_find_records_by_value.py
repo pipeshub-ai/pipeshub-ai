@@ -15,6 +15,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import values
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.service import Linking, LinkResult, LinkStatus
 from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -182,6 +183,19 @@ async def test_the_cursor_is_a_position_and_later_pages_check_only_their_own_win
     assert _cursor(body) == "7562:r2438"
     checked = graph.access.batches[0]
     assert checked[0] == "r2400" and len(graph.access.batches) == 1
+
+
+async def test_a_record_the_user_can_no_longer_open_is_not_in_the_next_call(env: AsyncMock) -> None:
+    graph = _graph(_rows(2))
+    state = _state(graph)
+    _, before = await values.execute_find_records_by_value(state, kinds=["date"])
+    assert _listed(before) == ["r000", "r001"]
+
+    graph.access.revoke("r000", user="u1")
+    ok, after = await values.execute_find_records_by_value(state, kinds=["date"])
+
+    assert ok and _listed(after) == ["r001"] and "doc-r000" not in after
+    assert len(graph.access.batches) == 2
 
 
 async def test_unreadable_records_are_never_named(env: AsyncMock) -> None:
@@ -557,7 +571,9 @@ async def test_an_ambiguous_name_lists_who_it_may_be_and_lists_no_records(
 ) -> None:
     _linker(monkeypatch, "ambiguous", namesakes=[_candidate("p-1", "Sam Lee", "person"), _candidate("p-2", "Sam Ito", "person")])
     graph = _graph(_rows(3))
-    ok, body = await values.execute_find_records_by_value(_state(graph), name="Sam", amount_min=1)
+    state = _state(graph)
+    ok, body = await values.execute_find_records_by_value(state, name="Sam", amount_min=1)
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert not ok and "Sam Lee" in body and "Sam Ito" in body
     assert 'pass its id as entity_ids: Sam Lee: "p-1"; Sam Ito: "p-2"' in body
     graph.get_records_for_named_entities.assert_not_called()

@@ -560,7 +560,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:482c48dabaf0ce2e837c6425aefa8477fa738a7400f591b5f93ae2af2637e1f6",
+    "contextDigest": "sha256:6f8058a75523466cb9b150db2eb23a6acde04e8410dc8ddbc83ed732c9d724e2",
     "route": {
      "provider": "openai",
      "model": "scripted-model"

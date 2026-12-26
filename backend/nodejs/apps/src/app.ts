@@ -121,6 +121,7 @@ import {
   etcdNotCopied,
   recordEtcdCopy,
   recordStores,
+  declinesEtcd,
   checkStores,
   StoreRecordRefused,
 } from './libs/config/store-record';
@@ -214,7 +215,11 @@ import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_ro
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
 import {
   checkAndMigrateIfNeeded,
+  copyOutsideNamespaceWarning,
+  MIGRATION_FLAG_KEY,
+  unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
+  type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
 import { createTeamsRouter } from './modules/user_management/routes/teams.routes';
@@ -683,6 +688,7 @@ export class Application {
       // Initialize API Documentation
       this.apiDocsContainer = await ApiDocsContainer.initialize();
 
+      this.configureSecurityHeaders(appConfig);
       // Slack events proxy must be mounted before body-parsing middleware
       // so the raw request body is forwarded intact for signature verification
       this.setupSlackEventsProxy();
@@ -910,13 +916,8 @@ export class Application {
     };
   }
 
-  private configureMiddleware(appConfig: AppConfig): void {
-    // Unset means trust no proxy: req.ip is the socket address.
-    if (appConfig.trustProxy.warning) {
-      this.logger.warn(appConfig.trustProxy.warning);
-    }
-    this.app.set('trust proxy', appConfig.trustProxy.value);
-
+  // Before the raw-body routes as well, so their replies carry the headers too.
+  private configureSecurityHeaders(appConfig: AppConfig): void {
     this.headerPolicy = securityHeaderPolicy(
       process.env,
       editionBoot.cspSources,
@@ -935,6 +936,15 @@ export class Application {
       );
     }
     this.app.use(...securityHeaders(this.headerPolicy));
+  }
+
+  private configureMiddleware(appConfig: AppConfig): void {
+    // Unset means trust no proxy: req.ip is the socket address.
+    if (appConfig.trustProxy.warning) {
+      this.logger.warn(appConfig.trustProxy.warning);
+    }
+    this.app.set('trust proxy', appConfig.trustProxy.value);
+
     // Before the shared body parsers: reports arrive as application/csp-report or application/reports+json.
     this.app.use(createCspReportRouter(this.logger));
 
@@ -1108,6 +1118,11 @@ export class Application {
     // guard; each request answers 404 while the org's Labs scheduled runs is off.
     this.app.use(SCHEDULES_PREFIX, createScheduleRouter(this.esAgentContainer));
     this.app.use(TRIGGERS_PREFIX, createTriggerRouter(this.esAgentContainer));
+    // Ahead of the guard too: a publication can be listed and revoked whatever the harness switch says.
+    this.app.use(
+      PUBLICATIONS_PREFIX,
+      createPublicationRouter(this.esAgentContainer, { existingOnly: true }),
+    );
     this.app.use(AGENT_HARNESS_API_PREFIX, harnessNamespaceWhileOff());
     this.app.use(AGENT_HARNESS_INTERNAL_PREFIX, internalRoutesElsewhere());
     if (internalListenerWanted()) {
@@ -1805,19 +1820,11 @@ export class Application {
     if (stores.refusal) throw new StoreRecordRefused(stores.refusal);
     const configurationManagerConfig = loadConfigurationManagerConfig();
 
-    if (
-      configurationManagerConfig.storeType !== StoreType.Redis ||
-      !process.env.ETCD_URL
-    ) {
-      logger.debug(
-        'KV store is not Redis or etcd not available, skipping pre-init migration check',
-      );
+    if (configurationManagerConfig.storeType !== StoreType.Redis) {
+      logger.debug('KV store is not Redis, skipping pre-init migration check');
       return;
     }
 
-    logger.info('Checking KV store migration status before loading config...');
-    const copy = etcdCopy(process.env);
-    if (copy === 'never') return;
     const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
@@ -1835,11 +1842,70 @@ export class Application {
         tls: configurationManagerConfig.redisConfig.tls,
       },
     };
+    const migration = new KVStoreMigrationService(migrationConfig);
+    // only an install with a namespace can have had its copy made outside it
+    const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
+    const sayOutside = (found: CopiedOutside): void => {
+      if (found === true) logger.warn(copyOutsideNamespaceWarning(migration));
+      if (found === 'unknown')
+        logger.warn(unreadableOutsideNamespaceWarning(migration));
+    };
+
+    // Said on Redis before the record says it (recordStores, once the app is up): a start that dies in between, or a
+    // copy made without the namespace, must not lead a later start to copy etcd after all.
+    if (declinesEtcd(process.env)) {
+      try {
+        await this.startupRedisProvider();
+        await migration.markCompleted();
+      } catch (error) {
+        throw new StoreRecordRefused(
+          [
+            `PIPESHUB_STORES_CHANGE accepts Redis as it is, but the key ${migration.redisNames().key(MIGRATION_FLAG_KEY)},`,
+            `which says so, could not be written: ${(error as Error).message}.`,
+            'Nothing was changed. Make Redis reachable and writable, then start again with the code still set.',
+          ].join('\n'),
+        );
+      }
+      return;
+    }
+
+    const copy = etcdCopy(process.env);
+    // Once the record names Redis nothing is copied into it: the app only says where an earlier copy may lie.
+    if (copy === 'never' || !process.env.ETCD_URL) {
+      logger.debug('No copy to make, skipping pre-init migration check');
+      if (namespaced) {
+        try {
+          await this.startupRedisProvider();
+          sayOutside(await migration.copiedOutsideNamespace());
+        } catch (error) {
+          logger.warn('Could not look for a copy outside the namespace', {
+            error: (error as Error).message,
+          });
+        }
+      }
+      return;
+    }
+
+    logger.info('Checking KV store migration status before loading config...');
     // initialize() has not run yet, and the copy's first read already needs the provider
     await this.startupRedisProvider();
+    const outside = namespaced
+      ? await migration.copiedOutsideNamespace()
+      : false;
+    // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
+    // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
+    if (
+      copy === 'allowed' &&
+      outside !== false &&
+      (await migration.isRedisInUse())
+    ) {
+      sayOutside(outside);
+      return;
+    }
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
     const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
-      markEmpty: copy !== 'required',
+      // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
+      markEmpty: copy !== 'required' && outside === false,
     });
 
     if (migrationResult !== null) {
@@ -1864,20 +1930,17 @@ export class Application {
       );
     }
 
+    if ((migrationResult?.migratedKeys.length ?? 0) === 0) sayOutside(outside);
+
     if (copy === 'required') {
+      // the only way the record moves off etcd by itself, whoever copied or set the flag
       if (
-        migrationResult?.success !== true ||
-        migrationResult.migratedKeys.length === 0
+        !(await migration.holdsExactlyEtcd()) &&
+        // read again: another replica may have moved the record, and saved settings since
+        etcdCopy(process.env) !== 'never'
       ) {
-        // a flag an earlier start set says nothing about what etcd holds now
-        const earlier = await new KVStoreMigrationService(
-          migrationConfig,
-        ).isMigrationCompleted();
-        throw earlier
-          ? etcdCopiedEarlier(
-              process.env,
-              migrationConfig.redis.keyPrefix ?? 'pipeshub:kv:',
-            )
+        throw (await migration.isMigrationCompleted())
+          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
           : etcdNotCopied(process.env);
       }
       const warning = recordEtcdCopy(process.env);

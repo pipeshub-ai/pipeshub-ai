@@ -556,7 +556,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:389a61f6ac9d0653302b5e8728d008c7fe2a67a0c8a692b5d4d0620f67c12f3e",
+    "contextDigest": "sha256:26553a6de7542d131e4e38f59fa2c3b29127e5331b832cd160e1dcbd578bb3cf",
     "route": {
      "provider": "openai",
      "model": "scripted-model"
@@ -794,7 +794,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:8b62e6f97399e834a5b2bcbb8123a02b097fc7cc123af42973b3945d672847f6",
+    "contextDigest": "sha256:9fc55653bf84c7efca8c3fec2344e357e0569f0597b9047687fca030f760d5d4",
     "route": {
      "provider": "openai",
      "model": "scripted-model"

@@ -510,7 +510,7 @@ async def test_a_key_still_being_read_held_only_by_an_unreadable_record_does_not
     read = _counting_candidates(g, monkeypatch)
     with pytest.raises(attr.UnknownAttribute):
         await _require_held(g, _probe_catalog(g, ESC), ESC)
-    assert sum(read) == 1, read
+    assert read == [1, 1], "the one record fills the first scan's cap of one, so a wider scan reads it again and finds no other"
 
 
 async def test_a_key_still_being_read_is_found_on_the_one_readable_record_that_names_it_among_many_that_do_not(

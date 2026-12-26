@@ -115,7 +115,10 @@ def create_sandbox_container(client: Any, *, purpose: str = "run", **kwargs: Any
 
     Swap is off (``memswap_limit`` equal to ``mem_limit``), as the Docker
     proxy enforces, so the memory cap means the same with a socket mounted
-    straight from the daemon. The container carries ``sandbox_labels(purpose)``.
+    straight from the daemon. That is checked when the container is created:
+    with Docker's systemd cgroup driver and runc older than 1.6.0, a later
+    systemd reload can lift the kernel's swap limit of a container already
+    running, until it is created again. The container carries ``sandbox_labels(purpose)``.
 
     A Docker proxy older than the field refuses every create that sets it, so
     on that refusal the container is created without it, and later creates

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -26,8 +27,14 @@ from harness_core.driver import RunDriver
 from harness_core.effects.receipts import ExecutionReceipt
 from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.failpoints import registry as failpoints
-from harness_core.kernel.core.messages import ToolCall
+from harness_core.kernel.core.messages import ToolCall, ToolMessage
+from harness_core.kernel.core.turn_limit import (
+    failed_save_note,
+    save_round_note,
+    second_save_note,
+)
 from harness_core.kernel.durable import ToolContext
+from harness_core.kernel.durable.wrap import SAVE_REFUSED
 from harness_core.testing import (
     ManualClock,
     ModelScript,
@@ -362,3 +369,223 @@ async def test_rc_c5_a_crash_after_the_outcome_commit_never_calls_the_tool_again
     assert [o.data["status"] for o in outcomes] == ["ok"]
     assert _presented(journal) == ["report.csv"]
     assert _versions(artifacts) == 1
+
+
+# --- the wrap-up: a requested file is not lost at a limit ----------------------------------------------
+
+
+def _code(code: str) -> Reply:
+    return Reply(tool_calls=[ToolCallSpec(name=RUN_CODE, args={"code": code, "language": "python"})])
+
+
+async def _drive_to_limit(
+    input_text: str, *replies: Reply, max_turns: int = 3
+) -> tuple[Any, Any, ScriptedModelPort]:
+    clock = ManualClock()
+    journal = w.pipeshub_journal(clock=clock, lease_ms=30_000)
+    spec = w.pinned_spec(tool_ids=[], sandbox="agent-code")
+    spec = spec.model_copy(update={"budgets": spec.budgets.model_copy(update={"max_turns": max_turns})})
+    journal.admit("run-1", org_id=w.ORG, session_id="ses-1", spec=spec, input_text=input_text)
+    port = _port(*replies)
+    driver = RunDriver(
+        journal=journal,
+        assembler=w.ClaimAssembler(PipesHubRuntimeAssembler(w.Services(), model_factory=w.model_factory(port))),
+        clock=clock,
+    )
+    return await driver.run_claimed(await w.claim_next(journal)), journal, port
+
+
+def _footers(port: ScriptedModelPort, call: int) -> list[str]:
+    return [m.step_footer for m in port.calls[call].messages if getattr(m, "step_footer", "")]
+
+
+async def test_wu1_the_file_owed_at_the_turn_limit_is_saved_by_run_code_and_counted_as_saved(
+    executions: list[str],
+) -> None:
+    done, journal, port = await _drive_to_limit(
+        "make the report and save it as report.csv",
+        _code("print(1)"),
+        _code("print(2)"),
+        _code("print(3)"),
+        _code(CODE),
+        Reply(text="I saved report.csv."),
+    )
+    assert done.status == "completed"
+    assert _presented(journal) == ["report.csv"] and len(executions) == 4
+    assert save_round_note("turns") in _footers(port, 3)[-1]
+    assert {t.name for t in port.calls[3].tools or []} >= {"run_code"}
+    assert port.calls[3].tools == port.calls[2].tools
+    shown = "".join(f for call in range(len(port.calls)) for f in _footers(port, call))
+    assert "[loop: stale_rounds=0]" in shown and re.search(r"step \d", shown) is None and "without calling tools" not in shown
+    system = str(port.calls[0].system) + "".join(port.calls[0].system_blocks or [])
+    assert "[loop: stale_rounds=K]" in system and "step N/MAX" not in system
+    (completed,) = [e for e in journal.events("ses-1") if e.type == "run.completed"]
+    assert completed.data["truncatedBy"] == "turns"
+
+
+async def test_wu2_a_file_saved_before_the_limit_still_gets_the_closing_step_and_no_more(executions: list[str]) -> None:
+    done, journal, port = await _drive_to_limit(
+        "make the report and save it as report.csv",
+        _code(CODE),
+        _code("print(2)"),
+        _code("print(3)"),
+        Reply(text="I saved report.csv."),
+    )
+    assert done.status == "completed" and len(port.calls) == 4 and len(executions) == 3
+    assert port.calls[-1].tool_choice is None and save_round_note("turns") in _footers(port, 3)[-1]
+    assert _presented(journal) == ["report.csv"]
+
+
+def _tool(tool_name: str, **args: Any) -> Reply:  # noqa: ANN401
+    return Reply(tool_calls=[ToolCallSpec(name=tool_name, args=args)])
+
+
+def _offered(port: ScriptedModelPort, call: int) -> set[str]:
+    return {t.name for t in port.calls[call].tools or []}
+
+
+_SAVE_ARTIFACT = "artifacts__save_artifact"
+_MARKDOWN = {"name": "report.md", "content": "# x", "mime_type": "text/markdown"}
+# A document script that never reaches its save: it names the output folder and dies first.
+_BROKEN = "import os\nout = os.environ['OUTPUT_DIR']\nraise SystemExit({n})"
+
+
+async def test_wu3_scripts_that_fail_to_write_the_file_are_not_replaced_by_a_paste(executions: list[str]) -> None:
+    """A run no limit cut: the document script fails three ways and the model pastes the file into its reply."""
+    done, journal, port = await _drive_to_limit(
+        "write the certificate review and save it as report.csv",
+        _code(_BROKEN.format(n=1)),
+        _code(_BROKEN.format(n=2)),
+        _code(_BROKEN.format(n=3)),
+        Reply(text="Here are both files, pasted: ..."),
+        _code(CODE),
+        Reply(text="I saved report.csv."),
+        max_turns=15,
+    )
+    assert done.status == "completed" and len(executions) == 4
+    assert _presented(journal) == ["report.csv"]
+    assert failed_save_note() in str([m.content for m in port.calls[4].messages])
+    assert port.calls[4].tools == port.calls[3].tools
+    (completed,) = [e for e in journal.events("ses-1") if e.type == "run.completed"]
+    assert "truncatedBy" not in completed.data
+
+
+async def test_wu4_a_script_that_only_computes_and_fails_does_not_delay_the_answer() -> None:
+    done, _, port = await _drive_to_limit(
+        "how much did we spend on travel?",
+        _code("raise SystemExit(2)"),
+        Reply(text="About 400 USD."),
+        max_turns=15,
+    )
+    assert done.status == "completed" and len(port.calls) == 2
+
+
+async def test_wu5_a_refused_docx_save_is_followed_by_the_script_that_writes_it() -> None:
+    done, journal, port = await _drive_to_limit(
+        "write it up as report.docx",
+        _code("print(1)"),
+        _code("print(2)"),
+        _code("print(3)"),
+        _tool(_SAVE_ARTIFACT, name="report.docx", content="# x", mime_type="text/markdown"),
+        _code("import os\nopen(os.path.join(os.environ['OUTPUT_DIR'], 'report.docx'), 'w').write('x')"),
+        Reply(text="Saved."),
+    )
+    assert done.status == "completed" and len(port.calls) == 6 == 3 + 3
+    assert _presented(journal) == ["report.docx"]
+    assert {_SAVE_ARTIFACT, "run_code"} <= _offered(port, 3) and port.calls[5].tool_choice == "none"
+
+
+async def test_wu6_a_save_through_call_tool_runs_in_the_closing_step() -> None:
+    done, journal, port = await _drive_to_limit(
+        "write it up as report.md",
+        _code("print(1)"),
+        _code("print(2)"),
+        _code("print(3)"),
+        _tool("call_tool", name=_SAVE_ARTIFACT, arguments=_MARKDOWN),
+        Reply(text="Saved."),
+    )
+    assert done.status == "completed" and _presented(journal) == ["report.md"]
+
+
+async def test_wu7_a_question_for_the_person_near_the_limit_reaches_them() -> None:
+    done, journal, port = await _drive_to_limit(
+        "write the report for my region and save it as report.md",
+        _code("print(1)"),
+        _code("print(2)"),
+        _tool(
+            "internaltools__ask_user_question",
+            user_intent="pick",
+            questions=[{"question": "Which region?", "options": [{"label": "East"}, {"label": "West"}]}],
+        ),
+        Reply(text="I have asked which region."),
+    )
+    results = [str(m.content) for m in done.transcript if isinstance(m, ToolMessage)]
+    assert done.status == "completed" and len(results) == 3
+    # The tool ran (its own rules may ask for a search first); the wrap-up refused nothing.
+    assert not any(SAVE_REFUSED in r for r in results)
+
+
+async def test_wu8_a_word_document_still_missing_after_the_step_gets_the_second_one() -> None:
+    """Cut by turns, the closing step saves the JSON and a text draft, not the .docx the request names."""
+    done, journal, port = await _drive_to_limit(
+        "write the review as a Word document I can send round, review.docx. Also save the answer as answer.json.",
+        _code("print(1)"),
+        _code("print(2)"),
+        _code("print(3)"),
+        Reply(tool_calls=[
+            ToolCallSpec(name=_SAVE_ARTIFACT, args={"name": "answer.json", "content": "{}", "mime_type": "application/json"}),
+            ToolCallSpec(name=_SAVE_ARTIFACT, args={**_MARKDOWN, "name": "review.md"}),
+        ]),
+        _code("import os\nopen(os.path.join(os.environ['OUTPUT_DIR'], 'review.docx'), 'w').write('x')"),
+        Reply(text="Saved."),
+    )
+    assert done.status == "completed" and len(port.calls) == 6
+    assert sorted(_presented(journal)) == ["answer.json", "review.docx", "review.md"]
+    assert "run_code" in _offered(port, 4)
+    assert second_save_note("turns") in _footers(port, 4)[-1]
+
+
+
+def _sent(call: Any) -> tuple[list[str], list[str], list[str]]:  # noqa: ANN401
+    """What a provider caches, in the order it sends it: the tools, the system prompt, the messages."""
+    return (
+        [t.model_dump_json() if hasattr(t, "model_dump_json") else repr(t) for t in call.tools or []],
+        [str(call.system), *(call.system_blocks or [])],
+        [m.model_dump_json() for m in call.messages],
+    )
+
+
+def _assert_prefix_kept(port: ScriptedModelPort, calls: range) -> None:
+    for n in calls:
+        (tools, system, before), (next_tools, next_system, after) = _sent(port.calls[n - 1]), _sent(port.calls[n])
+        assert next_tools == tools, f"call {n}: the tool list changed"
+        assert next_system == system, f"call {n}: the system prompt changed"
+        assert after[: len(before)] == before, f"call {n}: an earlier message changed"
+
+
+async def test_wu9_every_closing_round_of_a_cut_run_keeps_the_prefix_of_the_round_before(executions: list[str]) -> None:
+    done, _, port = await _drive_to_limit(
+        "make the report and save it as report.csv",
+        _code("print(1)"),
+        _code("print(2)"),
+        _code("print(3)"),
+        _code("print(4)"),
+        _code(CODE),
+        Reply(text="I saved report.csv."),
+    )
+    assert done.status == "completed" and len(port.calls) == 6
+    _assert_prefix_kept(port, range(3, 6))
+    assert port.calls[5].tool_choice == "none"
+
+
+async def test_wu10_the_rounds_after_a_failed_save_keep_the_prefix_of_the_round_before(executions: list[str]) -> None:
+    done, _, port = await _drive_to_limit(
+        "write the certificate review and save it as report.csv",
+        _code(_BROKEN.format(n=1)),
+        Reply(text="Here is the file, pasted: ..."),
+        _code(CODE),
+        Reply(text="I saved report.csv."),
+        max_turns=15,
+    )
+    assert done.status == "completed" and len(port.calls) == 4
+    _assert_prefix_kept(port, range(1, 4))

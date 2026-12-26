@@ -595,6 +595,8 @@ record_schema = {
             "valuesAsOf": {"type": ["string", "null"]},
             # The source's own version stamp (epoch ms), written by the connector with the core fields.
             "sourceVersion": {"type": ["number", "null"]},
+            # Whether the content is live at its source (app/models/content_state.py). A pattern, not an enum, as above.
+            "contentState": {"type": ["string", "null"], "pattern": "^[a-z_]{1,32}$"},
             # Set by the store on every write (computed values, app/services/graph_db/attr_rev.py).
             "attrRev": {"type": ["number", "null"]},
             "changedAt": {"type": ["number", "null"]},
@@ -708,7 +710,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 23
+RECORD_SCHEMA_GENERATION = 24
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

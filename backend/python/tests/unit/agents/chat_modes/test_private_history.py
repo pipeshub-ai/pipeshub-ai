@@ -242,6 +242,37 @@ class TestOnlyCitationsChange:
     def test_a_link_to_a_loosely_written_id_of_an_earlier_turn_keeps_only_its_words(self, target: str) -> None:
         # Left as it was, this turn's filter would read the target as this turn's ref1, another source.
         assert replayable_answer(f"See [the guide]({target}) for the cap.") == "See the guide for the cap."
+        assert replayable_answer(f"They closed [527]({target}) tickets.") == "They closed 527 tickets."
+
+    @pytest.mark.parametrize("target", ["ref124,ref125", "ref125, ref124", "[ref125, ref124]"])
+    def test_a_link_to_a_group_of_ids_keeps_its_words_and_not_the_number_of_one(self, target: str) -> None:
+        assert replayable_answer(f"Fact [124]({target}).") == "Fact."
+        assert replayable_answer(f"They closed [527]({target}) tickets.") == "They closed 527 tickets."
+
+    @pytest.mark.parametrize("target", ["/record/abc/preview#:~:text=start,end", "/record/abc#a;b"])
+    def test_a_record_link_with_a_comma_or_semicolon_of_its_own_keeps_only_its_words(self, target: str) -> None:
+        assert replayable_answer(f"See [the plan]({target}) today.") == "See the plan today."
+
+    def test_numbers_in_code_or_on_images_make_no_figure_a_badge(self) -> None:
+        links = " ".join(f"[{n}](https://example.com/{n})" for n in range(1, 100))
+        images = " ".join(f"![{n}](https://example.com/{n}.png)" for n in range(1, 100))
+        for shown in (f"```\n{links}\n```\n", f"{images}\n"):
+            answer = f"{shown}They closed [100](https://example.com/count) tickets."
+            assert replayable_answer(answer) == answer
+
+    def test_several_short_numbers_are_a_citation_and_a_spaced_figure_is_not(self) -> None:
+        page = "https://app.test/record/r-1/preview"
+        assert replayable_answer(f"Fact [1 2]({page}).") == "Fact."
+        assert replayable_answer(f"They sold [10 000]({page}) units.") == "They sold 10 000 units."
+        hours = "Support is open [24 7](https://acme.example/support)."
+        assert replayable_answer(hours) == hours
+
+    def test_a_badge_numbered_over_99_goes_and_a_figure_stays(self) -> None:
+        for page in ("https://example.com/page", "https://app.test/record/r-1/preview"):
+            badges = " ".join(f"[{n}]({page}?{n})" for n in range(1, 102))
+            assert replayable_answer(f"Sources {badges}.") == "Sources."
+            kept = replayable_answer(f"They closed [527]({page}) tickets [1]({page}).")
+            assert "527" in kept and "[1]" not in kept
 
     def test_an_unclosed_fence_keeps_the_rest_as_code(self) -> None:
         answer = f"Text [1]({_LINK}).\n```\ncode [1]({_LINK})"

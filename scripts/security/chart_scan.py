@@ -98,7 +98,8 @@ def overlay_required(overlay: Path = OVERLAY, marker: Path = OVERLAY_MARKER) -> 
         return ()
     listing = overlay / "required-profiles.txt"
     if not _present(listing):
-        raise ScanError(f"{overlay.name}/required-profiles.txt is missing: list the overlay's own chart profiles there")
+        raise ScanError(f"{overlay.name}/required-profiles.txt is missing: list the overlay's own chart profiles "
+                        "there (empty when it has none)")
     names = [line.strip() for line in listing.read_text(encoding="utf-8").splitlines()]
     return tuple(n for n in names if n and not n.startswith("#"))
 

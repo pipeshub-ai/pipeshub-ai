@@ -38,6 +38,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    write_org,
 )
 
 if TYPE_CHECKING:
@@ -105,6 +106,7 @@ def _world() -> tuple[list[dict], list[dict]]:
 
 
 async def _load(graph: IGraphDBProvider, nodes: list[dict], edges: list[dict], sid, org: str) -> None:
+    await write_org(graph, org)
     kind_of = {n["id"]: n["kind"] for n in nodes}
     for kind, coll in NODE_TARGETS.items():
         rows = [

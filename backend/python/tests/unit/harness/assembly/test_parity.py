@@ -24,6 +24,7 @@ from app.harness.assembly.tool_environment import (
 )
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
 from harness_core.testing.durable import ScriptedModelPort
+from tests.harness_replay.wire import without_loop_wording
 from tests.unit.agents.adapter.conftest import FakeChatModel
 
 from . import world as w
@@ -192,7 +193,8 @@ async def test_pr2_the_system_prompt_is_the_legacy_prompt(chat_mode: str) -> Non
     plan_line = f"- **{PLAN_TOOL}**: Show the user your plan for multi-step work.\n"
     assert (plan_line in durable, PLAN_TOOL in names) == (True, True)
     durable = durable.replace(plan_line, "")
-    assert clock.sub("<now>", durable) == clock.sub("<now>", legacy)
+    # The two loops word their limits differently (tests/harness_replay/wire.py).
+    assert without_loop_wording(clock.sub("<now>", durable)) == without_loop_wording(clock.sub("<now>", legacy))
     assert [n for n in names if n != PLAN_TOOL] == [
         t.name for t in legacy_runtime.tool_registry.schemas(legacy_agent.spec.tool_names) if t.name not in SANDBOX
     ]

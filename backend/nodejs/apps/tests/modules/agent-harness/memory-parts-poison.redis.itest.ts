@@ -1,5 +1,5 @@
 /**
- * MEM-V2 V1.1 PR 3 (QA-P3-8): on a real Redis broker, one conversation whose sync always fails with an ordinary error
+ * MEM-V2 V1.1 PR 3: on a real Redis broker, one conversation whose sync always fails with an ordinary error
  * (a code fault, not `PartPoisonError`) neither stops the consumers nor holds back the conversations around it: it is
  * retried, then parked as `retry_exhausted`; 30 healthy conversations published behind it all register, and a change
  * published after it is still applied. QA's Kafka probe (`qa-p3r-kafka.itest.ts`, K2) covers the same on Kafka.
