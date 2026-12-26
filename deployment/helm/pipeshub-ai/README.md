@@ -79,6 +79,29 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
 
+Creating the first account asks for a one-time setup token, so nobody else can claim the new install. Releases up to
+1.3.0 do not ask: until an account exists, anyone who reaches the app can create it. The chart's NOTES show how to read
+the token:
+
+```bash
+kubectl get secret pipeshub-ai-secrets --namespace pipeshub-local -o jsonpath='{.data.setup-token}' | base64 -d
+```
+
+Set it yourself with `setupToken` (16 to 256 printable ASCII characters; letters, digits, `-` and `_` are safest). Otherwise it is derived from `secretKey`, so `helm template`
+and GitOps renders agree. Pods read it when they start: after changing only `setupToken`, restart them
+(`kubectl rollout restart deployment/pipeshub-ai -n pipeshub-local`). With existing or external secrets, add `setup-token` to the app
+secret, or read the one the app logs at every start until the first account exists (every app pod logs the same one):
+
+```bash
+kubectl logs --namespace <namespace> -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main \
+  -c pipeshub-ai --prefix --tail=-1 | grep "Setup token"
+```
+
+A token the app is given (yours, or the one the chart derives) works again if the organisation is later deleted, which
+only its administrator can do; change it then if that matters. A token the app makes itself does not. Sign-up attempts are limited to 10 a minute per caller address:
+behind a proxy, set the chart value `trustProxy` (already `1` when `ingress.enabled`), or others' attempts count against
+yours.
+
 Every preset runs the slim image (~1.3 GB smaller; the embedding model downloads on first use):
 `image.variant: slim` makes the default tag `<appVersion>-slim`, and `values-local.yaml` uses Docker Hub's `slim`
 tag. For the full image, with the model built in (nodes that cannot reach the model hub), add:
@@ -624,6 +647,15 @@ label is read when a pod is created:
 ```bash
 kubectl label namespace <namespace> elbv2.k8s.aws/pod-readiness-gate-inject=enabled
 ```
+
+## Which stores a release uses
+
+The chart names every store to the app, so a new default in the application never moves a release to an empty store.
+The graph database, key-value store, broker and Redis mode are in the pods' `env`. The document store (`DOC_STORE`),
+vector store (`VECTOR_DB_TYPE`), `REDIS_DB` and `REDIS_KV_PREFIX` come from the `<fullname>-store-defaults`
+ConfigMap, which the pods read before `extraEnvFrom`: an `extraEnv` or `extraEnvFrom` entry of the same name wins.
+The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`.
+Do not change which store a running release uses without moving its data first.
 
 ## Upgrading Qdrant
 

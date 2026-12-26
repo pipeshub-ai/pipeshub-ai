@@ -141,6 +141,18 @@ describe("a project's tools as the caller sees and saves them", () => {
     expect(await toolsToSave(appConfig, req(), project(), undefined, removed)).to.deep.equal(
       STORED.filter((tool) => tool !== 'mcp_git_hub_list'),
     )
+    // The page sends its list too: it names every tool that is left, so nothing has to be listed.
+    expect(await toolsToSave(appConfig, req(), project(['mcp_git_hub_list']), [], removed)).to.deep.equal([])
+    const rest = ['jira.search', standIn('mcp_git_list')]
+    expect(await toolsToSave(appConfig, req(), project(['mcp_git_list', 'mcp_git_hub_list']), rest, removed)).to.deep.equal([
+      'jira.search',
+      'mcp_git_list',
+    ])
+    // One left out without its stand-in, or a new one, still needs the list.
+    for (const [sent, stored] of [[[], ['mcp_git_list', 'mcp_git_hub_list']], [['mcp_git_list'], ['mcp_git_hub_list']]] as const) {
+      const refused = await toolsToSave(appConfig, req(), project([...stored]), [...sent], removed).catch((error: unknown) => error)
+      expect(refused).to.be.instanceOf(ServiceUnavailableError)
+    }
   })
 
   it('with MCP servers switched off, or not allowed to the token, other tools are saved and the MCP ones stay', async () => {

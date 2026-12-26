@@ -380,6 +380,14 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
       expect(reopenAfter(['kb-1'])?.filters).toEqual({ apps: ['app-1'], kb: [] });
     });
+
+    it('a source left on, when the question named that same one', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
+      const next = reopenAfter(['app-1']);
+      expect(next?.filters).toEqual({ apps: ['app-1'], kb: [] });
+      expect(next).not.toHaveProperty('noSources');
+    });
   });
 
   /** The project page hands its picks over, and the chat page asks before it has read the project. */
@@ -646,6 +654,17 @@ describe("a project with a source the person can't open", () => {
   it('taking off only the one that cannot be opened asks the others', () => {
     open([HIDDEN]);
     takeOff(HIDDEN);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+  });
+
+  it('one taken off that cannot be opened stays off in an old chat, also when it opens later', () => {
+    open([HIDDEN]);
+    takeOff(HIDDEN);
+    const asked = ask();
+    useChatStore.getState().setProjectScope(null);
+    restoreAppliedFilters(asked.appliedFilters, false, 'p1');
+    open([HIDDEN]);
+    open([], { apps: ['app-1'], kb: ['kb-1', 'kb-opened'] });
     expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
   });
 

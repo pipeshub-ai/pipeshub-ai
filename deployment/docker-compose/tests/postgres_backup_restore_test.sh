@@ -323,7 +323,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
   scripts/pg-restore.sh "$(sql -c "select clock_timestamp() + interval '1 hour'")" --into "$copy" > "$work/quiet-time.log" 2>&1 || rc=$?
   check "$major: a time after the last archived commit is refused before anything is restored" \
     "$rc $(grep -c 'latest reachable point from that backup is its last commit' "$work/quiet-time.log") $($DOCKER volume ls -q | grep -cx "$copy")" "4 1 0"
-  # the restored copies run as one-off pg-backup containers, which mount the data volume too: they go first, as the docs say
+  # the restored copies run as one-off pg-restore-copy containers, which mount the data volume too: they go first, as the docs say
   for c in "${copies[@]}"; do $DOCKER rm -f "$c" >/dev/null 2>&1 || true; $DOCKER volume rm "$c" >/dev/null 2>&1 || true; done; copies=()
   change 5
   seg="$(sql -c 'select pg_walfile_name(pg_current_wal_lsn())')"; sql -c "select pg_switch_wal()" >/dev/null

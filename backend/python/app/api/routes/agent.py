@@ -143,6 +143,7 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_closed_own_collections,
     hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
@@ -239,7 +240,8 @@ from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
-    pass
+    from app.harness.assembly.descriptor_pins import ToolDescriptors
+    from app.harness.mcp_hub.run_pinning import McpRunPinning
 
 from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
 from app.modules.agents.chat_extension import get_chat_extension
@@ -1947,6 +1949,10 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_closed_own_collections(
+            services["graph_provider"], [(agent.get("createdBy"), agent.get("knowledge") or [])], user_doc["_key"], org_key,
+            services["logger"],
+        )
         await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
@@ -2078,7 +2084,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
         await hide_gone_nodes(
             services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
         )
-        await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
+        await _hide_frozen_names(request, services["graph_provider"], agent_id, wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
@@ -2215,12 +2221,20 @@ def _first_problem(error: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'not valid')}"
 
 
-async def _hide_frozen_names(request: Request, graph: IGraphDBProvider, definition: dict[str, Any], user_id: str) -> None:
-    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader."""
+async def _hide_frozen_names(
+    request: Request, graph: IGraphDBProvider, agent_id: str, definition: dict[str, Any], user_id: str,
+) -> None:
+    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader, and a
+    collection in the reader's own agent only while they can open it."""
     knowledge = definition.get("knowledge") or []
     await with_current_limits(graph, knowledge)
     await hide_names_the_viewer_cannot_open(
         graph, [knowledge], user_id, current_org_id(), is_admin=is_request_admin(request),
+    )
+    agent = await graph.get_document(agent_id, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True)
+    user_doc = await _get_user_document(user_id, graph, _log)
+    await hide_closed_own_collections(
+        graph, [((agent or {}).get("createdBy"), knowledge)], user_doc["_key"], current_org_id(), _log,
     )
 
 
@@ -2257,7 +2271,7 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         )
         # A source hidden from the reader is named by its id, which the portable form leaves out as a gone source.
         definition = copy.deepcopy(definition)
-        await _hide_frozen_names(request, graph, definition, user_context["userId"])
+        await _hide_frozen_names(request, graph, agent_id, definition, user_context["userId"])
         llm_entries = await configured_llm_entries(services["config_service"], fresh=True)
         try:
             agent = portable_agent(definition, llm_entries)
@@ -2458,8 +2472,8 @@ async def get_agent_run_definition(
     agent has none: a run that ran before versions is never refused for a missing version.
 
     ``mcpFirstUse`` (ADR-OWD-07 D-LAZY-2): Node's claim is for a worker that lists each MCP server at the run's first use
-    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
-    servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
+    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; its ``allTools``
+    servers and the default chat's are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
 
     ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
@@ -2540,6 +2554,9 @@ async def get_agent_run_definition(
                 agent["mcpServers"], config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
             )
             agent = {**agent, "mcpServers": usable}
+        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
+        if first_use and mcp_enabled:
+            agent = await _with_all_tools_servers(agent, pinning, ToolDescriptors(config_service))
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -2567,7 +2584,6 @@ async def get_agent_run_definition(
             )
             return McpListing(live, answered, failures)
 
-        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
         listing_due = not first_use and mcp_enabled and bool(servers) and bool(definition.mcp_servers)
         definition = await pinning.agent_definition(
             definition, ToolDescriptors(config_service), list_servers if listing_due else None
@@ -2585,6 +2601,24 @@ async def get_agent_run_definition(
     except Exception as e:
         _log.error(f"Error resolving agent run definition: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent")) from e
+
+
+async def _with_all_tools_servers(
+    agent: dict[str, Any], pinning: "McpRunPinning", descriptors: "ToolDescriptors",
+) -> dict[str, Any]:
+    """The agent with each ``allTools`` server granted as the default chat's servers are: whole at first use, or the
+    approved tools under an edition's approval gate. A server granted whole keeps its saved list, which is what a turn
+    that names its tools may choose from."""
+    servers = agent.get("mcpServers") or []
+    every = [server for server in servers if server.get("allTools") is True and server.get("instanceId")]
+    if not every:
+        return agent
+    named, _ = await pinning.assistant_servers(every, descriptors, first_use=True, list_servers=None)
+    granted = {
+        server["instanceId"]: {**server, "tools": saved.get("tools") or []} if server.get("atFirstUse") else server
+        for saved, server in zip(every, named, strict=True)
+    }
+    return {**agent, "mcpServers": [granted.get(server.get("instanceId"), server) for server in servers]}
 
 
 async def _assistant_run_definition(
@@ -2804,6 +2838,13 @@ async def get_agents(
             user_context["userId"],
             org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_closed_own_collections(
+            services["graph_provider"],
+            [(agent.get("createdBy"), agent.get("knowledge") or []) for agent in agents if isinstance(agent, dict)],
+            user_key,
+            org_key,
+            services["logger"],
         )
         await hide_gone_nodes(
             services["graph_provider"],
@@ -3878,6 +3919,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 hidden_connector_ids = await hide_limited_names(
                     graph_provider, agent_knowledge, user_context.get("userId", ""), org_key, logger,
                     is_admin=is_request_admin(request),
+                )
+                # Read here: a policy may answer as another identity than the person asking.
+                asking = await get_user_or_503(graph_provider, user_context.get("userId", "")) or {}
+                await hide_closed_own_collections(
+                    graph_provider, [(agent.get("createdBy"), agent_knowledge)], asking.get("_key") or "", org_key, logger,
                 )
                 # Anyone the agent is shared with may use a service agent, so it keeps only the sources
                 # shared with the org, and a collection (the caller's project collection included) only

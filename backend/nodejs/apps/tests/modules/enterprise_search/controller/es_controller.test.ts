@@ -1597,6 +1597,19 @@ describe('Enterprise Search Controller', () => {
           ],
         },
       ])
+      // Who attached a cited file is read from all of the chat's messages.
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves([
+        { messageType: 'user_query', senderId: VALID_OID, attachments: [{ recordId: 'att-chip' }], citations: [] },
+        {
+          messageType: 'bot_response',
+          requestedBy: VALID_OID,
+          attachments: [],
+          citations: [
+            { citationId: { metadata: { recordId: 'att-cite', connector: 'ATTACHMENTS' } } },
+            { citationId: { metadata: { recordId: 'kb-doc', connector: 'KNOWLEDGE_BASE' } } },
+          ],
+        },
+      ])
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -1648,13 +1661,15 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(ChatSession, 'findOne').returns(findOneChain as any)
       restoreIfStubbed(ChatSessionMessage, 'countDocuments')
       sinon.stub(ChatSessionMessage, 'countDocuments').resolves(40)
-      stubGetMessages(ChatSessionMessage, [
+      const messages = [
         {
           messageType: 'user_query',
           content: 'old ss',
           attachments: [{ recordId: 'att-old' }],
         },
-      ])
+      ]
+      stubGetMessages(ChatSessionMessage, messages)
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(messages)
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })

@@ -70,7 +70,8 @@ NO_RECORD_WRITE = frozenset("""
     delete_kb_hub_app delete_org_data_page delete_orphan_named_entities delete_parent_child_edge_to_record
     delete_sync_points_by_connector_id delete_team_member_edges delete_unlinked_taxonomy_nodes disconnect
     drop_record_group_walk_index drop_redundant_group_edges ensure_all_team_with_users ensure_pipeline_schema
-    ensure_record_change_index ensure_record_group_walk_index ensure_schema ensure_team_app_edge external_memberships_kept
+    ensure_record_change_index ensure_record_group_walk_index ensure_schema ensure_team_app_edge explain_graph
+    external_memberships_kept
     kb_exists kh_scope_enabled kh_scope_forget kh_scope_mark_changed kh_scope_mark_stale kh_scope_reset_syncing
     kh_scope_restamp_stale kh_scope_stamp kh_scope_sync_ended lock_external_app_memberships lock_grant_apps
     log_scope_deletion migrate_agent_hub_knowledge migrate_person_to_user name_knowledge_hub_parents organization_exists

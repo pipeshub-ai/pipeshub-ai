@@ -16,7 +16,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
-    link_referrers link_key_states owed_link_holders owed_link_keys link_backfill_page
+    link_referrers link_key_states owed_link_holders owed_link_keys link_backfill_page link_catchup_page
     read_deletion_log get_records_changed_since get_connector_record_keys read_resolved_values
     count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
@@ -115,7 +115,7 @@ HARMLESS = frozenset("""
     kh_scope_forget kh_scope_mark_changed kh_scope_mark_stale kh_scope_reset_syncing kh_scope_restamp_stale kh_scope_stamp
     kh_scope_sync_ended mark_orphan_named_entities migrate_agent_hub_knowledge migrate_person_to_user move_taxonomy_edges
     name_knowledge_hub_parents normalize_folder_mime_types organization_exists page_entity_index_source
-    page_records_for_vector_membership_backfill permission_hierarchy_view permission_stamp_graph store_time
+    page_records_for_vector_membership_backfill permission_hierarchy_view permission_stamp_graph explain_graph store_time
     lock_external_app_memberships lock_grant_apps reap_stale_external_app_relations restore_external_memberships stash_external_memberships external_memberships_kept record_purge_failure records_accept_indexed_copy reindex_record_group_records
     reap_stale_external_app_relations record_purge_failure reset_stuck_purges backfill_trash_timestamps records_accept_indexed_copy reindex_record_group_records
     reindex_single_record remove_authenticated_as remove_listed_authenticator_links set_directory_link remove_dangling_team_edges remove_kb_permission limit_project_files_access set_project_files_team_level remove_sync_point

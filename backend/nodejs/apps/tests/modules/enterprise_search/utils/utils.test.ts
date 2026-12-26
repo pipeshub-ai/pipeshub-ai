@@ -1293,15 +1293,15 @@ describe('Enterprise Search Utils', () => {
   // sortMessages
   // -----------------------------------------------------------------------
   describe('sortMessages', () => {
-    it('should sort messages by createdAt ascending by default', () => {
+    it('keeps the stored order by default, whatever the times say', () => {
       const messages: any[] = [
         { createdAt: new Date('2024-01-02'), content: 'second' },
         { createdAt: new Date('2024-01-01'), content: 'first' },
       ]
       const result = sortMessages(messages, { field: 'createdAt' })
 
-      expect(result[0]!.content).to.equal('first')
-      expect(result[1]!.content).to.equal('second')
+      expect(result[0]!.content).to.equal('second')
+      expect(result[1]!.content).to.equal('first')
     })
 
     it('should handle empty array', () => {
@@ -1432,6 +1432,13 @@ describe('Enterprise Search Utils', () => {
   // buildConversationResponse
   // -----------------------------------------------------------------------
   describe('buildConversationResponse', () => {
+    it('says a chat is temporary, and nothing for any other', () => {
+      const page = { page: 1, limit: 20, skip: 0, totalMessages: 0, hasNextPage: false, hasPrevPage: false }
+      const chat: any = { _id: 'conv-1', userId: VALID_OID, orgId: VALID_OID2, initiator: new mongoose.Types.ObjectId(VALID_OID), sharedWith: [] }
+      expect(buildConversationResponse({ ...chat, isTemporary: true }, VALID_OID, page, []).isTemporary).to.equal(true)
+      expect(buildConversationResponse({ ...chat, isTemporary: false }, VALID_OID, page, []).isTemporary).to.equal(undefined)
+    })
+
     it('should build response from conversation document', () => {
       const initiatorId = new mongoose.Types.ObjectId(VALID_OID)
       const conversation: any = {
@@ -3103,14 +3110,14 @@ describe('Enterprise Search Utils - coverage', () => {
   // sortMessages
   // -----------------------------------------------------------------------
   describe('sortMessages', () => {
-    it('should sort by createdAt field', () => {
+    it('keeps the stored order for createdAt', () => {
       const messages = [
         { createdAt: new Date('2024-02-01'), content: 'b' },
         { createdAt: new Date('2024-01-01'), content: 'a' },
       ]
       const result = sortMessages(messages as any, { field: 'createdAt' })
-      expect(result[0]!.content).to.equal('a')
-      expect(result[1]!.content).to.equal('b')
+      expect(result[0]!.content).to.equal('b')
+      expect(result[1]!.content).to.equal('a')
     })
 
     it('should handle null createdAt gracefully', () => {
@@ -4104,6 +4111,7 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4133,6 +4141,7 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4244,11 +4253,15 @@ describe('chatSessions helpers', () => {
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
-    const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files }, $inc: { contentRev: 1 } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] }, $inc: { contentRev: 1 } })
+    const stored = { attachments: [{ recordId: 'rec-1' }, { recordId: 'rec-2' }], filesPutBy: [{ recordId: 'rec-2', userId: 'ann' }] }
+    sinon.stub(ChatSessionMessage, 'findOne').returns({ session: () => ({ lean: async () => stored }) } as any)
+    const attachments = [{ recordId: 'rec-1', recordName: 'a.pdf' }, { recordId: 'rec-2' }, { recordId: 'rec-3' }]
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments, putBy: 'eve' }))
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments: [], putBy: 'eve' }))
+    // Files it had stay whose they were; the new one is the editor's.
+    const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {

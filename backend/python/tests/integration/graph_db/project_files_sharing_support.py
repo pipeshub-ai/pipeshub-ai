@@ -504,7 +504,7 @@ async def check_an_owner_is_a_user_of_the_organization(graph: IGraphDBProvider, 
     owner is then given the grant, if they are an active user of the organization, and the kept one's goes."""
     run = uuid.uuid4().hex[:10]
     named, former, inactive = people = [f"{who}-owner-{run}" for who in ("named", "former", "inactive")]
-    elsewhere, unknown, whole, other_org = f"elsewhere-{run}", f"unknown-{run}", f"whole-{run}", f"other-owner-{run}"
+    elsewhere, unknown, whole, other_org = f"elsewhere-{run}", f"unknown-{run}", f"whole-{run}", uuid.uuid4().hex[:24]
     made: list[str] = []
 
     async def edges(kb_id: str) -> dict[str, str | None]:
