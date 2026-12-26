@@ -1801,6 +1801,29 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       }
     });
 
+    it.each([['its words', false], ['its words and files', true]])('keeps %s when the box itself goes during that check', async (_label, files) => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const onDeleteFile = vi.fn();
+      const { unmount } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      if (files) await act(async () => pick(pdf()));
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      unmount();
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      const { queue, composerRestore } = useChatStore.getState().slots[slotId];
+      if (files) {
+        expect(onDeleteFile).not.toHaveBeenCalled();
+        expect(queue).toMatchObject([{ query: 'Edited question', attachments: [ref('rec-new')] }]);
+      } else expect(composerRestore).toBe('Edited question');
+    });
+
     it('a question asked while no pick could be opened is not regenerated in everything', async () => {
       openActiveConversation();
       loseSource(refusedStill);
