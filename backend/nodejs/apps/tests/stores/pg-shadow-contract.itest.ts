@@ -3,7 +3,7 @@
  * wrapper, and PostgreSQL is asked the same reads behind it. The data exists on MongoDB only, so the shadow reads differ or find
  * nothing: that is counted, and the caller never sees it.
  *
- *   MONGO_IT_URI=mongodb://127.0.0.1:27017 REPLICA_SET_AVAILABLE=false npm run test:pg-stores
+ *   MONGO_IT_URI='mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true' REPLICA_SET_AVAILABLE=true npm run test:pg-stores
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
@@ -15,7 +15,9 @@ import { MongoSemanticSearchRepository } from '../../src/libs/repositories/seman
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { onPlatformEvent } from '../../src/libs/platform-events';
 import { shadowWrap, shadowInFlight } from '../../src/libs/repositories/shadow';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
 import Citation from '../../src/modules/enterprise_search/schema/citation.schema';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import EnterpriseSemanticSearch from '../../src/modules/enterprise_search/schema/search.schema';
 import { describeSemanticSearchContract } from './contract/semantic-search.contract';
 import { PG_BINS, PgStack, haveStack, startPgStack } from './pg-store-harness';
@@ -41,6 +43,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await mongo.initialize();
       await EnterpriseSemanticSearch.createCollection();
       await Citation.createCollection();
+      await CitationVerificationModel.createCollection();
       stack = await startPgStack(bin, 'shadow_contract');
     });
     after(async () => {
@@ -62,6 +65,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       setCreatedAt: async (id, at) => {
         await EnterpriseSemanticSearch.collection.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { createdAt: at } });
       },
+      verifications: new MongoCitationVerificationStore(),
+      transactional: process.env.REPLICA_SET_AVAILABLE === 'true',
     });
 
     // a suite's own tests run before its nested suites, so the check sits in a suite registered after the contract

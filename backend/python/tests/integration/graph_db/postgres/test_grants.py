@@ -624,8 +624,8 @@ async def test_a_node_is_handed_out_with_its_metadata_only_to_a_user_who_may_ope
         await w.child(("recordGroups", "g"), ("records", k))
     p, folders = w.p, ["folder"]
     r = await p.get_knowledge_hub_node_access("r", "u", w.org, folders)
-    assert r == {"id": "r", "name": "r", "nodeType": "record", "subType": "FILE", "connector": "SLACK", "webUrl": "http://x", "recordType": "FILE",
-                 "indexingStatus": "COMPLETED", "isPlaceholder": False, "userRole": None}
+    assert r == {"id": "r", "name": "r", "nodeType": "record", "subType": "FILE", "connector": "SLACK", "connectorId": APP, "webUrl": "http://x", "hideWeburl": None,
+                 "recordType": "FILE", "indexingStatus": "COMPLETED", "isPlaceholder": False, "userRole": None}
     assert (await p.get_knowledge_hub_node_access("dir", "u", w.org, folders))["nodeType"] == "folder"
     g = await p.get_knowledge_hub_node_access("g", "u", w.org, folders)
     assert (g["nodeType"], g["name"], g["subType"], g["connector"]) == ("recordGroup", "Group", "SPACE", "SLACK")
