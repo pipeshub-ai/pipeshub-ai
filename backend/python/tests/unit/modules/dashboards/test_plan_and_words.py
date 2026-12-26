@@ -9,7 +9,9 @@ import re
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -18,6 +20,7 @@ from hypothesis import strategies as st
 from app.modules.dashboards.contract import (
     FREE_FIELDS,
     Definition,
+    DefinitionRefused,
     QueryKey,
     check_draft,
     check_stored,
@@ -39,7 +42,9 @@ from app.modules.dashboards.words import (
     request_anchor,
     tile_words,
 )
+from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS
+from app.modules.retrieval.record_query.engine import resolve_people
 from app.modules.retrieval.record_query.evaluate import (
     bounded_groups,
     evaluate_all,
@@ -564,15 +569,43 @@ def _ms(year: int, month: int, day: int = 15) -> int:
     return int(dt.datetime(year, month, day, tzinfo=dt.UTC).timestamp() * 1000)
 
 
-def test_a_line_shows_the_months_its_sentence_promises() -> None:
+# Which months are quiet: the last ones, and some in between, where neither the first nor the last months are the busy ones.
+@pytest.mark.parametrize("quiet", [(20, 21, 22, 23), (0, 7, 13, 23)])
+def test_a_line_shows_the_months_its_sentence_promises(quiet: tuple[int, ...]) -> None:
     asked, said = _asked_and_said({"type": "line", "group_by": {"month": "created"}})
-    # More months than a chart takes, and the later a month, the fewer its records.
-    months = [(2024 + n // 12, n % 12 + 1) for n in range(GROUPS + 4)]
-    rows = [_row(f"{y}-{m}-{i}", created=_ms(y, m)) for n, (y, m) in enumerate(months) for i in range(len(months) - n)]
+    months = [(2024 + n // 12, n % 12 + 1) for n in range(GROUPS + len(quiet))]
+    rows = [_row(f"{y}-{m}-{i}", created=_ms(y, m)) for n, (y, m) in enumerate(months) for i in range(1 if n in quiet else 2)]
     names = [f"{y}-{m:02d}" for y, m in months]
-    promised = names[-GROUPS:] if "latest" in said else names[:GROUPS]
+    promised = names[-GROUPS:] if "latest" in said else [name for n, name in enumerate(names) if n not in quiet]
     kept, _ = bounded_groups(asked, rows)
     assert sorted(g.key for g in kept) == promised, said
+
+
+async def test_no_key_of_a_person_means_whoever_looks() -> None:
+    """The record query reads some ids as the person asking. A definition that held one would count somebody else for each
+    reader, under a sentence that names one person."""
+    # One letter of "me" replaced by every other character, every character alone, and a few besides.
+    letters = [chr(code) for code in range(0x10000) if not 0xD800 <= code <= 0xDFFF]
+    keys = [*letters, *(f"m{c}" for c in letters), *(f"{c}e" for c in letters), "ME", "ME ", " Me", "myself", "k-1"]
+
+    def taken(ids: list[str]) -> bool:
+        try:
+            _asked_and_said({"type": "number"}, [{"person": {"role": "assignee", "ids": ids}}])
+        except DefinitionRefused:
+            return False
+        return True
+
+    query = RecordQuery.model_validate({"where": [{"person": {"role": "assignee", "ids": keys}}]})
+    graph = SimpleNamespace(get_person_nodes=AsyncMock(return_value=[]))
+    context = EntityAccessContext(
+        org_id="o", user_key="whoever looks", app_level_app_ids=frozenset(), record_level_app_ids=frozenset(),
+        record_group_ids=frozenset(), app_names={})
+    resolved = await resolve_people(graph, context, query)
+    kept = set(resolved.where[0].person.ids)
+    means_the_reader = {key for key in keys if key not in kept}
+    assert means_the_reader >= {"me", "Me", "mE", "ME"}
+    assert sorted(filter(lambda key: taken([key]), means_the_reader)) == []
+    assert all(taken([key]) for key in ("myself", "k-1", "m", "mé"))
 
 
 def test_a_bar_shows_the_groups_its_sentence_promises() -> None:
