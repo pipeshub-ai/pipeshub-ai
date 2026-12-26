@@ -30,6 +30,13 @@ export interface UserTurn {
   hostFields?: Record<string, unknown>;
 }
 
+/** A question taken back to be asked again, and whose it was. */
+export interface RetractedQuestion extends UserTurn {
+  questionId: string;
+  /** Who asked it; absent when the row names no one: the chat owner's. */
+  askedBy?: string;
+}
+
 export type ConversationStatus = 'Complete' | 'Failed';
 
 /**
@@ -57,7 +64,7 @@ export type RunTranscript = (
        * The run's steering messages, kept with the failure (C-21), and the answers it gave before them; absent: none.
        */
       parts?: Array<Record<string, unknown>>;
-      /** What the run's tools read, as on an answer; set when `parts` keeps an answer. Absent: it read no record. */
+      /** What the run's tools read before it failed; absent: not known. */
       sourcesRead?: SourcesRead;
     }
 ) & {
@@ -103,7 +110,7 @@ export interface ConversationWriter<Tx = unknown> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null>;
+  ): Promise<RetractedQuestion | null>;
 
   /**
    * Persists the final answer for a completed run. False when the run's

@@ -62,8 +62,15 @@ def test_a_resync_keeps_the_mime_a_row_was_stored_under(ext: str) -> None:
     assert not DataSourceEntitiesProcessor._content_changed(new, old)
 
 
+def test_a_mail_stored_as_text_plain_stays_text_and_a_new_one_is_read_as_a_mail() -> None:
+    before, new = _route("eml", _STORED_BEFORE), _route("eml", mime_for("Shared/a.eml", is_directory=False))
+    assert before is not None and before.route is Route.TXT
+    assert new is not None and new.route is Route.EML
+
+
 def test_only_the_text_types_keep_a_text_plain_row() -> None:
     assert file_types.keeps_stored_mime(_STORED_BEFORE, file_types.node_upload_table()["log"], "a.log")
+    assert file_types.keeps_stored_mime(_STORED_BEFORE, "message/rfc822", "a.eml")
     assert not file_types.keeps_stored_mime("application/octet-stream", file_types.node_upload_table()["log"], "a.log")
     assert not file_types.keeps_stored_mime(_STORED_BEFORE, "application/pdf", "a.pdf")
     assert not file_types.keeps_stored_mime(_STORED_BEFORE, file_types.node_upload_table()["docm"], "a.docm")

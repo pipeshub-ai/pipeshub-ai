@@ -1273,3 +1273,69 @@ functions:
     body: |
       RETURN (SELECT count(*) FROM graph.nodes n
         WHERE n.org_id = v_org AND n.coll = 'records' AND (n.doc->>'connectorId') COLLATE ucs_basic = p_connector_id AND n.doc->>'sourceVersionPendingAt' IS NOT NULL);
+
+# ---- what the progress of a sync shows, and the link catch-up's walk (graph_0051) ---------------------------------------------------------
+# Each reads one connector's records by an index row-level security keeps from a plain statement, which read every record of the org instead.
+
+  # The ids of a connector's records written after a time and id, in that order, up to p_limit (index nodes_record_change): live and in the trash,
+  # as a record in the trash has link keys too. A bare list of ids and times; the caller joins the records by id.
+  - name: graph.records_written_since
+    class: read
+    scope: org
+    grants: [pipeshub_connectors]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_since, type: numeric}
+      - {name: p_after_id, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "500", range: [1, 1000]}
+    returns: "TABLE (node_id text, written_at jsonb)"
+    reads: [graph.nodes]
+    content_ok: true      # the keyset compares (updatedAtTimestamp, id) as a row value against to_jsonb of the cursor, as records_updated_since
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc->'updatedAtTimestamp' FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id
+          AND jsonb_typeof(n.doc->'updatedAtTimestamp') = 'number'
+          AND (n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic) > (to_jsonb(p_since), p_after_id COLLATE ucs_basic)
+        ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector and time in the order, as records_updated_since
+
+  # How many of a connector's live records are at each of some statuses, and with p_reasons at each stored reason (index nodes_record_connector_c).
+  # Internal and placeholder records and those of p_skip_mimes (the folders) are left out, as in the connector's statistics.
+  - name: graph.records_count_by_status
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_statuses, type: "text[]", max_items: 64, item_not_null: true, item_length: [1, 200]}
+      - {name: p_skip_mimes, type: "text[]", max_items: 64, item_not_null: true, item_length: [1, 200]}
+      - {name: p_reasons, type: boolean, default: "false"}
+    returns: "TABLE (status text, reason text, cnt bigint)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.doc->>'indexingStatus', CASE WHEN p_reasons THEN n.doc->>'reason' END, count(*) FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'indexingStatus' = ANY(p_statuses)
+          AND n.doc->'isInternal' IS DISTINCT FROM to_jsonb(true) AND n.doc->'isPlaceholder' IS DISTINCT FROM to_jsonb(true)
+          AND n.doc->'isDeleted' IS DISTINCT FROM to_jsonb(true) AND NOT coalesce(n.doc->>'mimeType', '') = ANY(p_skip_mimes)
+        GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT 1000;      -- past the statuses' own number (64) only with p_reasons, whose reader keeps the largest few
+
+  # How many of a connector's records are at one of some statuses and were last indexed after p_since, and the earliest of those times.
+  - name: graph.records_indexed_since
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_statuses, type: "text[]", max_items: 64, item_not_null: true, item_length: [1, 200]}
+      - {name: p_since, type: bigint}
+    returns: "TABLE (cnt bigint, first_at jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT count(*), (array_agg(n.doc->'lastIndexTimestamp' ORDER BY n.doc->'lastIndexTimestamp'))[1] FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'indexingStatus' = ANY(p_statuses)
+          AND jsonb_typeof(n.doc->'lastIndexTimestamp') = 'number' AND n.doc->'lastIndexTimestamp' > to_jsonb(p_since)
+        LIMIT 1;

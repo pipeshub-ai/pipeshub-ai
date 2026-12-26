@@ -358,6 +358,26 @@ class TestADelegatedCallerBoundsTheTitles:
             )
 
     @pytest.mark.asyncio
+    async def test_unread_publications_keep_the_titles_the_caller_reads_themselves(self) -> None:
+        store, graph = _unindexed("a", "b")
+        gate = _Gate({"creator": {"a", "b"}, "caller": {"b"}})
+        gate.install(graph)
+        from harness_core.knowledge.publications import ReadGrant
+
+        publications = gate.publications()
+
+        async def unread(user_id: str, org_id: str, record_ids: list[str], *, own: set[str]) -> dict:
+            if not own.intersection(record_ids):
+                raise RuntimeError("publications unavailable")
+            return {rid: ReadGrant("own") for rid in record_ids if rid in own}
+
+        publications.read_grants = AsyncMock(side_effect=unread)
+        found = await find_title_matches(
+            store, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller"), publications=publications,
+        )
+        assert [m.record_id for m in found] == ["b"]
+
+    @pytest.mark.asyncio
     async def test_without_an_entity_store_there_is_nothing(self) -> None:
         _, graph = _unindexed("a")
         assert await find_title_matches(None, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller")) == []

@@ -10,6 +10,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
+from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -191,6 +192,10 @@ from app.utils.attachment_mime_types import (
     TEXT_ATTACHMENT_MIME_TYPES,
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    CloudIdentityUnavailableError,
+)
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -676,11 +681,11 @@ async def get_llm_for_chat(
             reasoning_effort,
         )
         return llm, llm_config, ai_models_config
-    except (LLMNotConfiguredError, LLMUnavailableError):
+    except (LLMNotConfiguredError, LLMUnavailableError, CloudIdentityError, CloudIdentityUnavailableError):
         # Already says what to do; the "Failed to initialize" prefix would only bury it.
         raise
     except Exception as e:
-        raise ValueError(f"Failed to initialize LLM: {str(e)}")
+        raise ValueError(f"Failed to initialize LLM: {str(e)}") from e
 
 
 # Shown when the chat model fails to start for a reason the classifier doesn't recognise.
@@ -973,6 +978,7 @@ async def _undo_once_settled(
         )
     ],
 )
+@inject
 async def upload_chat_attachments(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -1991,6 +1997,24 @@ async def readable_for_reader(
     return readable
 
 
+async def published_to_reader(
+    graph_provider: IGraphDBProvider, record_ids: list[str], user_id: str, org_id: str, *, timeout: float,
+) -> set[str] | None:
+    """Of ``record_ids`` (asked, and not the reader's own to open), those a publication discloses to them now; None when
+    that could not be read within ``timeout``: it is said apart, so it takes nothing from what they open themselves."""
+    if not record_ids:
+        return set()
+    from app.harness.knowledge.service import KnowledgePublications
+
+    publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
+    try:
+        async with asyncio.timeout(timeout):
+            return await publications.disclosed(user_id, org_id, record_ids)
+    except Exception as exc:
+        log_failure(logger, "record_access.publications_unread", exc, include_error_text=False)
+        return None
+
+
 def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
     """The organization a stored node names (its orgId field), not the caller's."""
     return node.get("orgId")
@@ -2100,6 +2124,7 @@ async def _provenance_within(
 
 
 @router.post("/chat/records/access")
+@inject
 async def check_viewer_record_access(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2108,7 +2133,8 @@ async def check_viewer_record_access(
     """Which of these records the viewer named in the service token may read, by
     the same `check_access` as search and `fetch_record`. Node signs the viewer's
     own ids after authenticating them, so a shared chat is rendered for the person
-    looking at it, each readable asked node under its current name. One request
+    looking at it, each readable asked node under its current name. A record only
+    published to the viewer is said apart (`published`), never as readable. One request
     answers for every id of one read (up to `RECORD_ACCESS_MAX_IDS`), says which of
     the rest are deleted, and until when (`validUntil`, epoch ms) the answer holds.
     An access check that cannot answer is a 503, never a guess; a viewer whose
@@ -2149,6 +2175,14 @@ async def check_viewer_record_access(
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
+            # A request limited to some sources reaches only what lies inside them, which a publication does not say.
+            closed = [] if payload.knowledgeLimit is not None else [
+                r for r in ids if r not in readable and r not in deleted
+            ]
+            published = await published_to_reader(
+                graph_provider, closed, viewer_id, org_id,
+                timeout=min(ACCESS_CHECK_READ_TIMEOUT_SECONDS, (budget_ends - asyncio.get_running_loop().time()) / 2),
+            )
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
@@ -2173,6 +2207,10 @@ async def check_viewer_record_access(
     return {
         **provenance,
         "accessible": accessible,
+        # Not theirs to open, but published to them: the viewer's own answer made from one stays theirs meanwhile.
+        "published": [r for r in closed if published is not None and r in published],
+        # Not theirs to open, and whether one is published to them could not be read.
+        "publishedUnread": closed if published is None else [],
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
         "names": {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [
@@ -2190,6 +2228,7 @@ async def check_viewer_record_access(
 
 
 @router.post("/chat/attachments/permissions")
+@inject
 async def grant_attachment_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2211,6 +2250,7 @@ async def grant_attachment_permissions(
 
 
 @router.delete("/chat/attachments/permissions")
+@inject
 async def revoke_attachment_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2236,6 +2276,7 @@ async def revoke_attachment_permissions(
 
 
 @router.post("/chat/artifacts/permissions")
+@inject
 async def grant_artifact_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2281,6 +2322,7 @@ async def grant_artifact_permissions(
 
 
 @router.delete("/chat/artifacts/permissions")
+@inject
 async def revoke_artifact_permissions(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2326,6 +2368,7 @@ class ArtifactEraseRequest(BaseModel):
 
 
 @router.post("/chat/artifacts/erase")
+@inject
 async def erase_artifacts(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2412,6 +2455,7 @@ class ArtifactRedactRequest(BaseModel):
 
 
 @router.post("/chat/artifacts/redact")
+@inject
 async def redact_artifacts(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2448,6 +2492,7 @@ class OrgEraseRequest(BaseModel):
 
 
 @router.post("/chat/org/erase")
+@inject
 async def erase_org(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2501,6 +2546,7 @@ class TraceEraseRequest(BaseModel):
 
 
 @router.post("/chat/traces/erase")
+@inject
 async def erase_traces(
     request: Request,
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
@@ -2535,6 +2581,7 @@ class AttachmentSentRequest(BaseModel):
 
 
 @router.post("/chat/attachments/sent")
+@inject
 async def mark_attachments_sent(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2569,6 +2616,7 @@ class UnsentUploadsRequest(BaseModel):
 
 
 @router.post("/chat/attachments/unsent")
+@inject
 async def list_unsent_attachments(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2613,6 +2661,7 @@ class AttachmentEraseRequest(BaseModel):
 
 
 @router.post("/chat/attachments/erase")
+@inject
 async def erase_attachments(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2681,6 +2730,7 @@ class ArtifactCopyBody(BaseModel):
 
 
 @router.post("/chat/artifacts/copy")
+@inject
 async def copy_artifacts(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
@@ -2736,6 +2786,7 @@ async def copy_artifacts(
     status_code=204,
     dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))],
 )
+@inject
 async def delete_chat_attachment(
     record_id: str,
     request: Request,
@@ -3185,6 +3236,7 @@ async def measurement_frames_decided(request: Request, query_info: "ChatQuery") 
         Depends(guard_agent_route),
     ],
 )
+@inject
 async def askAI(
     request: Request,
     retrieval_service: RetrievalService = Depends(get_retrieval_service),
@@ -3228,6 +3280,7 @@ async def askAI(
         Depends(guard_agent_route),
     ],
 )
+@inject
 async def askAIStream(
     request: Request,
     retrieval_service: RetrievalService = Depends(get_retrieval_service),

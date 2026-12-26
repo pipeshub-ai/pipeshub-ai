@@ -29,6 +29,7 @@ flowchart LR
 | `helpers/log-capture.ts` | `captureLogRecords`, `newRequestId`, `inRequestContext`, `recordsOf` |
 | `helpers/mock-logger.ts` | `createMockLogger`, `assertNotLogged`, `assertSnakeCaseLogKeys`, `createSnakeCaseLogKeyGuard` |
 | `helpers/env-guard.ts` | `envGuard()`: snapshot and restore `process.env` |
+| `helpers/env-leak-global.ts` | Loaded last by `.mocharc.yaml`: fails a test file that leaves `process.env` changed when it ends (keys only, never values); `KNOWN_LEAKS` lists files allowed to, with why, and only shrinks |
 | `helpers/mock-*.ts`, `fake-*.ts` | Shared fakes: axios, Mongo, Redis, Kafka, BullMQ, mail, sockets, storage, auth tokens, the container |
 | `root-hooks.guard.test.ts` | Fails a serial run when some file has a top-level `afterEach(() => sinon.restore())` |
 | `contract/` | Route-validation and MCP tool contracts, with their fixtures |
@@ -54,6 +55,8 @@ flowchart LR
 **Conversations are written only through `ConversationRepository`.** `libs/repositories/conversation-write-seam.test.ts` finds, with the TypeScript type checker, every module that reaches a conversation model, collection or table, and fails on one that is not the repository's or listed in `libs/repositories/support/conversation-stores.ts` (writers and readers, each with why; the lists only shrink). `helpers/conversation-write-guard-global.ts` checks the same at run time for every MongoDB write in a test run. Test code may write conversations directly to set up a case. The same test holds every write to its change row: each function of the repository that writes is listed in `SEAM_WRITE_DUTIES` as writing its change rows (it must still call one), having a caller write them, or needing none (with why), and a module outside the repository writes message rows only when its entry says so and why (`writesMessageRows`, `changeRows`). A build's own pieces of the repository are part of the seam too: `support/edition-conversation-seam.ts` (a seam file, empty here) names their directories, the duty of each of their writing functions and the places they start a conversation, and the same checks hold them (a change row on PostgreSQL is `appendPgChanges`, on MongoDB `appendChanges`). That the rows are written, and roll back with their write, is the shared contract `stores/contract/conversation-changes.contract.ts`.
 
 **Import project modules at the top of the file, not inside a test.** The first load of a container or the harness composition compiles hundreds of files under ts-node; inside an `it` those seconds count against the test's limit, and it times out on a slow runner. If an import must wait for setup, do it in a `before()` with its own limit.
+
+**A test file leaves `process.env` as it found it.** A key one file leaves set is read by every later file in its worker, so tests pass or fail by the order they ran in. Restore what a test, a hook or the code under test changes (`envGuard()` in `before`/`after` or `beforeEach`/`afterEach` inside the `describe`). `helpers/env-leak-global.ts` fails the file otherwise and names the keys.
 
 **No real connections in a unit test.** ioredis and kafkajs are replaced globally, and `helpers/no-network-global.ts` refuses any dial past loopback and fails the test (unless its title says `@network`). Use the fakes in `helpers/` (and `envGuard()` for `process.env`) before writing a new one, and put a new shared fake there.
 
@@ -120,6 +123,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --extension t
   --require ./tests/helpers/harness-switch-env-global.ts --require ./tests/helpers/logger-isolation-global.ts \
   --require ./tests/helpers/stray-async-errors-global.ts --require ./tests/helpers/conversation-write-guard-global.ts \
   --require ./tests/helpers/conversation-change-rows-global.ts \
+  --require ./tests/helpers/env-leak-global.ts \
   tests/helpers/mock-logger.test.ts
 ```
 
