@@ -321,9 +321,12 @@ class GitLabProjectsPermissionsMixin:
         # it to direct members drops people who arrive through the group, a filter
         # that omitted an ancestor, or a project/group share. Work items inherit the
         # project, so a duplicate grant is harmless and a missing one hides the folder.
+        # Only an admin or an auditor reads the project without a membership: for any other token the injected row is
+        # not one, so the token's account that left the project keeps no confidential issue it wrote.
+        readers = dict_member if c._is_admin or c._is_auditor else dict(dict_member)
         if c._creator_token_view:
             c.users._inject_creator_member_into(dict_member)
-        c._project_reader_ids[int(project_id)] = project_reader_ids(dict_member.values())
+        c._project_reader_ids[int(project_id)] = project_reader_ids(readers.values())
         c._project_readers_unknown.discard(int(project_id))
 
         permission_project_level: list[Permission] = []
@@ -386,7 +389,7 @@ class GitLabProjectsPermissionsMixin:
                 (merge_requests_record_group, permission_merge_requests_level),
             ]
         )
-        await self._rejudge_confidential_exceptions(project, list(dict_member.values()))
+        await self._rejudge_confidential_exceptions(project, list(readers.values()))
 
     async def _exception_holder_permission(self, user_id: str) -> Permission | None:
         """The grant a confidential issue's author or assignee gets; None for none."""
@@ -516,11 +519,13 @@ class GitLabProjectsPermissionsMixin:
             for user_id in mine:
                 # The token's own account loses the addresses GitLab showed for it before and shows no more. While the
                 # members are unread it loses every one: it is the one holder such a ticket can be given back, on the next
-                # run with members. By address: with no member listed, its link can answer the creator.
+                # run with members. So it does once it has left the project, which only an admin or an auditor reads
+                # without a membership. By address: with no member listed, its link can answer the creator.
                 shown = c.current_token_addresses(user_id)
                 known = shown | c._remembered_token_addresses.get(user_id, set())
-                ticket.left.extend(_account_grant(a, user_id) for a in sorted(known if withhold else known - shown))
-                if not isinstance(resolved.get(user_id), Permission):
+                reads = not withhold and (user_id in active | inactive or c._is_admin or c._is_auditor)
+                ticket.left.extend(_account_grant(a, user_id) for a in sorted(known - shown if reads else known))
+                if not reads or not isinstance(resolved.get(user_id), Permission):
                     ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.

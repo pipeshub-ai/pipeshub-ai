@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from gitlab_server_fake import DEVELOPER, GUEST, REPORTER
 from gitlab_store_fakes import user_key
-from gitlab_world import ALICE, BOB, BOT, CAROL, DAVE, WEB, build_acme
+from gitlab_world import ALICE, API, BOB, BOT, CAROL, DAVE, WEB, build_acme
 
 from app.connectors.sources.gitlab import token_ids
 from app.connectors.sources.gitlab.connector import GitLabSyncIncompleteError
@@ -247,6 +247,29 @@ async def test_the_token_account_reads_its_issue_while_gitlab_shows_its_address(
     gitlab.users[BOT].public_email = None
     await runs(harness, 1)
     assert "bot@example.com" not in grants(db, key), grants(db, key)
+
+
+@pytest.mark.usefixtures("grant_node")
+@pytest.mark.parametrize("visibility", ["private", "internal"])
+async def test_a_token_account_that_left_the_project_loses_its_issue(harness, gitlab, db, visibility) -> None:
+    """The token stays in use and still reaches the project, which is named in the filter; only an admin's or an auditor's
+    reads it without a membership."""
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.projects[WEB].visibility = visibility
+    gitlab.projects[API].members[BOT] = GUEST  # so that the token still lists a project
+    scope_to_web(harness)
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    assert "bot@example.com" in grants(db, key)
+    del gitlab.projects[WEB].members[BOT]
+    await runs(harness, 2)
+    assert "bot@example.com" not in grants(db, key), grants(db, key)
+    gitlab.add_issue(WEB, 7, "Edited", "2026-10-02T10:00:00Z", confidential=True, author=BOT)
+    await runs(harness, 1)
+    assert "bot@example.com" not in grants(db, key), "an edit gives it nothing back"
 
 
 async def test_the_token_accounts_former_address_loses_its_issue(harness, gitlab, db) -> None:
