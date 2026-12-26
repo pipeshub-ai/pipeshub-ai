@@ -131,6 +131,12 @@ def bootstrap(conn: psycopg.Connection, vetted_schemas: Iterable[str] = (), pass
     return made
 
 
+# Changing the owner takes SET on the new one, which an administrator that is not a superuser does not have.
+GIVE_EXT_AWAY = ("As a superuser: ALTER SCHEMA ext OWNER TO pipeshub_owner; As its owner without superuser: "
+                 "GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; ALTER SCHEMA ext OWNER TO pipeshub_owner; "
+                 "REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER;")
+
+
 def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None:
     """Schema ``ext``, owned by the owner role, and the extensions in it; nothing when all of them are there.
 
@@ -143,21 +149,25 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
     held = "SELECT grantor, grantor::regrole::text, inherit_option, set_option FROM pg_auth_members" \
            " WHERE roleid = 'pipeshub_owner'::regrole AND member = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
     with conn.transaction():
-        # Changes nothing (no role is a member of itself), but locks the role's memberships until the commit: nobody can revoke
-        # one between the reading below and the restoring at the end. The server's warning about it is not for the operator.
-        conn.execute("SET LOCAL client_min_messages = error")
-        conn.execute("REVOKE pipeshub_owner FROM pipeshub_owner")
-        conn.execute("SET LOCAL client_min_messages TO DEFAULT")
         borrow = not conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET') AND pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0]
-        if borrow and (owner := conn.execute("SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'ext'"
-                                             " AND nspowner <> 'pipeshub_owner'::regrole").fetchone()):
-            raise ValueError(f"schema ext belongs to {owner[0]}, and the migrations need it to belong to pipeshub_owner: "
-                             "run ALTER SCHEMA ext OWNER TO pipeshub_owner, or drop it, and start this again")
-        before = {oid: options for oid, _, *options in conn.execute(held)} if borrow else {}
-        if borrow:     # the server picks the grantor: this login, or a role it inherits ADMIN from
+        before, lent = {}, []
+        if borrow:
+            # The REVOKE changes nothing (no role is a member of itself), but locks the role's memberships until the commit: nobody
+            # can revoke one between the reading here and the restoring at the end. Its warning is not for the operator.
+            conn.execute("SET LOCAL client_min_messages = error")
+            conn.execute("REVOKE pipeshub_owner FROM pipeshub_owner")
+            conn.execute("SET LOCAL client_min_messages TO DEFAULT")
+            before = {oid: options for oid, _, *options in conn.execute(held)}
+            # the server picks the grantor: this login, or a role it inherits ADMIN from
             conn.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
-        lent = conn.execute(held).fetchall() if borrow else []
+            lent = conn.execute(held).fetchall()
         conn.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
+        # Read after the CREATE, which leaves a schema that is already there, or that someone else just made, as it is.
+        owner, ours = conn.execute("SELECT nspowner::regrole::text, nspowner = 'pipeshub_owner'::regrole FROM pg_namespace"
+                                   " WHERE nspname = 'ext'").fetchone()
+        if not ours:
+            raise ValueError(f"schema ext belongs to {owner}, and the migrations need it to belong to pipeshub_owner. "
+                             f"Drop it if it is empty, or give it away and start this again. {GIVE_EXT_AWAY}")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
         for oid, grantor, *options in lent:      # back to what it was, for the one membership that changed

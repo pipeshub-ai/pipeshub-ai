@@ -450,11 +450,41 @@ def test_the_extension_step_leaves_the_migrators_membership_as_it_finds_it(clust
 
 
 def test_extensions_do_not_go_into_a_schema_of_another_owner(cluster, bare_admin):
+    """Refused, and the commands of the message are enough for this administrator, and leave it no use of the role."""
     with psycopg.connect(**bare_admin) as c:
         c.execute("CREATE SCHEMA ext")
-        with pytest.raises(ValueError, match="schema ext belongs to platform_admin.*ALTER SCHEMA ext OWNER TO pipeshub_owner"):
+        with pytest.raises(ValueError, match="schema ext belongs to platform_admin") as refused:
             bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
         assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
+        for command in str(refused.value).split("without superuser: ")[1].rstrip(";").split("; "):
+            c.execute(command)
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+        assert not c.execute("SELECT pg_has_role('pipeshub_owner', 'USAGE') OR pg_has_role('pipeshub_owner', 'SET')").fetchone()[0]
+
+
+def test_a_superuser_does_not_install_into_a_schema_of_another_owner_either(cluster, bare_admin):
+    with psycopg.connect(**bare_admin) as c:
+        c.execute("CREATE SCHEMA ext")
+    with cluster.admin(DB) as su:
+        with pytest.raises(ValueError, match="schema ext belongs to platform_admin"):
+            bootstrap_roles.bootstrap(su, VETTED, extensions=["pg_trgm"])
+        assert su.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
+
+
+def test_a_superuser_installs_without_locking_the_memberships(cluster, bare_admin):
+    """Only borrowing needs the lock; without it a revocation does not wait for the extensions."""
+    asked: list[str] = []
+
+    class Recording(psycopg.Connection):
+        def execute(self, query, *args, **kwargs):
+            asked.append(str(query))
+            return super().execute(query, *args, **kwargs)
+
+    with cluster.admin(DB) as su, Recording.connect(su.info.dsn, autocommit=True) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+    assert not [q for q in asked if q.startswith("REVOKE pipeshub_owner")]
 
 
 def test_nobody_revokes_the_membership_while_the_bootstrap_borrows_it(cluster, bare_admin):
