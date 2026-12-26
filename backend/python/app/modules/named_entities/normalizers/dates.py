@@ -117,17 +117,17 @@ _DAY_FIRST_WORDS = frozenset("""
     una con non sono come anche più che gli questo questa alla alle allo agli dalla nella nelle sul sulla è entro presso dopo
     prima fino viene nostro nostra vostro vostra grazie scade scadenza decorre contratto pagamento fattura consegna ricevuta
     riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione fornitura emessa mittente
-    destinatario firmato
+    destinatario firmato ciao buongiorno gentile cordiali saluti confermo confermare appuntamento
     que por para como una este esta está muy pero también antes desde hasta según será más entre sus usted nuestro
-    nuestra gracias debe vence vencimiento contrato factura entrega reunión empieza importe pago plazo días pedido oferta
+    nuestra gracias debe vence vencimiento contrato factura entrega reunión empieza importe pago plazo días estimado estimada saludo saludos recordamos recordatorio pedido oferta
     vous nous votre notre pour une dans avec cette est sont pas depuis être leur merci bonjour toute échéance
-    contrat facture réunion livraison montant durée mois jours commande paiement loyer
+    contrat facture réunion livraison montant durée mois jours commande paiement loyer cordialement veuillez confirmons envoi
     und für auf mit ist wird werden nicht eine einer einen sie wir ihr ihre unser unsere bitte auch vom zum zur nach durch sind
-    über vertrag rechnung lieferung beginnt erfolgt betrag zahlung monate tage bestellung angebot
-    uma com não pelo pela até às são você nosso nossa obrigado seu sua reunião começa prazo dias proposta
+    über vertrag rechnung lieferung beginnt erfolgt betrag zahlung monate tage bestellung angebot hallo grüße grüßen freundlichen termin
+    uma com não pelo pela até às são você nosso nossa obrigado seu sua reunião começa prazo dias proposta prezado prezada cumprimentos atenciosamente fatura encomenda
     het een voor niet naar dat wij uw onze ook tussen deze wordt zijn bij aan met factuur overeenkomst bedrag betaling maanden
-    dagen bestelling
-    oraz jest że dnia przez nie się dla przy która który proszę umowa umowy faktura kwota miesięcy dni zamówienie
+    dagen bestelling groet groeten vriendelijke afspraak
+    oraz jest że dnia przez nie się dla przy która który proszę umowa umowy faktura kwota miesięcy dni zamówienie dzień dobry cześć pozdrawiam poważaniem prosimy spotkanie
 """.split())
 _ENGLISH_WORDS = frozenset(
     "the and of for to are were been by with from this that these it not have you your our they their if can shall any please"
