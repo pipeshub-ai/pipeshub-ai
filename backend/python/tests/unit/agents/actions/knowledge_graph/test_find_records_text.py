@@ -243,6 +243,9 @@ async def test_text_alone_never_reports_a_phrase_count_as_complete(monkeypatch: 
     monkeypatch.setattr(op, "load_entity_access_context",
                         AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    state["graph_provider"].get_virtual_record_holders = AsyncMock(return_value={"v1": [{"id": "r1", "isDeleted": False}]})
+    state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[{"_key": "r1"}])
+    _admit_only(monkeypatch, {"r1"})
     ok, text = await op.execute_find_records(state, text={"phrases": ["ERR_502"]})
     assert ok and ": at least 1 records you can open; with no filter" in text
 
@@ -346,7 +349,7 @@ async def test_text_alone_shows_people_and_companies_only_where_the_policy_does(
     assert ("Ada Lovelace" in text) is shown and ("Acme Holdings" in text) is shown
 
 
-async def test_text_alone_lists_only_admitted_records_when_their_rows_cannot_be_read(
+async def test_text_alone_lists_nothing_when_the_rows_that_say_which_are_archived_cannot_be_read(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world["outcome"] = TextOutcome(ranked=["r9", "r8"], ranked_within=RankedWithin.SCOPE)
@@ -355,8 +358,53 @@ async def test_text_alone_lists_only_admitted_records_when_their_rows_cannot_be_
     remember = MagicMock()
     monkeypatch.setattr(op, "remember_record_ids", remember)
     _admit_only(monkeypatch, {"r9"})
-    ok, _ = await op.execute_find_records(state, text={"about": "refund policy"})
-    assert ok and remember.call_args.args[1] == ["r9"]
+    ok, text = await op.execute_find_records(state, text={"about": "refund policy"})
+    assert (ok, text) == (False, op.LOOKUP_FAILED_MSG)
+    remember.assert_not_called()
+
+
+async def test_text_alone_counts_no_phrase_holder_the_answer_leaves_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real text step: v2's only readable holder is archived, v3's is not readable, v1 holds a current page."""
+    from app.modules.retrieval.lexical_search import LexicalHit, LexicalSearchResult
+
+    state = _text_alone_state(monkeypatch)
+    state["retrieval_service"].search_lexical = AsyncMock(return_value=LexicalSearchResult(
+        hits=[[LexicalHit(v, "the roadmap", 1.0) for v in ("v1", "v2", "v3")]], capped=[False], empty_query=[False]))
+    graph = state["graph_provider"]
+    graph.get_virtual_record_holders = AsyncMock(return_value={
+        "v1": [{"id": "r1", "isDeleted": False}, {"id": "r1-trashed", "isDeleted": True}],
+        "v2": [{"id": "r2", "isDeleted": False}],
+        "v3": [{"id": "r3", "isDeleted": False}],
+    })
+    graph.get_record_query_rows = AsyncMock(return_value=[
+        {"_key": "r1", "contentState": "current"}, {"_key": "r2", "contentState": "archived"},
+    ])
+    _admit_only(monkeypatch, {"r1", "r2"})
+
+    ok, text = await op.execute_find_records(state, text={"phrases": ["roadmap"]})
+
+    assert ok and ": at least 1 records you can open; with no filter" in text
+    assert graph.get_record_query_rows.await_args.kwargs["admitted"].ids == ("r1", "r2")
+
+
+async def test_text_alone_leaves_archived_records_out_after_ranking_with_no_number(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world["outcome"] = TextOutcome(ranked=["r9", "r8", "r7"], ranked_within=RankedWithin.SCOPE)
+    state = _state_with_search()
+    state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[
+        {"_key": "r9", "recordName": "Old roadmap", "recordType": "CONFLUENCE_PAGE", "contentState": "archived"},
+        {"_key": "r8", "recordName": "Roadmap", "recordType": "CONFLUENCE_PAGE", "contentState": "current"},
+        {"_key": "r7", "recordName": "Roadmap notes", "recordType": "FILE"},
+    ])
+    _admit_only(monkeypatch, {"r9", "r8", "r7"})
+
+    ok, text = await op.execute_find_records(state, text={"about": "roadmap"})
+
+    assert ok and "Old roadmap" not in text
+    assert text.index('"Roadmap"') < text.index("Roadmap notes"), "the ranking keeps search's order"
+    assert ('Archived pages are not listed; name a condition (such as source) and add describe: ["content_state"] '
+            "to include them.") in text
 
 
 # --- one reader for the whole question ----------------------------------------------------------------------------

@@ -1495,9 +1495,7 @@ export async function copyBranchTurnArtifacts(
 const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
   const sender = idOfValue((row as ReaderRow).senderId);
   const writer = WRITTEN_ROWS.has(row.messageType) ? sender : undefined;
-  return (
-    (writer ?? rowAuthorOf(row as ReaderRow, sender ?? ownerId)) === ownerId
-  );
+  return (writer ?? rowAuthorOf(row, sender ?? ownerId)) === ownerId;
 };
 
 const SOMEONE_ELSES_TURN =

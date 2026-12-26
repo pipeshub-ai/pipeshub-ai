@@ -112,7 +112,7 @@ from app.agents.agent_loop.skills.resource_blobs import (
     SkillResourcesDamaged,
     SkillResourcesUnavailable,
 )
-from app.api.middlewares.auth import confirmed_role, require_scopes
+from app.api.middlewares.auth import confirmed_role, connection_limit, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
@@ -1703,11 +1703,18 @@ def _proposes_to(candidate: SkillCandidate, ctx: dict[str, Any]) -> bool:
     return candidate.proposed_by is not None and candidate.proposed_by in {ctx["userKey"], ctx["userId"]}
 
 
+def _knowledge_limited(request: Request) -> bool:
+    return connection_limit(getattr(request.state, "user", None)) is not None
+
+
 # Node also reads this for the inbox (conversation:read) and before approving or rejecting a candidate (skill:write).
 @router.get("/candidates/pending", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ, OAuthScopes.SKILL_WRITE, OAuthScopes.CONVERSATION_READ))])
 async def get_pending_candidates(request: Request) -> JSONResponse:
     """The proposals the caller may decide: those learned from their own runs, or, for an org admin, every one.
-    Each names the agent that learned it (``source_agent_key``, null for the assistant) and its run."""
+    Each names the agent that learned it (``source_agent_key``, null for the assistant) and its run.
+    A token limited to certain knowledge gets none, and can't decide one: a proposal is drawn from a run."""
+    if _knowledge_limited(request):
+        return JSONResponse(status_code=200, content={"candidates": []})
     manager, ctx = await _build_manager(request)
     candidates = await manager.get_pending_candidates()
     admin = any(not _proposes_to(c, ctx) for c in candidates) and await _decides_any_candidate(request)
@@ -1722,7 +1729,7 @@ async def _require_decider(request: Request, manager: SkillManager, ctx: dict[st
     """A proposal is decided by its owner-to-be (the person whose run learned it) or an org admin (UI-B4). Another
     member gets 403, as before; an admin check Node cannot answer is the sign-in 503. An id that matches no
     pending candidate of the org is a 404 whoever asks (#6372): the lookup is the org's, so it names nothing outside it."""
-    candidate = await manager.find_candidate(candidate_id)
+    candidate = None if _knowledge_limited(request) else await manager.find_candidate(candidate_id)
     if candidate is None:
         raise HTTPException(status_code=404, detail="Candidate not found.")
     if _proposes_to(candidate, ctx):

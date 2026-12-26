@@ -500,7 +500,7 @@ class PipesHubTurnShaper:
         self._plan = plan
         self._content = content
         self._log = log
-        self._builder = PipesHubPromptBuilder(env.context)
+        self._builder = PipesHubPromptBuilder(env.context, step_footer=False)
         # Deep mode's planning tools resolve the run's model through the runtime (K-L).
         self._runtime = AgentRuntime(
             transport_registry=transports,
@@ -722,7 +722,7 @@ class PipesHubTurnShaper:
         ]
 
     def _footers(self, messages: list[Message], state: RunState, spec: Any) -> list[Message]:  # noqa: ANN401
-        """``Agent.step``'s step footer on each of this run's tool results."""
+        """The loop footer on each of this run's tool results."""
         from app.agent_loop_lib.core.messages import ToolMessage
 
         footers = self._step_footers(messages, state, spec)
@@ -735,8 +735,8 @@ class PipesHubTurnShaper:
 
     def _step_footers(self, messages: list[Message], state: RunState, spec: Any) -> dict[str | None, str]:  # noqa: ANN401
         from app.agent_loop_lib.core.messages import ToolMessage
-        from harness_core.kernel.core.turn_limit import next_stale_rounds, step_footer
-        from harness_core.kernel.durable.director import is_synthetic, model_turn_index
+        from harness_core.kernel.core.turn_limit import next_stale_rounds, stale_footer
+        from harness_core.kernel.durable.director import is_synthetic
         from harness_core.tools.tags import TAG_LIFECYCLE_TERMINAL
 
         results = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
@@ -753,7 +753,7 @@ class PipesHubTurnShaper:
             stale = next_stale_rounds(
                 stale, [(results[i.call_id].is_error, results[i.call_id].content) for i in batch]
             )
-            footer = step_footer(model_turn_index(state, turn), spec.max_turns, stale)
+            footer = stale_footer(stale)
             for inv in batch:
                 terminal = TAG_LIFECYCLE_TERMINAL in self._registry.tags_for_name(inv.name)
                 footers[inv.call_id] = "" if terminal else footer
@@ -884,22 +884,16 @@ class PipesHubTurnShaper:
         """The context compiler's host bands (P4.1, flag ``HARNESS_CONTEXT_COMPILER``): the
         prompt builder's stable block as the system band, the disclosed tools by registry
         path, as a note the volatile block (time included), and the shaper's step footer on
-        each of this run's results, with the deadline warning on the newest (P4.8: fixed once
+        each of this run's results (P4.8: fixed once
         its batch is complete, so it is history, not tail). What ``shape`` does to history the compiler
         does as steps (P4.5, P4.8): the run's input renders as the goal, attachment images
         join it (L0), tool-result images follow their results for a provider that drops them
         (L0.1), each result is capped (L1) and L3's tools are never cleared. The other
         PRE_MODEL shapers do not run here."""
         from app.agent_loop_lib.agent.prompt import build_system_prompt
-        from app.agent_loop_lib.core.messages import ToolMessage
         from app.agents.agent_loop.factory import UNCLEARED_RESULT_TOOLS
         from harness_core.context.results import RESULT_CAP_STATE, loop_result_cap
         from harness_core.context.types import HostBands, ToolEntry
-        from harness_core.kernel.durable.director import model_turn_index
-        from harness_core.kernel.hooks.builtin.turn_guards import (
-            DEADLINE_WARNING_TURNS_LEFT,
-            deadline_note,
-        )
 
         slots = {**state.slots, **call.slots}
         scope, spec = await self._open(turn, slots, state)
@@ -915,13 +909,6 @@ class PipesHubTurnShaper:
             stable = build_system_prompt(spec, self._runtime, scope.goal, scope.todos, scope.extra_prompt_sections)
             volatile = ""
         footers = self._step_footers(list(call.messages), state, spec)
-        # The PRE_MODEL deadline note (`install_turn_guards`), which the compiled path does not dispatch, on the
-        # newest result's footer as legacy sends it (SYNC2-F2). A compiled footer is journaled once shown, so the
-        # note stays on that result in later requests, where legacy's next request drops it.
-        due = spec.max_turns is not None and spec.max_turns - model_turn_index(state, turn) == DEADLINE_WARNING_TURNS_LEFT
-        last = call.messages[-1] if call.messages else None
-        if due and isinstance(last, ToolMessage):
-            footers[last.tool_call_id] = footers.get(last.tool_call_id, "") + deadline_note(scope)
         tool_state = self._env.context.tool_state
         system = "\n\n".join(part for part in (stable, volatile) if part)
         shown = self._shown(turn, system, [stable, volatile])

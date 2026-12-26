@@ -9,6 +9,7 @@ Gone from Notion and removed: really gone.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -195,6 +196,8 @@ class FakeStore(DataSourceEntitiesProcessor):
         self.records: dict[str, Record] = {}
         self.groups: dict[str, RecordGroup] = {}
         self.deleted: list[Record] = []
+        self.saved: list[str] = []
+        self.indexed: list[str] = []
 
     def by_id(self) -> dict[str, Record]:
         return {r.id: r for r in self.records.values()}
@@ -225,9 +228,13 @@ class FakeStore(DataSourceEntitiesProcessor):
 
     async def on_new_records(self, rows: list[tuple[Record, list[Any]]]) -> None:
         for record, _ in rows:
+            stored = self.records.get(record.external_record_id)
+            if stored is None or stored.is_placeholder:
+                self.indexed.append(record.external_record_id)
             self._write(record)
 
     async def on_record_content_update(self, record: Record, permissions: list[Any] | None = None) -> None:
+        self.indexed.append(record.external_record_id)
         self._write(record)
 
     async def on_record_deleted(self, record_id: str) -> None:
@@ -244,6 +251,7 @@ class FakeStore(DataSourceEntitiesProcessor):
         return None
 
     def _write(self, record: Record) -> None:
+        self.saved.append(record.external_record_id)
         stored = self.records.get(record.external_record_id)
         if stored is not None:
             if record.is_placeholder and not stored.is_placeholder:
@@ -578,3 +586,289 @@ class TestDataSourcesReallyGone:
 
         assert store.records["ds-1"].id in unlinked
         assert conn.full_sync_coverage().complete is True
+
+
+T3 = "2026-03-01T10:00:00.000Z"
+
+
+def _page_checkpoint(conn: NotionPersonalConnector) -> str | None:
+    points = [p for key, p in conn.pages_sync_point.points.items() if "notion_pages" in key]
+    return points[0].get("last_sync_time") if points else None
+
+
+async def _next_sync(conn: NotionPersonalConnector, store: FakeStore) -> None:
+    store.saved.clear()
+    store.indexed.clear()
+    await _sync(conn)
+
+
+async def _synced_past_t1(notion: FakeNotion) -> tuple[NotionPersonalConnector, FakeStore]:
+    """Stored, with a checkpoint the walk no longer goes behind to reach a page edited at T1."""
+    conn, store, _ = await _first_sync(notion)
+    notion.edit("gone-page")
+    await _next_sync(conn, store)
+    assert _page_checkpoint(conn) == T2
+    return conn, store
+
+
+def _new_page(notion: FakeNotion, edited: str = T3) -> None:
+    """A page with a file and a toggle whose content can be refused on its own."""
+    notion.page("new", {"type": "page_id", "page_id": "home"}, edited)
+    notion.attachment("new", "blk-new")
+    notion.blocks["new"].append({"object": "block", "id": "toggle", "type": "toggle", "has_children": True})
+
+
+class TestNewPageNotionWillNotShowInFull:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("part", [("blocks", "toggle", 404), ("blocks", "toggle", 403), ("blocks", "toggle", 400),
+                                      ("blocks", "new", 400), ("comments", "toggle", 400)])
+    async def test_it_is_saved_and_the_checkpoint_held(self, part: tuple[str, str, int]) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.page("newer", edited="2026-04-01T10:00:00.000Z")
+        notion.failures[part[:2]] = part[2]
+
+        await _next_sync(conn, store)
+
+        assert store.records["new"].parent_external_record_id == "home"
+        assert store.records["new"].inherit_permissions is True
+        assert store.indexed.count("new") == 1
+        assert "blk-new" not in store.records
+        assert _page_checkpoint(conn) == T3
+        assert conn.full_sync_coverage().complete is False
+        assert conn._failed_pages == {"new"}
+
+    @pytest.mark.asyncio
+    async def test_a_lasting_refusal_is_retried_without_indexing_the_page_or_its_table_again(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.pages["new"]["parent"] = {"type": "data_source_id", "data_source_id": "ds-1"}
+        notion.failures["blocks", "toggle"] = 404
+        await _next_sync(conn, store)
+        assert store.indexed.count("new") == store.indexed.count("ds-1") == 1
+
+        for _ in range(3):
+            await _next_sync(conn, store)
+            assert "new" not in store.saved
+            assert store.indexed == []
+            assert conn._failed_pages == {"new"}
+            assert _page_checkpoint(conn) == T3
+
+    @pytest.mark.asyncio
+    async def test_it_is_read_once_in_a_sync_though_the_walk_and_the_listing_both_meet_it(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.failures["blocks", "toggle"] = 404
+        reads: list[str] = []
+        listed = notion.retrieve_block_children
+
+        async def counted(block_id: str, **kw: object) -> _Response:
+            reads.append(block_id)
+            return await listed(block_id, **kw)
+
+        with patch.object(notion, "retrieve_block_children", counted):
+            for _ in range(2):
+                reads.clear()
+                await _next_sync(conn, store)
+                assert reads.count("toggle") == 1
+                assert conn.full_sync_coverage().complete is False
+
+    @pytest.mark.asyncio
+    async def test_the_sync_that_can_read_it_completes_it_once(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.failures["blocks", "toggle"] = 404
+        await _next_sync(conn, store)
+
+        notion.failures.clear()
+        await _next_sync(conn, store)
+        assert sorted(store.indexed) == ["blk-new", "new"]
+        assert store.records["new"].external_revision_id == T3
+        assert conn._failed_pages == set()
+
+        await _next_sync(conn, store)
+        assert store.indexed == []
+
+    @pytest.mark.asyncio
+    async def test_a_page_shared_later_is_retried_though_the_walk_never_reaches_it(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion, edited=T1)
+        notion.failures["blocks", "toggle"] = 404
+        await _next_sync(conn, store)
+        assert store.records["new"].external_revision_id == f"{T1}|unread"
+        assert conn.full_sync_coverage().complete is False
+
+        notion.failures.clear()
+        await _next_sync(conn, store)
+        assert sorted(store.indexed) == ["blk-new", "new"]
+
+    @pytest.mark.asyncio
+    async def test_a_full_sync_while_it_lasts_unlinks_nothing(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.failures["blocks", "toggle"] = 404
+        await _next_sync(conn, store)
+        assert await _full_sync(conn, store) == set()
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [401, 408, 409, 429, 500, 503, None])
+    async def test_an_outage_saves_no_half_read_page(self, status: int | None) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        for i in range(5):
+            notion.page(f"new-{i}", edited=T3)
+
+        async def down(*_: object, **__: object) -> _Response:
+            answer = _Response(None, status or 503)
+            answer.status_code = status  # None: the request never got an answer
+            return answer
+
+        with patch.object(notion, "retrieve_block_children", down):
+            await _next_sync(conn, store)
+        assert not [i for i in store.records if i.startswith("new-")]
+        assert _page_checkpoint(conn) == T2
+        assert conn.full_sync_coverage().complete is False
+
+        await _next_sync(conn, store)
+        assert sorted(store.indexed) == [f"new-{i}" for i in range(5)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_page_refused_as_a_whole_is_not_saved(self, status: int) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.failures["blocks", "new"] = status
+        await _next_sync(conn, store)
+        assert "new" not in store.records
+
+    @pytest.mark.asyncio
+    async def test_a_stored_page_keeps_its_revision_and_files(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.blocks["home"].append({"object": "block", "id": "toggle", "type": "toggle", "has_children": True})
+        notion.pages["home"]["last_edited_time"] = T3
+        notion.failures["blocks", "toggle"] = 404
+        stored = store.records["home"].external_revision_id
+        await _next_sync(conn, store)
+        assert store.records["home"].external_revision_id == stored
+        assert {"blk-home", "ca_c-home_home.pdf"} <= set(store.records)
+        assert store.deleted == []
+        assert _page_checkpoint(conn) == T2
+
+
+class TestMovedWithoutAnEdit:
+    @pytest.mark.asyncio
+    async def test_a_page_moved_under_another_page_and_back_follows(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+
+        notion.pages["notes"]["parent"] = {"type": "page_id", "page_id": "home"}
+        await _next_sync(conn, store)
+        assert store.records["notes"].parent_external_record_id == "home"
+        assert store.indexed == []
+
+        await _next_sync(conn, store)
+        assert "notes" not in store.saved
+
+        notion.pages["notes"]["parent"] = {"type": "workspace", "workspace": True}
+        await _next_sync(conn, store)
+        assert store.records["notes"].parent_external_record_id is None
+        assert store.records["blk-home"].parent_external_record_id == "home"
+
+    @pytest.mark.asyncio
+    async def test_a_row_moved_out_of_a_table_refreshes_the_table(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["row-1"]["parent"] = {"type": "page_id", "page_id": "notes"}
+        await _next_sync(conn, store)
+        assert store.records["row-1"].parent_external_record_id == "notes"
+        assert store.indexed == ["ds-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_row_saved_unread_then_moved_refreshes_both_tables(self) -> None:
+        notion = _workspace()
+        notion.database("db-2", "ds-2", "home")
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion, edited=T1)
+        notion.pages["new"]["parent"] = {"type": "data_source_id", "data_source_id": "ds-1"}
+        notion.failures["blocks", "toggle"] = 404
+        await _next_sync(conn, store)
+
+        notion.pages["new"]["parent"] = {"type": "data_source_id", "data_source_id": "ds-2"}
+        await _next_sync(conn, store)
+        assert store.records["new"].parent_external_record_id == "ds-1"
+        assert store.indexed == []  # not read, so not moved: neither table changed
+
+        notion.failures.clear()
+        await _next_sync(conn, store)
+        assert store.records["new"].parent_external_record_id == "ds-2"
+        assert {"ds-1", "ds-2"} <= set(store.indexed)
+
+    @pytest.mark.asyncio
+    async def test_the_table_is_refreshed_though_the_tables_could_not_be_listed(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["row-1"]["parent"] = {"type": "page_id", "page_id": "notes"}
+        listing = conn._list_visible_objects
+
+        async def pages_only(object_type: str) -> dict | None:
+            return None if object_type == "data_source" else await listing(object_type)
+
+        with patch.object(conn, "_list_visible_objects", pages_only):
+            await _next_sync(conn, store)
+        assert store.records["row-1"].parent_external_record_id == "notes"
+        assert store.indexed == ["ds-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_right_after_the_move_is_saved_still_refreshes_the_table(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["row-1"]["parent"] = {"type": "page_id", "page_id": "notes"}
+        save = conn._save_content_records
+
+        async def save_then_stop(rows: list) -> None:
+            await save(rows)
+            raise asyncio.CancelledError
+
+        with patch.object(conn, "_save_content_records", save_then_stop), pytest.raises(asyncio.CancelledError):
+            await _next_sync(conn, store)
+        assert store.records["row-1"].parent_external_record_id == "notes"
+        conn._touched_data_sources, conn._persisted_touched = set(), []  # a new process knows only what was stored
+
+        await _next_sync(conn, store)
+        assert store.indexed == ["ds-1"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("parent", [
+        {"type": "data_source_id", "data_source_id": "ds-1", "database_id": "db-1"},
+        {"type": "database_id", "database_id": "db-1"},
+        {"type": "block_id", "block_id": "blk-x"},
+    ])
+    async def test_an_unmoved_row_is_not_saved_whatever_id_form_names_its_parent(self, parent: dict[str, str]) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["row-1"]["parent"] = parent
+        notion.retrieve_block = AsyncMock(return_value=_Response(
+            {"parent": {"type": "data_source_id", "data_source_id": "ds-1"}}))
+        await _next_sync(conn, store)
+        assert "row-1" not in store.saved
+        assert store.indexed == []
+
+    @pytest.mark.asyncio
+    async def test_a_page_kept_at_the_root_as_its_parent_cannot_be_read_stays_there(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.page("lone", {"type": "page_id", "page_id": "unshared"})
+        await _next_sync(conn, store)
+        store.records["lone"].parent_external_record_id = None  # as the placeholder sweep leaves it
+        del store.records["unshared"]
+        await _next_sync(conn, store)
+        assert "lone" not in store.saved
