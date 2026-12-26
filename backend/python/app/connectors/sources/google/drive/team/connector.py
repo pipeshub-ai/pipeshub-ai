@@ -201,7 +201,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import RecordVisibility, in_connector_trash
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.utils.utils import merge_scopes
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
@@ -588,6 +588,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Content manager or Contributor group could not be listed, so who can read sharing is unknown.
         self._drive_acls: dict[str, list[Permission]] = {}
         self._drive_sharers_unread: set[str] = set()
+        # Shared drives whose record group could not be written this run, so it holds the members of an earlier one.
+        self._stale_drives: set[str] = set()
         # Per shared drive, this run: its restrictions, and the people and groups that are members.
         self._drive_restrictions: dict[str, dict[str, bool]] = {}
         self._assumed_restrictions: set[str] = set()
@@ -2299,12 +2301,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(f"Processing {len(all_drives)} shared drives after DRIVE_IDS filter")
 
             # Process each shared drive
+            self._stale_drives = set()
             for drive in all_drives:
                 try:
                     await self._reconcile_drive_restrictions(drive)
                     await self._create_and_sync_shared_drive_record_group(drive)
                 except Exception as e:
                     self._sync_ledger.note_incomplete()
+                    self._stale_drives.add(str(drive.get("id")))
                     log_skipped_part(
                         self.logger, e, f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}"
                     )
@@ -2357,6 +2361,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         for drive_id in sorted(known - self._listed_shared_drive_ids):
             if not await self._shared_drive_is_gone(drive_id):
                 not_removed.append(drive_id)
+                self._stale_drives.add(drive_id)      # left out of the listing, so its members were not read
                 continue
             self.logger.debug(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
             if not await delete_shared_drive_records(
@@ -2375,7 +2380,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             SYNCED_SHARED_DRIVES_SYNC_POINT_KEY,
             # Known drives still listed stay remembered even when the drive filter now
             # excludes them, so their record group is still removed if they are deleted later.
-            {"driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids))},
+            # A full sync remembers them too, or a drive its listing leaves out would look like one never synced.
+            {
+                "keepOnFullSync": True,
+                "driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids)),
+            },
         )
 
     async def _note_kept_shared_drive(self, drive_id: str) -> None:
@@ -4241,15 +4250,19 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 external_record_id=file_id
             )
 
+            if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
+                # It inherits the drive, whose stored members may be out by now. Failed, it is read again by id.
+                raise _ItemReadFailed(f"it waits in the trash until the members of shared drive {metadata['driveId']} can be read")
+
             # Detect changes
-            is_new = existing_record is None
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
             parent_changed = False
 
-            if existing_record:
+            if not is_new:
 
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
@@ -4339,7 +4352,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 is_updated = True
                 metadata_changed = True
 
-            if existing_record and not content_changed:
+            if not is_new and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
@@ -4432,6 +4445,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         shared_with_me_record_group_ids.append(group_id)
 
             file_record.shared_with_me_record_group_ids = shared_with_me_record_group_ids
+
+            if is_new:
+                # A file back from Drive's trash too, whatever changed: only the write of a new record takes it out of
+                # ours, and it stores the grants given here alone, even when this user could not read the whole list.
+                is_updated = False
 
             return RecordUpdate(
                 record=file_record,

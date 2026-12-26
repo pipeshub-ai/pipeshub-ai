@@ -37,6 +37,7 @@ from app.connectors.sources.google.common.gmail_history_changes import (
 )
 from app.models.entities import Record
 from app.models.permission import Permission
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -357,9 +358,15 @@ class GmailMailboxSync:
                       "retryMessages": sorted(failed_messages)})
         await self._save(state)
 
+    async def _stored(self, message_id: str) -> Record | None:
+        """The message's record. None while it is in the trash because Gmail had deleted it: a message Gmail lists
+        again is added like a new one, which brings the record back."""
+        record = await self.processor.get_record_by_external_id(self.connector_id, message_id)
+        return None if in_connector_trash(record) else record
+
     async def _apply_change(self, change: MessageState) -> bool:
         """Brings one message's record in line with Gmail. False when Gmail could not be read (kept for later)."""
-        existing = await self.processor.get_record_by_external_id(self.connector_id, change.message_id)
+        existing = await self._stored(change.message_id)
         labels = change.labels
         message: dict[str, Any] | None = None
         moved = existing is not None and labels is not None and \
@@ -416,7 +423,7 @@ class GmailMailboxSync:
                 continue
             if any(r.external_record_id == mid for r, _ in self._batch):
                 continue
-            if await self.processor.get_record_by_external_id(self.connector_id, mid) is None:
+            if await self._stored(mid) is None:
                 return True
         return False
 
@@ -430,7 +437,7 @@ class GmailMailboxSync:
             queued = next((r.id for r, _ in self._batch if r.external_record_id == mid), None)
             if queued:
                 return queued
-            stored = await self.processor.get_record_by_external_id(self.connector_id, mid)
+            stored = await self._stored(mid)
             if stored is not None:
                 return stored.id
         return None

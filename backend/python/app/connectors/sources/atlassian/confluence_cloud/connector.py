@@ -188,7 +188,10 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationRecipientRole,
@@ -816,6 +819,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         # Users _sync_users held back; saved if this sync's group read finds them active.
         self._held_back_users: list[AppUser] = []
         self._space_listing_complete = False
+        # Keys of the spaces whose permissions could not be read this sync.
+        self._unread_spaces: set[str] = set()
         # The site's wiki URL (https://<site>/wiki) from a listing's _links.base, for web links.
         self._site_wiki_url: str | None = None
         # What this run could not do, sent once as one notification when it ends.
@@ -2042,6 +2047,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         was read and returned.
         """
         self._space_listing_complete = False
+        self._unread_spaces = set()
         try:
             self.logger.info("Starting space synchronization...")
 
@@ -2149,6 +2155,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                 f"Keeping the stored access of space {space_name}: its permissions could not be read"
                             )
                             self._note_problem(f"Couldn't read the permissions of space {space_name}; its stored access was kept")
+                            self._unread_spaces.add(str(record_group.short_name))
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -2601,6 +2608,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         # Check if record exists in DB
                         existing_record = await self._stored_record(stored, str(item_id))
+                        if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                            # It inherits the space, whose stored readers may be out by now. The next sync finds it
+                            # listed but not held, and asks for it again (_sync_listed_but_not_stored).
+                            continue
 
                         # Fetch page permissions. None means the ACL could not be
                         # read — skip rather than write the page as STRICT, which
@@ -3398,7 +3409,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
         """
-        stored_ids = {r.external_record_id for r in stored}
+        # One this connector put in the trash is not held: the write here is what takes it out again.
+        stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
         unstored = {
             item_id for item_id, status in existing.items()
             if status == "current" and item_id not in stored_ids and item_id not in listing.seen

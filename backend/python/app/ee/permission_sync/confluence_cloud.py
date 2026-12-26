@@ -54,6 +54,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.utils.error_class import error_text
 
 # Ids per CQL search when checking which stored items a sync filter leaves out
@@ -836,7 +837,8 @@ class ConfluenceCloudPermissionsMixin:
                                 external_record_id=item_id
                             )
 
-                            if not existing_record:
+                            # Only the content sync takes one out of the trash: it knows the filters and the space.
+                            if not existing_record or in_connector_trash(existing_record):
                                 # Record doesn't exist - it was filtered out during initial sync
                                 self.logger.debug(
                                     f"Skipping {item_type} '{item_title}' ({item_id}) - "

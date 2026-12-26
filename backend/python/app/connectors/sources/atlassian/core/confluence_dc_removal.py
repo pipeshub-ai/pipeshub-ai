@@ -28,7 +28,10 @@ from app.connectors.sources.atlassian.core.confluence_access import (
     v1_next_start,
 )
 from app.models.entities import Record, RecordGroup, RecordGroupType, RecordType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 
 # A filter date only removes what it leaves out by more than this. The search reads
 # filter dates in the site's time zone, not UTC (up to 14 hours apart), so an item
@@ -280,7 +283,8 @@ class ConfluenceDataCenterRemovalMixin:
             stored = by_type.get(record_type, [])
 
         settled = True
-        stored_ids = {r.external_record_id for r in stored}
+        # One this connector put in the trash is not held: the sync by id below is what takes it out again.
+        stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
         # One never stored leaves nothing unwritten, and a deterministic failure would otherwise flag every full sync.
         if stored_ids & {item_id for item_id, _, _ in listing.failed}:
             self._sync_read_incomplete = True

@@ -110,7 +110,10 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
     exclude_meaning_stale,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.utils.error_class import log_skipped_part
 
 from .constants import (
@@ -1361,7 +1364,8 @@ class ReposSync:
         for prefix in sorted(prefixes, key=lambda p: p.count("/")):
             external_id = tree_external_id(repo.id, prefix)
             existing = await c.data_entities_processor.get_record_by_external_id(c.connector_id, external_id)
-            if existing:
+            # One emptied earlier is in the trash (_cleanup_emptied_folders); it holds a file again, so it comes back.
+            if existing and not in_connector_trash(existing):
                 continue
             records.append(self._build_folder_record(repo, prefix, sha=None, code_files_enabled=code_files_enabled))
 

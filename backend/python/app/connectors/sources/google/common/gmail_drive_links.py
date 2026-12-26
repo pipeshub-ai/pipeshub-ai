@@ -13,6 +13,7 @@ from app.connectors.sources.google.common.gmail_errors import GmailFailure, clas
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     http_error_summary,
 )
+from app.services.graph_db.common.record_visibility import in_connector_trash
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -45,15 +46,16 @@ def keep_placeholder(
     A stored record is never rewritten from such a failure. It holds the file as Google last described it, and
     placeholder values would replace its name, type and size and leave its indexed content under a record that can
     no longer be indexed. After a failure that passes, the link is not stored either: it is added to `read_again`,
-    so the caller reads the mail again on the next sync, which stores the record, or replaces a placeholder an
-    earlier sync left. `scoped_missing` says no record exists under the link's own id when `stored` is a record
-    kept under an older id: that record is kept, and the mail is still read again so it moves to the link's id.
+    so the caller reads the mail again on the next sync, which stores the record, brings it back from the trash with
+    its restored mail, or replaces a placeholder an earlier sync left. `scoped_missing` says no record exists under
+    the link's own id when `stored` is a record kept under an older id: that record is kept, and the mail is still
+    read again so it moves to the link's id.
     """
     passed = lookup_passed_failure(error)
     is_placeholder = stored is not None and getattr(stored, "record_name", None) == PLACEHOLDER_NAME
     if scoped_missing is None:
         scoped_missing = stored is None
-    if passed and read_again is not None and (scoped_missing or is_placeholder):
+    if passed and read_again is not None and (scoped_missing or is_placeholder or in_connector_trash(stored)):
         read_again.append(drive_file_id)
     summary = http_error_summary(error)
     if stored is not None:

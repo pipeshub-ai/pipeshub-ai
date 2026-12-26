@@ -364,6 +364,9 @@ class DriveWorld:
     def trash(self, file_id: str) -> None:
         self._mutate(file_id, lambda: self._bump(file_id, trashed=True))
 
+    def untrash(self, file_id: str) -> None:
+        self._mutate(file_id, lambda: self._bump(file_id, trashed=False))
+
     def delete(self, file_id: str) -> None:
         self._mutate(file_id, lambda: setattr(self.files[file_id], "deleted", True))
 
