@@ -141,6 +141,9 @@ def _refusal(exc: store.StoreError) -> JSONResponse | None:
     """The answer for a repository whose stored state cannot be used, or None for any other store error."""
     if exc.reason == "state_unreadable":
         return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": UNREADABLE["reasonCode"], "message": UNREADABLE["message"]}})
+    if exc.reason == "removal_incomplete":
+        detail = {"reasonCode": "repository_deleting", "message": "This repository is being deleted"}
+        return JSONResponse(status_code=409, content={"detail": detail, "error": detail})
     if exc.reason == "state_newer_release":
         return JSONResponse(status_code=503, headers={"Retry-After": "30"}, content={"detail": NEWER_RELEASE, "error": {"reasonCode": NEWER_RELEASE["reasonCode"], "message": NEWER_RELEASE["message"]}})
     return None
@@ -405,8 +408,8 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
         "files": file_count, "lastCommitAt": committed_at or None,
     }
     if with_limits:
-        out["limits"] = {**repo.limits, **await asyncio.to_thread(repo.transport_limits, CALL_BUDGET_SECONDS)}
-        out["budget"] = (await asyncio.to_thread(repo.budget)).to_json()
+        out["limits"] = {**repo.limits, **await _guarded(repo.transport_limits, CALL_BUDGET_SECONDS)}
+        out["budget"] = (await _guarded(repo.budget)).to_json()
     instance = await _instance(request, meta.get("connectorId"))
     if instance is None:
         out.update(state="empty" if generation == 0 else "syncing", syncedGeneration=0)
@@ -437,7 +440,7 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
     else:
         # Files the sync left out on purpose (a generator's header, say) never get a record: they are not "pushed and not yet visible".
         left_out = meta.get("excludedFiles") or {}
-        awaiting = await asyncio.to_thread(lambda: sum(1 for path in repo.iter_paths() if scan.safe_name(path) not in left_out))
+        awaiting = await _guarded(lambda: sum(1 for path in repo.iter_paths() if scan.safe_name(path) not in left_out))
         out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting,
                                    failed_files=failed_files))
         excluded: dict[str, int] = dict(meta.get("clientExcluded") or {})
@@ -565,15 +568,26 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
     # Connector names are unique per user; two clones with one folder name must both register.
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
     async with _user_register_locks.setdefault((org_id, user_id), asyncio.Lock()), _register_locks.setdefault(str(repo.dir), asyncio.Lock()):
-        meta = await asyncio.to_thread(repo.meta)
+        try:
+            meta = await asyncio.to_thread(repo.meta)
+        except FileNotFoundError:
+            meta = {}  # what a removal left: no marker, and its database is not read (the connector it named is in ``.removing``)
         if visible is not None and meta.get("connectorId") not in visible:  # removed, or registered again, while this call waited for the locks
             await refuse_new_source_with_connection_limit(request)
         if repo.exists():
             await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
-        instance = await _instance(request, meta.get("connectorId"))
-        if instance is not None and instance.get("status") == "DELETING":
+        leftover = await asyncio.to_thread(repo.leftover)  # the folder a removal that failed after taking its marker left
+        instance = await _instance(request, meta.get("connectorId") or (await asyncio.to_thread(repo.removal_connector_id) if leftover else None))
+        if instance is not None and (instance.get("status") == "DELETING" or leftover):
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
+        if leftover:
+            try:
+                await asyncio.to_thread(repo.clear_leftover)  # no connector is removing it: known garbage, taken under the repository lock before the new one is made
+            except store.StoreError as exc:
+                if exc.reason != "remove_failed":
+                    raise
+                raise HTTPException(status_code=500, detail="The files of an earlier removal of this repository could not be removed from the server") from exc
         created = instance is None
         if created:  # a repository the limit names whose connector is gone: the connector made for it would be a new one
             await refuse_new_source_with_connection_limit(request)
@@ -753,10 +767,15 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
         if visible is not None or not await asyncio.to_thread(repo.dir.exists):  # a leftover names no connector, so no limit names it
             raise HTTPException(status_code=404, detail="Repository not found")
         # a leftover with no repo.json (a removal or a creation that was cut off): there is nothing to name a connector, and the folder goes
-        await asyncio.to_thread(repo.destroy)
+        try:
+            await asyncio.to_thread(repo.destroy)
+        except store.StoreError as exc:
+            raise HTTPException(status_code=500, detail="The repository's files could not be removed from the server") from exc
         return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
     try:
         meta = await asyncio.to_thread(repo.meta)
+    except FileNotFoundError:
+        meta = {}  # removed since the look above: the folder goes, and no connector is named
     except store.StoreError as exc:
         if exc.reason not in ("state_unreadable", "state_newer_release"):
             raise
