@@ -1518,6 +1518,9 @@ failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response wa
   answers 409 itself in the documented `{ status, message }` shape. It marks the access line `conflict` and writes one
   WARNING `ai_model.rate_limit_save.conflict` with `model_type`, `provider` and `reason=active_embedding_changed`; never a
   stored value.
+- **AI model sign-in changed during a check.** If another save changes how a model signs in while this one is being
+  checked, the route answers 409 itself in the `{ status, message }` shape, marks the access line `conflict` and writes
+  one WARNING `ai_model.sign_in_changed.conflict` with `model_type` and `provider`.
 - **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
   check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING

@@ -11,6 +11,16 @@ if [ "$(id -u)" = "0" ]; then
         /root/.cache/huggingface/.pipeshub-ownership-v1 || true
 fi
 
+# Refuses to start on stores other than the ones this install has been running on (the store record in the data
+# volume, backend/nodejs/apps/src/libs/config/store-record.ts), before any process opens a store or changes a schema.
+# Only that refusal (78) stops the start. The parsing role has no data volume, so only the app checks.
+if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ -f /app/backend/dist/scripts/store-record.js ]; then
+    store_check=0
+    (cd /app/backend 2>/dev/null && timeout 60 node dist/scripts/store-record.js check) || store_check=$?
+    if [ "$store_check" = 78 ]; then exit 78; fi
+    [ "$store_check" = 0 ] || echo "WARNING: the store record could not be checked (exit ${store_check}); starting anyway" >&2
+fi
+
 CHECK_INTERVAL=${CHECK_INTERVAL:-20}
 NODEJS_PORT=${NODEJS_PORT:-3000}
 EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}

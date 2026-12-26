@@ -188,6 +188,7 @@ set +e
   PIPESHUB_VERSION="$IMAGE_TAG" \
   PIPESHUB_PROJECT="$PROJECT" \
   PIPESHUB_PORT="$PORT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes
 )
 install_ec=$?
