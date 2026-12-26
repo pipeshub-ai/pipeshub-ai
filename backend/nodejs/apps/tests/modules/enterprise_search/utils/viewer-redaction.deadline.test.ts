@@ -120,6 +120,24 @@ describe('the viewer access check of one read', () => {
     expect(Date.now() - started).to.be.below(1000)
   })
 
+  it("the chat read back for an earlier answer checks access within that read's time, and leaves the caller's as it was", async () => {
+    const given: number[] = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+      given.push(this.timeoutMs)
+      return allReadable(JSON.parse(this.body)) as any
+    })
+    const row = (seq: number, over: object) => ({ _id: `m${seq}`, sessionId: 's1', seq, messageType: 'bot_response', requestedBy: VIEWER.userId, content: 'It says 185k.', citations: [], ...over })
+    const earlier = row(1, { citations: [{ citationData: { metadata: { recordId: 'rec-early' } } }] })
+    const known = newReadable()
+    await redactMessagesFor(appConfig, VIEWER, [row(2, {})] as never, () => VIEWER.userId, {
+      known,
+      rowsBefore: async () => [earlier] as never,
+    })
+    expect(given).to.have.length(1)
+    expect(given[0]).to.be.at.most(5500)
+    expect(known.deadline).to.equal(undefined)
+  })
+
   it('gives no call longer than what is left of the read’s deadline', async () => {
     const given: number[] = []
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {

@@ -227,6 +227,21 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
       expect(hiddenOf((await only({ sourcesRead: { recordIds: [], complete: true }, sourcesGiven: given }))[1])).to.not.deep.equal(DELETED)
     })
 
+    it('says so of a file they brought, and of what the answer or their question referred to', async () => {
+      const file = { attachments: [{ recordId: 'r-gone' }] }
+      const refs = { referenceData: [{ recordId: 'r-gone', name: 'Pay' }] }
+      const seen = async (asked: object, over: object, k = settled()) =>
+        hiddenOf((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [{ ...question, ...asked }, answer({ content: 'It says 185k.', ...over })], ownerOf, { known: k }))[1])
+      for (const [asked, over] of [[file, {}], [refs, {}], [{}, file], [{}, refs]] as const) {
+        expect(await seen(asked, over)).to.deep.equal(DELETED)
+        expect(await seen(asked, over, known(true)), 'closed, and still there').to.deep.equal(LOST)
+      }
+      // Another person's question brought it.
+      expect(await seen({ ...file, authorUserId: CAROL }, {})).to.deep.equal(LOST)
+      // Only the service agent its run read as could open it.
+      expect(await seen({}, { ...refs, sourcesRead: { recordIds: ['r-kept'], complete: true, asAgent: true } })).to.not.deep.equal(DELETED)
+    })
+
     it('tells another reader as before', async () => {
       expect(hiddenOf((await view(said('r-gone'), CAROL, settled()))[1])).to.deep.equal(LOST)
     })

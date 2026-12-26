@@ -1747,13 +1747,26 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     (parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead)
       ?.recordIds.length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
-  // The sources the asker's own run opened for them: what the answer cites, and what it read as them. One that only a
-  // service agent, or an earlier answer, had read may never have been open to them, so its deletion is not told.
+  // The files and references of the viewer's own questions.
+  const broughtByViewer = new Set(
+    messages
+      .filter((m) => m.messageType === 'user_query' && !ofAnother(m))
+      .flatMap((m) => [...attachedIds(m), ...referencedIds(m)]),
+  );
+  // The sources the asker's own run opened for them: what the answer cites or names, what it read as them, and what they
+  // brought. One that only a service agent, or an earlier answer, had read may never have been open to them, so its
+  // deletion is not told.
   const openedForAsker = (m: M): ReadonlySet<string | undefined> => {
     const told = recordsTold(m);
     return new Set([
       ...(m.citations ?? []).map(recordIdOf),
-      ...(readsAsAgent(m) ? [] : unshownOf(m).filter((id) => !told.has(id))),
+      ...broughtByViewer,
+      ...attachedIds(m),
+      ...(readsAsAgent(m)
+        ? []
+        : [...referencedIds(m), ...unshownOf(m)].filter(
+            (id) => !told.has(id),
+          )),
     ]);
   };
   // A record published to the viewer counts for their own answers alone.
@@ -2105,6 +2118,8 @@ async function builtOnHidden(
   const deadline =
     opts.known?.deadline ??
     Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  const known = opts.known ?? newReadable();
+  const callersDeadline = known.deadline;
   const rowsBefore = opts.rowsBefore ?? storedRowsBefore(viewer.orgId);
   const placesOf = opts.placesOf ?? storedPlacesOf(viewer.orgId);
   const placed = new Map<string, Array<{ m: ViewerMessage; seq: number }>>();
@@ -2157,19 +2172,23 @@ async function builtOnHidden(
         }
         carried = rows.slice(0, start);
         const judged = rows.slice(start);
+        // Its access checks end with this read; the caller's own keep the time they had.
+        known.deadline = deadline;
         const seen = await redactMessagesFor(
           appConfig,
           viewer,
           judged,
           ownerOf,
           {
-            ...(opts.known !== undefined && { known: opts.known }),
+            known,
             ...(opts.timeoutMs !== undefined && { timeoutMs: opts.timeoutMs }),
             ...(opts.agentReadsCount === true && { agentReadsCount: true }),
             ...(opts.agentChat === true && { agentChat: true }),
             whole: true,
           },
-        );
+        ).finally(() => {
+          known.deadline = callersDeadline;
+        });
         judged.forEach((row, i) => {
           if (
             isAnswer(row) &&
@@ -3390,6 +3409,13 @@ const readUnshown = (
     (Array.isArray(agents) && agents.length > 0);
   return agentChat && !saysWhoRead ? [] : ids;
 };
+
+/** The records a message's references name. */
+const referencedIds = (m: ViewerMessage): string[] =>
+  (m.referenceData ?? []).flatMap((e) => {
+    const id = (e && (e.recordId ?? refMeta(e))) ?? '';
+    return id === '' ? [] : [id];
+  });
 
 const attachedIds = (m: ViewerMessage): string[] =>
   (m.attachments ?? []).flatMap((a) =>

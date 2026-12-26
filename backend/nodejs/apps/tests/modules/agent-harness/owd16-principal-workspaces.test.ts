@@ -6,6 +6,7 @@
  * Node's workspace routes enforce it whatever a worker asks for.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -85,6 +86,7 @@ const claims = (r: HarnessRun): AttemptClaims => ({
 
 describe('OWD-16 per-principal workspaces in a shared conversation', () => {
   let runs: Map<string, HarnessRun>;
+  let repository: InMemoryWorkspaceRepository;
   let service: WorkspaceService;
   let lines: Array<[string, Record<string, unknown>]>;
   const owner = run('run-owner', 'u1', 'owner');
@@ -98,11 +100,12 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     };
     const logger: HarnessLogger = { debug: at, info: at, warn: at, error: at };
     const ring = dataKeyRing();
+    repository = new InMemoryWorkspaceRepository();
     service = new WorkspaceService({
       runs: {
         get: async (orgId, runId) => runs.get(`${orgId}/${runId}`) ?? null,
       },
-      repository: new InMemoryWorkspaceRepository(),
+      repository,
       cipher: ring.cipher,
       keys: new SessionWorkspaceKeys({
         store: new InMemoryWorkspaceKeyStore(),
@@ -235,6 +238,32 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     for (const reader of [withheld, kid, grand])
       for (const lost of [OWNER_WS, own, otherWs, childForkOf(own, 'c-before'), childForkOf(own, 'c-other')])
         expect(await workspaceCode(service.head(claims(reader), lost)), `${reader.runId} ${lost}`).to.equal('WORKSPACE_FORBIDDEN');
+  });
+
+  it('a fork that is made while a run binds it is judged by what it was forked from', async () => {
+    const pinned = (runId: string, over: Partial<HarnessRun>): HarnessRun => {
+      const made = { ...owner, requires: { foldVersion: 1, features: ['pinned_history'] }, runId, attemptId: `attempt-${runId}`, ...over } as HarnessRun;
+      runs.set(`org-1/${runId}`, made);
+      return made;
+    };
+    const own = 'ws:s1:p:u1';
+    const before = pinned('before', {});
+    await commit(before, own);
+    const fork = childForkOf(own, 'c-before');
+    await service.forkForChild(claims(before), own, fork);
+    const withheld = pinned('withheld', { historyWithheld: true, withheldKey: 'k1' });
+    const mine = withheldWorkspaceId(withheld, 'k1');
+    await commit(withheld, mine);
+    const mineFork = childForkOf(mine, 'c-mine');
+    await service.forkForChild(claims(withheld), mine, mineFork);
+    const head = sinon.stub(repository, 'head').callThrough();
+    // Not there yet as the run binds it, there as its files are read.
+    for (const [id, expected] of [[fork, 'WORKSPACE_FORBIDDEN'], [mineFork, undefined]] as const) {
+      head.withArgs('org-1', id).callThrough().onFirstCall().resolves(null);
+      const code = await service.head(claims(withheld), id).then(() => undefined, (error: { code?: string }) => error.code);
+      expect(code, id).to.equal(expected);
+    }
+    head.restore();
   });
 
   for (const vector of VECTORS.cases) {
