@@ -7,10 +7,12 @@ from dataclasses import replace
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.connection_limit import connector_outside_connection
 from app.api.middlewares.auth import confirmed_role, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.service import OAuthScopes
 from app.modules.demo_data.access import (
+    DemoDataStatus,
     demo_data_status,
     write_preference,
     write_workspace_enabled,
@@ -45,6 +47,13 @@ def _caller(request: Request) -> tuple[str, str]:
     return org_id, user_id
 
 
+def _shown(request: Request, status_now: DemoDataStatus) -> dict:
+    """The answer, naming only the demo connectors the calling app's limit names."""
+    answer = status_now.to_dict()
+    ids = [i for i in answer["demoConnectorIds"] if not connector_outside_connection(request, i)]
+    return {**answer, "demoConnectorIds": ids}
+
+
 # Node's PUT /knowledgeBase/demo-data/workspace (kb:write) reads the current state here first.
 @demo_data_router.get(
     "/status",
@@ -58,7 +67,7 @@ async def get_demo_data_status(request: Request) -> dict:
     result = await demo_data_status(
         request.app.state.graph_provider, container.config_service(), org_id, user_id
     )
-    return result.to_dict()
+    return _shown(request, result)
 
 
 @demo_data_router.put(
@@ -74,7 +83,7 @@ async def set_demo_data_preference(request: Request, body: DemoDataPreference) -
     # Read first, so nothing that can fail runs after the choice is saved.
     before = await demo_data_status(request.app.state.graph_provider, config_service, org_id, user_id)
     await write_preference(config_service, org_id, user_id, include=body.include)
-    return replace(before, chosen=body.include if before.has_demo else None).to_dict()
+    return _shown(request, replace(before, chosen=body.include if before.has_demo else None))
 
 
 class DemoDataWorkspace(BaseModel):
@@ -101,4 +110,4 @@ async def set_demo_data_workspace(request: Request, body: DemoDataWorkspace) -> 
     # them back in only after this succeeds when turning it on; keep it that way.
     before = await demo_data_status(request.app.state.graph_provider, config_service, org_id, user_id)
     await write_workspace_enabled(config_service, org_id, enabled=body.enabled)
-    return replace(before, off_for_everyone=not body.enabled).to_dict()
+    return _shown(request, replace(before, off_for_everyone=not body.enabled))

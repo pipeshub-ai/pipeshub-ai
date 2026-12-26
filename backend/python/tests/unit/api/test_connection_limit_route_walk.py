@@ -54,8 +54,24 @@ RECORD_SCOPES = frozenset({
 #: ... or when it is a read (GET or POST) whose path names records.
 RECORD_PATH = re.compile(r"record|stream|knowledge-graph|knowledge-hub/nodes|/children|/graph/")
 READ_METHODS = frozenset({"GET", "POST"})
-#: Reads the rules above miss (a path that names no record).
-EXTRA_READS: frozenset[Key] = frozenset({("kb", "GET", "/api/v1/kb/")})
+#: Routes the rules above miss (a path that names no record): they show, take or publish a knowledge source.
+EXTRA_READS: frozenset[Key] = frozenset({
+    ("kb", "GET", "/api/v1/kb/"),
+    ("agent", "GET", "/"),
+    ("agent", "GET", "/{agent_id}"),
+    ("agent", "GET", "/{agent_id}/versions/{version}"),
+    ("agent", "GET", "/{agent_id}/export"),
+    ("agent", "POST", "/create"),
+    ("agent", "POST", "/import"),
+    ("agent", "PUT", "/{agent_id}"),
+    ("agent", "POST", "/{agent_id}/versions/{version}/rollback"),
+    ("knowledge_publications", "POST", "/api/v1/knowledge/publications"),
+    ("knowledge_publications", "GET", "/api/v1/knowledge/publications"),
+    ("knowledge_publications", "DELETE", "/api/v1/knowledge/publications/{publication_id}"),
+    ("demo_data", "GET", "/api/v1/demo-data/status"),
+    ("demo_data", "PUT", "/api/v1/demo-data/preference"),
+    ("demo_data", "PUT", "/api/v1/demo-data/workspace"),
+})
 
 _MAX_DEPTH = 6
 
@@ -74,7 +90,6 @@ NOT_LIMITED: dict[Key, str] = {
     ("agent", "GET", "/{agent_id}/run-definition"): "an agent's settings; a limited token never starts a durable run",
     ("agent", "GET", "/{agent_id}/readiness"): "which of the agent's actions and MCP servers the caller can use; reads no record",
     ("connectors", "POST", "/api/v1/record/buffer/convert"): "converts a buffer the caller posts; reads no stored record",
-    ("connectors", "GET", "/api/v1/stats"): "counts only (follow-up: not bounded to the limit)",
     # Admit chat and agent-run scopes because Node calls them during a run; they return no record.
     ("entity", "GET", "/api/v1/entity/user/teams"): "the caller's own team ids",
     ("toolsets", "GET", "/api/v1/toolsets/my-toolsets"): "the caller's own toolset instances",

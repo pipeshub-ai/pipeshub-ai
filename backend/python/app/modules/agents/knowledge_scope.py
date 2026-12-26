@@ -46,6 +46,7 @@ from app.utils.user_lookup import get_caller_user, read_or_503
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
+    from collections.abc import Set as AbstractSet
     from logging import Logger
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -711,8 +712,8 @@ def _without_ids(filters: object, gone: set[str]) -> object:
     return json.dumps(out) if isinstance(filters, str) else out
 
 
-def _without_titles(filters: object) -> object:
-    """``filters`` with the ``name`` of each saved node (``nodes[].name``) left out, as a JSON string when it came as one. A
+def _without_titles(filters: object, keep: AbstractSet[str] = frozenset()) -> object:
+    """``filters`` with the ``name`` of each saved node (``nodes[].name``), but for the ids in ``keep``, left out, as a JSON string when it came as one. A
     value that is not such an object is returned as it is: an unreadable limit must stay unreadable, never become no limit."""
     parsed = filters
     if isinstance(filters, str):
@@ -722,7 +723,11 @@ def _without_titles(filters: object) -> object:
             return filters
     if not isinstance(parsed, dict) or not isinstance(parsed.get("nodes"), list):
         return filters
-    stripped = {**parsed, "nodes": [{f: v for f, v in n.items() if f != "name"} if isinstance(n, dict) else n for n in parsed["nodes"]]}
+    stripped = {**parsed, "nodes": [
+        {f: v for f, v in n.items() if f != "name"}
+        if isinstance(n, dict) and not (isinstance(n.get("id"), str) and n["id"] in keep) else n
+        for n in parsed["nodes"]
+    ]}
     return json.dumps(stripped) if isinstance(filters, str) else stripped
 
 
