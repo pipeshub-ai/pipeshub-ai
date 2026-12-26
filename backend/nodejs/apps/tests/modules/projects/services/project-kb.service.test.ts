@@ -1808,14 +1808,24 @@ describe('ProjectKnowledgeBaseService', () => {
       const saves = [project(team('t', 'viewer')), project(team('t', 'editor'))];
       const next = () => {
         // Reads and writes have one address: only a write is followed by a save.
-        if (exec.lastCall.args[1] !== HttpMethod.GET) stored = saves.shift();
-        if (saves.length > 0) after = { uri: permissionsUrl(KB), run: next };
+        const wrote = exec.lastCall.args[1] !== HttpMethod.GET;
+        if (wrote) stored = saves.shift();
+        if (saves.length > 0) after = { uri: wrote ? levelUrl : permissionsUrl(KB), run: next };
       };
       stored = project(team('t', 'editor'));
       after = { uri: permissionsUrl(KB), run: next };
       await sync('members');
       expect(sent().map((c) => c.args[3].role)).to.deep.equal(['WRITER', 'READER', 'WRITER']);
       expect(grants.get('t')).to.equal('WRITER');
+    });
+
+    it('lowering gives no access back that was taken away since the list was read', async () => {
+      stored = project(team('t', 'viewer'));
+      grants = new Map([['t', 'WRITER']]);
+      after = { uri: permissionsUrl(KB), run: () => { grants.delete('t'); } };
+      await sync('nothing');
+      expect(sent().map((c) => c.args[0])).to.deep.equal([levelUrl]);
+      expect(grants.has('t')).to.equal(false);
     });
 
     it('lowers also when nothing is to be given, and never raises then', async () => {

@@ -649,17 +649,15 @@ export class ProjectKnowledgeBaseService {
           });
           ids.forEach((id) => given.delete(id));
         });
-        for (const id of lowerTeams) {
-          await this.grantTeam(
-            appConfig,
-            headers,
-            project._id,
-            linked,
-            id,
-            'READER',
-          );
-          given.set(id, 'READER');
-        }
+        // Not as a grant: one taken away since the list was read stays away.
+        await this.setTeamLevel(
+          appConfig,
+          stored.orgId,
+          linked,
+          lowerTeams,
+          'READER',
+        );
+        lowerTeams.forEach((id) => given.set(id, 'READER'));
         await each(
           lower.map(([id]) => id).filter((id) => !wasOwner(id)),
           (ids) => setRole(ids, 'READER'),
@@ -701,7 +699,7 @@ export class ProjectKnowledgeBaseService {
       throw refusal ?? new Error('The access kept changing');
     } catch (error) {
       if (kbId) {
-        await this.takeBackAdded(appConfig, headers, project._id, kbId, added);
+        await this.takeBackAdded(appConfig, headers, project, kbId, added);
       }
       throw filesNotUpToDate(project, error, kbId);
     } finally {
@@ -724,7 +722,7 @@ export class ProjectKnowledgeBaseService {
   private static async takeBackAdded(
     appConfig: AppConfig,
     headers: Record<string, string>,
-    projectId: string,
+    { _id: projectId, orgId }: ProjectDto,
     kbId: string,
     added: Record<
       'userIds' | 'raised' | 'teamIds' | 'raisedTeams',
@@ -765,14 +763,11 @@ export class ProjectKnowledgeBaseService {
     const lowerTeams = [...raisedTeams, ...(stored ? teamIds : [])].filter(
       (id) => (stored ? teamsNow?.get(id) === 'READER' : true),
     );
-    const steps = [
+    const steps: Array<() => Promise<unknown>> = [
       ...requests.map(
         (body) => () => this.closeTo(appConfig, headers, kbId, body),
       ),
-      ...lowerTeams.map(
-        (id) => () =>
-          this.grantTeam(appConfig, headers, projectId, kbId, id, 'READER'),
-      ),
+      () => this.setTeamLevel(appConfig, orgId, kbId, lowerTeams, 'READER'),
     ];
     for (const step of steps) {
       try {
