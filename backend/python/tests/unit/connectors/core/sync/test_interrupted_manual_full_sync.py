@@ -533,8 +533,8 @@ class TestTheBootResumeIsCheckedAgainWhenConsumed:
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, at the top of the start, then after init
-            reads=[owed, owed, _STOPPED_SINCE_BOOT],
+            # twice before admission, at the top of the start, then after init
+            reads=[owed, owed, owed, _STOPPED_SINCE_BOOT],
         )
         graph.delete_sync_points_by_connector_id.assert_not_awaited()
         coordinator.spawn.assert_not_awaited()
@@ -623,11 +623,11 @@ class TestAFailedReadNeitherDropsNorStartsTheResume:
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, at the top of the start, then after init
-            reads=[owed, owed, RuntimeError("db blip")],
+            # twice before admission, at the top of the start, then after init
+            reads=[owed, owed, owed, RuntimeError("db blip")],
             acked=False,
         )
-        assert _asked_to_raise(graph, 2)
+        assert _asked_to_raise(graph, 3)
         graph.delete_sync_points_by_connector_id.assert_not_awaited()
         coordinator.spawn.assert_not_awaited()
         coordinator.end.assert_awaited_once()
@@ -640,11 +640,11 @@ class TestAFailedReadNeitherDropsNorStartsTheResume:
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, then at the top of the start
-            reads=[owed, RuntimeError("db blip")],
+            # twice before admission, then at the top of the start
+            reads=[owed, owed, RuntimeError("db blip")],
             acked=False,
         )
-        assert _asked_to_raise(graph, 1)
+        assert _asked_to_raise(graph, 2)
         graph.delete_sync_points_by_connector_id.assert_not_awaited()
         coordinator.spawn.assert_not_awaited()
         coordinator.end.assert_awaited_once()
@@ -657,8 +657,8 @@ class TestAFailedReadNeitherDropsNorStartsTheResume:
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, at the top of the start, then after init
-            reads=[owed, _app(**{**_INTERRUPTED, _FULL: False}), owed],
+            # twice before admission, at the top of the start, then after init
+            reads=[owed, owed, _app(**{**_INTERRUPTED, _FULL: False}), owed],
         )
         # The prep runs in full: it deletes sync points. Since #4119 it no longer
         # deletes edges up front; the full sync unlinks what it missed at the end.

@@ -36,7 +36,8 @@ class _Coordinator:
 
 def _service(doc: dict | None) -> EventService:
     graph = AsyncMock()
-    graph.get_document = AsyncMock(return_value=doc)
+    # The org every event here names owns it.
+    graph.get_document = AsyncMock(return_value=doc and {"orgId": "o1", **doc})
     graph.update_node = AsyncMock()
     graph.batch_upsert_nodes = AsyncMock()
     graph.delete_sync_points_by_connector_id = AsyncMock(return_value=(1, True))

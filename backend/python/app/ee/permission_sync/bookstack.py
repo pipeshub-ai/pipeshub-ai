@@ -265,7 +265,7 @@ class BookStackPermissionsMixin:
         self.logger.info("Starting BookStack user group and permissions sync...")
         self._roles_rebuilt = True
         # This read decides what is owed: a role refused earlier in this sync and read now is not.
-        self._refused_roles_kept = False
+        self._refused_roles_kept = self.kept_unread_access = False
         if not self._users_stored:
             # The processor attaches a member only through their stored user, so a role
             # written now would leave out everyone the user sync didn't store.
@@ -403,8 +403,11 @@ class BookStackPermissionsMixin:
         return True
 
     async def _keep_refused_role(self, role_id: int) -> bool:
-        """Keep one refused role as stored and note it as seen; False when that can't be read."""
-        self._refused_roles_kept = True
+        """Keep one refused role as stored and note it as seen; False when that can't be read.
+
+        Its members were not read, so an access limit stays (``kept_unread_access``).
+        """
+        self._refused_roles_kept = self.kept_unread_access = True
         try:
             await self.data_entities_processor.has_stored_permissions(
                 "role", self.connector_id, str(role_id), keep=True

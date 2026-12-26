@@ -73,7 +73,7 @@ def _log() -> logging.Logger:
 
 def _gp() -> AsyncMock:
     gp = AsyncMock()
-    gp.get_document = AsyncMock(return_value={"id": "c1", "status": "SYNCING"})
+    gp.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "SYNCING"})
     return gp
 
 

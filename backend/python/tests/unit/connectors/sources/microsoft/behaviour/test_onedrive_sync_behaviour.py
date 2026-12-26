@@ -3228,6 +3228,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert db.kept_user_groups == ["g-eng"]
         assert db.user_groups["g-eng"] == ["ana@acme.com", "bo@acme.com"]
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is True, "kept without being read: an access limit stays"
         assert unlinked == self.REALLY_GONE
 
     async def test_a_group_that_cannot_be_noted_makes_the_full_sync_incomplete(self, cloud, tenant, db, checkpoints) -> None:
@@ -3246,6 +3247,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         unlinked = await run_full_sync(connector, db, checkpoints)
 
         assert db.kept_user_groups == []
+        assert connector.kept_unread_access is False
         assert unlinked == self.REALLY_GONE
 
     async def test_a_deleted_users_drive_that_cannot_be_read_is_unlinked_not_deleted(

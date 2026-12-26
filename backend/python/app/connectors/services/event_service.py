@@ -865,6 +865,13 @@ class EventService:
                 )
                 return True
 
+        # Before anything is written or admitted: another org's connector keeps its queue entry, its pending request and its lease.
+        connector_doc, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+        if is_the_orgs is None:
+            return False
+        if not is_the_orgs:
+            return await self._refuse_sync(connector_name, connector_id, connector_doc)
+
         # R6: keep one org's syncs together where a build can. Checked before
         # the connector claim so a handed-back event costs nothing but a
         # republish.
@@ -991,6 +998,21 @@ class EventService:
                 # admission would otherwise wait for an unrelated sync to finish.
                 self._schedule_drain()
 
+    async def _refuse_sync(self, connector_name: str, connector_id: str, connector_doc: dict[str, Any]) -> bool:
+        """Refuse a sync asked for by an org the connector is not certain to belong to. Returns whether to ack the event.
+
+        Another org's queue entry is left as it is: that org's own sync is owed. One that is nobody's is dropped, since no org
+        may run it and every drain would publish it again."""
+        self.logger.warning(f"Skipping {connector_name} sync for {connector_id}: it is not this organization's")
+        try:
+            owner = org_of(connector_doc) or await run_org_from_app_edge(self.graph_provider, connector_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "connector.event.read_failed", e, include_error_text=False, connector_id=connector_id)
+            return False
+        if not owner or owner == NOBODYS_ORG:
+            await self._drop_queued_intent(connector_id, connector_doc)
+        return True
+
     def _schedule_drain(self) -> None:
         async def _drain() -> None:
             try:
@@ -1045,9 +1067,7 @@ class EventService:
                 return True, False
             # Not run with the credentials of a connector that is another org's, or nobody's.
             if not is_the_orgs:
-                self.logger.warning(f"Skipping {connector_name} sync for {connector_id}: it is not this organization's")
-                await self._drop_queued_intent(connector_id, connector_doc)
-                return True, False
+                return await self._refuse_sync(connector_name, connector_id, connector_doc), False
 
             trigger = payload.get("trigger")
             connector = await self._ensure_connector(

@@ -511,6 +511,19 @@ async def test_a_complete_read_reports_the_full_sync_complete(world: World) -> N
     assert world.directory.kept_as_seen == set()
 
 
+async def test_a_refused_roles_kept_members_keep_an_access_limit(world: World) -> None:
+    """Bookstack refuses one role: its members stay as stored, the read is complete for the unlink, and an access
+    limit stays until a sync reads that role."""
+    world.api.fail[(f"/api/roles/{VIEWER}", None)] = 403
+    await world.sync_roles()
+    assert world.connector.full_sync_coverage().complete
+    assert world.connector.kept_unread_access is True
+
+    del world.api.fail[(f"/api/roles/{VIEWER}", None)]
+    await world.sync_roles()
+    assert world.connector.kept_unread_access is False
+
+
 # ---- the user sync, which stores the users a role write attaches ----
 
 

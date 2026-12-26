@@ -878,11 +878,12 @@ def _notes_kept(gp: AsyncMock) -> int:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["incomplete", "access_kept"])
+@pytest.mark.parametrize("case", ["incomplete", "access_kept", "wrote_nothing"])
 async def test_a_licensed_full_sync_that_cannot_lift_the_limit_is_noted_apart_from_the_action_items(
     case: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The grants the source may have withdrawn were not rewritten, so the limit stays and the admin is told. A run that
+    """The grants the source may have withdrawn were not rewritten, so the limit stays and the admin is told: also after
+    a run that listed nothing, which leaves every stored link as it is. A run that
     skipped part of the source owes one retry first, which may still lift it."""
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
     app = _app(limit=AccessLimit.CREATOR.value)
@@ -891,7 +892,7 @@ async def test_a_licensed_full_sync_that_cannot_lift_the_limit_is_noted_apart_fr
     _wire(proc, gp)
 
     async def run(start_status: AppStatus) -> None:
-        connector = _connector(proc, coverage=FullSyncCoverage(complete=case != "incomplete"))
+        connector = _connector(proc, coverage=FullSyncCoverage(complete=case != "incomplete"), writes=case != "wrote_nothing")
         connector.kept_unread_access = case == "access_kept"
         connector.last_action_items = []        # a type that sets its whole list on every run
         await run_sync_task(connector, CONNECTOR, gp, _LOG, start_status=start_status.value)

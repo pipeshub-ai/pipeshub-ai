@@ -593,7 +593,7 @@ class TestListedConnectors:
 
         items = {i["connectorId"]: i for i in result["items"]}
         assert items["c-old"]["orgId"] == "org-b"
-        assert items["c-lost"] == {"connectorId": "c-lost", "missing": True}, "no edge: it is no org's"
+        assert items["c-lost"] == {"connectorId": "c-lost", "unreadable": True}, "no edge: it is no org's, and its schedule stays"
         assert items["c-err"] == {"connectorId": "c-err", "unreadable": True}
 
 
@@ -695,7 +695,7 @@ class TestAllScheduledPerOrg:
             by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
 
         assert listed["items"] == [] and listed["partial"] is False
-        assert by_id["items"] == [{"connectorId": "legacy", "missing": True}]
+        assert by_id["items"] == [{"connectorId": "legacy", "unreadable": True}]
 
     @pytest.mark.asyncio
     async def test_an_app_without_an_org_goes_to_the_org_its_edge_names_on_both_paths(self) -> None:
@@ -723,7 +723,7 @@ class TestAllScheduledPerOrg:
                 listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
                 by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
             assert listed["items"] == []
-            assert by_id["items"] == [{"connectorId": "legacy", "missing": True}]
+            assert by_id["items"] == [{"connectorId": "legacy", "unreadable": True}]
 
     @pytest.mark.asyncio
     async def test_an_app_whose_edge_names_a_deleted_org_is_not_scheduled(self) -> None:

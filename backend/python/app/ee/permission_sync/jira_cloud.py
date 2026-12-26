@@ -167,7 +167,7 @@ class JiraCloudPermissionsMixin:
         kept: list[tuple[Any, list[AppUser]]] = []
         for item, members in items:
             external_id = item.source_user_group_id if entity == "user_group" else item.source_role_id
-            if await self._has_stored_access(entity, external_id):
+            if await self._keep_as_stored(entity, external_id):
                 self.logger.warning(
                     "Keeping the stored members of %s: the Jira user list could not be read in full", item.name
                 )
@@ -189,8 +189,8 @@ class JiraCloudPermissionsMixin:
             unresolved = unresolved_leads.get(role.source_role_id)
             if unresolved is not None:
                 project_key, project_id = unresolved
-                if await self._has_stored_access("role", role.source_role_id) or (
-                    project_id and await self._has_stored_access("record_group", str(project_id))
+                if await self._keep_as_stored("role", role.source_role_id) or (
+                    project_id and await self._keep_as_stored("record_group", str(project_id))
                 ):
                     self.logger.warning(
                         "Keeping the stored lead of project %s: the lead was not in the Jira user list, "

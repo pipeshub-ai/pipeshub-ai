@@ -6010,6 +6010,7 @@ class TestOrganizationsMissingFromTheExport:
         mock_data_entities_processor.note_kept_user_group.assert_awaited_once_with(
             "zd-conn-1", "org_21"
         )
+        assert zendesk_connector.kept_unread_access is True
 
     async def test_one_whose_lookup_raises_is_kept(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
@@ -6023,6 +6024,7 @@ class TestOrganizationsMissingFromTheExport:
         mock_data_entities_processor.note_kept_user_group.assert_awaited_once_with(
             "zd-conn-1", "org_21"
         )
+        assert zendesk_connector.kept_unread_access is True
 
     @pytest.mark.parametrize("unanswered", ["lookup_raises", "unreadable"])
     async def test_one_whose_group_cannot_be_kept_leaves_the_run_incomplete(

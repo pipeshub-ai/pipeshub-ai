@@ -38,7 +38,8 @@ interface StoredConnector {
  * - `affected`: will be limited when the upgrade grace ends; listed only during the grace.
  * - `limited`: limited to its creator, as permission sync is not allowed.
  * - `restoring`: still limited, but a key now allows permission sync: the full sync that lifts it is owed or running.
- *   Not one whose limit will not end by itself (`restores` false): that one is not listed.
+ *   Not one whose limit will not end by itself (`restores` false): that one is not listed for an admin, whose
+ *   connector card says why. For a member it counts as `limited`, since it is missing from their results all the same.
  */
 export type ConnectorNoticeState = 'affected' | 'limited' | 'restoring';
 
@@ -62,7 +63,8 @@ export interface LicenseNotice {
   notForProduction: boolean;
   /**
    * Limited and restoring connectors. For a member, only those created by someone else (the ones
-   * that drop out of their results), and never their names: `items` is null.
+   * that drop out of their results), and never their names: `items` is null. A member's `limited` also counts
+   * those whose limit a key alone does not end; an admin's does not, as a key is what its banner asks for.
    */
   connectors: {
     limited: number;
@@ -267,9 +269,11 @@ export async function licenseNotice(
         c.accessLimit != null
           ? !permissionSync
             ? 'limited'
-            : c.restores === false
-              ? null
-              : 'restoring'
+            : c.restores !== false
+              ? 'restoring'
+              : viewer.isAdmin
+                ? null
+                : 'limited'
           : graceEndsAt !== null
             ? 'affected'
             : null;

@@ -192,7 +192,7 @@ async def test_the_per_user_connector_list_follows_the_same_rule(graph: _LimitGr
 
 
 async def _by_id(call: str, graph: _LimitGraph, key: str, user: str, *, admin: bool = False,
-                 connected: bool = False) -> tuple[int, Any]:
+                 connected: bool = False, removed: bool = False) -> tuple[int, Any]:
     """What a by-id route answers ``user``: the status and the detail. What follows the gate is stubbed to succeed."""
     routes = user_access_router
     request = MagicMock()
@@ -216,6 +216,7 @@ async def _by_id(call: str, graph: _LimitGraph, key: str, user: str, *, admin: b
                          new=AsyncMock(return_value={"id": "n1", "userId": user, "email": "x@acme.test", "orgId": ORG})), \
             patch.object(routes, "_config_service", return_value=config), \
             patch.object(routes, "get_connection", new=AsyncMock(return_value=MagicMock() if connected else None)), \
+            patch.object(routes, "was_removed", new=AsyncMock(return_value=removed)), \
             patch.object(routes, "_status", return_value={}), \
             patch.object(routes, "_connect", new=AsyncMock()), \
             patch.object(routes, "_authorization_url", new=AsyncMock(return_value="https://sign.in")), \
@@ -253,6 +254,12 @@ async def test_by_id_those_the_limit_admits_and_an_admin_are_answered(
 
 async def test_a_connected_member_can_still_disconnect_and_nothing_else(graph: _LimitGraph) -> None:
     answers = {call: (await _by_id(call, graph, "byAnn", "u-bob", connected=True))[0] for call in BY_ID}
+    assert answers == {**dict.fromkeys(BY_ID, 404), "disconnect": 200}
+
+
+async def test_a_member_whose_removal_stopped_part_way_can_finish_it_and_nothing_else(graph: _LimitGraph) -> None:
+    """Marked removed, the connection already reads as gone."""
+    answers = {call: (await _by_id(call, graph, "byAnn", "u-bob", removed=True))[0] for call in BY_ID}
     assert answers == {**dict.fromkeys(BY_ID, 404), "disconnect": 200}
 
 

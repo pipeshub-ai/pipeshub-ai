@@ -511,7 +511,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
     user_link_steps = ("_link_users_and_groups",)
     _SYNC_STATE = (
-        "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
+        "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
         "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
         "_unproven_handover_keys", "_groups_naming_unproven", "_projects_naming_unproven",
@@ -605,6 +605,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # a read that may pass on a later run (408, 429, 5xx, a transport error);
         # full_sync_coverage() then reports the read as incomplete.
         self._kept_unread_access: bool = False
+        # Set when a sync left stored access in place of what it could not read: an access limit then stays.
+        self.kept_unread_access: bool = False
         # Stored nodes this sync kept after a lasting refusal (403), as (entity, external id):
         # a user group or role; ("project_roles", key) or ("project_issues", key) for a project
         # whose role list or issue search was refused; ("projects", "") for every project when
@@ -1297,6 +1299,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     )
                     # Noted as seen by a full sync in progress when it has stored grants, so
                     # the unlink after that sync does not take away the access kept here.
+                    self.kept_unread_access = True
                     await self._has_stored_access("record_group", str(group.external_group_id))
             readable_projects = await self._keep_stored_project_access(readable_projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
@@ -1407,6 +1410,14 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 f"Could not read the stored access of {entity} {external_id}: {e}"
             ) from e
 
+    async def _keep_as_stored(self, entity: str, external_id: str) -> bool:
+        """``_has_stored_access``, for a caller that leaves what is stored in place of what it could not read. The source
+        may have withdrawn some of it since, so a limited connector then stays limited (``kept_unread_access``)."""
+        kept = await self._has_stored_access(entity, external_id)
+        if kept:
+            self.kept_unread_access = True
+        return kept
+
     async def _keep_stored_project_access(
         self, projects: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
@@ -1414,7 +1425,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         have stored access, so their stored list is kept. The rest are saved as read."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
-            if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
+            if self._project_access_may_be_partial(group.short_name) and await self._keep_as_stored(
                 "record_group", str(group.external_group_id)
             ):
                 self.logger.warning(
@@ -3631,6 +3642,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 if isinstance(item[0], CommentRecord) and item[0].parent_external_record_id in issues:
                     item[0].parent_node_id = issues[item[0].parent_external_record_id].id
                 if await self._keeps_stored_grants(item[0]):
+                    self.kept_unread_access = True
                     # Here to keep its grants: no reindex unless the save sees a new revision.
                     await self.data_entities_processor.on_record_content_update(item[0], content_changed=False)
                 else:

@@ -61,6 +61,7 @@ from app.connectors.core.base.user_access import (
     save_connection,
     save_invite,
     sign_in_path,
+    was_removed,
 )
 from app.connectors.core.base.user_access_invites import (
     ConnectRequest,
@@ -571,10 +572,14 @@ async def disconnect_my_account(
 ) -> dict[str, Any]:
     user = await _caller(request, graph_provider)
     app = await _per_user_connector(request, connector_id, graph_provider)
-    if await get_connection(_config_service(request), connector_id, str(user.get("userId"))) is None:
-        # Someone connected may always take their own account back, whatever the limit says now.
+    config_service, user_id = _config_service(request), str(user.get("userId"))
+    if await get_connection(config_service, connector_id, user_id) is None and not await was_removed(
+        config_service, connector_id, user_id
+    ):
+        # Someone connected may always take their own account back, whatever the limit says now. The connection reads as
+        # gone once its removal is marked, before the rest is taken away: asking again finishes a removal that failed.
         await _refuse_outside_limit(graph_provider, app, connector_id, user, is_admin=is_request_admin(request))
-    await _remove(request, graph_provider, connector_id, str(user.get("userId")), str(user.get("id") or user.get("_key")))
+    await _remove(request, graph_provider, connector_id, user_id, str(user.get("id") or user.get("_key")))
     return _status(None, app["config"])
 
 

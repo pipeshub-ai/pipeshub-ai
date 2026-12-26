@@ -15,9 +15,10 @@ Covers:
 """
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -37,6 +38,7 @@ from tests.unit.connectors.services.coordinator_stub import (
     current,
     current_coordinator,
     declined,
+    held_elsewhere,
     installed_stub,
     spawned,
 )
@@ -238,7 +240,7 @@ class TestReleaseFullSyncLock:
         gp = service.graph_provider
         _arango_conflicts(gp)
         gp.batch_upsert_nodes = AsyncMock(side_effect=[True, Exception(_ARANGO_WRITE_CONFLICT)])
-        gp.get_document = AsyncMock(side_effect=[None, {"id": "c1", "status": "FULL_SYNCING", "isLocked": True}])
+        gp.get_document = AsyncMock(side_effect=[None, None, {"id": "c1", "status": "FULL_SYNCING", "isLocked": True}])
         gp.update_node = AsyncMock(return_value=True)
         mock_conn = AsyncMock()
         with patch.object(service, "_ensure_connector", new_callable=AsyncMock, return_value=mock_conn), \
@@ -971,11 +973,9 @@ class TestHandleStartSync:
              patch.object(service, "_get_connector", return_value=None):
             result = await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"})
             assert result is False
-            service.graph_provider.get_document.assert_awaited_once_with(
-                document_key="c1",
-                collection=CollectionNames.APPS.value,
-                raise_on_error=True,
-            )
+            # Before the sync is admitted, and again once it is.
+            read = call(document_key="c1", collection=CollectionNames.APPS.value, raise_on_error=True)
+            assert service.graph_provider.get_document.await_args_list == [read, read]
 
     @pytest.mark.asyncio
     async def test_start_sync_skips_inactive_connector(self, service):
@@ -1010,6 +1010,30 @@ class TestHandleStartSync:
         with patch.object(service, "_ensure_connector", new_callable=AsyncMock) as mock_ensure:
             assert await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"}) is True
             mock_ensure.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", ["free", "at_capacity", "held_elsewhere"])
+    @pytest.mark.parametrize(("stored", "links", "dropped"), [
+        ({"orgId": "org2"}, [], False),                 # another org's: its queue entry is that org's own
+        ({}, ["org2"], False),
+        ({"orgId": "nobody"}, ["org1"], True),          # nobody's: no org may run it, and every drain would publish it again
+        ({}, ["org1", "org2"], True),
+        ({}, [], True),
+    ])
+    async def test_a_refused_sync_leaves_the_owners_queue_entry_alone(
+        self, service, state: str, stored: dict, links: list[str], dropped: bool,
+    ) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={
+            "_key": "c1", ConnectorStateKeys.IS_ACTIVE: True, "status": "QUEUED", ConnectorStateKeys.PENDING_RESYNC: True, **stored,
+        })
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+        service.graph_provider.update_node = AsyncMock()
+        admitted = {"free": contextlib.nullcontext, "at_capacity": at_capacity, "held_elsewhere": held_elsewhere}[state]
+        with admitted(), patch.object(service, "_ensure_connector", new_callable=AsyncMock) as mock_ensure:
+            assert await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1", "fullSync": True}) is True
+            mock_ensure.assert_not_awaited()
+        written = [c.args[2] for c in service.graph_provider.update_node.await_args_list]
+        assert [(w.get("status"), w.get(ConnectorStateKeys.PENDING_RESYNC)) for w in written] == ([("IDLE", False)] if dropped else [])
 
     @pytest.mark.asyncio
     async def test_start_sync_runs_a_connector_that_only_the_org_links(self, service) -> None:
@@ -1076,11 +1100,9 @@ class TestHandleStartSync:
             assert result is True
             
             # Verify get_document was called to fetch connector doc
-            service.graph_provider.get_document.assert_awaited_once_with(
-                document_key="c1",
-                collection=CollectionNames.APPS.value,
-                raise_on_error=True,
-            )
+            # Before the sync is admitted, and again once it is.
+            read = call(document_key="c1", collection=CollectionNames.APPS.value, raise_on_error=True)
+            assert service.graph_provider.get_document.await_args_list == [read, read]
             
             # Verify full sync path was taken (delete sync points called)
             service.graph_provider.delete_sync_points_by_connector_id.assert_awaited_once_with(
@@ -1103,6 +1125,7 @@ class TestHandleStartSync:
 
         connector_doc = {
             "_key": "c1",
+            "orgId": "org1",
             ConnectorStateKeys.PENDING_FULL_SYNC: False,
         }
         service.graph_provider.get_document = AsyncMock(return_value=connector_doc)
@@ -1122,6 +1145,7 @@ class TestHandleStartSync:
             })
 
             assert result is True
+            mock_stm.spawn.assert_awaited_once()
             service.graph_provider.update_node.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1177,7 +1201,8 @@ class TestHandleStartSync:
         
         # Mock connector document without pendingFullSync
         connector_doc = {
-            "_key": "c1"
+            "_key": "c1",
+            "orgId": "org1",
         }
         service.graph_provider.get_document = AsyncMock(return_value=connector_doc)
         service.graph_provider.update_node = AsyncMock()
@@ -1194,6 +1219,7 @@ class TestHandleStartSync:
             })
             
             assert result is True
+            mock_stm.spawn.assert_awaited_once()
             
             # Verify normal sync path was taken (delete NOT called)
             service.graph_provider.delete_sync_points_by_connector_id.assert_not_awaited()

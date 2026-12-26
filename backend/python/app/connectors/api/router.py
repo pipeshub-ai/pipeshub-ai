@@ -4842,8 +4842,9 @@ async def _connector_schedule_state(
     ``config_for_org`` gives the settings store as the connector's own org sees it: the caller is a
     cross-org service whose token names no real org.
 
-    ``missing``: no such connector, or it is nobody's (``NOBODYS_ORG``). ``deleting``: it is being deleted. ``unreadable``: its settings
-    could not be read, so the caller keeps the schedule it has and asks again later.
+    ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings could not be read, or no
+    organization is certain to own it, so the caller keeps the schedule it has and asks again later. A sync of a connector that
+    is nobody's is refused when it starts (``EventService``).
     """
     try:
         # Raising: a read that failed must not look like a connector that is gone.
@@ -4862,7 +4863,7 @@ async def _connector_schedule_state(
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
     if not org_id or org_id == NOBODYS_ORG:
-        return {"connectorId": connector_id, "missing": True}
+        return {"connectorId": connector_id, "unreadable": True}
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),

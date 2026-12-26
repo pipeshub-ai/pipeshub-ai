@@ -46520,11 +46520,16 @@ paths:
                     properties:
                       limited:
                         type: integer
+                        description: |
+                          Limited because no key allows permission sync. For a member, also those that stay limited with a
+                          key and are not counted in `restoring`.
                       restoring:
                         type: integer
                         description: |
-                          Still limited, but a key now allows permission sync and a full sync will bring access back. A
-                          connector that is turned off, signed out or cannot read its whole source is not counted.
+                          Still limited, but a key now allows permission sync, so the next full sync may lift the limit. It
+                          does not when it cannot read all content and access from the source. The connector is then no longer
+                          counted here, once that sync has recorded it. One that is turned off, signed out or whose last
+                          syncs all failed is not counted either.
                       items:
                         type: array
                         nullable: true
@@ -96088,8 +96093,8 @@ paths:
             Comma-separated connector ids (at most 200). The response then holds exactly these
             connectors, active or not and whatever their strategy, in one page with
             `hasMore: false`. A connector that does not exist comes back as
-            `missing: true`, and one whose settings could not be read as
-            `unreadable: true`.
+            `missing: true`, and one whose settings could not be read, or whose
+            organization is not certain, as `unreadable: true`.
           schema:
             type: string
           example: "8f792208-6d61-4e16-9eda-5b1b62f28e8a,1c0b3a52-2f7e-4f3e-9d65-4c1e8f0b7a11"
@@ -96133,7 +96138,7 @@ paths:
                           description: Only with connectorIds. No connector has this id.
                         unreadable:
                           type: boolean
-                          description: Only with connectorIds. Its settings could not be read; sync is null.
+                          description: Only with connectorIds. Its settings could not be read, or its organization is not certain, so its schedule is to be kept as it is; sync is null or absent.
                         deleting:
                           type: boolean
                           description: Only with connectorIds. The connector is being deleted.

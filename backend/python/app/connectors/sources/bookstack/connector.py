@@ -331,6 +331,8 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         # Whether this role sync kept a refused role as stored, and whether it read
         # every role (_sync_user_roles_full). A kept role is read again next sync.
         self._refused_roles_kept = False
+        # Set when a refused role stays as stored: an access limit then stays.
+        self.kept_unread_access = False
         self._roles_rebuilt = False
         # This run's health, the role details and user emails access is worked out from, the content
         # permission rows read so far, and the items whose grants depend on today's role memberships.
@@ -628,7 +630,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         anything raises, so the platform records it as failed and the next run repeats the work.
         """
         self._health = BookStackSyncHealth()
-        self._kept_unnoted_access = False
+        self._kept_unnoted_access = self.kept_unread_access = False
         self._rows_cache = {}
         try:
             self.logger.info("Starting BookStack sync.")

@@ -2240,6 +2240,7 @@ class TestUnfinishedUserRead:
         assert "carol@example.com" in after["devs"], "the held group keeps its stored members"
         assert "carol@example.com" in after["developers"]
         assert "ENG_10002" in [p[2] for p in after["project"]], "the held project keeps its grants"
+        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_full_sync_still_unlinks_what_it_did_not_see(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -2250,6 +2251,7 @@ class TestUnfinishedUserRead:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, jira, db, store, search
@@ -2264,6 +2266,7 @@ class TestUnfinishedUserRead:
         await run_full_sync(connector, db)
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "the stored grants survive the unlink"
+        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_full_sync_with_a_short_read_still_unlinks_what_is_gone(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -2797,6 +2800,7 @@ class TestUnreadApplicationRoles:
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "the role's group stays"
         assert connector.full_sync_coverage().complete is True, "the unlink still runs for what is really gone"
+        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_full_sync_still_unlinks_what_it_did_not_see(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -2808,6 +2812,7 @@ class TestUnreadApplicationRoles:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, jira, db, store, search
@@ -2822,6 +2827,7 @@ class TestUnreadApplicationRoles:
         await run_full_sync(connector, db)
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "the stored grants survive the unlink"
+        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_application_role_list_rewrites_the_project_access(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -3314,10 +3320,12 @@ class TestBrowseHolders:
         scheme_unread(jira)
         await connector.run_sync()
         assert grants(db, "1001") == [CAROL] and store.values_for("project_ENG")["browse_holders"] == "?"
+        assert connector.kept_unread_access is True
 
         jira.on("GET", f"{API}/project/ENG/permissionscheme", {"id": 7})
         await connector.run_sync()
         assert grants(db, "1001") == [CAROL] and store.values_for("project_ENG")["browse_holders"] not in ("", "?")
+        assert connector.kept_unread_access is False
 
     async def test_a_changed_scheme_is_marked_before_its_issues_are_read_again(self, jira, db, store, search) -> None:
         """A walk cut short leaves the marker, so a scheme changed back before the next sync is still read again."""
