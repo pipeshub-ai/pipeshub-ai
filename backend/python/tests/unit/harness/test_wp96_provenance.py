@@ -20,6 +20,7 @@ import pytest
 
 from app.agents.agent_loop.web_tool_adapter import accumulate_web_records
 from app.harness.assembly.tool_sources import SourcedTool
+from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.citations import CitationJournal
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.engines.answer import EngineAnswer
@@ -35,6 +36,7 @@ from app.harness.repositories import TOOL_ID as REPOSITORY_ID
 from app.harness.tool_provenance import connector_rule, platform_rule
 from app.utils.chat_helpers import CitationRefMapper
 from app.utils.tool_handlers import ToolHandlerRegistry
+from app.web.addresses import web_addresses
 from harness_core.contracts import validate_contract
 from harness_core.contracts.generated.sink import SinkDescriptor
 from harness_core.effects.flow import FlowGuardedPolicy, FlowRule
@@ -152,12 +154,27 @@ def _valid(event: NewEvent) -> dict[str, Any]:
     return cast("dict[str, Any]", event.data)
 
 
+def _journaled(payload: dict[str, Any]) -> dict[str, JsonValue]:
+    """What a web call with this payload journals as its citation state, held to the event's contract."""
+    state: dict[str, Any] = {"citation_ref_mapper": CitationRefMapper()}
+    web_addresses(state).note_result(payload)
+    records = ToolHandlerRegistry.get_handler(payload).extract_records(payload, org_id="org-1")
+    accumulate_web_records(state, records)
+    for record in records:
+        state["citation_ref_mapper"].get_or_create_ref(record["url"])
+    delta = CitationJournal(SimpleNamespace(tool_state=state)).delta("c1") or {}
+    model = cast("type[BaseModel]", EVENT_MODELS[CITATIONS_EVENT].model_fields["data"].annotation)
+    _ = validate_contract(model, delta)
+    json.dumps(delta, ensure_ascii=False).encode()
+    return delta
+
+
 def _delta(way: str, *, record: bool = False) -> dict[str, JsonValue]:
     """The citation delta of a call that read ``LONG_LINK``: a page the person or the model named, or a search hit."""
     if way == "fetch":
         payload: dict[str, Any] = {
             "ok": True, "result_type": "url_content", "url": LONG_LINK,
-            "blocks": [{"type": "text", "content": "The page's text."}],
+            "blocks": [{"type": "text", "content": f"See https://onyx.app/docs and {LONG_LINK}2 ."}],
         }
     else:
         payload = {
@@ -167,10 +184,8 @@ def _delta(way: str, *, record: bool = False) -> dict[str, JsonValue]:
                 {"title": "Short", "link": "https://onyx.app/", "snippet": "Another."},
             ],
         }
-    state: dict[str, Any] = {}
-    accumulate_web_records(state, ToolHandlerRegistry.get_handler(payload).extract_records(payload, org_id="org-1"))
-    assert any(LONG_LINK in r["url"] for r in state["web_records"])
-    delta = CitationJournal(SimpleNamespace(tool_state=state)).delta("c1") or {}
+    delta = _journaled(payload)
+    assert any(LONG_LINK in r["url"] for r in cast("list[dict[str, Any]]", delta["webRecords"]))
     return {**delta, "records": {"vr-1": {"id": "rec-1"}}} if record else delta
 
 
@@ -194,6 +209,22 @@ async def _served(served_by: str, delta: dict[str, JsonValue], rule: ProvenanceR
     )
     done = await port.execute(ToolCall(id="c1", name="docs__search", arguments={"q": "x"}), _CTX)
     return _valid(done.events[-1])["provenance"]
+
+
+def test_the_links_a_page_gave_are_journaled_whole_or_left_out() -> None:
+    assert _delta("fetch")["webLinks"] == [{"page": "", "links": ["https://onyx.app/docs"]}]
+    short = {"ok": True, "result_type": "url_content", "url": "https://onyx.app/", "blocks": [{"type": "text", "content": f"{LONG_LINK} "}]}
+    assert "webLinks" not in _journaled(short)
+
+
+def test_a_call_whose_address_utf_8_cannot_hold_is_journaled_with_its_numbers() -> None:
+    page = "https://example.com/\ud800"
+    block = {"type": "text", "content": "See https://onyx.app/docs"}
+    delta = _journaled({"ok": True, "result_type": "url_content", "url": page, "blocks": [block]})
+    refs = cast("list[dict[str, str]]", delta["refs"])
+    assert [r["url"].split("#")[0] for r in refs] == ["https://example.com/\ufffd"] and refs[0]["ref"]
+    assert delta["webLinks"] == [{"page": "", "links": ["https://onyx.app/docs"]}]
+    assert "toolRecords" not in delta
 
 
 @pytest.mark.parametrize("served_by", ["port", "gateway"])

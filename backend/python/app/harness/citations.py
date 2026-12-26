@@ -34,6 +34,7 @@ from harness_core.kernel.durable.driver import (
     _journal_usage,  # pyright: ignore[reportPrivateUsage]
 )
 from harness_core.logs import HarnessLog
+from harness_core.provenance.types import encodable
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -67,6 +68,8 @@ _INDEXING_CODE_KEYS = ("pending_edges", "type_table", "macro_table")
 _INDEXING_ROW_KEY = "cell_details"
 # Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
 # the citation refs, which nothing upstream bounds either.
+# How long an address in ``webLinks`` the event holds.
+MAX_LINK_CHARS = 2048
 _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "records", "refs")
 # Lists that hold ids, not content, cut last: nothing in the delta can stand in for what goes, so it is incomplete.
 _ID_FIELDS = ("knownRecordNames", "shortIds", "fetchSelectedRecords", "skillLabels", "knownRecordIds")
@@ -441,8 +444,40 @@ def _any_id(entry: dict[str, Any]) -> str | None:
     return next((v for k in ("recordId", "record_id", "id", "_key") if isinstance(v := record.get(k), str) and v), None)
 
 
+def _sendable(value: Any) -> Any:  # noqa: ANN401 - a JSON value
+    """``value`` with half of a surrogate pair, which JSON from a tool can name and UTF-8 cannot hold, as U+FFFD."""
+    if isinstance(value, str):
+        return value if encodable(value) else "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in value)
+    if isinstance(value, dict):
+        return {_sendable(key): _sendable(item) for key, item in value.items()}
+    return [_sendable(item) for item in value] if isinstance(value, list) else value
+
+
+def _links_wire(entry: dict[str, Any]) -> dict[str, Any]:
+    """One ``webLinks`` entry as the event holds it. An address it cannot hold is left out, never cut: a cut one opens
+    another page. The run itself still opens it; one resumed elsewhere asks."""
+    page = str(entry.get("page") or "")
+    links = [link for link in entry.get("links") or () if _holds_link(link)]
+    return {"page": page if _holds_link(page) else "", "links": links}
+
+
+def _holds_link(link: str) -> bool:
+    return len(link) <= MAX_LINK_CHARS and encodable(link)
+
+
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
-    """``data`` held to ``DELTA_MAX_ITEMS`` and ``DELTA_MAX_BYTES`` in place, logged whenever it was over."""
+    """``data`` as the event can hold it, in place: text UTF-8 holds, within ``DELTA_MAX_ITEMS`` and
+    ``DELTA_MAX_BYTES``, logged whenever it was over."""
+    try:
+        _hold_to_bounds(data, log=log, call_id=call_id)
+    except UnicodeEncodeError:
+        clean = _sendable(data)
+        data.clear()
+        data.update(clean)
+        _hold_to_bounds(data, log=log, call_id=call_id)
+
+
+def _hold_to_bounds(data: dict[str, Any], *, log: HarnessLog, call_id: str | None) -> None:
     trimmed_items = _bound_items(data)
     if trimmed_items:
         log.warning(
@@ -578,7 +613,7 @@ class CitationJournal:
         last: dict[str, JsonValue] = {}
         mapper, shortener = self._state.get("citation_ref_mapper"), self._state.get("record_id_shortener")
         if mapper is not None and len(refs := list(mapper.url_to_ref.items())) > self._refs:
-            last["refs"] = [{"url": refs[-1][0], "ref": refs[-1][1]}]
+            last["refs"] = [{"url": _sendable(refs[-1][0]), "ref": refs[-1][1]}]
         if shortener is not None and len(ids := shortener.entries()) > self._shorts:
             last["shortIds"] = [{"full": ids[-1][0], "short": ids[-1][1]}]
         return last
@@ -652,7 +687,9 @@ class CitationJournal:
                 self._stubs[field] = len(items)
         given = state.get(WEB_ADDRESSES_KEY)
         if isinstance(given, WebAddresses) and len(given.recorded) > self._web_links:
-            data["webLinks"] = [_plain(entry) for entry in given.recorded[self._web_links :]]
+            entries = [_links_wire(entry) for entry in given.recorded[self._web_links :]]
+            if entries := [entry for entry in entries if entry["links"]]:
+                data["webLinks"] = entries
             self._web_links = len(given.recorded)
         known = state.get("known_record_ids")
         if isinstance(known, set) and known - self._known:
