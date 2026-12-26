@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+from inspect import iscoroutinefunction
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -199,19 +200,79 @@ def test_a_save_of_what_the_token_was_shown_changes_nothing(graph: InMemoryGraph
     assert _without_empty(_stored(graph)) == SAVED and graph.nodes[AGENTS]["shared"]["name"] == "Renamed"
 
 
+KNOWLEDGE_WRITE = ["agentHasKnowledge", "agentKnowledge"]
+
+
+def _another_save(graph: InMemoryGraph, sources: dict[str, dict[str, Any]], number: int = 0) -> None:
+    """What a save does to the agent's knowledge: new nodes in the place of the linked ones."""
+    graph.edges["agentHasKnowledge"] = []
+    for source, filters in sources.items():
+        key = f"again-{number}-{source}"
+        graph.add_node("agentKnowledge", {"_key": key, "connectorId": source, "filters": json.dumps(filters), "filtersParsed": filters})
+        graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/shared", "_to": f"agentKnowledge/{key}"})
+
+
 def test_a_limited_save_keeps_what_another_save_changed_while_it_ran(graph: InMemoryGraph) -> None:
-    begin, changed = graph.begin_transaction, _folders("f-out")
+    begin, changed, pending = graph.begin_transaction, {**KEPT, OUT_FOLDERS: _folders("f-out"), NEW: {}}, [1]
 
     async def another_save_first(*args: object, **kwargs: object) -> object:
-        if kwargs.get("write") == ["agentHasKnowledge", "agentKnowledge"]:
-            _save(graph, OUT_FOLDERS, changed)
-            graph.add_node("agentKnowledge", {"_key": f"k-{NEW}", "connectorId": NEW, "filters": "{}", "filtersParsed": {}})
-            graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/shared", "_to": f"agentKnowledge/k-{NEW}"})
+        if kwargs.get("write") == KNOWLEDGE_WRITE and pending:
+            pending.pop()
+            _another_save(graph, changed)
         return await begin(*args, **kwargs)
 
     graph.begin_transaction = another_save_first
     _call(_client(graph), "PUT", body={"knowledge": _sources("kb-whole-2")})
-    assert _without_empty(_stored(graph)) == {**KEPT, OUT_FOLDERS: changed, NEW: {}, "kb-whole-2": {}}
+    assert _without_empty(_stored(graph)) == {**changed, "kb-whole-2": {}}
+
+
+def test_a_limited_save_whose_agent_keeps_changing_writes_no_knowledge(graph: InMemoryGraph) -> None:
+    begin, numbers = graph.begin_transaction, iter(range(100))
+
+    async def another_save_first(*args: object, **kwargs: object) -> object:
+        if kwargs.get("write") == KNOWLEDGE_WRITE:
+            _another_save(graph, KEPT, next(numbers))
+        return await begin(*args, **kwargs)
+
+    graph.begin_transaction = another_save_first
+    refused = _client(graph).request("PUT", AGENT, headers=as_user("alice"), json={"knowledge": _sources("kb-whole-2")})
+    assert refused.status_code == 503, refused.text
+    assert _stored(graph) == KEPT
+
+
+def test_a_limited_save_reads_nothing_beside_its_open_transaction(graph: InMemoryGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A store call without the transaction takes a second connection while this save holds its first.
+    opened: set[object] = set()
+    beside: list[str] = []
+    begin = graph.begin_transaction
+
+    async def begun(*args: object, **kwargs: object) -> object:
+        transaction = await begin(*args, **kwargs)
+        opened.add(transaction)
+        return transaction
+
+    def ended(end: Any) -> Any:  # noqa: ANN401
+        async def call(transaction: object) -> object:
+            opened.discard(transaction)
+            return await end(transaction)
+        return call
+
+    def watched(name: str, read: Any) -> Any:  # noqa: ANN401
+        async def call(*args: object, **kwargs: object) -> object:
+            if opened and not (opened & {*(a for a in args if isinstance(a, str)), kwargs.get("transaction")}):
+                beside.append(name)
+            return await read(*args, **kwargs)
+        return call
+
+    ends = {"begin_transaction": begun, "commit_transaction": ended(graph.commit_transaction), "rollback_transaction": ended(graph.rollback_transaction)}
+    for name in dir(graph):
+        if not name.startswith("_") and name not in ends and iscoroutinefunction(getattr(graph, name)):
+            monkeypatch.setattr(graph, name, watched(name, getattr(graph, name)))
+    for name, call in ends.items():
+        monkeypatch.setattr(graph, name, call)
+    _call(_client(graph), "PUT", body={"knowledge": _sources("kb-whole-2")})
+    assert beside == []
+    assert _without_empty(_stored(graph)) == {**KEPT, "kb-whole-2": {}}
 
 
 def test_a_folder_in_the_trash_is_kept_by_a_limited_save(graph: InMemoryGraph) -> None:

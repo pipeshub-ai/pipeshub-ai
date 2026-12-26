@@ -69,6 +69,7 @@ from app.modules.agents.service.builders import (
     sa_forces_org_sharing,
 )
 from app.modules.agents.service.errors import (
+    AgentError,
     AgentNotFoundError,
     InvalidRequestError,
     PermissionDeniedError,
@@ -89,6 +90,10 @@ from app.utils.user_lookup import check_agent_permission_or_503, get_agent_or_50
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
+
+
+# How often a limited save checks the agent's knowledge again when another save changed it in between.
+_KNOWLEDGE_SAVE_TRIES = 5
 
 
 @dataclass(frozen=True)
@@ -169,6 +174,23 @@ class AgentService:
                 "Remove that source and try again."
             )
         return [cid for cid in source_ids if cid not in closed]
+
+    async def _limited_knowledge_now(
+        self, agent_id: str, org_key: str, sent: dict[str, dict[str, Any]],
+    ) -> tuple[set[str], dict[str, dict[str, Any]]]:
+        """The knowledge nodes the agent links now, and the sources a limited save of ``sent`` writes in their place. The links are
+        read first: a save that lands in between leaves them out of date, never the sources."""
+        edges = await self._graph.get_edges_from_node(
+            f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}", CollectionNames.AGENT_HAS_KNOWLEDGE.value, raise_on_error=True,
+        )
+        agent = await self._graph.get_agent(agent_id, org_key, raise_on_error=True)
+        if agent is None:
+            raise AgentNotFoundError(agent_id)
+        stored = agent.get("knowledge") or []
+        sources = _parse_knowledge_sources(list((await self._hooks.knowledge_to_save(sent, stored)).values()))
+        if self._hooks.keep_hidden_titles is not None:
+            await self._hooks.keep_hidden_titles(sources, stored)
+        return {edge["_to"] for edge in edges if edge.get("_to")}, sources
 
     async def _document_fields(
         self, org_id: str, agent_key: str, stored: dict[str, Any] | None,
@@ -1107,46 +1129,45 @@ class AgentService:
             knowledge_keys: list[str] = []
             knowledge_full_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[],
-                    write=[
-                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                        CollectionNames.AGENT_KNOWLEDGE.value
-                    ]
-                )
-
-                # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
-
-                # Get all knowledge edges from agent
-                knowledge_edges = await graph_provider.get_edges_from_node(
-                    agent_full_id,
-                    CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                    transaction=transaction_id
-                )
-
-                # Extract knowledge keys and full IDs
-                for edge in knowledge_edges:
-                    knowledge_full_id = edge.get("_to")
-                    if knowledge_full_id:
-                        knowledge_full_ids.append(knowledge_full_id)
-                        parts = knowledge_full_id.split("/", 1)
-                        if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
-                            knowledge_keys.append(parts[1])
-
-
-                # What a limited caller keeps is what the agent has now, not what it had when this save began:
-                # another save may have changed it since.
-                if self._hooks.knowledge_to_save is not None:
-                    current = await graph_provider.get_agent(
-                        agent_id, org_key, transaction=transaction_id, raise_on_error=True,
+                for _ in range(_KNOWLEDGE_SAVE_TRIES):
+                    # What a limited caller keeps is what the agent has now, not what it had when this save began. Its checks read
+                    # the graph before the transaction opens, which then holds the only connection this save waits for.
+                    checked: set[str] | None = None
+                    if self._hooks.knowledge_to_save is not None:
+                        checked, knowledge_sources = await self._limited_knowledge_now(agent_id, org_key, sent_knowledge)
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[],
+                        write=[
+                            CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                            CollectionNames.AGENT_KNOWLEDGE.value
+                        ]
                     )
-                    if current is None:
-                        raise AgentNotFoundError(agent_id)
-                    knowledge_sources = _parse_knowledge_sources(list((await self._hooks.knowledge_to_save(
-                        sent_knowledge, current.get("knowledge") or [],
-                    )).values()))
-                    if self._hooks.keep_hidden_titles is not None:
-                        await self._hooks.keep_hidden_titles(knowledge_sources, current.get("knowledge") or [])
+
+                    # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
+
+                    # Get all knowledge edges from agent
+                    knowledge_edges = await graph_provider.get_edges_from_node(
+                        agent_full_id,
+                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                        transaction=transaction_id
+                    )
+                    knowledge_full_ids = [edge["_to"] for edge in knowledge_edges if edge.get("_to")]
+                    # Every save links new knowledge nodes, so the same links mean the knowledge that was checked.
+                    if checked is None or checked == set(knowledge_full_ids):
+                        break
+                    changed_meanwhile, transaction_id = transaction_id, None
+                    await graph_provider.rollback_transaction(changed_meanwhile)
+                else:
+                    raise AgentError(
+                        "This agent's knowledge kept changing while it was being saved. Please try again in a moment.",
+                        status_code=503,
+                    )
+
+                # Extract knowledge keys
+                for knowledge_full_id in knowledge_full_ids:
+                    parts = knowledge_full_id.split("/", 1)
+                    if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
+                        knowledge_keys.append(parts[1])
 
                 # New knowledge is written before the old is removed: on a backend whose
                 # rollback does not undo writes (Neo4j without explicit transactions), a
