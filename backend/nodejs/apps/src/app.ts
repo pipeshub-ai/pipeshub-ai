@@ -218,6 +218,8 @@ import {
   checkAndMigrateIfNeeded,
   copyOutsideNamespaceWarning,
   MIGRATION_FLAG_KEY,
+  MigrationConfig,
+  unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
   type CopiedOutside,
@@ -1826,6 +1828,13 @@ export class Application {
       return;
     }
 
+    // Everything below reads Redis, which may still be starting: wait for it as the settings store itself does, since a
+    // client here gives up after a few quick attempts
+    await this.startupRedisProvider();
+    await KeyValueStoreService.getInstance(
+      configurationManagerConfig,
+    ).connect();
+
     const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
@@ -1844,6 +1853,24 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
+    await this.copyFromEtcd(migration, migrationConfig);
+
+    // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
+    if (await migration.isCopyUnfinished())
+      throw new StoreRecordRefused(
+        unfinishedCopyMessage(
+          migration,
+          etcdCopy(process.env) === 'never',
+          migrationConfig.redis.db,
+        ),
+      );
+  }
+
+  private async copyFromEtcd(
+    migration: KVStoreMigrationService,
+    migrationConfig: MigrationConfig,
+  ): Promise<void> {
+    const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
     const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
     const sayOutside = (found: CopiedOutside): void => {
@@ -1895,9 +1922,11 @@ export class Application {
       : false;
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
+    // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
     if (
       copy === 'allowed' &&
       outside !== false &&
+      !(await migration.isCopyUnfinished()) &&
       (await migration.isRedisInUse())
     ) {
       sayOutside(outside);
