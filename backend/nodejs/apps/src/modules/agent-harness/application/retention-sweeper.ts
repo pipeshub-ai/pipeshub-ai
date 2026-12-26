@@ -42,16 +42,12 @@ import { AbandonedFork, AbandonedForks } from '../ports/session-forks';
 import { MemoryEraser } from '../ports/memory-store';
 import {
   ArtifactEraser,
-  AttachmentCarriers,
-  AttachmentEraser,
   ErasedSession,
   ErasuresKeepingRunText,
   SessionErasureQueue,
   SessionRunLookup,
   SessionStoreEraser,
-  UnsentAttachments,
 } from '../ports/session-erasure';
-import { ATTACHMENT_ERASE_PAGE } from '../domain/session-erasure';
 import {
   ConversationRetention,
   ErasureRequestCursor,
@@ -64,6 +60,7 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from './harness-log';
+import { eraseUnsentPage, type UnsentUploads } from './unsent-uploads';
 import { detachedInterval } from '../../../libs/context/orgContext';
 
 /** The retention sweep's per-org work, bound to the org its cross-org read found. */
@@ -136,11 +133,7 @@ export interface RetentionSweeperDependencies<Tx> {
     stores: Pick<SessionStoreEraser, 'eraseRunText'>;
   } | null;
   /** Absent: no chat attachments to collect (no query service composed). */
-  unsentAttachments?: {
-    uploads: UnsentAttachments;
-    carriers: AttachmentCarriers;
-    eraser: AttachmentEraser;
-  } | null;
+  unsentAttachments?: UnsentUploads | null;
   /** `orgId`: the org the transaction commits for (a sweep has none bound). */
   transaction: <T>(
     work: (tx: Tx) => Promise<T>,
@@ -493,41 +486,14 @@ export class RetentionSweeper<Tx> {
         await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
           let after: string | null = null;
           for (let page = 0; page < UNSENT_ATTACHMENT_PAGES; page += 1) {
-            const { uploads, remaining, next } = await unsent.uploads.unsent(
+            const { erased: gone, next } = await eraseUnsentPage(
+              unsent,
               orgId,
               before,
-              ATTACHMENT_ERASE_PAGE,
               after,
             );
-            const carried = await unsent.carriers.carriedBy(
-              orgId,
-              uploads.map((upload) => upload.recordId),
-            );
-            const byConversation = new Map<string, string[]>();
-            for (const [recordId, conversationId] of carried) {
-              byConversation.set(conversationId, [
-                ...(byConversation.get(conversationId) ?? []),
-                recordId,
-              ]);
-            }
-            for (const [conversationId, recordIds] of byConversation) {
-              await unsent.uploads.markSent(orgId, conversationId, recordIds);
-            }
-            const abandoned = uploads.filter(
-              (upload) => !carried.has(upload.recordId),
-            );
-            if (abandoned.length > 0) {
-              erased += (
-                await unsent.eraser.eraseAttachments(
-                  orgId,
-                  abandoned.map(({ recordId, ownerId }) => ({
-                    recordId,
-                    ownerId,
-                  })),
-                )
-              ).attachments;
-            }
-            if (!remaining || next === null) break;
+            erased += gone;
+            if (next === null) break;
             after = next;
           }
         });

@@ -76,7 +76,7 @@ export function describePrincipalErasureJobsContract<Tx>(
         kind: 'user',
         userId: user.userId,
         step: USER_ERASURE_STEPS[0],
-        requestedAt: 2_000,
+        requestedAt: 9_000,
         transfers: [
           { sessionId: 's1', to: 'u-a' },
           { sessionId: 's2', to: 'u-b' },
@@ -156,7 +156,7 @@ export function describePrincipalErasureJobsContract<Tx>(
         failures: 0,
         lastErrorType: null,
         nextAttemptAt: 9_000,
-        requestedAt: 2_000,
+        requestedAt: 9_000,
       });
       expect(rearmed.incarnation).to.be.a('string').and.not.equal(first.incarnation);
       expect(rearmed.transfers).to.have.length(2);
