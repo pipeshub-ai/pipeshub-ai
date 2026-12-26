@@ -45,6 +45,8 @@ from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
 _PREFER_IMMUTABLE_IDS = f'IdType="{IMMUTABLE_ID_TYPE}"'
+# Any other type: Graph then answers with regular ids, and the hook of ``prefer_immutable_ids`` adds nothing.
+_PREFER_REGULAR_IDS = {"Prefer": 'IdType="RestId"'}
 _RECORD_SCAN_PAGE_SIZE = 500
 _KEPT_RECORDS_PAGE_SIZE = 1000
 _DAY_MS = 24 * 60 * 60 * 1000
@@ -175,12 +177,31 @@ def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
 
+def _use_regular_links(messages: list[Message], regular_page: Any, logger: Logger) -> None:  # noqa: ANN401
+    """Replace each mail's link by the one in ``regular_page``, the same delta page read with regular ids.
+
+    A permanent id does not say which mailbox a mail is in, so its link opens nothing for the readers of a shared
+    mailbox; a regular id does. It changes when the mail moves, which the sync reads as a mail of the new folder,
+    link included. A mail not found on that page keeps the link it has.
+    """
+    if not regular_page.success:
+        logger.warning(f"Links of a shared mailbox's mail could not be read: {regular_page.error}")
+        return
+    links = {m.change_key: m.web_link for m in regular_page.data.value or [] if m.web_link}
+    for message in messages:
+        message.web_link = links.get(message.change_key, message.web_link)
+
+
 async def read_delta_pages(
-    fetch_page: Callable[[str | None], Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
+    fetch_page: Callable[..., Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
+    *, shared_mailbox: bool = False,
 ) -> AsyncGenerator[tuple[list[Message], str | None, bool], None]:
     """A folder's delta one page at a time, as (messages, new delta link, full read); the link is
     set on the last page only. ``fetch_page(None)`` starts a full read, ``fetch_page(url)`` follows
     a link. "Full read" means the pages list every mail of the folder, not changes.
+
+    A page of a ``shared_mailbox`` is read once more for its links (``_use_regular_links``), by
+    ``fetch_page(url, headers)``: Graph's delta links work with both kinds of id.
 
     A saved link Graph reports expired is dropped and the folder read again in full, before any
     page was handed on. Any other failure raises: an empty result would read as "no changes".
@@ -200,14 +221,17 @@ async def read_delta_pages(
             raise Exception(f"Delta query failed: {response.error}")
         first_page = False
         page = response.data
+        messages = list(page.value or [])
+        if shared_mailbox and messages:
+            _use_regular_links(messages, await fetch_page(url, _PREFER_REGULAR_IDS), logger)
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
             followed.add(page.odata_next_link)
-            yield list(page.value or []), None, full_read
+            yield messages, None, full_read
             url = page.odata_next_link
         elif page.odata_delta_link:
-            yield list(page.value or []), page.odata_delta_link, full_read
+            yield messages, page.odata_delta_link, full_read
             return
         else:
             raise Exception("Response missing both odata_next_link and odata_delta_link")

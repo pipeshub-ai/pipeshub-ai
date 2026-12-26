@@ -5,17 +5,20 @@ from __future__ import annotations
 import httpx
 import pytest
 import test_outlook_sync_behaviour as behaviour
-from ms_graph_fakes import bearer, graph_error, page
+from ms_graph_fakes import bearer, graph_error, json_response, page
 from test_outlook_sync_behaviour import (
     ANA,
     ME_INBOX,
+    by_id_kind,
     delegated_token,
     delta_path,
     delta_url,
     file_attachment,
     folder,
+    me_delta_path,
     me_delta_url,
     message,
+    regular_link,
     run_full_sync,
     serve_me_delta,
 )
@@ -104,6 +107,59 @@ class TestOutlookPersonalSharedMailboxes:
         assert b"It jams" in b"".join([chunk async for chunk in mail.body_iterator])
         assert b"".join([chunk async for chunk in attachment.body_iterator]) == b"%PDF"
         assert not [r for r in personal_api.requests if "/me/" in personal_api.path_of(r)]
+
+    async def test_its_mail_links_with_the_id_that_names_the_mailbox(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", HELP_FOLDERS, page([folder(HELP_INBOX, "Inbox")]))
+        first = by_id_kind(message("h1", "Printer down", change_key="k1", attachments=True), message("h2", "VPN", change_key="k2"),
+                           next_link=delta_url("p2", HELP, HELP_INBOX))
+        second = by_id_kind(message("h3", "Badge", change_key="k3"), delta_link=delta_url("H1", HELP, HELP_INBOX))
+        personal_api.on("GET", delta_path(HELP, HELP_INBOX),
+                        lambda request: (second if "p2" in str(request.url) else first)(request))
+        personal_api.on("GET", f"/v1.0/users/{HELP}/messages/h1/attachments", page([file_attachment("a1")]))
+        pick_shared_mailboxes(personal, HELP)
+
+        await personal.run_sync()
+
+        assert {i: self.db.records[i].weburl for i in ("h1", "a1", "h2", "h3")} == {
+            "h1": regular_link("h1"), "a1": regular_link("h1"), "h2": regular_link("h2"), "h3": regular_link("h3"),
+        }
+        # The user's own mail opens with its permanent id, so its folders are read once.
+        assert self.db.records["m1"].weburl == message("m1", "Plan")["webLink"]
+        assert len(personal_api.calls("GET", me_delta_path())) == 1
+
+    async def test_its_mail_is_synced_when_those_links_cannot_be_read(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", HELP_FOLDERS, page([folder(HELP_INBOX, "Inbox")]))
+        mails = page([message("h1", "Printer down")], delta_link=delta_url("H1", HELP, HELP_INBOX))
+        personal_api.on("GET", delta_path(HELP, HELP_INBOX), lambda request: (
+            json_response(mails) if "ImmutableId" in request.headers["Prefer"] else graph_error(403, "ErrorAccessDenied")
+        ))
+        pick_shared_mailboxes(personal, HELP)
+
+        await personal.run_sync()
+
+        assert self.db.records["h1"].weburl == message("h1", "Printer down")["webLink"]
+        assert personal.full_sync_coverage().complete is True
+
+    async def test_a_reindex_keeps_its_link(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", HELP_FOLDERS, page([folder(HELP_INBOX, "Inbox")]))
+        personal_api.on("GET", delta_path(HELP, HELP_INBOX), by_id_kind(
+            message("h1", "Printer down", attachments=True), delta_link=delta_url("H1", HELP, HELP_INBOX),
+        ))
+        attachments = f"/v1.0/users/{HELP}/messages/h1/attachments"
+        personal_api.on("GET", attachments, page([file_attachment("a1")]))
+        pick_shared_mailboxes(personal, HELP)
+        await personal.run_sync()
+        # A single mail is read by its permanent id, and Graph answers with the link that has it.
+        personal_api.on("GET", f"/v1.0/users/{HELP}/messages/h1", message("h1", "Printer fixed", attachments=True))
+        personal_api.on("GET", attachments, page([file_attachment("a1") | {"lastModifiedDateTime": "2026-02-02T00:00:00Z"}]))
+
+        await personal.reindex_records([self.db.records["h1"], self.db.records["a1"]])
+
+        assert self.db.records["h1"].record_name == "Printer fixed" and self.db.reindexed == []
+        assert [self.db.records[i].weburl for i in ("h1", "a1")] == [regular_link("h1")] * 2
 
     async def sync_help_then_answer(self, personal, personal_api, error: httpx.Response) -> None:
         serve_me_delta(personal_api, {
