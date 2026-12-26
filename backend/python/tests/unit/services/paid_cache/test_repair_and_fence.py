@@ -29,7 +29,7 @@ def _paid() -> tuple[list[int], object]:
     return calls, compute
 
 
-# -- QA-S7a-4: bytes that cannot be read are replaced on the next compute -----------------------------------
+# -- bytes that cannot be read are replaced on the next compute -----------------------------------
 
 @pytest.mark.parametrize("raw", [
     b'{"v":1,"kind":"ocr_page","val', b"\x00\xff", b"[]",
@@ -99,7 +99,7 @@ async def test_a_refresh_run_overwrites_its_results_instead_of_keeping_the_first
     assert store.ops["put"] == 0
 
 
-# -- QA-S7a-2: a delete racing a running parse leaves nothing behind ------------------------------------------
+# -- a delete racing a running parse leaves nothing behind ------------------------------------------
 
 async def test_a_late_write_after_a_record_delete_is_refused_and_a_landed_one_removed() -> None:
     store = MemoryResultStore()
@@ -174,7 +174,7 @@ async def test_a_refresh_purge_does_not_fence_the_record() -> None:
 
 
 async def test_an_unreadable_marker_does_not_stop_a_write() -> None:
-    """D-46: Redis is never what correctness rests on; a lock service that is down leaves results durable."""
+    """Redis is never what correctness rests on; a lock service that is down leaves results durable."""
     class Down(InProcessLocks):
         async def is_marked(self, name: str) -> bool:
             raise ConnectionError("redis down")
@@ -186,7 +186,7 @@ async def test_an_unreadable_marker_does_not_stop_a_write() -> None:
     assert store.results("org-1", "rec-1") != []
 
 
-# -- QA-S7a-12: record ids are validated once, at write -----------------------------------------------------------
+# -- record ids are validated once, at write -----------------------------------------------------------
 
 @pytest.mark.parametrize("record_id", ["rec.1", "a:b", "x" * 129, "", "a/b", "../x"])
 async def test_an_id_the_routes_cannot_hold_is_refused_at_write_and_a_delete_of_it_is_a_no_op(
@@ -221,7 +221,7 @@ async def test_a_valid_uuid_record_id_is_accepted() -> None:
         assert access.ambient_identity() == ("org-1", "0b9d8c0e-6f3c-4c0e-9f64-3d8f1c3f6a11")
 
 
-# -- QA-S7a-10: the lock key carries the <ns>: prefix -----------------------------------------------------------------
+# -- the lock key carries the <ns>: prefix -----------------------------------------------------------------
 
 async def test_the_redis_lock_and_marker_keys_carry_the_namespace() -> None:
     from app.services.paid_cache.locks import RedisLocks, deleted_name, lock_name

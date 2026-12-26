@@ -141,7 +141,7 @@ export const contentHashOf = (message: {
 /**
  * A part version: the message, its kind, its content revision and a prefix of its content hash. The hash is in it
  * because code rolled back to before content revisions rewrites a message without its revision, so (id, revision)
- * alone can name two texts (QA-P3-4); with the hash, a version id never names other words.
+ * alone can name two texts; with the hash, a version id never names other words.
  */
 export const partVersionIdOf = (
   sessionId: string,
