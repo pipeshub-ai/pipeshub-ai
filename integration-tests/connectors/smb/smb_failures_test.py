@@ -10,7 +10,8 @@ opens and that the run was not recorded as a success. The cases (IDs in the audi
   TC-SMB-IT-001  first sync: one live record per file, and its creator opens every one
   TC-SMB-IT-002  the share is gone during a full sync: every record and who may open it stays
   TC-SMB-IT-003  the file server stops during a full sync: the same, and the run is not a success
-  TC-SMB-IT-004  a wrong password: the run is not a success and nothing is removed
+  TC-SMB-IT-004  a wrong password: the connector is not turned on, nothing is removed, its records are hidden while it is
+                 off, and the right password brings every one back
   TC-SMB-IT-005  a folder the account may no longer list leaves; nothing else does
   TC-SMB-IT-006  deleted files and folders leave after the next sync
 
@@ -156,17 +157,19 @@ class SmbWorld:
             base_url=self.client.base_url, headers=self.client._headers(), timeout=self.client.timeout_seconds
         )
 
+    async def opened_by_creator(self, records: dict[str, str]) -> set[str]:
+        """The external ids of ``records`` the connector's creator can open."""
+        creator = self._creator()
+        return {ext for ext, rid in records.items()
+                if await asyncio.to_thread(record_access_status, creator, rid) == 200}
+
     async def assert_matches_share(self, graph_provider: Any, label: str) -> None:
         """Every file on the share has one live record, and the connector's creator opens each one."""
         want = self.on_share()
         records = await self.file_records(graph_provider)
         missing = sorted(want - set(records))
         stale = sorted(set(records) - want)
-        creator = self._creator()
-        denied = []
-        for ext, rid in sorted(records.items()):
-            if await asyncio.to_thread(record_access_status, creator, rid) != 200:
-                denied.append(ext)
+        denied = sorted(set(records) - await self.opened_by_creator(records))
         assert not (missing or stale or denied), f"{label}: missing={missing} stale={stale} denied={denied}"
 
     def remove(self) -> None:
@@ -253,8 +256,17 @@ class TestSmbFailures:
         assert succeeded(await smb_world.start())
         smb_world.set_auth(password="not-the-password")
         outcome = await smb_world.enable()
-        await smb_world.assert_matches_share(graph_provider, "after the server refused the password")
         assert not succeeded(outcome), "a sync the server refused must not be a success"
+        records = await smb_world.file_records(graph_provider)
+        assert set(records) == smb_world.on_share(), "a password the server refused removed or added records"
+        # The connector stays off, and a connector's records are hidden while it is off (its default).
+        assert not smb_world._connector().get("isActive"), "a connector whose password was refused was turned on"
+        opened = await smb_world.opened_by_creator(records)
+        assert not opened, f"records of a connector that is off can be opened: {sorted(opened)}"
+
+        smb_world.set_auth()
+        assert succeeded(await smb_world.enable())
+        await smb_world.assert_matches_share(graph_provider, "after the right password was saved again")
 
     async def test_tc_smb_it_005_a_folder_the_account_cannot_list_leaves(
         self, smb_world: SmbWorld, graph_provider

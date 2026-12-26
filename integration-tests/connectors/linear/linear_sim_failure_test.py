@@ -112,9 +112,9 @@ class TestLinearSimFailure:
         w.faults(op_fault("issues", 403))
         outcome = await w.sync()
         w.clear_faults()
-        # Known gap: a team whose issues could not be read does not fail the run (connector.py:946-960 reports it with a
-        # notification and goes on).
-        assert succeeded(outcome), "known gap fixed: assert not succeeded here and update LINEAR_SIM_ITS.md"
+        assert outcome == "partial", f"a run that could not read a team's issues ended {outcome}"
+        assert succeeded(await w.sync())
+        await w.assert_matches_source("the sync after the issues could be read again")
 
     async def test_tc_lnsim_fail_005_a_503_that_outlives_the_retries(self, linear_world: LinearWorld) -> None:
         w = linear_world
