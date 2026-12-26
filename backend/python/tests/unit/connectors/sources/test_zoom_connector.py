@@ -2495,6 +2495,43 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         assert not accounts.holds("guest@example.org", None)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("readable", [True, False])
+    async def test_a_new_outside_participant_is_granted_and_an_unread_state_stops_the_meeting(self, readable: bool) -> None:
+        """An address nothing is known about yet is granted as before. When the saved state cannot be read, no grants
+        are built for the meeting."""
+        import logging
+
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        connector = _make_connector()
+        dep = connector.data_entities_processor
+        dep.get_app_user_links = AsyncMock(return_value=[])
+        config = InMemoryConfigService()
+        if not readable:
+            config.get_config = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
+        accounts = SourceAccounts(dep, "zoom-conn-1", config, logging.getLogger("t"))
+        dep.source_accounts = MagicMock(return_value=accounts)
+        listing = SourceUserListing(includes_inactive=False)
+        listing.add_row("host@example.com", "zu-host")
+        listing.finish()
+        connector._user_listing = listing
+        connector._user_emails = {"zu-host": "host@example.com"}
+        connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+            return_value=[ZoomParticipant(user_email="new@example.org", participant_user_id="zu-new",
+                                          join_time="2026-06-01T10:00:00Z")])
+        build = connector._build_meeting_permissions(
+            meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
+        if not readable:
+            with pytest.raises((RuntimeError, ConnectionError)):
+                await build
+            return
+        perms, _ = await build
+        assert ("new@example.org", "zu-new") in {(p.email, p.external_id) for p in perms}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("read_first", ["zu-guest-old", "zu-guest-new"])
     @pytest.mark.parametrize("holder", ["zu-guest-new", None])
     async def test_two_accounts_of_one_address_in_one_meeting_grant_it_to_the_holder(

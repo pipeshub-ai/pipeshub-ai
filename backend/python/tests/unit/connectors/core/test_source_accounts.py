@@ -2097,6 +2097,26 @@ async def test_an_account_shown_with_an_address_two_live_accounts_hold(world, at
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["holder_first", "other_first"])
+async def test_a_dated_pair_of_one_of_two_live_holders_does_not_split_them(world, order) -> None:
+    """Both listed accounts hold the address, each from an unknown time until now, also the one no pair names."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("guest@else.com", "ext-a"), _user("guest@else.com", "ext-c")])
+    directory.calls.clear()
+    pairs = [("guest@else.com", "ext-a", 3_000), ("guest@else.com", "ext-b", 1_000)]
+    for pair in pairs if order == "holder_first" else reversed(pairs):
+        assert await accounts.before_grants([pair])
+        await accounts.ensure_loaded()
+        held = {a for a in ("ext-a", "ext-b", "ext-c") if accounts.admits("guest@else.com", a)}
+        seen = _saved(config)["seen"]["guest@else.com"]
+        assert seen["ext-a"][0] is None and seen["ext-c"][0] is None
+        if pair[1] == "ext-a" and order == "holder_first":
+            assert {"ext-a", "ext-c"} <= held and not [c for c in directory.calls if c[0] == "remove"]
+        else:
+            assert held == set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("first_shown", ["before_it_left", "after_it_left"])
 async def test_the_account_shown_after_a_listed_one_left_takes_the_address(world, first_shown) -> None:
     """The listed account is missing from a whole listing. A later meeting settles the address, also where the other
