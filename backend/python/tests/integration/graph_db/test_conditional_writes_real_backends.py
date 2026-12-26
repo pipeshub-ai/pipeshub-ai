@@ -23,6 +23,7 @@ import contextlib
 import logging
 import os
 import random
+import time
 import uuid
 from typing import TYPE_CHECKING
 
@@ -37,6 +38,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.require_service import missing_when_required
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -64,6 +66,9 @@ logger = logging.getLogger("conditional-writes-it")
 async def graph(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[IGraphDBProvider, str]]:
+    variable = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
+    if not os.environ.get(variable):
+        missing_when_required(f"{variable} is not set")  # a skip, a failure where the job sets REQUIRE_SERVICES=1
     async with contextlib.AsyncExitStack() as cleanup:
         try:
             provider = await (
@@ -537,7 +542,57 @@ async def test_begin_licence_lets_one_delivery_of_a_resume_licence_in(graph) -> 
             stored = await provider.get_document(key, APPS)
             assert stored["bootResumeToken"] == "tok-1" and stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] > 0
             assert await begin_licence(provider, key, "tok-1", "SYNCING") is False
+            assert await begin_licence(provider, key, "tok-2", "FULL_SYNCING") == "live_run", "the first licence's run is alive"
+            assert await provider.update_node(key, APPS, {"status": "IDLE"})  # its run ended
             assert await begin_licence(provider, key, "tok-2", "FULL_SYNCING") is True
             assert (await provider.get_document(key, APPS))["status"] == "FULL_SYNCING"
     finally:
         await provider.delete_nodes_and_edges(keys, APPS)
+
+
+async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_row(graph) -> None:
+    """The licence fence reads the run the row shows: alive (a running status whose heartbeat is not a stale window old) is not begun on, and
+    the catch-up goes on the row with a compare-and-set; the run the publisher judged dead is begun over; a start that failed gives the row back."""
+    PROVIDER, run = graph
+    KEY = f"{run}-live-licence"
+    try:
+        from app.connectors.core.sync.resume_claim import (
+            begin_licence,
+            release_licence,
+        )
+
+        now = int(time.time() * 1000)
+        live = {**_app_doc(KEY), "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 600_000, "updatedAtTimestamp": now - 15_000,
+                "syncStartClock": "store", "syncHeartbeatClock": "store"}
+        assert await PROVIDER.create_node_if_absent(KEY, APPS, live)
+        # a run that is alive: nothing is begun, the catch-up is on the row (compare-and-set on the run it shows), the run is untouched
+        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING") == "live_run"
+        stored = await PROVIDER.get_document(KEY, APPS)
+        assert stored["pendingResync"] is True and not stored.get("bootResumeToken")
+        assert stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] == now - 600_000 and stored["updatedAtTimestamp"] == now - 15_000
+        # the run the publisher judged dead (a lapsed lease with a recent heartbeat): begun over exactly that run, and over no other
+        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING", over_run=(now - 600_000, now - 15_001)) == "live_run"
+        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING", over_run=(now - 600_000, now - 15_000)) is True
+        began = await PROVIDER.get_document(KEY, APPS)
+        assert began["bootResumeToken"] == "tok-1" and began["lastSyncStartedAtTimestamp"] > now - 600_000
+        # a start that failed after the fence gives the row back: the redelivery is not refused as a live run
+        await release_licence(PROVIDER, KEY, "tok-1")
+        released = await PROVIDER.get_document(KEY, APPS)
+        assert not released.get("bootResumeToken") and released["status"] == "IDLE"
+        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING") is True
+        # a run whose heartbeat is a whole stale window old is dead
+        assert await PROVIDER.update_node(KEY, APPS, {"updatedAtTimestamp": now - 4 * 3600 * 1000})
+        assert await begin_licence(PROVIDER, KEY, "tok-2", "SYNCING") is True
+    finally:
+        await PROVIDER.delete_nodes_and_edges([KEY], APPS)
+
+
+async def test_who_owns_pending_resync(graph) -> None:
+    from tests.support.pending_resync_contract import check_pending_resync_ownership
+
+    provider, run = graph
+    key = f"{run}-pending-resync"
+    try:
+        await check_pending_resync_ownership(provider, key, _app_doc(key))
+    finally:
+        await provider.delete_nodes_and_edges([key], APPS)

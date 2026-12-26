@@ -104,7 +104,8 @@ async def end_project_file_access(
 
     taken = await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True) if closing else []
     # Also when nothing was left: an earlier run may have stopped between the delete and this.
-    await _tell(org_id, user_id, taken)
+    await _tell_records(org_id, taken)
+    await notify_principals_changed(org_id, user_ids=[user_id])
     return taken
 
 
@@ -133,11 +134,11 @@ async def give_back_project_file_access(
         if t["listed"]:
             await graph.ensure_app_membership(user_key, _USERS, t["id"], is_external=False)
     if back:
-        await _tell(org_id, user_id, back)
+        await _tell_records(org_id, back)
+        await notify_principals_changed(org_id, user_ids=[user_id])
     return len(back)
 
 
-async def _tell(org_id: str, user_id: str, collections: Collection[dict[str, Any]]) -> None:
+async def _tell_records(org_id: str, collections: Collection[dict[str, Any]]) -> None:
     for c in collections:
         await notify_kb_records_changed(c["id"], org_id)
-    await notify_principals_changed(org_id, user_ids=[user_id])

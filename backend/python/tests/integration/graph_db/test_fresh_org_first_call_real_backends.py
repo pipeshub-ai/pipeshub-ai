@@ -35,6 +35,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -109,4 +110,5 @@ async def test_an_address_changed_after_the_read_is_not_overwritten(graph: tuple
 
 
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:
-    await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)
+    async with org_document(*graph):
+        await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)

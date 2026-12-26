@@ -976,7 +976,9 @@ class TokenRefreshService:
             # The toggle number is read before the write: a sign-in and an enable that land after it would give a later read
             # the enable's number, and the consumer turns off a connector whose number equals the event's. An enable needs a
             # sign-in first, which makes the write below refuse, so no enable lands between this read and the write.
-            before = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value) or {}
+            # A failed read raises: read as no app, the event would go out numbered 0, which a stored toggle supersedes,
+            # and the sync would not stop.
+            before = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) or {}
             toggle_seq = before.get(ConnectorStateKeys.TOGGLE_SEQ)
             stopped = await self.graph_provider.update_node_fields_if(
                 connector_id, CollectionNames.APPS.value,
@@ -1149,7 +1151,8 @@ class TokenRefreshService:
         if producer is None:
             return False
         try:
-            app_doc = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value) or {}
+            # A failed read raises, so it answers False (try again) and never None, which removes the owed-notice marker.
+            app_doc = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) or {}
             org_id = org_of(app_doc)
             recipients = list(dict.fromkeys(
                 user for user in (app_doc.get(ConnectorStateKeys.CREATED_BY), app_doc.get("lastSyncedBy")) if user
