@@ -170,7 +170,7 @@ CANNOT_ADD_SOURCE_MESSAGE = (
 
 
 async def refuse_new_source_with_connection_limit(request: Request) -> None:
-    """Route dependency for a route that creates a connector: a limit names only
+    """Route dependency for a route that creates a connector or a collection: a limit names only
     what exists, so an app with one could not reach what it had just made."""
     if connection_limit(request.state.user) is not None:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CANNOT_ADD_SOURCE_MESSAGE)
