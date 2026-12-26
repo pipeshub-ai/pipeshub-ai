@@ -66,10 +66,10 @@ _STUB_MAX_BYTES = 64 * 1024
 # name tables (the code graph reads them from the stored record), a table row's second copy of its cells.
 _INDEXING_CODE_KEYS = ("pending_edges", "type_table", "macro_table")
 _INDEXING_ROW_KEY = "cell_details"
-# Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
-# the citation refs, which nothing upstream bounds either.
 # How long an address in ``webLinks`` the event holds.
 MAX_LINK_CHARS = 2048
+# Dropped from in this order: the blocks first, then whole records (a record's blob holds the document's blocks) and
+# the citation refs, which nothing upstream bounds either.
 _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "records", "refs")
 # Lists that hold ids, not content, cut last: nothing in the delta can stand in for what goes, so it is incomplete.
 _ID_FIELDS = ("knownRecordNames", "shortIds", "fetchSelectedRecords", "skillLabels", "knownRecordIds")
