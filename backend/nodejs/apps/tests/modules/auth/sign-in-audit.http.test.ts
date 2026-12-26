@@ -390,7 +390,7 @@ describe('auth audit lines (HTTP)', function () {
       // google-auth-library quotes the token it refuses.
       if (idToken.startsWith('eyJ')) throw new Error(`Invalid token signature: ${idToken}`);
       const [, email] = idToken.split('|');
-      return { getPayload: () => (email ? { email, name: 'Nina Newcomer' } : { name: 'Nina Newcomer' }) } as unknown as LoginTicket;
+      return { getPayload: () => (email ? { email, email_verified: true, name: 'Nina Newcomer' } : { name: 'Nina Newcomer' }) } as unknown as LoginTicket;
     }) as any);
     await startApp();
   });
@@ -540,7 +540,7 @@ describe('auth audit lines (HTTP)', function () {
       const GOOGLE_CERTS = () => nock('https://www.googleapis.com').get('/oauth2/v1/certs');
       const googleKey = () => privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
       const googleToken = (claims: Rec = {}, key = googleKey()) =>
-        jwt.sign({ iss: 'https://accounts.google.com', aud: 'google-client', email: bob.email, ...claims }, key, {
+        jwt.sign({ iss: 'https://accounts.google.com', aud: 'google-client', email: bob.email, email_verified: true, ...claims }, key, {
           algorithm: 'RS256', keyid: 'g1', ...('exp' in claims ? {} : { expiresIn: '5m' }),
         });
       const anHourAgo = () => Math.floor(Date.now() / 1000) - 3600;

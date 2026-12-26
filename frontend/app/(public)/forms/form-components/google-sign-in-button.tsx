@@ -170,6 +170,11 @@ export default function GoogleSignInButton({
       if (event.data?.type === 'GOOGLE_AUTH_SUCCESS') {
         cleanup();
         setIsLoading(false);
+        // Google puts our nonce into the token, so one of another sign-in cannot carry it.
+        if (decodeJwtPayload(event.data.idToken)?.nonce !== nonce) {
+          onError('Google sign-in could not be verified. Please try again.');
+          return;
+        }
         onSuccess(event.data.idToken);
       } else if (event.data?.type === 'GOOGLE_AUTH_ERROR') {
         cleanup();

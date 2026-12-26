@@ -57,8 +57,9 @@ export const verifyGoogleIdToken = async (
   ) {
     throw new Error('Google served no ID token signing keys');
   }
+  let ticket: LoginTicket;
   try {
-    return await client.verifySignedJwtWithCertsAsync(
+    ticket = await client.verifySignedJwtWithCertsAsync(
       idToken,
       certs,
       clientId,
@@ -79,4 +80,16 @@ export const verifyGoogleIdToken = async (
       new Error(reason),
     );
   }
+  // Accounts are matched by the address, and an unverified one is only what somebody typed at Google.
+  const payload = ticket.getPayload();
+  if (payload?.email && payload.email_verified !== true) {
+    throw withCause(
+      authRefusal(
+        new WrongCredentialError(GOOGLE_SIGN_IN_FAILED),
+        'sso_no_email',
+      ),
+      new Error('Google has not verified the email address of the account'),
+    );
+  }
+  return ticket;
 };
