@@ -332,10 +332,12 @@ describe('EnterpriseSearchAgentContainer: live streams and erasure, with and wit
     redisProviders.resetRedisProviderRegistry();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // As above: the recordIndexed subscriber initialize started would go on warning into later files' log assertions.
+    setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
     sinon.restore();
     redisProviders.resetRedisProviderRegistry();
-    setInstance(undefined);
   });
 
   /** What the container hands the harness, with the harness's infrastructure on and its services left stopped. */

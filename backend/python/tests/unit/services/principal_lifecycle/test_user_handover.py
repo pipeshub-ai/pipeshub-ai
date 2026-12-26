@@ -290,7 +290,7 @@ async def test_a_give_back_that_failed_is_finished_by_the_next_delivery(monkeypa
     g.update_node_fields_if_match = second_fails  # type: ignore[method-assign]
     with pytest.raises(ConnectionError):
         await _back(g, kv)
-    assert KEY in kv.keys and {"kb-1", "kb-private", "admin1"} <= set(cleared)  # cleared though it failed
+    assert kv.keys[KEY] and {"kb-1", "kb-private", "admin1"} <= set(cleared)  # cleared though it failed
     g.update_node_fields_if_match = whole  # type: ignore[method-assign]
     await _back(g, kv)
     assert not _member(g, "hk") and not _member(g, "hk", "kb-private") and kv.keys[KEY] == {}
@@ -340,7 +340,7 @@ async def test_an_item_that_keeps_changing_holds_up_no_other_and_is_reported_onc
     _changing(g, "kb-1", 3, _saved)
     with pytest.raises(user_handover.ItemChanged):
         await _back(g, kv)
-    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and KEY in kv.keys
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and kv.keys[KEY]
     assert g.docs["apps"]["kb-private"]["createdBy"] == "u1" and g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
     # The store reports each rolled back try too, without naming anything.
     errors = [r for r in caplog.records if r.levelname == "ERROR" and hasattr(r, "target_user_id")]
@@ -609,7 +609,7 @@ async def test_the_list_of_the_event_decides_which_project_collections_come_back
             assert _member(g, "uk", kb) is back
             assert not (back and _member(g, "hk", kb))
     assert g.docs["agentInstances"]["ag-1"]["createdBy"] == "uk"  # everything else came back each time
-    assert (KEY in kv.keys) is ("projectsToFollow" in event)
+    assert bool(kv.keys[KEY]) is ("projectsToFollow" in event)
 
 
 async def test_a_collection_the_heir_renamed_or_passed_on_stays_without_a_list_too(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -636,7 +636,7 @@ async def test_a_project_opened_first_by_the_heir_comes_back_with_the_event_of_t
     for _ in range(2):  # delivered twice
         assert await svc._handle_user_added(event) is True
         assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "uk", "kb-p"), _member(g, "uk", "kb-p")) == ("u1", "OWNER", True)
-        assert (_role(g, "hk", "kb-p"), _member(g, "hk", "kb-p"), KEY in kv.keys) == (None, False, False)
+        assert (_role(g, "hk", "kb-p"), _member(g, "hk", "kb-p"), kv.keys[KEY]) == (None, False, {})
 
 
 @pytest.mark.parametrize("event", ["names the wrong heir", "is old: a third person holds it", "is repeated"])
