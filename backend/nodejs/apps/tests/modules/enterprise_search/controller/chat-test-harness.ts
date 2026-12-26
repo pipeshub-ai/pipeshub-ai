@@ -165,6 +165,7 @@ const compare = (candidate: unknown, bound: unknown, test: (order: number) => bo
 /** The `$type` names a query can state (often to match a partial index), for the values the store holds. */
 const BSON_TYPES: Record<string, (value: unknown) => boolean> = {
   object: isPlainObject,
+  null: (value) => value === null,
   string: (value) => typeof value === 'string',
   date: (value) => value instanceof Date,
   objectId: isObjectId,
