@@ -130,6 +130,19 @@ class TestOutlookPersonalSharedMailboxes:
         assert HELP_INBOX not in seen["recordGroups"]
         assert "h1" not in seen["records"]
 
+    async def test_a_normal_sync_links_its_mail_again_once_the_user_has_access_again(
+        self, personal, personal_api, checkpoints,
+    ) -> None:
+        await self.sync_help_then_answer(personal, personal_api, graph_error(404, "ErrorInvalidUser"))
+        checkpoints.sync_points.clear()  # what a full sync does first
+        assert "h1" not in (await run_full_sync(personal, self.db))["records"]
+        self.db.records["h1"].inherit_permissions = False  # what its sweep does to the mail it did not see
+        self.serve_help(personal_api, message("h1", "Printer down"))
+
+        await personal.run_sync()
+
+        assert self.db.records["h1"].inherit_permissions is True
+
     async def test_its_mail_is_kept_when_graph_fails_for_another_reason(self, personal, personal_api) -> None:
         await self.sync_help_then_answer(personal, personal_api, graph_error(503, "ServiceUnavailable"))
 
