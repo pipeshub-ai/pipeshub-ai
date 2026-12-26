@@ -142,6 +142,11 @@
       "why": "Not either store's: it lists the vector collections the install manages; another value hides or misdescribes stored vectors."
     },
     {
+      "file": "backend/python/app/services/vector_db/collection_manifest.py",
+      "key": "key",
+      "why": "Not either store's: it marks a collection as forgotten under the same key; another value brings a dropped entry back or hides a stored one."
+    },
+    {
       "file": "backend/python/app/services/vector_db/collection_pin.py",
       "key": "self.key(collection, org)",
       "why": "Not either store's: it fixes the layout a collection was written with; another value misreads stored vectors."
