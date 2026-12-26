@@ -254,8 +254,9 @@ def fact_wire(fact: Fact) -> dict[str, JsonValue]:
             tool = _sent(fact.tool)[:MAX_TOOL_CHARS]
             return {
                 "kind": fact.kind,
-                # A ref may be a link, and a changed link opens another page: one the event can't hold is the tool and a digest.
-                "ref": fact.ref if _fits(fact.ref) else f"{tool}:{_digest(fact.ref)}",
+                # A ref may be a link, and a changed link opens another page: one the event can't hold becomes its digest,
+                # without the tool, so the same link found by two tools stays one source after a replay.
+                "ref": fact.ref if _fits(fact.ref) else f"sha256:{_digest(fact.ref)}",
                 "tool": tool,
                 **({"url": fact.url} if fact.url is not None and _fits(fact.url) else {}),
                 **({"title": _sent(fact.title)[:300]} if fact.title is not None else {}),
