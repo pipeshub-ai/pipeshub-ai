@@ -160,8 +160,6 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
     "modules/agents/service/agent_service.py::_update": "agent sharing edges, not records: no viewer scope reads them",
-    "services/principal_lifecycle/project_access.py::end_project_file_access": "its `_tell` bumps after the commit, also when nothing was left to take",
-    "services/principal_lifecycle/project_access.py::write": "the write of `end_project_file_access`, which bumps after the commit",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
     "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
@@ -186,6 +184,7 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
+    "services/principal_lifecycle/project_access.py::write": "the write of `end_project_file_access`, which bumps after the commit",
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
@@ -310,9 +309,9 @@ CREATE_NO_BUMP = {
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
+    "modules/agents/service/agent_service.py::open_agent": AGENT,
     "modules/agents/service/agent_service.py::_update": AGENT,
     "modules/agents/service/agent_service.py::write_agent": AGENT,
-    "modules/agents/service/agent_service.py::open_agent": AGENT,
     "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,
     "api/routes/entity.py::write_update": HELPER,
