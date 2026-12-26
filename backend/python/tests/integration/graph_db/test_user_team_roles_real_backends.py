@@ -19,6 +19,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    write_org,
 )
 
 if TYPE_CHECKING:
@@ -55,6 +56,8 @@ async def test_a_users_team_roles_are_the_teams_of_the_org_they_are_in_with_thei
     me, ann, nobody = f"me-{run}", f"ann-{run}", f"nobody-{run}"
     t1, t2, t3, tx = (f"{n}-{run}" for n in ("t1", "t2", "t3", "tx"))
     try:
+        for o in (org, other):
+            await write_org(graph, o)
         assert await graph.batch_upsert_nodes([{"_key": k, "userId": f"uid-{k}", "orgId": org, "email": f"{k}@example.com", "isActive": True} for k in (me, ann, nobody)], "users")
         assert await graph.batch_upsert_nodes([{"_key": t, "name": t, "orgId": org, "createdAtTimestamp": 1} for t in (t1, t2, t3)]
                                               + [{"_key": tx, "name": tx, "orgId": other, "createdAtTimestamp": 1}], "teams")
@@ -63,6 +66,6 @@ async def test_a_users_team_roles_are_the_teams_of_the_org_they_are_in_with_thei
         assert await graph.get_user_team_roles(nobody, org) == []
         assert await graph.get_user_team_roles(me, other) == [{"teamId": tx, "role": "OWNER"}]      # the org asked for decides, never another's
     finally:
-        for keys, coll in (([me, ann, nobody], "users"), ([t1, t2, t3, tx], "teams")):
+        for keys, coll in (([me, ann, nobody], "users"), ([t1, t2, t3, tx], "teams"), ([org, other], "organizations")):
             with contextlib.suppress(Exception):
                 await graph.delete_nodes_and_edges(keys, coll)
