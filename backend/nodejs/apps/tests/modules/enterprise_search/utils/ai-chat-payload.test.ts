@@ -214,5 +214,16 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       // Nothing sent and nothing turned off is the whole project.
       expect(turn({})).to.deep.include({ apps: ['app-1'], kb: ['kb-1', 'linked-kb'] })
     })
+
+    it('every source turned off counts only in a project, also when that is not loaded', () => {
+      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: object = {}, body: object = { noSources: true }) =>
+        buildAiChatRequest(target, { query: 'q', ...body }, context(more)).payload.strictScope
+
+      expect(strict({ kind: 'assistant' }, { inProject: true })).to.equal(true)
+      expect(strict({ kind: 'assistant' }, { inProject: true }, {})).to.equal(undefined)
+      expect(strict({ kind: 'assistant' })).to.equal(undefined)
+      expect(strict({ kind: 'agent', agentKey: 'a1' })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { filters: { strictScope: true } }), 'asked for in the filters').to.equal(true)
+    })
   })
 })
