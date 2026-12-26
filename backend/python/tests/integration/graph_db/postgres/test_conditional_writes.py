@@ -369,3 +369,10 @@ async def test_who_owns_pending_resync(pg_provider, org, org_ctx) -> None:
 
     with org_ctx(org):
         await check_pending_resync_ownership(pg_provider, "cw-pending-resync", _app_doc("cw-pending-resync"))
+
+
+async def test_queue_behind_run_never_writes_queued_over_a_live_run(pg_provider, org, org_ctx) -> None:
+    from tests.support.queue_behind_run_contract import check_queue_behind_run
+
+    with org_ctx(org):
+        await check_queue_behind_run(pg_provider, "cw-queue-behind", _app_doc("cw-queue-behind"))
