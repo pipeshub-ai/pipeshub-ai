@@ -622,9 +622,9 @@ _LOCK_NODES_AQL = f"""
             LET lock_nodes = (FOR g IN @lock_targets LET t = DOCUMENT(CONCAT(g.c, "/", g.k))
                               LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
                               LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
-                              LET unnamed = !own_app AND t != null AND t.orgId == null
+                              LET unnamed = !own_app AND t != null AND t.orgId IN [null, ""]
                               LET maker = unnamed AND t.createdBy != null ? DOCUMENT(CONCAT("{CollectionNames.USERS.value}/", t.createdBy)).orgId : null
-                              LET elsewhere = (maker != null AND maker != @lock_org) OR LENGTH(
+                              LET elsewhere = maker NOT IN [null, "", @lock_org] OR LENGTH(
                                   FOR id IN (unnamed ? [t._id] : []) FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == id
                                     FILTER e.type == "ORG" AND PARSE_IDENTIFIER(e._from).key != @lock_org LIMIT 1 RETURN 1) > 0
                               RETURN {{c: g.c, k: g.k, connectorId: own_app ? app : null,

@@ -106,8 +106,9 @@ async def world() -> AsyncIterator[_World]:
         await graph.disconnect()
 
 
-async def test_an_agent_without_an_organization_is_shared_by_its_owner(world: _World) -> None:
-    agent = await world.agent(world.org)
+@pytest.mark.parametrize("stored", [{}, {"orgId": ""}], ids=["absent", "empty"])
+async def test_an_agent_without_an_organization_is_shared_by_its_owner(world: _World, stored: dict[str, object]) -> None:
+    agent = await world.agent(world.org, **stored)
     before = await world.graph.http_client.execute_aql(f'RETURN DOCUMENT("{ORGS}", @k)._rev', {"k": world.org})
     await world.share(agent)
     assert await world.shared_with(agent) == [world.org]
@@ -118,7 +119,8 @@ async def test_an_agent_without_an_organization_is_shared_by_its_owner(world: _W
 async def test_another_organizations_agent_answers_as_an_unknown_one(world: _World) -> None:
     """With or without its organization on it, and for the same reason: the caller has no access."""
     answers = []
-    for agent in (await world.agent(world.other), await world.agent(world.other, orgId=world.other), str(uuid.uuid4())):
+    theirs = [await world.agent(world.other, **stored) for stored in ({}, {"orgId": ""}, {"orgId": world.other})]
+    for agent in (*theirs, str(uuid.uuid4())):
         with pytest.raises(AgentNotFoundError) as refused:
             await world.share(agent)
         answers.append(str(refused.value).replace(agent, "<id>"))
@@ -126,10 +128,13 @@ async def test_another_organizations_agent_answers_as_an_unknown_one(world: _Wor
     assert len(set(answers)) == 1
 
 
+@pytest.mark.parametrize("stored", [{}, {"orgId": ""}], ids=["absent", "empty"])
 @pytest.mark.parametrize("evidence", ["creator", "org-grant"])
-async def test_a_grant_is_not_written_when_the_agent_points_at_another_organization(world: _World, evidence: str) -> None:
+async def test_a_grant_is_not_written_when_the_agent_points_at_another_organization(
+    world: _World, evidence: str, stored: dict[str, object],
+) -> None:
     """Under the access check: the bound organization's lock does not stand in for another's."""
-    agent = await world.agent(world.other, creator=None if evidence == "creator" else "gone")
+    agent = await world.agent(world.other, creator=None if evidence == "creator" else "gone", **stored)
     shared: list[str] = []
     if evidence == "org-grant":
         await world.graph.http_client.execute_aql(f"INSERT @e INTO {P}", {"e": {
