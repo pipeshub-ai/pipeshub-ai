@@ -99,6 +99,8 @@ DETACH_REFUSED = (
     "Call spawn_agent again without detach."
 )
 _REF = re.compile(r"\bref(\d+)\b")
+# A link's label that is the number of its own ref: "[124](ref124)".
+_OWN_NUMBER = re.compile(r"\[\s*(\d+)\s*\](?=\((?:https?://)?(ref\1)\b)")
 
 PhaseName = Literal["plan", "finalize", "programmatic", "dispatch", "verify"]
 
@@ -820,6 +822,8 @@ class DeepCitations:
                     renumbered[str(entry.get("ref"))] = mapper.get_or_create_ref(str(entry["url"]))
         _merge(state, sources)
         if isinstance(output, str) and renumbered:
+            # Beside another ref the old number would read as a figure of the sentence (``is_citation_label``).
+            output = _OWN_NUMBER.sub(lambda m: "[source]" if renumbered.get(m[2], m[2]) != m[2] else m[0], output)
             output = _REF.sub(lambda m: renumbered.get(m.group(0), m.group(0)), output)
         delta = self._journal.delta(call_id)
         self._log.info(

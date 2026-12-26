@@ -36,6 +36,7 @@ from app.models.entities import OriginTypes, RecordType, TicketRecord
 from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.utils import fetch_full_record
 from app.utils.chat_helpers import record_to_message_content
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -702,7 +703,7 @@ async def test_an_account_is_remembered_for_ten_minutes_and_until_it_is_signed_o
 
     async def remembered() -> bool:
         field_lists._reads.clear()
-        checks = asyncio.ensure_future(field_lists.account_is_confirmed("c1", never))
+        checks = asyncio.ensure_future(field_lists.is_signed_in(field_discovery.Answer("c1"), never, float("inf"), ask=True))
         try:
             return await checks
         finally:
@@ -956,13 +957,13 @@ async def test_a_read_started_before_new_credentials_neither_delays_nor_stands_i
         return {}
 
     first = asyncio.create_task(field_lists.field_ids_for_open("c1", with_the_old_token))
-    await asyncio.wait_for(started.wait(), 1)
+    await settle(started.wait())
     old = field_lists._reads["field-list", "c1"]
     field_lists.signed_in_again("c1")
-    await asyncio.wait_for(field_lists.field_ids_for_open("c1", with_the_new_token), 1)
+    await settle(field_lists.field_ids_for_open("c1", with_the_new_token))
     new = field_lists._reads["field-list", "c1"]
     if new is not old:
-        await asyncio.wait_for(asyncio.shield(new), 1)
+        await settle(new)
     release.set()
     await asyncio.gather(old, first, return_exceptions=True)
 
@@ -986,10 +987,10 @@ async def test_an_account_check_started_before_new_credentials_is_not_joined() -
         return True
 
     with patch.object(field_lists, "ACCOUNT_WAIT_S", 0.01):
-        await field_lists.account_is_confirmed("c1", with_the_old_token)
+        await field_lists.is_signed_in(field_discovery.Answer("c1"), with_the_old_token, float("inf"), ask=True)
         old = field_lists._reads["account", "c1"]
         field_lists.signed_in_again("c1")
-        assert await field_lists.account_is_confirmed("c1", with_the_new_token) is True
+        assert await field_lists.is_signed_in(field_discovery.Answer("c1"), with_the_new_token, float("inf"), ask=True) is True
     release.set()
     await old
 
@@ -1026,10 +1027,197 @@ async def test_a_read_that_fails_after_new_credentials_sets_no_wait(known: bool)
         raise RuntimeError("401")
 
     first = asyncio.create_task(field_lists.field_ids_for_open("c1", with_the_old_token))
-    await asyncio.wait_for(started.wait(), 1)
+    await settle(started.wait())
     old = field_lists._reads["field-list", "c1"]
     field_lists.signed_in_again("c1")
     release.set()
     await asyncio.gather(old, first, return_exceptions=True)
 
     assert "c1" not in field_lists._next_try and "c1" not in field_lists._first_wait
+
+
+# --- every answer that names an account is remembered ---
+
+UNSURE = _response(None, status=503)
+CLOUD_NAME, ANONYMOUS = {"x-aaccountid": "a1"}, {"x-ausername": "anonymous"}
+EPIC = _field(1, "Epic Link", custom="com.pyxis.greenhopper.jira:gh-epic-link")
+
+
+def _key_lookup(headers: dict) -> Callable[..., Awaitable[MagicMock]]:
+    issue = _response({"issues": [{"id": "1", "fields": {**SEARCH, "customfield_1": "PROJ-9"}}]})
+
+    async def search(*_: object, **asked: object) -> MagicMock:
+        return _response({"issues": []}, headers=headers) if asked["fields"] == ["summary"] else issue
+    return search
+
+
+ANSWERS = {
+    "issue found": lambda h: {"search": _response({"issues": [{"id": "1", "fields": SEARCH}]}, headers=h)},
+    "issue missing": lambda h: {"search": _response({"issues": []}, headers=h)},
+    "search refused": lambda h: {"search": _response({}, status=403, headers=h)},
+    "key lookup": lambda h: {"search": _key_lookup(h)},
+    "list refused": lambda h: {"listing": _response(None, status=503, headers=h)},
+    "empty list": lambda h: {"listing": _response([], headers=h)},
+    "profile refused": lambda h: {"search": NO_ISSUE, "account": _response(None, status=403, headers=h)},
+}
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("answer", ANSWERS)
+@pytest.mark.parametrize("headers", [ANONYMOUS, CLOUD_NAME, {}], ids=["signed out", "signed in", "not named"])
+async def test_an_answer_that_names_its_account_is_remembered(connector: Connectors, answer: str, headers: dict) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+    _make_old()
+    field_discovery._confirmed_at["c1"] -= 500
+    before = field_discovery._confirmed_at["c1"]
+    ds = _with(_site([EPIC, AREA], SEARCH), **{"account": UNSURE, **ANSWERS[answer](headers)})
+    if "list" not in answer:
+        _with(ds, listing=UNSURE)
+    await _open(ds, connector_name=connector)
+    await _settled()
+    after = field_discovery._confirmed_at.get("c1")
+    if headers == ANONYMOUS:
+        assert after is None
+    elif headers == CLOUD_NAME:
+        assert after is not None and after > before
+    else:
+        assert after == before
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("headers", [ANONYMOUS, CLOUD_NAME], ids=["signed out", "signed in"])
+async def test_an_answer_to_replaced_credentials_is_not_remembered(connector: Connectors, headers: dict) -> None:
+    await _open(_site([AREA], SEARCH), connector_name=connector)
+
+    async def search(*_: object, **__: object) -> MagicMock:
+        field_lists.signed_in_again("c1")
+        if headers == ANONYMOUS:
+            field_discovery._confirmed_at["c1"] = 1.0
+        return _response({"issues": [{"id": "1", "fields": SEARCH}]}, headers=headers)
+
+    await _open(_with(_site([AREA], SEARCH), search=search, account=UNSURE), connector_name=connector)
+    assert field_discovery._confirmed_at.get("c1") == (1.0 if headers == ANONYMOUS else None)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_out_answer_is_not_forgotten_by_the_next_open() -> None:
+    await _open(_site([AREA], SEARCH))
+    ds = _with(_site([AREA], SEARCH), account=UNSURE)
+    assert await _open(ds) == SHOWN
+    _with(ds, **ANSWERS["issue found"](ANONYMOUS))
+    assert await _open(ds) == f"{SHOWN}\n{UNCONFIRMED_LINE}"
+    _with(ds, **ANSWERS["issue found"]({}))
+    assert await _open(ds) == f"{SHOWN}\n{UNCONFIRMED_LINE}"
+    _with(ds, **ANSWERS["issue found"](CLOUD_NAME))
+    assert await _open(ds) == SHOWN
+    _with(ds, **ANSWERS["issue found"]({}))
+    assert await _open(ds) == SHOWN
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize(("headers", "account", "text"), [(ANONYMOUS, ACCOUNT, UNREAD), (CLOUD_NAME, UNSURE, GONE_SHOWN)])
+async def test_the_search_itself_can_say_whether_a_missing_issue_is_gone(
+    connector: Connectors, headers: dict, account: MagicMock, text: str,
+) -> None:
+    await _open(_site([AREA], SEARCH), connector_name=connector)
+    ds = _with(_site([AREA], {}), account=account, **ANSWERS["issue missing"](headers))
+    assert await _open(ds, connector_name=connector) == text
+    ds.get_current_user.assert_not_awaited()
+
+
+@EITHER
+@pytest.mark.parametrize(("search", "seconds"), [(10, 10.5), (29.8, 30), (29.9999, 30)])
+def test_the_account_wait_ends_with_the_open_and_keeps_what_was_read(connector: Connectors, search: float, seconds: float) -> None:
+    async def run() -> tuple[float, str]:
+        await _open(_site([AREA], SEARCH), connector_name=connector)
+        field_discovery._confirmed_at.clear()
+        started = asyncio.get_running_loop().time()
+        opened = await _open(_with(_site([AREA], {}), search=_after(search, FOUND), account=_hang), connector_name=connector)
+        return asyncio.get_running_loop().time() - started, opened
+
+    with asyncio.Runner(loop_factory=_FakeClock) as runner:
+        assert runner.run(run()) == (pytest.approx(seconds, abs=1e-6), f"{SHOWN}\n{UNCONFIRMED_LINE}")
+
+
+def _issue_then_lookup(issue: dict, lookup: dict, on_issue: Callable[[], None], on_lookup: Callable[[], None]) -> Callable[..., Awaitable[MagicMock]]:
+    """Answers with these headers; the callables run while the answer is on its way."""
+    async def search(*_: object, **asked: object) -> MagicMock:
+        if asked["fields"] == ["summary"]:
+            on_lookup()
+            return _response({"issues": []}, headers=lookup)
+        on_issue()
+        return _response({"issues": [{"id": "1", "fields": {**SEARCH, "customfield_1": "PROJ-9"}}]}, headers=issue)
+    return search
+
+
+def _nothing() -> None:
+    pass
+
+
+def _replaced_token() -> None:
+    field_lists.signed_in_again("c1")
+
+
+def _signed_out_answer() -> None:
+    """What a signed-out answer to another open leaves behind."""
+    field_discovery._confirmed_at.pop("c1", None)
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("named", [True, False], ids=["answer names the account", "answer names none"])
+@pytest.mark.parametrize("event", [_nothing, _replaced_token, _signed_out_answer], ids=["nothing", "token replaced", "signed-out answer"])
+@pytest.mark.parametrize("when", ["before the search", "during the search", "during the key lookup", "before rendering"])
+async def test_whether_more_may_be_missing_is_decided_when_the_ticket_is_shown(
+    connector: Connectors, when: str, event: Callable[[], None], named: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer that names its account stands by itself. One that does not needs a confirmation of the token in use, and
+    that this is still the token it was sent with. Jira does not answer ``/myself`` here."""
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+    at = {when: event}
+    monkeypatch.setattr(service, "asked_field_ids", lambda fields: (at.get("before the search", _nothing)(), asked_field_ids(fields))[1])
+    search = _issue_then_lookup(CLOUD_NAME if named else {}, {}, at.get("during the search", _nothing), at.get("during the key lookup", _nothing))
+    ds = _with(_site([], {}), search=search, account=UNSURE)
+
+    async def readable(*_: object) -> set[str]:
+        at.get("before rendering", _nothing)()
+        return set()
+
+    with _connected(ds):
+        service._is_cloud["c1"] = connector == Connectors.JIRA
+        ticket = _ticket(connector_name=connector, parent_external_record_id="2")
+        text = await service.enrich_ticket_llm_context(BASE, ticket, AsyncMock(), readable)
+    warned = event is not _nothing and not named
+    assert text == (f"{SHOWN}\n{UNCONFIRMED_LINE}" if warned else SHOWN)
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("lookup", [CLOUD_NAME, ANONYMOUS], ids=["signed in", "signed out"])
+async def test_a_key_lookup_is_remembered_for_the_token_it_was_sent_with(connector: Connectors, lookup: dict) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+
+    def replaced() -> None:
+        _replaced_token()
+        if lookup == ANONYMOUS:
+            field_discovery._confirmed_at["c1"] = time.monotonic()
+
+    ds = _with(_site([], {}), search=_issue_then_lookup({}, lookup, replaced, _nothing), account=UNSURE)
+    await _open(ds, connector_name=connector)
+    assert field_discovery.account_confirmed_lately("c1") == (lookup == CLOUD_NAME)
+
+    # A token replaced while the lookup is under way is not judged by it.
+    ds = _with(ds, search=_issue_then_lookup({}, lookup, _nothing, replaced))
+    await _open(ds, connector_name=connector)
+    assert field_discovery.account_confirmed_lately("c1") == (lookup == ANONYMOUS)
+
+
+@pytest.mark.asyncio
+@EITHER
+async def test_a_signed_out_key_lookup_puts_an_issue_read_without_a_name_in_doubt(connector: Connectors) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+    ds = _with(_site([], {}), search=_issue_then_lookup({}, ANONYMOUS, _nothing, _nothing), account=UNSURE)
+    assert await _open(ds, connector_name=connector) == f"{SHOWN}\n{UNCONFIRMED_LINE}"
