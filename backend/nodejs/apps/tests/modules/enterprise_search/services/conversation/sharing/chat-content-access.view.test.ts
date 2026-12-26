@@ -84,6 +84,35 @@ describe('a viewer’s file permission syncs', () => {
     expect(execute.callCount).to.equal(8)
   })
 
+  it('a store that does not say whose the files are holds a view for a part of its budget only', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const never = new Promise<never>(() => undefined)
+    const rows = sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').returns(never)
+    const holding = sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').returns(never)
+    const sent: Array<[string, number | undefined]> = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; timeoutMs?: number }) {
+      sent.push([this.uri.split('/').at(-2)!, this.timeoutMs])
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+    const access = new RecordPermissionChatContentAccess()
+
+    // A chat taken over looks twice; the second look finds the second used up, and its timer still takes 1 ms.
+    const taken = { earlierOwnerIds: ['eeeeeeeeeeeeeeeeeeeeeeee'], viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }
+    for (const [over, left] of [[{}, 2000], [taken, 1999]] as const) {
+      sent.length = 0
+      let done = false
+      const viewed = access.viewed(view(over)).then(() => { done = true })
+      await clock.tickAsync(999)
+      expect(sent).to.deep.equal([])
+      await clock.tickAsync(3)
+      expect(done, 'the view goes on').to.equal(true)
+      // Not known whose they are: no attachment is asked for, and the made files get what is left of the budget.
+      expect(sent).to.deep.equal([['artifacts', left]])
+      await viewed
+    }
+    expect([rows.callCount, holding.callCount]).to.deep.equal([2, 1])
+  })
+
   it("the owner's own view sends nothing", async () => {
     const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {}, msg: '' } as never)
     await new RecordPermissionChatContentAccess().viewed(view({ viewerId: 'aaaaaaaaaaaaaaaaaaaaaaaa' }))
@@ -167,6 +196,31 @@ describe('a viewer’s file permission syncs', () => {
     expect(started.slice(2)).to.deep.equal(['artifacts', 'artifacts'])
     for (const done of release) done()
     await viewed
+  })
+
+  it('the artifacts of a chat taken over get what the attachments left of the budget, and are always asked for', async () => {
+    const [bob, carol] = ['eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    pageStored()
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
+    const sent: Array<[string, number]> = []
+    let attachmentsTake = 0
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; timeoutMs?: number }) {
+      const records = this.uri.split('/').at(-2)!
+      sent.push([records, this.timeoutMs!])
+      if (records === 'attachments') await new Promise((resolve) => setTimeout(resolve, attachmentsTake))
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+
+    for (const [take, left] of [[0, 3000], [1200, 1800], [2500, 500]] as const) {
+      sent.length = 0
+      attachmentsTake = take
+      const viewed = new RecordPermissionChatContentAccess().viewed(view({ earlierOwnerIds: [bob], viewerId: carol }))
+      await clock.tickAsync(take)
+      await viewed
+      expect(sent).to.deep.equal([['attachments', 2500], ['attachments', 2500], ['artifacts', left], ['artifacts', left]])
+      expect(take + left, 'one budget for the whole view').to.equal(3000)
+    }
   })
 
   it('each owner of a chat taken over is asked for the files the chat holds for them, not for others it names', async () => {
