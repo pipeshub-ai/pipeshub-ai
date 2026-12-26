@@ -6,14 +6,14 @@ import { runPolicyFields } from './run-policy-fields';
 import type { RunAttribution } from './principal';
 import type { RunNotice } from './execution';
 import type { Heads, ResolvedRunConfig } from '../../control-plane';
-import { HarnessConflictError } from './errors';
+import { HarnessConflictError, HistoryMovedError } from './errors';
 import { workerCommand } from './commands';
 import type { MemoryPin, MemoryPins } from './memory';
 import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
 import { HarnessMajor } from './rollout';
-import { withLaterAnswer, type SourcesGiven } from './sources-given';
+import type { SourcesGiven } from './sources-given';
 import { joinLabels, type TurnLabel } from './turn-labels';
 import { AgentRunDefinition, bindsDescriptors } from './agent-definition';
 import type { PinnedEngineProfile } from './engine-profiles';
@@ -624,9 +624,10 @@ export const pinnedTurnConflicts = (
       )));
 
 /**
- * What the run of `command` was given, by the history its store read for it: an answer can be written between the check
- * of the chat's history and the admission that reads it (the run before it ends). Exactly the pinned turns are given to
- * a run that has some, whatever the store read.
+ * What the run of `command` was given. An answer can be written between the check of the chat's history and the
+ * admission that reads it (the run before it ends): nobody checked that one for the turn's sender, so the admission is
+ * refused with nothing written, and the history is checked again. A run with pinned turns is given exactly those,
+ * whatever the store read.
  */
 export const sourcesGivenAsRead = (
   command: Pick<
@@ -636,10 +637,13 @@ export const sourcesGivenAsRead = (
   read: ReadonlyArray<{ seq: number }>,
 ): SourcesGiven | undefined => {
   const { sourcesGiven, sourcesGivenThrough: through, pinnedHistory } = command;
-  if (sourcesGiven === undefined || through === undefined) return sourcesGiven;
-  return pinnedHistory === undefined && read.some(({ seq }) => seq > through)
-    ? withLaterAnswer(sourcesGiven)
-    : sourcesGiven;
+  if (
+    through !== undefined &&
+    pinnedHistory === undefined &&
+    read.some(({ seq }) => seq > through)
+  )
+    throw new HistoryMovedError();
+  return sourcesGiven;
 };
 
 /** A command to queue as a next turn, without what the harness found of its history: it is checked again at its start. */
