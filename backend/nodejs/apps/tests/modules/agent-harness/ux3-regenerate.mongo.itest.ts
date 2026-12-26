@@ -24,7 +24,6 @@ import { describeRegenerateAddedMessages, describeRegenerateInSharedChat } from 
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
-import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { runExists } from '../../../src/libs/repositories/agent-harness/execution/mongo';
 import { MongoSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/mongo';
 import { testCipher, testRunKeys } from './support/data-protection';
