@@ -624,7 +624,8 @@ class ArtifactRegistryService:
         storage_version = await self._resolve_storage_version(artifact_id, record, version, doc)
         try:
             return await read_version(
-                version=version, index=storage_version, versions=doc.get("versions"),
+                version=version, current_version=int(record.get("version") or 1), index=storage_version,
+                versions=doc.get("versions"),
                 content_hash=doc.get("contentHash"), read=read,
                 history=lambda: self._blob_store.get_document_version_history(actor.org_id, record["externalRecordId"]),
             )

@@ -115,6 +115,7 @@ def version_entry(versions: Any, version: int) -> dict:  # noqa: ANN401 - either
 async def read_version(
     *,
     version: int,
+    current_version: int,
     index: int | None,
     versions: Any,  # noqa: ANN401 - either stored shape
     content_hash: str | None,
@@ -126,13 +127,16 @@ async def read_version(
     They are compared with the hash the version was saved with: two bumps at once can write the same index. With no
     index, the current object is all storage names for it, and a later version is written there before the graph knows of it,
     for good when that bump is cut short. So the bytes are given only when they are known to be this version's: by the
-    hash the version was saved with (`content_hash` is the artifact's, the first version's until it has bookkeeping).
+    hash the version was saved with (`content_hash` is the artifact's, so the first version's only while `current_version`
+    is 1: a later version whose bookkeeping was lost leaves the newest one's there).
     Else the first version is looked for where storage puts it when a second one is written, index 0. A file from before
     hashes were kept is given while storage holds no version after this one: it could never be opened again otherwise.
 
     `read` gives an index's bytes, None the current object's; `history` storage's own list of versions."""
     entries = deserialize_artifact_versions(versions)
-    expected = version_entry(entries, version).get("contentHash") or (None if entries or version != 1 else content_hash)
+    expected = version_entry(entries, version).get("contentHash") or (
+        content_hash if not entries and version == current_version == 1 else None
+    )
     content = await read(index)
     if expected and compute_content_hash(content) == expected:
         return content
