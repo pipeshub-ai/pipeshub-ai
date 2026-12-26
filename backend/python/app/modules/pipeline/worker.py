@@ -343,7 +343,9 @@ class StageJobHandler:
             self._count(job.stage, "paused")
             note(stage_outcome="paused")
             # Off the queue, as an unpublished claim: the sweep passes over what is on hold and publishes it afterwards.
-            if not job.record_events and await self._states.cas(
+            # Not before its publisher noted the publication: that note, coming later, would hide the claim from the sweep.
+            claim = None if job.record_events else await self._states.get(job.state_key)
+            if claim is not None and claim.published_at_ms is not None and await self._states.cas(
                 job.state_key, expected=ProgressStatus.QUEUED, new=ProgressStatus.QUEUED, patch=StageStatePatch(published_at_ms=None),
             ):
                 return

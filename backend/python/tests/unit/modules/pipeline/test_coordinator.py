@@ -268,6 +268,7 @@ async def test_an_unreleasable_claim_stays_queued_and_the_sweeper_publishes_it()
 
 @pytest.mark.asyncio
 async def test_the_sweep_leaves_a_job_on_hold_until_the_hold_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.org_context import current_org_id, system
     from app.modules.pipeline.coordinator import REPUBLISH_BACKSTOP_MS
 
     hold = AsyncMock()
@@ -275,11 +276,20 @@ async def test_the_sweep_leaves_a_job_on_hold_until_the_hold_ends(monkeypatch: p
     monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
     h = _Harness(_classify_after_embed())
     await h.coordinator.on_external_done("embed", _view(), priority=Priority.BULK, trigger="newRecord")
+    touched_for, cas = [], h.states.cas
+
+    async def org_scoped_cas(*args: object, **kwargs: object) -> bool:
+        touched_for.append(current_org_id())  # raises in the sweep's own system context, as the PostgreSQL store does
+        return await cas(*args, **kwargs)
+
+    monkeypatch.setattr(h.states, "cas", org_scoped_cas)
     for status in (ProgressStatus.QUEUED, ProgressStatus.PAUSED):
         key = stage_state_key(VRID, REV, "classify")
         h.states.states[key] = h.states.states[key].model_copy(update={"status": status, "published_at_ms": None})
         h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
-        assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 0
+        with system("stage_sweep"):
+            assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 0
+        assert touched_for
         # Touched: it does not fill the next pass's page.
         assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).scanned == 0
     hold.held.return_value = False

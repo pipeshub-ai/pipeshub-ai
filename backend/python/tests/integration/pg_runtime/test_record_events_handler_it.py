@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app import plugins
-from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.models.entities import FileRecord, RecordType
 from app.modules.indexing.rate_limit_deferral import deferral_due
 from app.services.messaging.work_hold import WORK_HOLD
 from tests.integration.pg_runtime.fair_record_world import (
@@ -260,10 +261,19 @@ async def test_5c_a_record_on_hold_waits_with_nothing_written_and_runs_after(w: 
     w.put("recev-r1", "v1")
     before = dict(w.records["recev-r1"])
     # A re-send would not carry what this event asks for, so the event itself waits.
-    assert await w.call(NEW, w.payload("recev-r1", "forced", forceReindex=True)) == "RecordOnHold"
+    for asks in ("forceReindex", "refreshPaidOutputs", "vectorDbOnly", "parseNow", "firstUse", "aFlagOfALaterRelease"):
+        assert await w.call(REINDEX, w.payload("recev-r1", asks, isFile=True, **{asks: True})) == "RecordOnHold", asks
+    assert await w.call(REINDEX, w.payload("recev-r1", "stages", stages=["classify"])) == "RecordOnHold"
     assert w.runs == [] and w.records["recev-r1"] == before
-    # An ordinary one leaves the queue: its record waits for the sweep, with no sign of a refusing source.
-    assert await w.call(NEW, w.payload("recev-r1", "n")) == "ok"
+    # An ordinary one, as a connector sends it, leaves the queue: its record waits for the sweep, with no sign of a refusing source.
+    file = FileRecord(
+        id="recev-r1", org_id=before["orgId"], record_name="recev-r1.txt", record_type=RecordType.FILE, external_record_id="e1", version=0,
+        origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE, connector_id=w.conn, mime_type="text/plain", extension="txt",
+        is_file=True,
+    )
+    sent = {**file.to_kafka_record(), "runSyncId": "s1", "recordEvents": True, "qaTag": "sent"}
+    assert sent["isFile"] is True
+    assert await w.call(NEW, sent) == "ok"
     aside = w.records["recev-r1"]
     assert w.runs == [] and aside["indexingStatus"] == "QUEUED" and aside["deferralPending"] is True
     assert aside["rateLimitedSince"] is None and deferral_due(aside, aside["retryNotBefore"]) is True

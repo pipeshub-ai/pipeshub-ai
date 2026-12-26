@@ -320,6 +320,10 @@ _HELD_FOR_DELETE_EVENTS = frozenset({
     EventTypes.REINDEX_RECORD.value,
 })
 
+# The flags of an event that ask for no other work than a plain re-send does: what the record is, whether its outcome is
+# reported, and the consumer's own mark. Any other flag, also one added later, is taken as a request a re-send would lose.
+_FLAGS_OF_PLAIN_EVENTS = frozenset({"isFile", "recordEvents", "is_final_failure"})
+
 
 def _event_org(record: dict, payload: dict) -> str | None:
     """The org the event names, when it is the record's own; else None."""
@@ -2106,7 +2110,7 @@ class RecordEventHandler(BaseEventService):
             or record.get("isPlaceholder")
             or status not in (ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value)
             or payload.get("stages")
-            or any(value is True for name, value in payload.items() if name != "is_final_failure")  # the consumer's own mark
+            or any(value is True for name, value in payload.items() if name not in _FLAGS_OF_PLAIN_EVENTS)
         ):
             return False
         try:
@@ -3267,7 +3271,7 @@ class RecordEventHandler(BaseEventService):
                 and isinstance(stages, list) and stages and stage_ingress is not None
             )
             if event_type in _HELD_FOR_DELETE_EVENTS:
-                if await work_held(record.get("orgId"), record.get("connectorId"), models=True):
+                if await work_held(_event_org(record, payload), record.get("connectorId"), models=True):
                     held_for_delete = True
                     if await self._set_aside(record_id, record, payload):
                         note(outcome="skipped", reason="on_hold", end_level=logging.DEBUG)

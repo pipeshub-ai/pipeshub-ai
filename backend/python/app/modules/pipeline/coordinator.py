@@ -441,10 +441,11 @@ class Coordinator:
         async def still_held(state: StageState) -> bool:
             # Touched, so that the oldest page this reads is not the same held states every time.
             # shortcut: one page a pass, so many thousands of held states delay the recovery of others' lost claims; read more pages then.
-            if not await work_held(state.org_id, state.connector_id, models=True):
-                return False
-            _ = await self._states.cas(state.key, expected=state.status, new=state.status)
-            return True
+            with for_org(state.org_id, job="stage_sweep"):
+                if not await work_held(state.org_id, state.connector_id, models=True):
+                    return False
+                _ = await self._states.cas(state.key, expected=state.status, new=state.status)
+                return True
 
         queued = await self._states.stale(
             statuses=(ProgressStatus.QUEUED,), updated_before_ms=now - queued_older_than_ms, limit=limit

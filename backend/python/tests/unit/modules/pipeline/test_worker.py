@@ -578,6 +578,9 @@ async def test_a_job_on_hold_waits_alone_and_uncharged_then_runs(monkeypatch: py
     monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
     h, job = _Harness(), _job()
     h.seed(job)
+    with pytest.raises(StagePaused):  # delivered before its publisher noted the publication
+        await h.deliver(job)
+    h.states.states[job.state_key] = h.state(job).model_copy(update={"published_at_ms": 1})
     await h.deliver(job)  # acknowledged: the sweep publishes it again after the hold
     assert h.state(job).published_at_ms is None and h.stage.runs == 0
     reporting = job.model_copy(update={"record_events": True})  # the sweep's copy would not report, so this one waits itself
