@@ -7,9 +7,10 @@ state, its classes and their anchors, and its counter rows. :func:`run` removes 
   those and its key, in one unit.
 - :func:`sweep`: the org's node keys in pages of ``PAGE`` (a cursor kept in memory; a restart begins again), dropping the key of every node that the graph no longer holds
   and that no kg row names. After a connector is purged the sweep runs every pass until it has been over every key once; otherwise a page that drops nothing is
-  followed by the next only ``IDLE_S`` later, so a steady org costs one page a minute. The keys of a page also bound a second look, for record rows of no connector
-  whose node the graph no longer holds and that nothing else names (:data:`LEFT_OVER`): a depth recompute of an earlier release could write one back after the
-  node was deleted, and every other check looks by connector. Such a row goes here, its key with the next round.
+  followed by the next only ``IDLE_S`` later, so a steady org costs one page a minute. The keys of a full page also bound a second look (the last page's has no end: a row
+  may lie above every key), for record rows of no connector whose node the graph no longer holds and that nothing else names (:data:`LEFT_OVER`): a depth
+  recompute of an earlier release could write one back after the node was deleted, and every other check looks by connector. Such a row goes here, its key with
+  the next round.
 
 Why dropping such a key is safe: kg joins on keys, and every row that could name one is checked in the same statement (the key itself, a parent, a group or a connector
 of a record, a link's end, a grant's principal or node, a closure's user or principal, an access list, a class's group or anchor). The stamps' ``path`` and a grant's
@@ -42,6 +43,7 @@ PAGES_PER_PASS = 4        # units one pass of the worker runs for an org
 IDLE_S = 60.0             # the wait before the next page once a page dropped nothing
 APPS_PER_PASS = 20        # gone connectors one pass purges
 APP = COLL_CODE["apps"]
+END = 2**63 - 1           # the last page's upper bound: no key of a record row is above it
 COLLS = [CODE_COLL[c] for c in range(1, max(CODE_COLL) + 1)]        # the graph collection of each key's coll code ($n[coll])
 
 # Every kg row that can name a key, for the key ``{k}``: the rows other than its own record, then with it.
@@ -59,11 +61,11 @@ PAGE_FREE = f"""/* pipeshub:kg.gone_page */ WITH p AS MATERIALIZED (SELECT k.col
 SELECT p.coll, p.id, p.sk, (p.coll <> {APP} AND NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = ($4::text[])[p.coll] AND n.id = p.id)
     AND NOT EXISTS (SELECT 1 FROM kg.class_literals a WHERE a.org_id = $1 AND a.anchor_sk = p.sk) AND NOT {_NAMED.format(k="p.sk")}) AS free
   FROM p ORDER BY p.sk"""
-# The record rows of no connector among the page's keys (after $2, up to $3), a range of records_app, whose node ($4[coll]) the graph no longer holds and that nothing else
-# names. One that a row still names is left: the change that removed its node is waiting in the log, and its projection needs the row to find what hung below it.
+# The first $5 record rows of no connector in the page's range of keys (after $2, up to $3), a range of records_app, whose node ($4[coll]) the graph no longer holds
+# and that nothing else names. One that a row still names is left: the change that removed its node is waiting in the log, and its projection needs the row to find what hung below it.
 LEFT_OVER = f"""/* pipeshub:kg.gone_left_over */ SELECT k.sk FROM kg.records k WHERE k.org_id = $1 AND k.app_sk IS NULL AND k.sk > $2 AND k.sk <= $3 AND k.coll IN (2, 3)
     AND NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = ($4::text[])[k.coll] AND n.id = k.id) AND NOT {_NAMED_ELSEWHERE.format(k="k.sk")}
-  ORDER BY k.sk"""
+  ORDER BY k.sk LIMIT $5"""
 # The connectors whose node is gone, with nothing of theirs left to project, and whose key no row names except their own state, classes (and the anchors of those
 # classes) and counters. The gone ones are found first (one key read each), so an org whose connectors all exist reads nothing more.
 GONE_APPS = f"""/* pipeshub:kg.gone_apps */ WITH g AS MATERIALIZED (SELECT k.id, k.sk FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = {APP}
@@ -149,7 +151,10 @@ async def sweep(db: KernelDB, org: str) -> tuple[int, bool] | None:
         free = [(r["coll"], r["id"]) for r in rows if r["free"]]
         if free:
             await KgWriter(tx).node_keys_delete(free)
-        left = [r["sk"] for r in await tx.fetch(LEFT_OVER, org, after, rows[-1]["sk"], COLLS)] if rows else []
+        # A record row's key need not be in node_keys, so only a full page ends at its last key. Every writer of kg.records holds the org's lock shared
+        # (``locks.lock_apps``) until it commits: a row read here is not one whose node is still being written.
+        last = rows[-1]["sk"] if len(rows) == PAGE else END
+        left = [r["sk"] for r in await tx.fetch(LEFT_OVER, org, after, last, COLLS, PAGE)]
         if left:
             await KgWriter(tx).records_delete(left)
         return rows, len(free) + len(left)

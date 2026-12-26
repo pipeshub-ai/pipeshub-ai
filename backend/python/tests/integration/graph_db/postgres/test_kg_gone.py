@@ -2,11 +2,14 @@
 connector's rows and keys are as they were, and kg still equals a whole projection of the graph. A gone node's key goes only once no kg row names it."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg import gone
 from app.services.graph_db.postgres.kg.drainer import drain_org
+from app.services.graph_db.postgres.kg.locks import lock_apps
 from app.services.graph_db.postgres.kg.model import CODE_COLL, COLL_CODE
 from app.services.graph_db.postgres.kg.worker import KgWorker
 from app.services.graph_db.postgres.kg.writers import KgWriter
@@ -166,6 +169,66 @@ async def test_a_left_over_row_of_no_connector_goes_once_its_node_is_gone_in_its
     assert not await differences(p, org)
     assert [await held(p, o) for o in (other, third)] == others
     assert (await _records(p, other, "g9"), await _records(p, third, "g9")) == (1, 1)
+
+
+async def _bare_without_a_key(pg_db, org: str, key: tuple[str, str]) -> int:
+    sk = await _bare(pg_db, org, key)
+    with ctx(org):
+        await pg_db.run(lambda tx: KgWriter(tx).node_keys_delete([(COLL_CODE[key[0]], key[1])]), write=True)
+    return sk
+
+
+async def test_a_left_over_row_above_every_key_goes_and_another_organisations_stays(pg_db) -> None:
+    """Its own key is gone too, so it lies above the last key the sweep reads."""
+    p, org, other = prov(pg_db), new_org(), new_org()
+    for o in (org, other):
+        await world2(p, o)
+        await settle(pg_db, o)
+        sk = await _bare_without_a_key(pg_db, o, ("recordGroups", "g9"))
+        assert sk > max((await keys(p, o)).values())
+    before = await held(p, other)
+    await _sweep_twice(pg_db, org)
+    assert await _records(p, org, "g9") == 0 and not await differences(p, org)
+    assert await _records(p, other, "g9") == 1 and await held(p, other) == before
+
+
+async def test_left_over_rows_of_an_organisation_with_no_key_go_a_page_at_a_time(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    p, org, other = prov(pg_db), new_org(), new_org()
+    for o in (org, other):
+        for n in range(3):
+            await _bare_without_a_key(pg_db, o, ("recordGroups", f"g{n}"))
+        assert await keys(p, o) == {}
+    monkeypatch.setattr(gone, "PAGE", 2)
+    rows = "SELECT count(*) FROM kg.records WHERE org_id = $1"
+    seen = []
+    for _ in range(3):
+        with ctx(org):
+            seen.append(await gone.sweep(pg_db, org))
+        seen.append(await count(p, org, rows))
+    assert seen == [(2, False), 1, (1, False), 0, (0, False), 0]
+    assert await count(p, other, rows) == 3
+
+
+async def test_a_left_over_row_stays_while_a_unit_that_writes_rows_is_open(pg_db) -> None:
+    """A projection holds the organisation's lock until it commits: the sweep takes nothing before that."""
+    p, org = prov(pg_db), new_org()
+    await _bare_without_a_key(pg_db, org, ("recordGroups", "g9"))
+
+    held_now, let_go = asyncio.Event(), asyncio.Event()
+
+    async def unit(tx) -> None:
+        await lock_apps(tx, org, {"app1"}, org_wide=False)
+        held_now.set()
+        await let_go.wait()
+    with ctx(org):
+        writer = asyncio.create_task(pg_db.run(unit, write=True))
+        try:
+            await asyncio.wait_for(held_now.wait(), 30)
+            assert await gone.sweep(pg_db, org) is None and await _records(p, org, "g9") == 1
+        finally:
+            let_go.set()
+            await writer
+        assert await gone.sweep(pg_db, org) == (1, False) and await _records(p, org, "g9") == 0
 
 
 async def test_a_row_of_no_connector_stays_while_the_graph_holds_its_node(pg_db) -> None:
