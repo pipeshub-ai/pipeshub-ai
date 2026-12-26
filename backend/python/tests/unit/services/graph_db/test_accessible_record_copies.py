@@ -210,9 +210,10 @@ async def test_the_copies_walk_applies_exactly_the_one_record_walks_gates(store:
                 USER, ORG, None, meta, time_range=window, raise_on_error=True, with_dates=with_dates,
             )
         # Neo4j reads a connector's records in statements below the seeds: every statement of the read is compared
-        # (not the memory-limit read the first walk makes and later walks reuse).
+        # (not the memory-limit read the first walk makes and later walks reuse, nor the planning of the seed read).
         statements = (c.args[0] if c.args else c.kwargs["query"] for c in client.await_args_list)
-        texts.append("\n".join(q for q in statements if not q.lstrip().startswith("SHOW SETTINGS")))
+        texts.append("\n".join(q for q in statements if not q.lstrip().startswith("SHOW SETTINGS")
+                               and "EXPLAIN " not in q and "queryJmx" not in q))
     one, dated = texts
     assert _gates(one, shaping) == _gates(dated, shaping)
     searchable = "indexingStatus" in one and "hasIndexedCopy" in one

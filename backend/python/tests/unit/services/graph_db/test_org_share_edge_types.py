@@ -38,7 +38,7 @@ class _Recorder:
 
     async def __call__(self, query: str, *args: object, **kwargs: object) -> object:
         params = kwargs.get("parameters") or kwargs.get("bind_vars") or (args[0] if args else {}) or {}
-        if "EXPLAIN " in query:
+        if "EXPLAIN " in query or "queryJmx" in query:
             return []  # Neo4j planning a cold statement: it reads nothing, and the read itself follows
         self.calls.append((query, dict(params)))
         return self._answers.pop(0) if self._answers else []
@@ -144,7 +144,8 @@ def _assert_only_org_shares(recorder: _Recorder) -> None:
             f"an organization edge is followed without checking its type: {_unfiltered_org_hops(query)}"
         )
         if "org_share_types" in query or "orgShareTypes" in query:
-            types = params.get("org_share_types") or params.get("orgShareTypes")
+            sent = {**params, **params.get(Neo4jProvider._KH_LISTS, {})}  # `_kh_query` sends a statement's lists in one map
+            types = sent.get("org_share_types") or sent.get("orgShareTypes")
             assert sorted(types) == sorted(ORG_SHARE_PERMISSION_TYPES)
     assert hops, "the query followed no organization edge, so the check measured nothing"
 

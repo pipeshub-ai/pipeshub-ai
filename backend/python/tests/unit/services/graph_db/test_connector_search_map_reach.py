@@ -33,7 +33,8 @@ class _Recorder:
         self.queries: list[str] = []
 
     async def __call__(self, query: str, *args: object, **kwargs: object) -> list:
-        self.queries.append(query)
+        if "EXPLAIN " not in query and "queryJmx" not in query:  # planning, and the server's start time, read no graph
+            self.queries.append(query)
         return []
 
 

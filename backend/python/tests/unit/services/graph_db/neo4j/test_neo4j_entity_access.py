@@ -54,8 +54,7 @@ class TestGetEntityAccessContext:
         assert call.kwargs["parameters"] == {
             "user_id": "u1",
             "org_id": "org1",
-            "source_ids": [],
-            "exclude_app_ids": [],
+            p._KH_LISTS: {"source_ids": [], "exclude_app_ids": []},
             "kb_type": Connectors.KNOWLEDGE_BASE.value,
             "app_level": PermissionModel.APP_LEVEL.value,
         }
@@ -65,14 +64,14 @@ class TestGetEntityAccessContext:
     async def test_excluded_apps_are_bound_and_filtered(self) -> None:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1", exclude_app_ids=frozenset({"demo-1"}))
-        assert p.client.execute_query.call_args.kwargs["parameters"]["exclude_app_ids"] == ["demo-1"]
-        assert "NOT app.id IN $exclude_app_ids" in _queries(p)[0]
+        assert p.client.execute_query.call_args.kwargs["parameters"][p._KH_LISTS]["exclude_app_ids"] == ["demo-1"]
+        assert f"NOT app.id IN ${p._KH_LISTS}.exclude_app_ids" in _queries(p)[0]
 
     @pytest.mark.asyncio
     async def test_source_ids_are_bound(self) -> None:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1", ["a1", "kb1"])
-        assert p.client.execute_query.call_args.kwargs["parameters"]["source_ids"] == ["a1", "kb1"]
+        assert p.client.execute_query.call_args.kwargs["parameters"][p._KH_LISTS]["source_ids"] == ["a1", "kb1"]
 
     @pytest.mark.asyncio
     async def test_query_applies_record_group_scoping(self) -> None:
