@@ -379,15 +379,19 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
 # run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
 put_pins_back() {
-  local env="$1" key line
+  local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
   for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
     line="$2"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
+    # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
+    tmp="$(mktemp)" || return 1
     LINE="$line" awk -v key="${key}=" '
       index($0, key) == 1 { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"]; done = 1; next }
       { print }
-      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" | write_env_file "$env" || return 1
+      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" >"$tmp" \
+      && write_env_file "$env" <"$tmp" || { rm -f "${tmp:?}"; return 1; }
+    rm -f "${tmp:?}"
   done
 }
 # The one folder name a release's files are kept under. A branch has "/" in its name, and nothing here may name the
@@ -408,6 +412,12 @@ keep_release() { # args: kept-folder install-folder file...
     { mkdir -p "$(dirname "$new/$file")" && cp -p "$dir/$file" "$new/$file"; } || { rm -rf "${new:?}"; return 1; }
   done
   rm -rf "${to:?}" && mv "$new" "$to"
+}
+
+# Removes a file that an upgrade being undone had added. Not the helper: only it takes over a lock that a dead run left,
+# and releases up to 1.3.0 do not ship one.
+remove_added_file() { # args: install-folder file
+  [[ "$2" == scripts/pipeshub-updater.sh ]] || rm -f "${1:?}/$2"
 }
 
 # args: pid -> when it started, or "" (as the upgrade lock records it).
@@ -473,7 +483,7 @@ finish_cut_swap() { # args: install-folder
       if [[ -f "$from/$file" ]]; then
         cp -p "$from/$file" "$dir/$file.pipeshub-new" && mv -f "$dir/$file.pipeshub-new" "$dir/$file"
       else
-        rm -f "${dir:?}/$file"
+        remove_added_file "$dir" "$file"
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
@@ -1230,7 +1240,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -4362,7 +4372,7 @@ replace_file() { # args: source destination
 restore_release() { # args: kept-folder ref
   local file rc=0
   for file in "${_RELEASE_FILES[@]}"; do
-    if [[ -f "$1/$file" ]]; then replace_file "$1/$file" "${SCRIPT_DIR}/$file" || rc=1; else rm -f "${SCRIPT_DIR:?}/$file" || rc=1; fi
+    if [[ -f "$1/$file" ]]; then replace_file "$1/$file" "${SCRIPT_DIR}/$file" || rc=1; else remove_added_file "$SCRIPT_DIR" "$file" || rc=1; fi
   done
   printf '%s\n' "$2" >"$RELEASE_MARKER" || rc=1
   [[ ! -f "$1/$FILES_MANIFEST" ]] || replace_file "$1/$FILES_MANIFEST" "${SCRIPT_DIR}/$FILES_MANIFEST" || rc=1
@@ -5254,12 +5264,26 @@ export_requested_image_source() {
 
 # Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
 # MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
+# All of them in one write of .env: a run stopped between two writes would leave one version's tag beside another's
+# image digest.
 persist_requested_image_source() {
-  local kv
-  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do
+  local kv env="$ENV_FILE" staged steps at_exit
+  if [[ -z "${_REQUESTED_SOURCE_VARS[0]+set}" || ! -f "$env" ]]; then _REQUESTED_SOURCE_VARS=(); return 0; fi
+  if steps="$(env_copy_left)"; then die "$steps"; fi
+  env_assignments "$env" lines >/dev/null \
+    || die "${env} has a quoted value that never closes, so the image settings cannot be saved in it. Close the quote, then run again."
+  staged="$(mktemp)" || die "Cannot create a temporary file; ${env} was left unchanged."
+  at_exit="${_AT_EXIT:-}"
+  _AT_EXIT="rm -f $(printf '%q' "$staged")${at_exit:+; $at_exit}"
+  cat "$env" >"$staged" || die "Cannot read ${env}."
+  for kv in "${_REQUESTED_SOURCE_VARS[@]}"; do
     kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
-    persist_env_var "${kv%%=*}" "${kv#*=}"
+    ENV_FILE="$staged" persist_env_var "${kv%%=*}" "${kv#*=}"
   done
+  write_env_file "$env" <"$staged" \
+    || die "Saving the image settings in ${env} failed (is the disk full?); ${env} was left unchanged."
+  rm -f "${staged:?}"
+  _AT_EXIT="$at_exit"
   _REQUESTED_SOURCE_VARS=()
 }
 
@@ -5281,7 +5305,7 @@ fi
 if $ENV_EXISTS && ! $INSTALL_SEPARATE && ! $FLAG_UPGRADE && ! $FLAG_BUILD && [[ -z "$OFFLINE_BUNDLE" \
     && -z "${CLI_VERSION}${PIPESHUB_VERSION:-}" && -n "$_PRE_TAG" && "$_PRE_APP_PIN" =~ :([A-Za-z0-9._-]+)@ \
     && "${BASH_REMATCH[1]}" != "$_PRE_TAG" ]]; then
-  die "IMAGE_TAG in .env is ${_PRE_TAG}, but this install runs ${BASH_REMATCH[1]} (PIPESHUB_APP_PINNED). Nothing was changed. To move to ${_PRE_TAG}: ./install.sh --upgrade --version ${_PRE_TAG}. To stay: set IMAGE_TAG=${BASH_REMATCH[1]} in .env."
+  die "IMAGE_TAG in .env is ${_PRE_TAG}, but PIPESHUB_APP_PINNED there is the image of ${BASH_REMATCH[1]}, so which to run is not clear. Nothing was changed. To run ${BASH_REMATCH[1]}: set IMAGE_TAG=${BASH_REMATCH[1]} in .env. To move to ${_PRE_TAG}: ./install.sh --upgrade --version ${_PRE_TAG}."
 fi
 _overrides_given="$PIPESHUB_COMPOSE_OVERRIDES"
 if $FLAG_UPGRADE; then
@@ -8103,12 +8127,13 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
     sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$mode" "$check")" || exit 1
   fi
   rm -f "$_COSIGN_ERR"
-  env_file_set PIPESHUB_APP_PINNED "$app"
-  env_file_set PIPESHUB_SANDBOX_PINNED "$sandbox"
+  # Exported now, for Compose and the engine steps. Saved with the tag (persist_requested_image_source): a run that
+  # stops before then must not leave one version's digest beside another's tag.
+  export PIPESHUB_APP_PINNED="$app" PIPESHUB_SANDBOX_PINNED="$sandbox"
   # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
   local kv kept=()
   for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
-  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"})
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"} "PIPESHUB_APP_PINNED=$app" "PIPESHUB_SANDBOX_PINNED=$sandbox")
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────
@@ -8366,9 +8391,10 @@ if $_USE_BUILD; then
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
   # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
-  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
-  # once the run can no longer be declined.
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Saved with the tag, once the run
+  # can no longer be declined.
   export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
+  _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
   # The broker runs from the app image, and the CA bundle is cut from it, so build it before anything starts.
   if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
@@ -8380,8 +8406,6 @@ if $_USE_BUILD; then
   preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
@@ -8399,8 +8423,7 @@ else
   if $_KEEP_VERSION && [[ -n "$_app_pin_before" ]]; then _KEEP_PINS=true; fi
   if ! $_KEEP_PINS; then
     # The pull must fetch the tag, not the digest an earlier run pinned.
-    env_file_set PIPESHUB_APP_PINNED ""
-    env_file_set PIPESHUB_SANDBOX_PINNED ""
+    export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
   fi
   if [[ "$_DO_PULL" == true ]]; then
     info "Refreshing the PipesHub images ($_APP_IMAGE$([ "${DEPLOY_TYPE:-}" = "eval" ] || echo ", $_SANDBOX_IMAGE"))... (pass --no-pull to keep cached images)"

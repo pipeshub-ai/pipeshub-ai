@@ -70,6 +70,7 @@ def _record(external_id: str, record_id: str | None = None, record_type=RecordTy
     return SimpleNamespace(
         id=record_id or f"r-{external_id}", external_record_id=external_id, record_type=record_type,
         is_placeholder=kw.get("is_placeholder", False), inherit_permissions=True,
+        external_revision_id=kw.get("revision", "2026-01-01T10:00:00.000Z"),
         parent_external_record_id=kw.get("parent"), record_group_id=kw.get("group"),
     )
 
@@ -341,6 +342,103 @@ class TestReconcile:
             await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node"))
         connector._fetch_placeholder_object.assert_not_awaited()
         connector.data_entities_processor.add_permission_to_record.assert_not_awaited()
+
+
+def _listed_page(page_id: str, parent: dict) -> dict:
+    return {"object": "page", "id": page_id, "parent": parent}
+
+
+class TestReconcileReadsAgain:
+    async def _saved_again(self, connector: NotionConnector) -> list[str]:
+        with acting_as(_connection()):
+            assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is True
+        return [call.args[0]["id"] for call in connector._records_for_search_object.await_args_list]
+
+    async def test_an_unread_page_is_read_again_and_its_reader_keeps_access(self) -> None:
+        page = _record("p1", revision="2026-01-01T10:00:00.000Z|unread")
+        listed = {"p1": _listed_page("p1", {"type": "workspace"})}
+        connector = _reconcile_setup({"data_source": {}, "page": listed}, [page], granted=[])
+        connector._records_for_search_object.return_value = []
+        assert await self._saved_again(connector) == ["p1"]
+        assert connector._sync_incomplete is True
+        assert connector.data_entities_processor.add_permission_to_record.await_args.args[0] is page
+        assert connector._recheck_page_comments.await_args.args[1] == set()
+
+    async def test_a_new_page_saved_unread_leaves_the_view_decided(self) -> None:
+        listed = {"p1": _listed_page("p1", {"type": "workspace"})}
+        connector = _reconcile_setup({"data_source": {}, "page": listed}, [], granted=[])
+        rows = [(_record("p1", revision="2026-01-01T10:00:00.000Z|unread"), [])]
+        connector._records_for_search_object.return_value = rows
+        assert await self._saved_again(connector) == ["p1"]
+        connector._save_content_records.assert_awaited_once_with(rows)
+        assert connector._sync_incomplete is True
+
+    async def test_a_new_page_that_could_not_be_saved_leaves_the_view_undecided(self) -> None:
+        listed = {"p1": _listed_page("p1", {"type": "workspace"})}
+        connector = _reconcile_setup({"data_source": {}, "page": listed}, [], granted=[])
+        connector._records_for_search_object.return_value = []
+        with acting_as(_connection()):
+            assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is False
+
+    async def test_a_page_is_saved_again_only_under_a_parent_this_reader_names(self) -> None:
+        table = _record("ds", record_type=RecordType.DATASOURCE)
+        pages = [_record("home"), _record("moved", parent="old"), _record("row", parent="ds"),
+                 _record("rootless", parent="home"), _record("unknown", parent="home")]
+        listed = {
+            "home": _listed_page("home", {"type": "workspace"}),
+            "moved": _listed_page("moved", {"type": "page_id", "page_id": "home"}),
+            "row": _listed_page("row", {"type": "database_id", "database_id": "db"}),
+            "rootless": _listed_page("rootless", {"type": "workspace"}),
+            "unknown": _listed_page("unknown", {"type": "page_id", "page_id": "elsewhere"}),
+        }
+        connector = _reconcile_setup({"data_source": {}, "page": listed}, [table, *pages], granted=[])
+        assert await self._saved_again(connector) == ["moved"]
+
+    async def test_an_unread_row_is_read_once_in_a_pass(self) -> None:
+        row = _record("p1", revision="2026-01-01T10:00:00.000Z|unread", parent="ds")
+        table = _record("ds", record_type=RecordType.DATASOURCE)
+        listed = {"p1": {**_listed_page("p1", {"type": "data_source_id", "data_source_id": "ds"}),
+                         "last_edited_time": "2026-01-01T10:00:00.000Z"}}
+        connector = _reconcile_setup({"data_source": {}, "page": listed}, [table, row], granted=[table, row])
+        del connector._records_for_search_object  # the real one, which reads the row's blocks
+        connector._per_user = True
+        connector.data_entities_processor.get_record_by_external_id.return_value = row
+        ds = self._one_refused_block()
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)
+        with acting_as(_connection()):
+            assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is True
+        reads = [call.kwargs["block_id"] for call in ds.retrieve_block_children.await_args_list]
+        assert reads == ["p1", "b1"]
+        connector._save_content_records.assert_not_awaited()
+
+    @staticmethod
+    def _one_refused_block() -> MagicMock:
+        ds = MagicMock()
+        ds.retrieve_block_children = AsyncMock(side_effect=lambda block_id, **_: SimpleNamespace(
+            success=block_id == "p1", status_code=200 if block_id == "p1" else 404, error="refused",
+            data=MagicMock(json=lambda: {"results": [{"id": "b1", "type": "toggle", "has_children": True}]}),
+        ))
+        return ds
+
+    async def test_a_new_page_with_a_refused_block_is_saved_with_the_readers_grant(self) -> None:
+        connector = _connector()
+        dep = connector.data_entities_processor
+        dep.get_record_by_external_id.return_value = None
+        ds = self._one_refused_block()
+        ds.search = AsyncMock(return_value=SimpleNamespace(success=True, data=MagicMock(json=lambda: {"results": [{
+            **_listed_page("p1", {"type": "workspace"}), "last_edited_time": "2026-01-01T10:00:00.000Z",
+        }]})))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)
+        connector.pages_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=None),
+                                               update_sync_point=AsyncMock())
+        with acting_as(_connection()):
+            await connector._sync_objects_by_type("page", for_user=True)
+        [(record, permissions)] = dep.on_new_records.await_args.args[0]
+        assert record.external_record_id == "p1" and record.inherit_permissions is False
+        assert [p.email for p in permissions] == ["ann@acme.com"]
+        key, point = connector.pages_sync_point.update_sync_point.await_args.args
+        assert "user_u1" in key and point == {"last_sync_time": "2026-01-01T10:00:00.000Z"}
+        assert connector._sync_incomplete is True
 
 
 # ---------------------------------------------------------------- a pass and the whole run

@@ -125,15 +125,19 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
 # run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
 put_pins_back() {
-  local env="$1" key line
+  local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
   for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
     line="$2"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
+    # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
+    tmp="$(mktemp)" || return 1
     LINE="$line" awk -v key="${key}=" '
       index($0, key) == 1 { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"]; done = 1; next }
       { print }
-      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" | write_env_file "$env" || return 1
+      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" >"$tmp" \
+      && write_env_file "$env" <"$tmp" || { rm -f "${tmp:?}"; return 1; }
+    rm -f "${tmp:?}"
   done
 }
 # The one folder name a release's files are kept under. A branch has "/" in its name, and nothing here may name the
@@ -154,6 +158,12 @@ keep_release() { # args: kept-folder install-folder file...
     { mkdir -p "$(dirname "$new/$file")" && cp -p "$dir/$file" "$new/$file"; } || { rm -rf "${new:?}"; return 1; }
   done
   rm -rf "${to:?}" && mv "$new" "$to"
+}
+
+# Removes a file that an upgrade being undone had added. Not the helper: only it takes over a lock that a dead run left,
+# and releases up to 1.3.0 do not ship one.
+remove_added_file() { # args: install-folder file
+  [[ "$2" == scripts/pipeshub-updater.sh ]] || rm -f "${1:?}/$2"
 }
 
 # args: pid -> when it started, or "" (as the upgrade lock records it).
@@ -219,7 +229,7 @@ finish_cut_swap() { # args: install-folder
       if [[ -f "$from/$file" ]]; then
         cp -p "$from/$file" "$dir/$file.pipeshub-new" && mv -f "$dir/$file.pipeshub-new" "$dir/$file"
       else
-        rm -f "${dir:?}/$file"
+        remove_added_file "$dir" "$file"
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then

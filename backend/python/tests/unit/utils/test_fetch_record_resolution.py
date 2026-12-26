@@ -440,6 +440,30 @@ class TestParseNow:
         assert not result.get("records")
         stored_content.assert_not_awaited()
 
+    # user-1 is a service agent with no access of its own; ``owned`` are the files its asker uploaded to the chat.
+    @pytest.mark.parametrize("kept", [True, False])
+    async def test_the_askers_own_upload_is_decided_again_after_the_wait(self, stored_content, kept) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider, owned = _provider(docs, access=False), {"rec-1"}
+        polled = provider.get_document.side_effect
+
+        async def lost_on_poll(*args, **kw) -> object:
+            if docs.reads.get("rec-1", 0) >= 1 and not kept:
+                owned.clear()
+            return await polled(*args, **kw)
+
+        async def asker_uploads(ids: list[str]) -> set[str]:
+            return owned & set(ids)
+
+        provider.get_document.side_effect = lost_on_poll
+        asker, _ = _asker()
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, asker_uploads=asker_uploads)
+
+        assert bool(result.get("records")) is kept
+        if not kept:
+            stored_content.assert_not_awaited()
+
     # The test_pb6 setup with a parse-now wait: a service-account agent (user-1) acting for a caller (user-9), whose own
     # access to rec-1 is revoked during the wait. After it, the read gate decides as it did before it.
     @pytest.mark.parametrize(("publications", "served", "reason"), [

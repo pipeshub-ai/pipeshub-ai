@@ -46,6 +46,7 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { CitationViewer, SharedCitationService } from './shared-citations';
+import type { SessionWorkspaceService } from './session-workspace-service';
 import { SharedArtifactService } from './shared-artifacts';
 import { WorkspaceObjectResealer } from './workspace-object-resealer';
 import { WorkspaceService } from './workspace-service';
@@ -74,7 +75,10 @@ export interface SessionForkServiceOptions<Tx> {
   journal: Pick<JournalStore<Tx>, 'lastSeq'>;
   recorder: SessionParticipantRecorder<Tx>;
   citations: SharedCitationService;
-  /** What the chat's page shows the forker. Absent: their answers to other people's questions stay behind. */
+  /**
+   * What the chat's page shows the forker. Absent: only the label decides another participant's turn, and the forker's
+   * answers to other people's questions stay behind.
+   */
   shown?: ShownAnswers;
   /** The sources another participant's copied turns were asked with, as the forker may see them. */
   sources: SourcesForCopier;
@@ -85,6 +89,8 @@ export interface SessionForkServiceOptions<Tx> {
   workspaces: {
     service: Pick<WorkspaceService, 'forkSession'>;
     objects: WorkspaceObjectResealer;
+    /** The source's files its owner is shown: none a hidden answer's run wrote. */
+    shown: SessionWorkspaceService['shownFiles'];
   } | null;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
   newSessionId: () => string;
@@ -97,8 +103,9 @@ export interface SessionForkServiceOptions<Tx> {
  * new one of their own. Their own turns as they see them (an owner's
  * unchecked, anyone else's citations and artifacts re-checked with their
  * credential), but an answer of theirs to someone else's question only if the
- * chat's page shows it to them; another participant's turn whose label passes for them
- * (P2.5a, checked with their credential whoever owns the session), every
+ * chat's page shows it to them; another participant's turn whose label passes
+ * for them (P2.5a, checked with their credential whoever owns the session) and
+ * which the page shows them (a label names only its run's own work), every
  * other participant's turn a stub; citations, artifacts
  * and workspace objects copied, never shared; one transaction commits the
  * conversation and `session.forked` on both streams.
@@ -165,20 +172,17 @@ export class SessionForkService<Tx> {
         : {}),
       surface: 'conversation',
     };
-    // The page's own decision, never a second one.
+    // The page's own decision, never a second one: it knows what a turn was given by the turns before it.
     const answersOfOthers = answersToOthers(
       source.messages,
       request.actorId,
       source.participants.ownerId,
     );
-    const page =
-      answersOfOthers.length === 0
-        ? undefined
-        : await this.options.shown?.({
-            orgId: request.orgId,
-            sessionId: request.sessionId,
-            actorId: request.actorId,
-          });
+    const page = await this.options.shown?.({
+      orgId: request.orgId,
+      sessionId: request.sessionId,
+      actorId: request.actorId,
+    });
     const shown = page && indexesOf(source.messages, page.shown);
     const unconfirmed = page && indexesOf(source.messages, page.unconfirmed);
     // A copy is for good: neither a stub nor the answer is written for one that could not be checked.
@@ -193,7 +197,7 @@ export class SessionForkService<Tx> {
     }
     // Another participant's turn is copied only when its label passes for the
     // forker, decided now with the forker's own credential (P2.5a).
-    const passing =
+    const labelled =
       request.stubOthers === true
         ? new Set<string>()
         : await this.options.citations.passingAnswers(
@@ -204,6 +208,9 @@ export class SessionForkService<Tx> {
               source.participants.ownerId,
             ),
           );
+    const passing = new Set(
+      [...labelled].filter((index) => shown?.has(index) ?? true),
+    );
     const transcript = forkTranscript(
       source.messages,
       request.actorId,
@@ -250,9 +257,12 @@ export class SessionForkService<Tx> {
     const messages: ForkedMessage[] = transcript.map((original) => {
       if (original.foreignTurn) return original;
       const message = copyOf.get(original) ?? original;
-      const kept = message.citations.filter(
-        message.passed === true ? shownPassed : shownOwn,
-      );
+      const kept =
+        message.hidden === true
+          ? message.citations
+          : message.citations.filter(
+              message.passed === true ? shownPassed : shownOwn,
+            );
       citations += kept.length;
       citationsHidden += message.citations.length - kept.length;
       return {
@@ -435,6 +445,8 @@ export class SessionForkService<Tx> {
         new HarnessUnavailableError('The workspace cannot be copied right now'),
       );
     }
+    // In a chat that was somebody else's first, its owner's files are their own runs'.
+    const own = takenOver ? { own: request.actorId } : {};
     try {
       const forked = await workspaces.service.forkSession(
         {
@@ -442,13 +454,23 @@ export class SessionForkService<Tx> {
           fromSessionId: request.sessionId,
           toSessionId: forkSessionId,
           actorId: request.actorId,
-          ...(takenOver && { own: request.actorId }),
+          ...own,
         },
         () =>
           workspaces.objects.between(
             request.orgId,
             request.sessionId,
             forkSessionId,
+          ),
+        (revision) =>
+          workspaces.shown(
+            {
+              orgId: request.orgId,
+              sessionId: request.sessionId,
+              actorId: request.actorId,
+              ...own,
+            },
+            revision,
           ),
       );
       return forked?.files ?? 0;

@@ -181,44 +181,88 @@ def is_web_read(tool_id: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Hit:
-    """One search result as grounding reads it: the record it came from and the words it showed."""
+    """One search result as grounding reads it: the record it came from and the words it showed. ``words``: those the
+    journal kept of a trimmed block, matched as they are (splitting them again could cut one in two)."""
 
     name: str
     text: str
     score: float = 0.0
     record_id: str = ""
+    words: frozenset[str] | None = None
+
+
+# Where a block the journal trimmed keeps ``searchable_words`` of the text it lost.
+SEARCHABLE_WORDS_KEY: Final = "searchableWords"
+
+
+def _block_name(block: Mapping[str, Any]) -> str:
+    meta = block.get("metadata") if isinstance(block.get("metadata"), dict) else {}
+    return str(meta.get("recordName") or meta.get("origin") or "")
+
+
+def _block_text(block: Mapping[str, Any]) -> str:
+    """What a shown block is matched on: its record's name, its connector and what it said, up to a bound."""
+    meta = block.get("metadata") if isinstance(block.get("metadata"), dict) else {}
+    parts = (_block_name(block), str(meta.get("connector") or ""), block.get("content") or "")
+    return " ".join(str(part) for part in parts if part)[:HIT_TEXT_MAX_CHARS]
+
+
+def _match_words(text: str) -> dict[str, None]:
+    return dict.fromkeys(_stem(w) for w in _WORDS.findall(text))
+
+
+def searchable_words(block: Mapping[str, Any]) -> str:
+    """Every word ``assess`` can match ``block`` on, each once: matching these answers as matching the block does."""
+    return " ".join(_match_words(_block_text(block)))
 
 
 def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
     """The hits a run's searches showed, from its citation state (``final_results``: the blocks shown, with their
-    record's name; ``tool_records``: the records shown), which the citation journal restores on every attempt."""
+    record's name; ``tool_records``: the records shown), which the citation journal restores on every attempt.
+
+    An entry the journal trimmed to its stub is restored only into the citation-only store (``citation_stubs``), with
+    the names and ids it had and a block's ``searchable_words``: it counts too, so an attempt finds what the attempt
+    that showed it found. Past ``citations.STUB_WORDS_MAX_BYTES`` in one delta a stub is matched on its name alone."""
+    from app.harness.citations import STUBS_STATE_KEY
+
+    stubs = tool_state.get(STUBS_STATE_KEY)
+    stubs = cast("dict[str, Any]", stubs) if isinstance(stubs, dict) else {}
+
+    def entries(key: str, stub_field: str) -> list[Any]:
+        held, trimmed = tool_state.get(key), stubs.get(stub_field)
+        return [*(held if isinstance(held, list) else []), *(trimmed if isinstance(trimmed, list) else [])]
+
     hits: list[Hit] = []
-    for block in cast("list[Any]", tool_state.get("final_results") or []):
+    for block in entries("final_results", "finalResults"):
         if not isinstance(block, dict):
             continue
         meta = block.get("metadata") if isinstance(block.get("metadata"), dict) else {}
-        name = str(meta.get("recordName") or meta.get("origin") or "")
-        connector = str(meta.get("connector") or "")
-        text = " ".join(str(part) for part in (name, connector, block.get("content") or "") if part)
+        words = block.get(SEARCHABLE_WORDS_KEY)
         score = block.get("score")
         hits.append(
             Hit(
-                name=name,
-                text=text[:HIT_TEXT_MAX_CHARS],
+                name=_block_name(block),
+                text=_block_text(block),
+                words=frozenset(words.split(" ")) if isinstance(words, str) else None,
                 score=float(score) if isinstance(score, int | float) else 0.0,
                 record_id=str(meta.get("recordId") or meta.get("virtualRecordId") or ""),
             )
         )
-    shown = {h.record_id for h in hits if h.record_id}
-    for record in cast("list[Any]", tool_state.get("tool_records") or []):
+    from app.utils.chat_helpers import as_blob_record
+
+    # By name too: a record renamed between the listing and the read was shown under both names.
+    shown = {(h.record_id, h.name) for h in hits if h.record_id}
+    for record in entries("tool_records", "toolRecords"):
         if not isinstance(record, dict):
             continue
         record_id = str(record.get("_id") or record.get("_key") or record.get("id") or "")
-        if record_id and record_id in shown:
+        # A listing holds the graph's record and a read, a timeline or a live file the stored one; read both in the
+        # stored shape, as the citations built from these records do.
+        name = str(as_blob_record(record).get("record_name") or record.get("name") or "")
+        if not name or (record_id and (record_id, name) in shown):
             continue
-        name = str(record.get("recordName") or record.get("name") or "")
-        if name:
-            hits.append(Hit(name=name, text=name, record_id=record_id))
+        hits.append(Hit(name=name, text=name, record_id=record_id))
+        shown.add((record_id, name))
     return hits
 
 
@@ -341,7 +385,7 @@ def assess(subject: str | None, hits: Sequence[Hit], *, searches: int, failed: b
     relevant: list[Hit] = []
     partial: list[tuple[int, float, Hit]] = []
     for hit in hits:
-        words = {_stem(w) for w in _WORDS.findall(hit.text)}
+        words = _match_words(hit.text) if hit.words is None else hit.words
         held = sum(1 for t in terms if t in words)
         if held == len(terms):
             relevant.append(hit)
@@ -354,8 +398,8 @@ def assess(subject: str | None, hits: Sequence[Hit], *, searches: int, failed: b
         "found" if relevant else "not_found",
         subject=subject,
         searches=max(searches, 1),
-        hits=len(_distinct(h.name or h.record_id for h in hits)),
-        relevant=len(records) or len(relevant),
+        hits=_record_count(hits),
+        relevant=_record_count(h for h in relevant if h.name.strip()) or len(relevant),
         near=() if relevant else near,
         sources=tuple(records[:NEAR_MAX]),
     )
@@ -363,6 +407,12 @@ def assess(subject: str | None, hits: Sequence[Hit], *, searches: int, failed: b
 
 def _distinct(names: Iterable[str]) -> list[str]:
     return [n for n in dict.fromkeys(n.strip() for n in names) if n]
+
+
+def _record_count(hits: Iterable[Hit]) -> int:
+    """How many records ``hits`` come from: one shown under two names is one, and so are two of the same name."""
+    held = list(hits)
+    return min(len(_distinct(h.name or h.record_id for h in held)), len(_distinct(h.record_id or h.name for h in held)))
 
 
 def combined(before: Grounding | None, job: Grounding | None) -> Grounding | None:
@@ -625,6 +675,7 @@ __all__ = [
     "grounding_card",
     "grounding_question",
     "hits_from_state",
+    "searchable_words",
     "is_knowledge_search",
     "is_web_read",
     "named_subject",
