@@ -206,6 +206,10 @@ async def test_every_write_keeps_the_state_current(state_graph, neo4j_provider, 
     await fresh("batch_upsert_node_relations")
     await p.delete_parent_child_edge_to_record("ls-r3")
     await fresh("delete_parent_child_edge_to_record")
+    # A link delete rewrites no listing state, and needs to rewrite none.
+    await p.batch_create_edges([_edge("ls-r2", R, "ls-r1", R, relationshipType="BLOCKS")], NR)
+    assert await p.delete_edges_by_relationship_types("ls-r2", R, NR, ["BLOCKS"]) == 1
+    await fresh("delete_edges_by_relationship_types of a link")
     await p.delete_edges_by_relationship_types("ls-g1", G, NR, ["PARENT_CHILD"])
     await fresh("delete_edges_by_relationship_types")
 

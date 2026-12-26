@@ -23292,11 +23292,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             rel_type = self._rel_pattern(collection)
             from_label = collection_to_label(from_collection)
             keep = "AND rel.matchedBy IS NULL" if keep_address_matched else ""
+            # A link is no part of the tree the listing labels describe, so deleting links alone rewrites none
+            # (batch_create_edges skips the rewrite for them too). The MATCH still covers both types: a link the
+            # record link migration has not moved yet sits on NODE_RELATION, and the labels are stamped, and read, only after it.
+            links_only = (collection == CollectionNames.NODE_RELATIONS.value
+                          and HIERARCHY_RELATION_TYPES.isdisjoint(relationship_types))
+            tree_type = Neo4jRelationshipType.RECORD_LINK.value if links_only else rel_type
             query = f"""
             MATCH (r:{from_label} {{id: $from_id}})-[rel:{rel_type}]->(to)
             WHERE rel.relationshipType IN $relationship_types {keep}
             DELETE rel
-            {self._kh_after_edge_delete(rel_type, "rel", "r", "to", count_as="deleted_count")}
+            {self._kh_after_edge_delete(tree_type, "rel", "r", "to", count_as="deleted_count")}
             """
             results = await self.client.execute_query(
                 query,

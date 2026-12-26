@@ -116,6 +116,25 @@ class TestReadsCoverBoth:
         assert deleted == 2 and "NODE_RELATION|RECORD_LINK" in queries[0][0]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("collection", "types", "rewrites"), [
+        (CollectionNames.NODE_RELATIONS.value, ["BLOCKS", "LINKED_TO"], False),
+        (CollectionNames.NODE_RELATIONS.value, ["MODIFIES"], False),
+        (CollectionNames.NODE_RELATIONS.value, ["PARENT_CHILD"], True),
+        (CollectionNames.NODE_RELATIONS.value, ["BLOCKS", "ATTACHMENT"], True),
+        (CollectionNames.INHERIT_PERMISSIONS.value, ["BLOCKS"], True),
+    ], ids=["links", "modifies", "hierarchy", "mixed", "inherit-edges"])
+    async def test_only_a_delete_that_can_change_the_tree_rewrites_the_listing_labels(
+        self, collection: str, types: list[str], rewrites: bool,
+    ) -> None:
+        """The rewrite is most of the statement, and a link is no part of the tree: a link delete does not carry it."""
+        provider, queries = _provider(rows=[[{"deleted_count": 1}]])
+        assert await provider.delete_edges_by_relationship_types("a", "records", collection, types) == 1
+        (query, params), = queries
+        assert params == {"from_id": "a", "relationship_types": types}
+        assert "DELETE rel" in query and "AS deleted_count" in query
+        assert ("KhInherits" in query, "khOrd" in query) == (rewrites, rewrites)
+
+    @pytest.mark.asyncio
     async def test_a_failed_link_cleanup_raises_when_asked_and_reads_as_zero_otherwise(self) -> None:
         """0 also means "nothing to delete": a caller that writes replacements next asks for the failure."""
         provider, _ = _provider()

@@ -526,7 +526,7 @@
   "delete_edges_by_relationship_types": [
    "from_label",
    "rel_type",
-   "self._kh_after_edge_delete(rel_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
+   "self._kh_after_edge_delete(tree_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
   ],
   "delete_edges_by_source_keys": [
    "' AND '.join(conditions)",
