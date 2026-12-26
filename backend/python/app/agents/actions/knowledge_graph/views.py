@@ -86,17 +86,6 @@ def _link(url: str) -> str:
     return _flat(url) if len(url) <= _MAX_URL_CHARS else _URL_TOO_LONG
 
 
-def _flat_name_in(block: str, name: str) -> str:
-    """A `to_llm_context()` block with `name` on one line wherever it appears.
-
-    A name's leading and trailing line breaks are replaced only where the name is a field's value: anywhere
-    else they could be the block's own."""
-    core = name.strip()
-    if not core:
-        return block  # its line breaks only leave blank lines
-    return block.replace(f": {name}", f": {_flat(name)}").replace(core, _flat(core))
-
-
 def _compact_date(epoch_ms: int | None) -> str | None:
     """`YYYY-MM-DD` for a source timestamp — date only (no time) to keep
     each row cheap in tokens; the full timestamp is already available via
@@ -383,7 +372,7 @@ def render_navigation_view_with_ids(
         if view.current:
             cur = view.current
             if view.context_block:
-                context_block = _flat_name_in(view.context_block, cur.name)
+                context_block = view.context_block
                 if shortener is not None:
                     context_block = shortener.shorten_record_ids_in_text(context_block)
                 block_lines = context_block.split("\n")
@@ -547,7 +536,7 @@ def _render_match(
     that never populated it."""
     lines: list[str] = []
     if m.context_block:
-        context_block = _flat_name_in(m.context_block, m.name)
+        context_block = m.context_block
         if shortener is not None:
             context_block = shortener.shorten_record_ids_in_text(context_block)
         lines.append(context_block)

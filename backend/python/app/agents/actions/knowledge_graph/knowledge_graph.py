@@ -790,8 +790,8 @@ class KnowledgeGraph:
         if not renders:
             render(cite_refs)
         text, emitted = renders[-1]
-        # Only the groups this reply shows: the opened node and rows past the byte cap or the
-        # access filters above are left out, and the path only on the first page.
+        # Only the groups this reply shows: rows the access filters above removed are not
+        # in it, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
         path = view.breadcrumbs if shown_page == 1 else []
         shown = set(emitted) | {crumb.id for crumb in path}
