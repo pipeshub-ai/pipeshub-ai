@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import * as http from 'http';
+import * as https from 'https';
 import { createHash, createPrivateKey } from 'crypto';
 import { Readable, Writable } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -421,11 +423,12 @@ export async function writeGcsObject(
 
 const METADATA_PROBE_TIMEOUT_MS = 2000;
 
+export const GCS_METADATA_UNANSWERED_MESSAGE =
+  'The Google Cloud metadata server did not answer. The settings may be fine: try again. If this keeps happening, check that the server has a Google Cloud identity and that metadata.google.internal and 169.254.169.254 bypass the proxy (NO_PROXY).';
+
 /** A connection that was made and then lost, unlike one that was never made. */
-const isLostConnection = (cause: unknown): boolean =>
-  /ECONNRESET|UND_ERR_SOCKET/.test(
-    String((cause as { code?: unknown } | null | undefined)?.code),
-  );
+const isLostConnection = (error: unknown): boolean =>
+  (error as { code?: unknown }).code === 'ECONNRESET';
 
 /**
  * Whether a metadata server may be there, asked directly. Google's libraries read one that is busy (429, 503) or
@@ -433,25 +436,43 @@ const isLostConnection = (cause: unknown): boolean =>
  * metadata server, as outside Google Cloud.
  */
 async function metadataServerMayBeThere(): Promise<boolean> {
+  // Set to nothing is not set, as for Google's library.
+  const set = (value: string | undefined): string | undefined =>
+    value === '' ? undefined : value;
   const host =
-    process.env.GCE_METADATA_IP ??
-    process.env.GCE_METADATA_HOST ??
+    set(process.env.GCE_METADATA_IP) ??
+    set(process.env.GCE_METADATA_HOST) ??
     'metadata.google.internal.';
   const base = /^https?:\/\//.test(host) ? host : `http://${host}`;
   try {
-    const answer = await fetch(`${base}/computeMetadata/v1/instance`, {
-      headers: { 'Metadata-Flavor': 'Google' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(METADATA_PROBE_TIMEOUT_MS),
+    const url = new URL(`${base}/computeMetadata/v1/instance`);
+    const transport = url.protocol === 'https:' ? https : http;
+    return await new Promise<boolean>((resolve) => {
+      transport
+        .request(
+          url,
+          {
+            // An agent of its own: the shared one, and fetch, can be set to go through a proxy, and no proxy may
+            // answer for this host.
+            agent: new transport.Agent(),
+            headers: { 'Metadata-Flavor': 'Google' },
+            signal: AbortSignal.timeout(METADATA_PROBE_TIMEOUT_MS),
+          },
+          (answer) => {
+            answer.on('error', () => undefined).resume();
+            resolve(
+              isTemporaryStatus(answer.statusCode ?? 0) ||
+                answer.headers['metadata-flavor'] === 'Google',
+            );
+          },
+        )
+        .on('error', (error) => {
+          resolve(error.name === 'AbortError' || isLostConnection(error));
+        })
+        .end();
     });
-    await answer.body?.cancel();
-    return (
-      isTemporaryStatus(answer.status) ||
-      answer.headers.get('metadata-flavor') === 'Google'
-    );
-  } catch (error) {
-    const { name, cause } = error as { name?: string; cause?: unknown };
-    return name === 'TimeoutError' || isLostConnection(cause);
+  } catch {
+    return false;
   }
 }
 
@@ -497,9 +518,7 @@ const forgetWhenSignInFails = (client: Storage): Storage => {
       (await probeMetadataServer())
     ) {
       throw Object.assign(
-        new Error('The Google Cloud metadata server did not answer', {
-          cause: error,
-        }),
+        new Error(GCS_METADATA_UNANSWERED_MESSAGE, { cause: error }),
         { code: 503 },
       );
     }

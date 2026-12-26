@@ -598,3 +598,74 @@ def test_an_earlier_identity_failure_is_not_the_reason_for_an_unrelated_one() ->
         except KeyError as e:
             assert classify_exception(e)[1] != classify_exception(CloudIdentityError("x"))[1]
             assert health._cloud_identity_problem(e) is None
+
+
+def test_a_busy_metadata_server_message_names_what_to_check() -> None:
+    assert "metadata.google.internal and 169.254.169.254 bypass the proxy (NO_PROXY)" in cloud_identity.GOOGLE_METADATA_BUSY
+
+
+@pytest.mark.parametrize("found", ["nothing", "a_metadata_server_identity"])
+def test_a_metadata_host_with_a_scheme_is_named_as_the_setting_to_change(
+    found: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from google.auth.compute_engine import Credentials as MetadataCredentials
+
+    def default(**_kwargs: object) -> tuple:
+        if found == "nothing":
+            raise DefaultCredentialsError("none")
+        return MetadataCredentials(), "project"
+
+    monkeypatch.setenv("GCE_METADATA_HOST", "http://metadata")
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setattr("google.auth.default", default)
+    cloud_identity.reset_for_tests()
+
+    with pytest.raises(cloud_identity.CloudIdentityError, match="without http://"):
+        cloud_identity.google_application_default_credentials()
+    assert cloud_identity._metadata_server_may_be_there() is False
+
+
+@pytest.mark.parametrize(("other", "named"), [({}, True), ({"GOOGLE_APPLICATION_CREDENTIALS": "/key.json"}, False), ({"NO_GCE_CHECK": "true"}, False)])
+def test_a_metadata_host_with_a_scheme_is_named_when_the_lookup_outlasts_the_wait(
+    other: dict[str, str], named: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a Google VM google-auth retries the unusable address for longer than a caller waits."""
+    release = threading.Event()
+
+    def retries(**_: object) -> None:
+        release.wait(30)
+        raise DefaultCredentialsError("none")
+
+    monkeypatch.setenv("GCE_METADATA_HOST", "http://metadata")
+    for name in ("GOOGLE_APPLICATION_CREDENTIALS", "NO_GCE_CHECK"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in other.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("google.auth.default", retries)
+    monkeypatch.setattr(cloud_identity, "_GOOGLE_LOOKUP_TIMEOUT_S", 0.2)
+    cloud_identity.reset_for_tests()
+    try:
+        with pytest.raises((cloud_identity.CloudIdentityError, cloud_identity.CloudIdentityUnavailableError)) as failed:
+            cloud_identity.google_application_default_credentials()
+        expected = cloud_identity.GOOGLE_METADATA_HOST_WITH_SCHEME if named else cloud_identity.GOOGLE_LOOKUP_UNFINISHED
+        assert str(failed.value) == expected
+    finally:
+        release.set()
+        cloud_identity.reset_for_tests()
+
+
+@pytest.mark.parametrize(("name", "value"), [("GOOGLE_APPLICATION_CREDENTIALS", "/missing.json"), ("NO_GCE_CHECK", "true")])
+def test_the_metadata_host_is_not_named_when_the_metadata_server_was_not_the_way_in(
+    name: str, value: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GCE_METADATA_HOST", "http://metadata")
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.delenv("NO_GCE_CHECK", raising=False)
+    monkeypatch.setenv(name, value)
+    monkeypatch.setattr("google.auth.default", MagicMock(side_effect=DefaultCredentialsError("none")))
+    cloud_identity.reset_for_tests()
+
+    with pytest.raises(cloud_identity.CloudIdentityError) as failed:
+        cloud_identity.google_application_default_credentials()
+
+    assert "GCE_METADATA_HOST" not in str(failed.value)

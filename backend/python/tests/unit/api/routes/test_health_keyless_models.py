@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import json
 import socket
+import socketserver
+import ssl
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +29,10 @@ from azure.identity import (
     ManagedIdentityCredential,
     WorkloadIdentityCredential,
 )
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 from google.auth.credentials import Credentials
 from google.auth.exceptions import RefreshError
@@ -419,3 +426,141 @@ def test_a_sign_in_service_that_cannot_be_reached_is_not_a_server_without_an_ide
             cloud_identity.azure_token_provider("https://res.openai.azure.com/")()
     finally:
         cloud_identity.reset_for_tests()
+
+
+@pytest.fixture
+def untrusted_server(tmp_path: Path) -> Iterator[int]:
+    """An https server with a certificate of its own making, as behind a private certificate authority."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.now(timezone.utc)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = tmp_path / "server.pem"
+    pem.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        + certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pem)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def locked_proxy() -> Iterator[int]:
+    """A proxy that wants a password."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_CONNECT(self) -> None:
+            self.send_response(407, "Proxy Authentication Required")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("stopped_by", ["certificate", "proxy"])
+def test_sign_in_stopped_by_the_network_settings_is_not_reported_as_passing(
+    stopped_by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, untrusted_server: int, locked_proxy: int,
+) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("assertion")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    authority = f"https://127.0.0.1:{untrusted_server}"
+    if stopped_by == "proxy":
+        # The name is never looked up: the proxy is asked to connect to it, and refuses.
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{locked_proxy}")
+        authority = "https://login.invalid"
+    monkeypatch.setattr(
+        "azure.identity.DefaultAzureCredential",
+        lambda **kwargs: ChainedTokenCredential(
+            WorkloadIdentityCredential(
+                tenant_id="tenant", client_id="client", token_file_path=str(token_file),
+                authority=authority, disable_instance_discovery=True, retry_total=0, **kwargs,
+            )
+        ),
+    )
+    cloud_identity.reset_for_tests()
+    try:
+        with pytest.raises(cloud_identity.CloudIdentityError) as failed:
+            cloud_identity.azure_token_provider("https://res.openai.azure.com/")()
+    finally:
+        cloud_identity.reset_for_tests()
+
+    assert str(failed.value) == cloud_identity.AZURE_SIGN_IN_BLOCKED
+
+
+@pytest.mark.parametrize("answer", [b"", b"HTTP/1.1 400 Bad Request\r\n\r\n"], ids=["closed", "not_tls"])
+def test_a_handshake_that_fails_without_a_certificate_is_not_a_setting_to_change(
+    answer: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self) -> None:
+            self.request.recv(1024)
+            self.request.sendall(answer)
+
+    token_file = tmp_path / "token"
+    token_file.write_text("assertion")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(
+            "azure.identity.DefaultAzureCredential",
+            lambda **kwargs: ChainedTokenCredential(
+                WorkloadIdentityCredential(
+                    tenant_id="tenant", client_id="client", token_file_path=str(token_file),
+                    authority=f"https://127.0.0.1:{server.server_address[1]}",
+                    disable_instance_discovery=True, retry_total=0, **kwargs,
+                )
+            ),
+        )
+        cloud_identity.reset_for_tests()
+        try:
+            with pytest.raises(cloud_identity.CloudIdentityUnavailableError):
+                cloud_identity.azure_token_provider("https://res.openai.azure.com/")()
+        finally:
+            cloud_identity.reset_for_tests()
+            server.shutdown()
+
+
+def test_a_later_answer_from_sign_in_clears_an_earlier_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    from azure.core.exceptions import ServiceRequestError
+    from azure.core.pipeline.transport import HttpRequest, RequestsTransport
+    from requests.exceptions import SSLError
+
+    outcomes = [
+        ServiceRequestError("x", error=SSLError("[SSL: CERTIFICATE_VERIFY_FAILED]")),
+        SimpleNamespace(status_code=401, headers={}),
+    ]
+
+    def send(self: object, request: object, **kwargs: object) -> object:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(RequestsTransport, "send", send)
+    monkeypatch.setattr("azure.identity.DefaultAzureCredential", lambda **kwargs: kwargs["transport"])
+    transport = cloud_identity._new_azure_credential()
+    request = HttpRequest("POST", "https://login.microsoftonline.com/t/oauth2/v2.0/token")
+    with pytest.raises(ServiceRequestError):
+        transport.send(request)
+    transport.send(request)
+
+    assert cloud_identity._token_request.blocked is False
