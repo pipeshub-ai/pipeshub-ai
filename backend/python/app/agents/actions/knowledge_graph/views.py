@@ -54,7 +54,7 @@ _MAX_URL_CHARS = 2_000
 _URL_TOO_LONG = "(too long to show)"
 # How `Record.to_llm_context()` starts the line with the record's link.
 _URL_LINE = "Web URL: "
-# What a next cursor may take of a page when the page at hand has none to measure.
+# What a new listing's cursor may take beyond the one a cut listing printed.
 _CURSOR_CHARS = 1_024
 # Room navigate keeps under its caller's cap for what it writes after a listing (its note on unnamed sources)
 # and a step footer.
@@ -68,6 +68,8 @@ NO_ROOM_NOTE = (
     "This list does not fit in what is left of this conversation, so it is not shown, and listing it again will "
     "not help. Say so, and suggest a narrower question or a new chat."
 )
+# Printed with a listing whose cursors could not be signed: it cannot go on after a row in the middle of its page.
+NO_CURSOR_NOTE = "(To see fewer rows at a time, list again from page 1 with a smaller limit.)"
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
 
 
@@ -423,7 +425,11 @@ def _render_navigation(
                 context_block = view.context_block
                 if shortener is not None:
                     context_block = shortener.shorten_record_ids_in_text(context_block)
-                block_lines = context_block.split("\n")
+                # A line of the record's own text that reads as this listing's heading would be taken for it by
+                # `cut_listing`.
+                block_lines = [
+                    f" {line}" if _ROWS_HEADER.fullmatch(line) else line for line in context_block.split("\n")
+                ]
                 ids.append(cur.id)
                 block_span = (len(lines), len(lines) + len(block_lines))
                 lines.extend(block_lines)
@@ -456,7 +462,8 @@ def _render_navigation(
 
     # Children listing
     pag = view.pagination
-    cited_rows = [cite_refs[row.id] for row in (*view.rows, *view.related) if row.id in cite_refs]
+    related = view.related[:related_shown] if page == 1 else []
+    cited_rows = [cite_refs[row.id] for row in (*view.rows, *related) if row.id in cite_refs]
     if cited_rows:
         lines.append("\n" + CITE_NOTE.format(ref=cited_rows[0]))
     if view.rows:
@@ -483,7 +490,6 @@ def _render_navigation(
     rows_at = len(lines)
 
     # Related (page 1 only)
-    related = view.related[:related_shown] if page == 1 else []
     if related:
         lines.append("\nRelated:")
     left_out = len(view.related) - len(related) if page == 1 else 0
@@ -587,7 +593,8 @@ def rows_within(view: NavigationView, page: int, max_chars: int) -> int:
     all of them, or the longest run that fits with its own header and next call. At least one.
 
     Rows are measured as an answer with no such limit prints them: a narrow window means fewer rows, not less of
-    each."""
+    each. A run is measured with the cursor it will print (`view.cursor_after`), which carries the listing's own
+    filters and so has no bound of its own."""
     total = len(view.rows)
     pag = view.pagination
     if total <= 1 or pag is None:
@@ -597,7 +604,8 @@ def rows_within(view: NavigationView, page: int, max_chars: int) -> int:
     def fits(count: int) -> bool:
         trial = view
         if count < total:
-            after = pag.model_copy(update={"has_next": True, "next_cursor": pag.next_cursor or "x" * _CURSOR_CHARS})
+            cursor = view.cursor_after(view.rows[count - 1].id) if view.cursor_after else None
+            after = pag.model_copy(update={"has_next": True, "next_cursor": cursor or pag.next_cursor})
             trial = view.model_copy(update={"rows": view.rows[:count], "pagination": after})
         return len(render_navigation_view_with_ids(trial, page, None, cites)[0]) <= max_chars
 
@@ -626,12 +634,13 @@ _NO_ROOM_FOR_THE_REST = (
     "Listing again will not show more in what is left of this conversation: say so, and suggest a narrower "
     "question or a new chat."
 )
+_NO_CALL_FOR_THE_REST = "No more of it can be listed in this reply: say which rows it does not cover."
 
 
-def cut_listing(text: str, limit: int) -> str | None:
+def cut_listing(text: str, limit: int, *, can_call: bool = True) -> str | None:
     """A navigate() answer within `limit` characters, keeping whole rows from the first and saying which are
     left out and how to list them again; None for any other text. The next call it printed goes with the rows
-    it would have skipped."""
+    it would have skipped. `can_call`: the reader may still call tools; otherwise no call is advised."""
     lines = text.split("\n")
     at = next((
         i for i in range(len(lines) - 2, -1, -1)
@@ -654,6 +663,9 @@ def cut_listing(text: str, limit: int) -> str | None:
         len("\n".join([*lines[:at + 1], rows[0], *lines[end:]])) + _CURSOR_CHARS + _CITATION_CHARS
         + LISTING_RESERVE_CHARS <= limit
     )
+    no_way_on = _NO_ROOM_FOR_THE_REST if can_call else _NO_CALL_FOR_THE_REST
+    again = again and can_call
+    unsigned = NO_CURSOR_NOTE in lines[end:]
 
     def cut(count: int) -> str:
         head = lines[:at]
@@ -666,19 +678,26 @@ def cut_listing(text: str, limit: int) -> str | None:
             said = NO_ROOM_NOTE
         elif count < len(rows):
             which = f"Rows {first + count}-{first + len(rows) - 1}" if first else f"{len(rows) - count} rows"
-            said = f"{which} of this listing are not shown: they were left out to save room. " + (
-                "To see them, make this same navigate call again (same arguments): it lists as many rows as there "
-                "is room for, with the cursor that goes on from the last of them."
-                if again else _NO_ROOM_FOR_THE_REST
-            )
+            said = f"{which} of this listing are not shown: they were left out to save room. "
+            if not again:
+                said += no_way_on
+            elif unsigned:
+                said += "To see them, list again from page 1 with a smaller limit."
+            else:
+                said += (
+                    "To see them, make this same navigate call again (same arguments): it lists as many rows as there "
+                    "is room for, with the cursor that goes on from the last of them."
+                )
         else:
             said = "Every row above is whole; what followed them was left out to save room."
             if next_call:
-                with_next = len(kept) + len(cut_marker(len(text))) + len(said) + len(next_call) + 1 <= limit
+                with_next = can_call and (
+                    len(kept) + len(cut_marker(len(text))) + len(said) + len(next_call) + 1 <= limit
+                )
                 if not with_next:
                     said += " There are more rows. " + (
                         "To get them, make this same navigate call again (same arguments)."
-                        if again else _NO_ROOM_FOR_THE_REST
+                        if again and not unsigned else no_way_on
                     )
         tail = cut_marker(max(len(text) - len(kept), 0)) + said
         if with_next:

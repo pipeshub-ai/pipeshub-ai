@@ -40,11 +40,13 @@ from app.agents.actions.knowledge_graph.views import (
     _CURSOR_CHARS,
     LISTING_RESERVE_CHARS,
     NAVIGATE_TOOL_NAME,
+    NO_CURSOR_NOTE,
     NO_ROOM_NOTE,
     listing_fits,
     render_navigation_view_with_ids,
     rows_within,
 )
+from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from harness_core.context.compiler import _render
 from harness_core.context.results import (
@@ -741,8 +743,8 @@ class TestTheLoopsSayWhatTheyWillCutAt:
 # Sizes of real rows, names that make few of them fit (and a long cursor), and long links.
 _LATE_CUT_ROWS = {
     "plain": [_stored_row(i, 1) for i in range(60)],
-    "long names": [_stored_row(i, 10) for i in range(60)],
-    "names longer than a row": [_stored_row(i, 60) for i in range(60)],
+    "long names": [{**_stored_row(i, 1), "name": f"Ticket {i:05d} " + "long title " * 20} for i in range(60)],
+    "names longer than a row": [{**_stored_row(i, 1), "name": f"Ticket {i:05d} " + "w" * 9_000} for i in range(60)],
     "long links": [{**_stored_row(i, 1), "webUrl": "https://example.com/" + "p" * 300} for i in range(60)],
 }
 
@@ -811,12 +813,114 @@ async def test_a_page_shortened_to_fit_is_not_taken_for_a_sparse_one(turn: dict,
 def test_the_rows_counted_leave_room_for_the_cursor_they_will_get() -> None:
     """The last page has no cursor to measure; one is printed once rows are left out."""
     view = _view([_node_row(i) for i in range(50)], 0, 50, 50)
+    view.cursor_after = lambda _row_id: "y" * 1_024
     for max_chars in range(1_600, 4_000, 97):
         count = rows_within(view, 2, max_chars)
         after = view.pagination.model_copy(update={"has_next": True, "next_cursor": "y" * 1_024})
         cut = view.model_copy(update={"rows": view.rows[:count], "pagination": after})
 
         assert count == 1 or len(render_navigation_view_with_ids(cut, 2)[0]) <= max_chars, max_chars
+
+
+@pytest.mark.parametrize("cap", [7_500, 9_000, 12_000])
+async def test_a_page_leaves_room_for_a_cursor_that_carries_a_long_filter(cap: int) -> None:
+    """The cursor holds the listing's own filters: over a hundred sources it is several thousand characters, more
+    than the last page's rows left for it."""
+    sources = [f"{i:04d}aaaa-bbbb-cccc-dddd-eeeeeeeeeeee" for i in range(100)]
+    tool, graph = _tool([_stored_row(i, 1) for i in range(60)], filters={"apps": sources})
+    graph.get_knowledge_hub_filter_options.return_value = {
+        "apps": [{"id": source, "name": f"Jira {source}", "type": "JIRA"} for source in sources],
+    }
+    graph.get_knowledge_hub_access_context_v2.return_value = {"grantee_ids": ["uk1"], "gated_app_ids": sources}
+    tool.state[RESULT_CAP_STATE] = cap
+    seen: list[str] = []
+    cursor = None
+    while True:
+        with result_batch(1, 200_000):
+            success, text = await tool.navigate(node_id="space-1", limit=60, cursor=cursor)
+        assert success, text
+        assert len(text) <= cap and _cap(text, cap) == text
+        seen += _ROW_ID.findall(text)
+        follow = _CURSOR.search(text)
+        if not follow:
+            break
+        cursor = follow.group(1)
+        assert len(cursor) > 4_000
+
+    assert seen == [f"rec-{i:05d}" for i in range(60)]
+
+
+async def test_a_related_item_there_was_no_room_for_is_neither_cited_nor_named() -> None:
+    tool, graph = _tool([_stored_row(0, 1)])
+    view = _view([_node_row(0)], 0, 50, 1, related=[_node_row(900 + i, name="n" * 80, url=300) for i in range(10)])
+    view.cursor_after = lambda _row_id: "c" * 200
+    asked = {row.id for row in (*view.rows, *view.related)}
+    graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, _org: [{"_key": i, "recordName": i} for i in ids])
+    module = "app.agents.actions.knowledge_graph.knowledge_graph"
+    tool.state[RESULT_CAP_STATE] = 2_600
+    with patch(f"{module}.GraphNavigator.navigate", AsyncMock(return_value=view)), \
+            patch(f"{module}.navigation_nameable_ids", AsyncMock(return_value=(None, asked, asked))), \
+            patch(f"{module}.keep_row_summaries_inside_connection", AsyncMock()), \
+            patch(f"{module}.keep_context_blocks_inside_connection", AsyncMock()), result_batch(1, 200_000):
+        success, text = await tool.navigate(node_id="space-1", limit=50)
+
+    assert success, text
+    printed = set(re.findall(r"record_id=(rec-\d+)", text))
+    assert "not shown here for lack of room" in text and printed < asked
+    assert {record["id"] for record in tool.state["tool_records"]} == printed
+    assert {i for i in tool.state[NAMED_STATE_KEY] if i.startswith("rec-")} == printed
+
+
+def test_the_example_citation_id_is_one_the_answer_shows() -> None:
+    view = _view([], 0, 50, 0, related=[_node_row(900 + i, name="n" * 80, url=300) for i in range(4)])
+    cites = {row.id: f"ref{i}" for i, row in enumerate(view.related, 1)}
+
+    text, _ = render_navigation_view_with_ids(view, 1, cite_refs=cites, max_chars=100)
+
+    assert "4 related items not shown" in text and "ref1" not in text
+
+
+def test_a_listing_quoted_in_the_opened_records_text_is_not_taken_for_its_children() -> None:
+    quoted = "\n".join(["Children 1-9 of 9:", *(f"- [record/TICKET] q | record_id=quoted-{i}" for i in range(9))])
+    view = _view([], 0, 50, 0, context_block=f"Record ID : cur-1\nName      : Epic\n{quoted}\n* Status: Blocked")
+    view.current = NodeRef(id="cur-1", name="Epic", node_type="record", sub_type="EPIC", is_record=True)
+    text, _ = render_navigation_view_with_ids(view, 1)
+
+    cut = _cap(text, 400)
+
+    assert len(text) > 400 and "(no children)" in text and "of this listing" not in cut
+
+
+@pytest.mark.parametrize("limit", [500, 1_200, 3_000, 5_000])
+async def test_a_listing_cut_for_the_last_answer_advises_no_call(limit: int) -> None:
+    tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    _, text = await tool.navigate(node_id="space-1", limit=200)
+
+    cut = cap_text(text, limit, NAVIGATE_TOOL_NAME, can_call=False)
+
+    assert len(cut) <= limit and "navigate call again" not in cut and "for more" not in cut
+
+
+async def test_a_listing_fitted_to_the_wrap_up_turn_advises_no_call() -> None:
+    tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    _, text = await tool.navigate(node_id="space-1", limit=200)
+
+    fitted, _ = fit_wrap_up(
+        [_NAVIGATE_CALL, ToolMessage(content=text, tool_call_id="c")], input_index=None, history_tokens=3_000,
+    )
+
+    assert "are not shown" in fitted[-1].content and "navigate call again" not in fitted[-1].content
+
+
+async def test_a_listing_without_cursors_is_said_to_need_a_smaller_limit() -> None:
+    tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    tool.state["config_service"].get_config = AsyncMock(return_value={})
+    _, text = await tool.navigate(node_id="space-1", limit=200)
+    assert not _CURSOR.search(text) and NO_CURSOR_NOTE in text
+
+    cut = _cap(text, 5_000)
+
+    assert "list again from page 1 with a smaller limit" in cut and "same navigate call again" not in cut
 
 
 def test_whether_a_page_fits_counts_the_citation_ids_it_may_carry() -> None:

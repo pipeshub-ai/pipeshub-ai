@@ -40,7 +40,7 @@ Stored run history (`ContextManager`) is never changed by shaping. Each model ca
 | Layer | Fires when | Does |
 |---|---|---|
 | image injectors | current-turn attachments | put images on a **copy of the current request** |
-| L1 `budget_reduction` | always | cap each tool result (`fetch_record` has its own cap) |
+| L1 `budget_reduction` | always | cap each tool result (`fetch_record` has its own cap; `navigate` is told the cap and lists the rows that fit, and a listing cut later keeps whole rows from the first) |
 | L2 `artifact_compaction` | above trigger(.5) | old artifacts become references |
 | L3 `tool_result_clearing` | above trigger(.5) | tool results older than 3 turns become references |
 | L4 `loop_compaction` | above trigger(.6) | each run of unprotected messages becomes one deterministic summary |

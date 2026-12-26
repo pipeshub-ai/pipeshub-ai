@@ -40,7 +40,9 @@ def fit_wrap_up(
     ran = called_tools(messages)
     for cap in WRAP_UP_RESULT_CAPS:
         fitted = [
-            cap_result(m, cap, ran.get(m.tool_call_id or "", "")) if isinstance(m, ToolMessage) else m for m in messages
+            # The turn this request is for answers without another listing.
+            cap_result(m, cap, ran.get(m.tool_call_id or "", ""), can_call=False) if isinstance(m, ToolMessage) else m
+            for m in messages
         ]
         if count_tokens(fitted) <= history_tokens:
             return fitted, _index_of(fitted, own)

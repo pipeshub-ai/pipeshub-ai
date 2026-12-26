@@ -101,6 +101,7 @@ from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people
 from .resolver import RecordResolver
 from .views import (
     LISTING_RESERVE_CHARS,
+    NO_CURSOR_NOTE,
     NO_ROOM_NOTE,
     listing_fits,
     render_lookup_result_with_ids,
@@ -216,19 +217,22 @@ def _listing_max_chars(state: ChatState) -> int | None:
     return None if cap is None else max(cap - LISTING_RESERVE_CHARS, 1)
 
 
+def _has_cursors(view: NavigationView) -> bool:
+    """Whether the listing can go on after any of its rows: not where its cursors could not be signed."""
+    return not view.rows or (view.cursor_after is not None and bool(view.cursor_after(view.rows[0].id)))
+
+
 def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int) -> bool:
     """Leave out of `view` the rows past what the loop would keep of the answer, with the next cursor at the last
     row kept: the middle of a cut answer is lost, and the page's own cursor would resume past it. False when not
     even one row fits with its next call."""
     max_chars = _listing_max_chars(state)
     # Without cursors the rows left out could not be asked for: the whole page is the better answer.
-    if max_chars is None or view.cursor_after is None or view.pagination is None:
+    if max_chars is None or view.pagination is None or not _has_cursors(view):
         return True
     count = rows_within(view, shown_page, max_chars)
     if count < len(view.rows):
         cursor = view.cursor_after(view.rows[count - 1].id)
-        if not cursor:
-            return True
         view.rows = view.rows[:count]
         view.pagination = view.pagination.model_copy(update={"has_next": True, "next_cursor": cursor})
     return len(view.rows) != 1 or listing_fits(view, shown_page, max_chars)
@@ -800,29 +804,35 @@ class KnowledgeGraph:
         shown_page = 2 if cursor else page
         # Before the fit below: a page it shortens is not a sparse one.
         rows_read = len(view.rows)
-        if not _keep_rows_that_fit(state, view, shown_page):
-            return False, NO_ROOM_NOTE
+        # Before it too: the fit measures the cursors as they are printed.
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+        if (cursor_after := view.cursor_after) is not None:
+            view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
+        if not _keep_rows_that_fit(state, view, shown_page):
+            return False, NO_ROOM_NOTE
         fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []
 
         def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
-            """Render the listing, and return its facts as it printed them."""
+            """Render the listing, and return the facts of the records it printed, as it printed them."""
             shortened: dict[str, NodeRow | str] = {}
             renders.append(render_navigation_view_with_ids(
                 view, shown_page, record_id_shortener, cite_refs, _listing_max_chars(state), shortened,
             ))
-            return {**facts, **{
+            printed = {rid: facts[rid] for rid in renders[-1][1] if rid in facts}
+            return {**printed, **{
                 rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
-                for rid, cut in shortened.items() if rid in facts
+                for rid, cut in shortened.items() if rid in printed
             }}
 
         cite_refs = await cite_listed_records(state, graph_provider, org_id, facts, shown=render)
         if not renders:
             render(cite_refs)
         text, emitted = renders[-1]
+        # Nothing below may name a related item the answer had no room for.
+        view.related = [row for row in view.related if row.id in emitted]
         # Only the groups this reply shows: rows the access filters above removed are not
         # in it, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
@@ -839,6 +849,8 @@ class KnowledgeGraph:
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
         note_named(state, **_label_ids_in_view(view))
+        if view.pagination is not None and not _has_cursors(view):
+            text += f"\n\n{NO_CURSOR_NOTE}"
         if unnamed_sources:
             text += f"\n\n{unnamed_sources_note(unnamed_sources)}"
 

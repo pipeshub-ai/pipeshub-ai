@@ -9,11 +9,11 @@ Legacy's PRE_MODEL shaper and the compiler share it, so both paths cut the same 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from harness_core.kernel.core.messages import AssistantMessage, TextPart
 from harness_core.kernel.core.tokens import CHARS_PER_TOKEN
@@ -118,10 +118,14 @@ def running_result_cap(policy_cap: object) -> int | None:
     return cap if fitting is None else min(cap, fitting)
 
 
-# How one tool's result is cut, for a tool whose result says what it holds: (text, limit) -> the cut text, or None
-# for a text it cannot cut that way. Keyed by the tool's name, never told from the text: any tool can return text
-# that reads like another's.
-ResultCut = Callable[[str, int], "str | None"]
+class ResultCut(Protocol):
+    """How one tool's result is cut, for a tool whose result says what it holds: the cut text, or None for a text it
+    cannot cut that way. ``can_call``: the turn that reads it may still call tools."""
+
+    def __call__(self, text: str, limit: int, *, can_call: bool) -> str | None: ...
+
+
+# Keyed by the tool's name, never told from the text: any tool can return text that reads like another's.
 _RESULT_CUTS: dict[str, ResultCut] = {}
 
 
@@ -178,12 +182,13 @@ def _cut(length: int, limit: int) -> tuple[int, int, str]:
     return keep_head, keep - keep_head, _marker(length - keep)
 
 
-def cap_text(text: str, limit: int, tool: str = "") -> str:
+def cap_text(text: str, limit: int, tool: str = "", *, can_call: bool = True) -> str:
     """``text`` within ``limit`` characters, marker included: three quarters from the head, the rest from the tail,
-    unless ``tool``, the tool that returned it, has a cut of its own."""
+    unless ``tool``, the tool that returned it, has a cut of its own. ``can_call``: the turn that reads it may call
+    tools, so the cut may say which call gets the rest."""
     cut = _RESULT_CUTS.get(tool)
     if cut is not None and len(text) > limit:
-        shortened = cut(text, limit)
+        shortened = cut(text, limit, can_call=can_call)
         if shortened is not None:
             return shortened
     head, tail, marker = _cut(len(text), limit)
@@ -191,7 +196,9 @@ def cap_text(text: str, limit: int, tool: str = "") -> str:
     return text[:head] + marker + text[len(text) - tail :]
 
 
-def cap_result(message: ToolMessage, max_chars: int = RESULT_CAP_CHARS, tool: str = "") -> ToolMessage:
+def cap_result(
+    message: ToolMessage, max_chars: int = RESULT_CAP_CHARS, tool: str = "", *, can_call: bool = True
+) -> ToolMessage:
     """``message`` with its text cut to ``max_chars``; images are left alone, and a result
     already cut (its marker present) is not cut again."""
     content = message.content
@@ -199,7 +206,7 @@ def cap_result(message: ToolMessage, max_chars: int = RESULT_CAP_CHARS, tool: st
         return _cap_parts(message, content, max_chars)
     if len(content) <= max_chars or CAPPED_SUFFIX in content:
         return message
-    return message.model_copy(update={"content": cap_text(content, max_chars, tool) + _read_more(message)})
+    return message.model_copy(update={"content": cap_text(content, max_chars, tool, can_call=can_call) + _read_more(message)})
 
 
 def _cap_parts(message: ToolMessage, parts: list[Part], max_chars: int) -> ToolMessage:
