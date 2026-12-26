@@ -1062,7 +1062,9 @@ def _extends_all(stmt: Node, src: bytes) -> bool:
     return False
 
 
-_PY_SIMPLE_EXPR = re.compile(r"[A-Za-z_][\w.]*(\(.*\))?(\.[A-Za-z_]\w*(\(.*\))?)*", re.S)
+# A name, or one that is called and maybe read from: `a.b`, `a(…)`, `a(…).b.c`. The parentheses are matched once, from the
+# first to the last: a group for each call of a chain could be split in 2^n ways when the text does not match.
+_PY_SIMPLE_EXPR = re.compile(r"[A-Za-z_][\w.]*(?:\(.*\)(?:\.[A-Za-z_]\w*)*)?", re.S)
 
 
 def _py_value(node: Node | None, src: bytes) -> str | None:

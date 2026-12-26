@@ -2288,7 +2288,7 @@ class Processor:
 
         # Convert MDX to MD using our parser
         parser = self.parsers[ExtensionTypes.MDX.value]
-        md_content = parser.convert_mdx_to_md(mdx_content)
+        md_content = await asyncio.to_thread(parser.convert_mdx_to_md, mdx_content)
 
         # Process the converted markdown content
         async for event in self.process_md_document(

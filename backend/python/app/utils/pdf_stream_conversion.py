@@ -83,7 +83,9 @@ async def _run_soffice(file_path: str, temp_dir: str, *, timeout: float) -> tupl
     """One LibreOffice run: the PDF's path and its stderr. The path is None when it
     could not load the file, or exited 0 without writing one."""
     pdf_path = os.path.join(temp_dir, f"{Path(file_path).stem}.pdf")
-    profile_uri = Path(os.path.join(temp_dir, ".libreoffice-profile")).as_uri()
+    profile_uri = await asyncio.to_thread(
+        libreoffice_convert.safe_profile, Path(temp_dir, ".libreoffice-profile")
+    )
     command = [
         "soffice",
         f"-env:UserInstallation={profile_uri}",
@@ -102,6 +104,7 @@ async def _run_soffice(file_path: str, temp_dir: str, *, timeout: float) -> tupl
                 *command,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=libreoffice_convert.office_environment(),
                 start_new_session=True,
             )
         except FileNotFoundError as error:

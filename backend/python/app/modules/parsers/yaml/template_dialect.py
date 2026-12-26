@@ -22,7 +22,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 __all__ = [
     "DIALECTS",
@@ -40,6 +40,57 @@ class TemplateDialect(str, Enum):
     MUSTACHE = "mustache"  # Mustache, Handlebars
 
 
+class TagScan:
+    """The template tags of a text, as ``opener.*?closer`` would find them but in linear time.
+
+    A lazy pattern scans to the end of the text again for each opener that is never closed. Here the next closer of
+    each kind is looked up once and kept until the scan has passed it.
+    """
+
+    def __init__(self, *pairs: tuple[str, str], same_line: bool = False) -> None:
+        self._pairs = pairs
+        self._same_line = same_line
+        self._opener = re.compile("|".join(re.escape(opener) for opener, _ in pairs))
+
+    def spans(self, text: str) -> Iterator[tuple[int, int]]:
+        """Start and end of each tag, left to right; at one place the pair named first wins."""
+        ahead: dict[str, int] = {}
+
+        def following(what: str, at: int) -> int:
+            """Where *what* comes next at or after *at*; the length of the text when it does not."""
+            if ahead.get(what, -1) < at:
+                found = text.find(what, at)
+                ahead[what] = len(text) if found < 0 else found
+            return ahead[what]
+
+        at = 0
+        while match := self._opener.search(text, at):
+            start = match.start()
+            at = start + 1
+            for opener, closer in self._pairs:
+                if not text.startswith(opener, start):
+                    continue
+                end = following(closer, start + len(opener))
+                if end < len(text) and not (self._same_line and following("\n", start) < end):
+                    at = end + len(closer)
+                    yield start, at
+                    break
+
+    def findall(self, text: str) -> list[str]:
+        return [text[start:end] for start, end in self.spans(text)]
+
+    def found(self, text: str) -> bool:
+        return next(self.spans(text), None) is not None
+
+    def sub(self, replace: Callable[[str], str], text: str) -> str:
+        """*text* with each tag replaced by what *replace* makes of it."""
+        parts, at = [], 0
+        for start, end in self.spans(text):
+            parts += [text[at:start], replace(text[start:end])]
+            at = end
+        return "".join([*parts, text[at:]])
+
+
 @dataclass(frozen=True)
 class ControlTag:
     """A tag that opens, continues or closes a template scope."""
@@ -51,7 +102,7 @@ class ControlTag:
 @dataclass(frozen=True)
 class DialectSpec:
     dialect: TemplateDialect
-    tag: re.Pattern[str]
+    tag: TagScan
     # (open, close) delimiter pairs, used to join tags that span lines.
     delimiters: tuple[tuple[str, str], ...]
     classify: Callable[[str], ControlTag | None]
@@ -129,25 +180,25 @@ def _classify_mustache(tag: str) -> ControlTag | None:
 DIALECTS: dict[TemplateDialect, DialectSpec] = {
     TemplateDialect.GO: DialectSpec(
         TemplateDialect.GO,
-        re.compile(r"\{\{.*?\}\}", re.S),
+        TagScan(("{{", "}}")),
         (("{{", "}}"),),
         _classify_go,
     ),
     TemplateDialect.JINJA: DialectSpec(
         TemplateDialect.JINJA,
-        re.compile(r"\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\}", re.S),
+        TagScan(("{%", "%}"), ("{{", "}}"), ("{#", "#}")),
         (("{%", "%}"), ("{{", "}}"), ("{#", "#}")),
         _classify_jinja,
     ),
     TemplateDialect.ERB: DialectSpec(
         TemplateDialect.ERB,
-        re.compile(r"<%.*?%>", re.S),
+        TagScan(("<%", "%>")),
         (("<%", "%>"),),
         _classify_erb,
     ),
     TemplateDialect.MUSTACHE: DialectSpec(
         TemplateDialect.MUSTACHE,
-        re.compile(r"\{\{\{.*?\}\}\}|\{\{.*?\}\}", re.S),
+        TagScan(("{{{", "}}}"), ("{{", "}}")),
         (("{{", "}}"),),
         _classify_mustache,
     ),
@@ -157,10 +208,10 @@ DIALECTS: dict[TemplateDialect, DialectSpec] = {
 # Detection
 # ---------------------------------------------------------------------------
 
-_GHA_EXPR = re.compile(r"\$\{\{.*?\}\}")
-_ANY_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>")
-_JINJA_STMT = re.compile(r"\{%.*?%\}")
-_ERB_TAG = re.compile(r"<%.*?%>")
+_GHA_EXPR = TagScan(("${{", "}}"), same_line=True)
+_ANY_TAG = TagScan(("{{", "}}"), ("{%", "%}"), ("<%", "%>"), same_line=True)
+_JINJA_STMT = TagScan(("{%", "%}"), same_line=True)
+_ERB_TAG = TagScan(("<%", "%>"), same_line=True)
 _MUSTACHE_SECTION = re.compile(r"\{\{[#/^]")
 _GO_MARKERS = re.compile(
     r"\{\{-|-\}\}|\.Values\b|\.Release\b|\.Chart\b|\.Capabilities\b"
@@ -174,6 +225,10 @@ _BARE_TAG_POSITION = re.compile(
 )
 
 
+def _nothing(_tag: str) -> str:
+    return ""
+
+
 def _is_yaml_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
 
@@ -184,10 +239,10 @@ def _structural_evidence(text: str) -> int:
     for raw in text.splitlines():
         if not raw.strip() or _is_yaml_comment(raw):
             continue
-        line = _GHA_EXPR.sub("", raw)
-        if not _ANY_TAG.search(line) and not line.lstrip().startswith(("{{", "{%", "<%")):
+        line = _GHA_EXPR.sub(_nothing, raw)
+        if not _ANY_TAG.found(line) and not line.lstrip().startswith(("{{", "{%", "<%")):
             continue
-        if _ANY_TAG.sub("", line).strip() == "" or _BARE_TAG_POSITION.match(line):
+        if _ANY_TAG.sub(_nothing, line).strip() == "" or _BARE_TAG_POSITION.match(line):
             count += 1
     return count
 
@@ -202,10 +257,10 @@ def detect_template_dialect(text: str) -> TemplateDialect | None:
     """
     if _structural_evidence(text) == 0:
         return None
-    scan = _GHA_EXPR.sub("", text)
-    if _JINJA_STMT.search(scan):
+    scan = _GHA_EXPR.sub(_nothing, text)
+    if _JINJA_STMT.found(scan):
         return TemplateDialect.JINJA
-    if _ERB_TAG.search(scan):
+    if _ERB_TAG.found(scan):
         return TemplateDialect.ERB
     if _MUSTACHE_SECTION.search(scan) and not _GO_MARKERS.search(scan):
         return TemplateDialect.MUSTACHE
