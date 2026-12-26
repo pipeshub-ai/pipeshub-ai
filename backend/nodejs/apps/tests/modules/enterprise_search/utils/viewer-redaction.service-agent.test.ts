@@ -362,6 +362,20 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       }
     })
 
+    it('a file they brought on an earlier page is theirs to open, also while the agent can', async () => {
+      const ofFile = read({ _id: 'a4', seq: 4, citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true } })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), ofFile]
+      const filed = question({ _id: 'q0', appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const page = (rowsBefore: () => Promise<ViewerMessage[]>, opens: string[] = [], viewer = ASKER) =>
+        seen(next, agentOpening([FILE]), { whole: false, rowsBefore }, opens, viewer)
+      expect(await page(async () => [filed])).to.deep.equal(LOST)
+      expect(await page(async () => [filed], [FILE])).to.equal(undefined)
+      // Nobody brought it, or someone else did: the agent opens it.
+      expect(await page(async () => [plain])).to.equal(undefined)
+      expect(await page(async () => [{ ...filed, authorUserId: OTHER } as ViewerMessage])).to.equal(undefined)
+      expect(await page(async () => Promise.reject(new Error('down')))).to.deep.equal(UNCONFIRMED)
+    })
+
     it('one it read of what they brought and does not cite counts too, and a check that could not answer leaves it unconfirmed', async () => {
       const parts = [{ type: 'user_input', content: 'This too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }]
       const both = read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })

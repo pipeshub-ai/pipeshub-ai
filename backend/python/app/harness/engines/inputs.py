@@ -160,7 +160,7 @@ class RegistryInputSource:
             )
         return distinct_inputs(inputs)
 
-    async def _own_name(self, ref: InputArtifactRef, conversation_id: str, told: ToldFiles | None) -> str | None:
+    async def _own_name(self, ref: InputArtifactRef, conversation_id: str, told: ToldFiles | None = None) -> str | None:
         """The name of an input the run may no longer take, only when it is an artifact of the run's own conversation
         (deleted since it was handed over, or without that version): the person attached it, so saying its name tells
         them nothing new. Another conversation's, or one they or the run may not read, stays unnamed (R36COVER-FU-3)."""

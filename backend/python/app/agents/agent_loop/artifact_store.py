@@ -26,6 +26,7 @@ from app.agents.agent_loop.artifact_provenance import (
     note_artifact_inputs,
     record_output_provenance,
     request_provenance,
+    state_of,
 )
 from app.models.entities import ArtifactType, ArtifactVisibility
 from app.modules.agents.context.told_files import told_files_in

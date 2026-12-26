@@ -70,8 +70,13 @@ class TestToldFiles:
     def test_a_run_that_reads_as_a_service_agent_says_whose_reads_decide(self) -> None:
         agent = Actor(org_id="org-1", user_id="agent")
         fields: dict[str, Any] = {"org_id": "org-1", "user_id": "maker", "knowledge_user_id": "agent", "service_agent": True}
-        assert _context(**fields).told_files == ToldFiles(read_as=agent)
-        assert _context(_OthersRead(), **fields).told_files == ToldFiles(every_member_only=True, read_as=agent)
+        run = {"run_id": "run-1", "conversation_id": "chat-1"}
+        assert _context(**fields, **run).told_files == ToldFiles(read_as=agent, run_ids=frozenset({"run-1"}))
+        others = _context(_OthersRead(), **fields, **run).told_files
+        assert others == ToldFiles(every_member_only=True, read_as=agent, run_ids=frozenset({"run-1"}))
+        # A run without an id of its own names no file as its own: the chat's id stands for its earlier runs too.
+        unnamed = {"run_id": None, "conversation_id": "chat-1", "tool_state": {"harness_run_id": "chat-1"}}
+        assert _context(**fields, **unnamed).told_files == ToldFiles(read_as=agent)
         assert _context(**{**fields, "service_agent": False}).told_files == ToldFiles()
 
     def test_a_state_built_outside_a_run_says_nothing_of_it(self) -> None:

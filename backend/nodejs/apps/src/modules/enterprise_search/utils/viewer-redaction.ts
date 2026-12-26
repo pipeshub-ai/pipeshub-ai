@@ -1614,15 +1614,34 @@ export const agentReadsCheck = async (
     else if (counts(m, r, id, known.deleted?.has(id) === true))
       out.set(m, ANSWER_LOST);
   };
-  /** What the agent can't open, by chat: each may be what an earlier question, off this page, brought. */
+  /** The rows' first place in each chat: a chat's own first is 1. */
+  const starts = new Map<string, number>();
+  const chatOf = (m: ViewerMessage): string | undefined =>
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+  for (const m of rows) {
+    const [chat, at] = [chatOf(m), seqOf(m)];
+    if (chat !== undefined && at !== undefined)
+      starts.set(chat, Math.min(starts.get(chat) ?? at, at));
+  }
+  /**
+   * What may be an asker's by an earlier question, off these rows, by chat: what the agent can't open, and what it can
+   * (`isOpen`) in the viewer's own answer, which is theirs to open where they brought it.
+   */
   const missing = new Map<
     string,
-    Array<{ m: ViewerMessage; r: AgentReads; id: string }>
+    Array<{ m: ViewerMessage; r: AgentReads; id: string; isOpen?: true }>
   >();
+  const lookBack = (
+    chat: string,
+    one: { m: ViewerMessage; r: AgentReads; id: string; isOpen?: true },
+  ): void => {
+    const ofChat = missing.get(chat);
+    if (ofChat === undefined) missing.set(chat, [one]);
+    else ofChat.push(one);
+  };
   for (const { m, r } of all) {
     const answers = r.agents.map((key) => byAgent.get(key));
-    const sessionId =
-      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+    const sessionId = chatOf(m);
     for (const id of r.ids) {
       if (isViewersOwn(m, id)) {
         judgeForViewer(m, r, id);
@@ -1632,11 +1651,20 @@ export const agentReadsCheck = async (
       // Whom it was asked for beside the agent.
       const isViewers = r.unsaid || isTheirs;
       if (
-        answers.some((a) => a?.ids.has(id) === true) ||
         (isViewers && isOpenToViewer(m, id) === true) ||
         (isTheirs && isLabelled(m, id))
       )
         continue;
+      if (answers.some((a) => a?.ids.has(id) === true)) {
+        if (
+          isOwn(m) &&
+          opts.whole !== true &&
+          sessionId !== undefined &&
+          (starts.get(sessionId) ?? 1) > 1
+        )
+          lookBack(sessionId, { m, r, id, isOpen: true });
+        continue;
+      }
       const isSettled =
         answers.length > 0 &&
         answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
@@ -1646,11 +1674,7 @@ export const agentReadsCheck = async (
       else if (!counts(m, r, id, isDeleted)) continue;
       else if (isTheirs || opts.whole === true || sessionId === undefined)
         out.set(m, ANSWER_LOST);
-      else {
-        const ofChat = missing.get(sessionId) ?? [];
-        ofChat.push({ m, r, id });
-        missing.set(sessionId, ofChat);
-      }
+      else lookBack(sessionId, { m, r, id });
     }
   }
   await Promise.all(
@@ -1667,13 +1691,15 @@ export const agentReadsCheck = async (
         for (const { m } of closed) unknown.add(m);
         return;
       }
-      const isTheirs = ({ m, id }: (typeof closed)[number]): boolean =>
-        (theirs.byAny.get(id) ?? Number.POSITIVE_INFINITY) < placeOf(m);
+      const isTheirs = ({ m, id, isOpen }: (typeof closed)[number]): boolean =>
+        ((isOpen === true ? theirs.byViewer : theirs.byAny).get(id) ??
+          Number.POSITIVE_INFINITY) < placeOf(m);
       await askViewer(closed.filter(isTheirs).map(({ id }) => id));
       for (const one of closed) {
         const { m, r, id } = one;
-        if (!isTheirs(one)) out.set(m, ANSWER_LOST);
-        else if (!isLabelled(m, id)) judgeForViewer(m, r, id);
+        if (!isTheirs(one)) {
+          if (one.isOpen !== true) out.set(m, ANSWER_LOST);
+        } else if (!isLabelled(m, id)) judgeForViewer(m, r, id);
       }
     }),
   );
