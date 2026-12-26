@@ -913,7 +913,7 @@ class KnowledgeHubService:
         drop the answers: the database plans a statement the first time it sees
         it (seconds for the listing and the access check) and again when its
         statistics move, and this takes that cost off a person's click. The grants
-        read of a flat listing and the check of opening a record, which no browse
+        reads of a flat listing and the check of opening a record, which no browse
         makes, are run beside them (``kh_warm_flat_reads``,
         ``check_record_access_with_details``). Returns how many browses were made."""
         sample, user_id, org_id = None, "", ""
