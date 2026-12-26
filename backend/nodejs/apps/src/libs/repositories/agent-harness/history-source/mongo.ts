@@ -7,6 +7,12 @@ import {
   historyTurns,
   sealedHistoryTurns,
 } from '../../../../modules/enterprise_search/utils/utils';
+import {
+  idOf,
+  rowAuthorOf,
+  type ReaderRow,
+} from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
+import { historySender } from '../../../../modules/agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../conversation';
 import { ConversationRef } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
@@ -37,6 +43,30 @@ export const asHistory = (
   >,
   provenance: messageProvenance(message),
 });
+
+/**
+ * A stored message as history, attributed as every reader of the chat attributes it: a row the chat loop wrote names
+ * its asker or author, never a `senderId`, and one that names nobody is the owner's. Another person's turn says whose
+ * it is; the owner's says nothing, so the ledger of a chat only its owner wrote in stays as it is. With no owner
+ * known, every row that names someone says so. A row its chat was copied with (`copied`) is part of the copy, so it is
+ * its owner's whoever asked for it in the original.
+ */
+export const asStoredHistory = (
+  message: IMessage & { seq: number },
+  ownerId: string | undefined,
+): HistoryMessage => {
+  const history = asHistory(message);
+  const row = message as unknown as ReaderRow;
+  const writer =
+    idOf(row.senderId) ??
+    (message.copied === true ? undefined : rowAuthorOf(row, undefined));
+  if (writer === undefined || writer === ownerId) return history;
+  const sender = historySender(writer);
+  return {
+    ...history,
+    turns: history.turns.map((turn) => ({ ...turn, sender })),
+  };
+};
 
 /**
  * What reached a message's content, as the conversation knows it (UX2): a
@@ -76,6 +106,7 @@ interface LedgerRow {
   harnessLedger?: HistoryLedger | null;
   /** The session's change counter; a session no write has stamped yet has none. */
   rev?: number;
+  ownerId?: string;
 }
 
 /** The session's counter, ledger and change counter, read through the conversation repository. */
@@ -95,6 +126,7 @@ const ledgerRow = async (
         nextSeq: row.nextSeq,
         harnessLedger: row.harnessLedger ?? null,
         ...(row.session.rev !== undefined ? { rev: row.session.rev } : {}),
+        ownerId: idOf(row.session.userId),
       };
 };
 
@@ -113,20 +145,27 @@ export const accountedOf = (row: LedgerRow | null): AccountedConversation => ({
 
 export class HarnessHistorySource implements HistorySource<Tx> {
   async read(
-    ref: ConversationRef,
+    ref: ConversationRef & { ownerId?: string; neverHandedOver?: boolean },
     txHandle: Tx | ClientSession,
     accounted?: AccountedConversation,
   ): Promise<ConversationHistory> {
     const tx = asMongoTx(txHandle);
-    const known = accounted ?? accountedOf(await ledgerRow(ref, tx));
+    const row = accounted === undefined ? await ledgerRow(ref, tx) : null;
+    const known = accounted ?? accountedOf(row);
+    const ownerId = ref.ownerId ?? row?.ownerId;
     // UX2: the labels say what the imported history read; only the import's label is derived from them.
     const messages = (await getMessages(
       ref.sessionId,
-      { orgId: ref.orgId, withLabels: true },
+      {
+        orgId: ref.orgId,
+        withLabels: true,
+        withSenders: true,
+        neverHandedOver: ref.neverHandedOver,
+      },
       tx,
     )) as Array<IMessage & { seq: number }>;
     return {
-      messages: messages.map(asHistory),
+      messages: messages.map((message) => asStoredHistory(message, ownerId)),
       lastSeq: known.lastSeq,
       ledger: known.ledger,
     };
@@ -158,4 +197,8 @@ export const harnessLedgerAfter = (
   nextSeq: number,
   rows: ReadonlyArray<IMessage & { seq: number }>,
 ): HistoryLedger | null =>
-  accountedLedger(ledger, nextSeq, rows.map(asHistory));
+  accountedLedger(
+    ledger,
+    nextSeq,
+    rows.map((row) => asHistory(row)),
+  );

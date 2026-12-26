@@ -1,3 +1,4 @@
+import type { AskedAgainFor } from './ports/asked-again';
 import { envFlag } from '../../libs/utils/env-flags';
 import type {
   InboxCountPublisher,
@@ -239,7 +240,12 @@ import {
 } from './ports/session-erasure';
 import { SessionErasureWorker } from './application/session-erasure';
 import { SessionForkService } from './application/session-fork-service';
-import { ArtifactCopier, SessionForkStore } from './ports/session-forks';
+import {
+  ArtifactCopier,
+  SessionForkStore,
+  ShownAnswers,
+  SourcesForCopier,
+} from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { ConfigDocumentStore } from './ports/config-document-store';
@@ -644,7 +650,11 @@ export interface AgentHarnessDependencies {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
+    shown?: ShownAnswers;
   };
+  /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each
    * firing), its Labs switch, how its actor is told about an approval, and

@@ -5,16 +5,7 @@
  "conversation.attachment_carrier": {
   "conversation.chat_messages": 1
  },
- "conversation.content_candidate_answers": {
-  "conversation.chat_messages": 1
- },
- "conversation.content_candidate_words": {
-  "conversation.chat_messages": 1
- },
  "conversation.mark_attachments_removed": {
-  "conversation.chat_messages": 1
- },
- "conversation.search_content": {
   "conversation.chat_messages": 1
  },
  "graph.access_declared_groups": {
