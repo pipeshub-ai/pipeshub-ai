@@ -36,6 +36,10 @@ from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
 )
+from app.services.principal_lifecycle.project_access import (
+    end_project_file_access,
+    give_back_project_file_access,
+)
 from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -1204,6 +1208,87 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+class ProjectAccessEndRequest(BaseModel):
+    """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
+    is about to come back. Those have no default: a caller that could not tell must not have an owner's access taken. What
+    was given at ``givenBefore`` (epoch ms) or later stays."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    keep: list[str]
+    restore: bool
+    givenBefore: int | None = Field(default=None, gt=0)
+
+
+class ProjectAccessTaken(BaseModel):
+    """The person's own access to one collection: the role of their grant and whether they were a member of it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=128)
+    role: str | None = Field(pattern=r"^[A-Z]{1,32}$")
+    listed: bool
+
+
+class ProjectAccessGiveBackRequest(BaseModel):
+    """Whose access comes back, and what was taken."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    taken: list[ProjectAccessTaken]
+
+
+@router.post(
+    "/internal/project-access/end",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def end_project_access_route(request: Request, body: ProjectAccessEndRequest) -> JSONResponse:
+    """Take a person's own access to the hidden file collections of projects, except those in ``keep``.
+
+    Node calls it before it removes an account and before it restores one, and again after a failure. The org is the
+    token's, never the body's; a user that org does not have answers as one with nothing to take.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        taken = await end_project_file_access(
+            services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
+            restore=body.restore, given_before=body.givenBefore,
+        )
+    except Exception as e:
+        logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be ended yet; try again") from e
+    logger.info("project_access.ended orgId=%s userId=%s collections=%d", org_id, body.userId, len(taken))
+    return JSONResponse(status_code=200, content={"closed": len(taken), "taken": taken})
+
+
+@router.post(
+    "/internal/project-access/give-back",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def give_back_project_access_route(request: Request, body: ProjectAccessGiveBackRequest) -> JSONResponse:
+    """Give a person back what ``/internal/project-access/end`` took, as their account was not removed after all.
+
+    The org is the token's; a user or a collection that org does not have gets nothing. What the person was given since
+    stays as it is.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        given = await give_back_project_file_access(
+            services["graph_provider"], org_id, body.userId, [t.model_dump() for t in body.taken],
+        )
+    except Exception as e:
+        logger.error("project_access.give_back_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be given back yet; try again") from e
+    logger.info("project_access.given_back orgId=%s userId=%s collections=%d", org_id, body.userId, given)
+    return JSONResponse(status_code=200, content={"given": given})
 
 
 _CHAT_RECORD_ID = r"^chat:[A-Za-z0-9_-]{1,128}$"

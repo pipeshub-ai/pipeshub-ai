@@ -6,3 +6,5 @@
 37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:6365
 37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:9673
 37f669afefdb6330e024347984411ba4331050ff:backend/config/secret_key_classification_fuzz.json:generic-api-key:10829
+# The same, from #8839. The gate scans every commit a pull request brings, so one that merges this commit in is told of it again.
+7cc3b0b37aea9d9437d932314611db0ba878ee44:backend/config/secret_key_classification_fuzz.json:generic-api-key:11333
