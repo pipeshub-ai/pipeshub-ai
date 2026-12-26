@@ -410,7 +410,7 @@ class CollectionRegistry:
                 raise
             managed = await self._manifest_store.list(fresh=True, strict=True)
         else:
-            if self._manifest_store.unreadable_models() and await self._restore_unreadable_entries(strict=strict):
+            if self._manifest_store.kept_models() and await self._restore_unreadable_entries(strict=strict):
                 managed = await self._manifest_store.list(fresh=True, strict=strict)
         if managed:
             return managed
@@ -433,7 +433,7 @@ class CollectionRegistry:
         only, as adoption: the other collections' owners record their own entries. An entry whose collection is gone is
         left as it is: ``forget`` removes it with the collection, and a collection being created records its own entry.
         """
-        kept = self._manifest_store.unreadable_models()
+        kept = self._manifest_store.kept_models()
         if not kept or self._strategy.required_axes:
             return False
         name = self.resolve_write_collection(RecordContext(org_id="", collection_type=CollectionType.RECORDS))
@@ -718,8 +718,8 @@ class CollectionRegistry:
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
         # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
         # model would relabel vectors of the old one: the write is refused instead.
-        # An entry the read could not use still names the model that built the collection (no await since the read).
-        stored = existing.embedding_model if existing else self._manifest_store.unreadable_models().get(name)
+        # An entry that cannot be read but names its model counts as that model's.
+        stored = existing.embedding_model if existing else self._manifest_store.kept_models().get(name)
         if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise (EmbedderLabelMissingError if existing is not None and not stored else EmbedderMismatchError)(name)
         epochs = self._pins().epochs
@@ -771,8 +771,7 @@ class CollectionRegistry:
         if fence is not None and fence.model is not None and not same_embedder(fence.model, model):
             raise EmbedderMismatchError(name)
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-        # An entry the read could not use still names the model that built the collection (no await since the read).
-        stored = existing.embedding_model if existing else self._manifest_store.unreadable_models().get(name)
+        stored = existing.embedding_model if existing else self._manifest_store.kept_models().get(name)
         if stored and not same_embedder(stored, model):
             raise EmbedderMismatchError(name)
 
@@ -1137,8 +1136,7 @@ class CollectionRegistry:
                 sanitize_collection_name(name)
                 for name in self._strategy.resolve_read_collections(ctx, managed)
             ]
-        # An entry the listing could not use still names the model that built the collection (no await since the read).
-        models = {**self._manifest_store.unreadable_models(), **{entry.name: entry.embedding_model for entry in managed}}
+        models = {**self._manifest_store.kept_models(), **{entry.name: entry.embedding_model for entry in managed}}
         for name in candidates:
             stored = models.get(name)
             # An index that names no model is judged only once it holds vectors: before the first write there is

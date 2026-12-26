@@ -105,8 +105,9 @@ def _entry_from(payload: object) -> ManagedCollection:
     return ManagedCollection(**{key: value for key, value in payload.items() if key in _ENTRY_FIELDS})
 
 
-def _names_a_model(payload: object) -> bool:
-    return isinstance(payload, dict) and isinstance(payload.get("embedding_model"), str) and bool(payload["embedding_model"])
+def _named_model(payload: object) -> str | None:
+    model = payload.get("embedding_model") if isinstance(payload, dict) else None
+    return model if isinstance(model, str) and model else None
 
 
 class CollectionManifestStore:
@@ -155,10 +156,10 @@ class CollectionManifestStore:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
-    def unreadable_models(self) -> dict[str, str]:
-        """The models named by entries the last read could not use (see ``_read``), by collection. They are not entries
-        (``get`` and ``list`` leave them out), but which model built the collection still decides who may write and
-        search it: a write of that model replaces the entry, any other model is refused."""
+    def kept_models(self) -> dict[str, str]:
+        """The model each entry names that the last read could not read otherwise. ``get`` and ``list`` leave such an
+        entry out, so whoever compares models asks here too, right after them (no await between): the model is known,
+        and a write of the same one replaces the entry."""
         return dict(self._kept)
 
     async def record(
@@ -180,7 +181,7 @@ class CollectionManifestStore:
         embedding model it names. A stored value this release cannot read (a newer release's shape, say) counts as an
         entry: it may name the model, and ``ensure_collection``, which knows the model, is the one to replace it.
 
-        ``restore_unreadable`` writes only over an entry that cannot be read but names a model (``unreadable_models``),
+        ``restore_unreadable`` writes only over an entry that cannot be read but names a model (``kept_models``),
         and only while the key still holds the value read, so whoever rebuilt the entry with that model replaces exactly
         what was read and nothing a writer recorded since.
 
@@ -221,15 +222,15 @@ class CollectionManifestStore:
                         self._remember(entry.name, entry)
                         return True
                     continue
-                # Adoption and a restore write only while the key still holds the value as read (not as this release
-                # would write it: a key stored without a field parses as the entry and would never equal its asdict()),
-                # so a writer that recorded the collection since is never replaced.
+                # Its own key holds an entry being replaced or, for adoption or a rebuild, a tombstone or a kept value. A conditional write goes through
+                # only while the key still holds the value as read, not as this release would write it: a key stored
+                # without a field (an older shape, a hand edit) parses as the entry and would never equal its asdict().
                 conditional = only_if_absent or only_if_still is not None or restore_unreadable
                 if not await self._put(key, asdict(entry), only_if=seen.own_raw[entry.name] if conditional else None):
+                    self._cache = None  # another process wrote the key since the read: the next read is fresh
                     if only_if_still is not None:
-                        self._cache = None  # another process wrote the key since the read: the next read is fresh
                         return False
-                    continue  # adoption: the next read finds the writer's entry and leaves it
+                    continue
                 self._remember(entry.name, entry)
                 return True
             raise RuntimeError(
@@ -308,6 +309,7 @@ class CollectionManifestStore:
                 continue
 
     def _remember(self, name: str, entry: ManagedCollection | None) -> None:
+        self._kept.pop(name, None)
         if self._cache is None:
             return
         if entry is None:
@@ -416,14 +418,14 @@ class CollectionManifestStore:
                         f"Collection manifest entry {name!r} is not in the "
                         f"current shape: {e}"
                     ) from e
-                if _names_a_model(payload):
+                if model := _named_model(payload):
                     # It may be the only statement of which model built the collection: never removed by a write
                     # that does not know the model, and a strict reader (a model change, a delete) keeps refusing.
                     warned = f"{name}\0{json.dumps(payload, sort_keys=True, default=str)}"
                     if warned not in self._warned:
                         self._warned.add(warned)
                         log_event(self._logger, "vector.manifest.entry_kept", level=logging.WARNING, collection=name)
-                    kept[name] = payload["embedding_model"]
+                    kept[name] = model
                     continue
                 self._logger.warning(
                     "Dropping malformed collection manifest entry for %s", name

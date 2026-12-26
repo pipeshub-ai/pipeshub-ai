@@ -14,7 +14,10 @@ from app.services.vector_db.collection_manifest import (
 )
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import CONTENT_REV_FIELD, EMBED_KEY_FIELD
-from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
 from app.services.vector_db.models import CollectionConfig, VectorCollectionInfo
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -699,6 +702,71 @@ class TestAdoptionAfterAFailedReadKeepsTheModel:
         entry = await registry._manifest_store.get("records", fresh=True, raise_if_unreadable=True)
         assert entry.embedding_model == self.MODEL
         assert await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model=self.MODEL)) == ["records"]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["own-entry", "whole-map-entry"])
+class TestAnUnreadableEntryThatNamesItsModel:
+    """The entry has no dimension, so it cannot be read as an entry, but it says which model built the collection."""
+
+    MODEL = "BAAI/bge-m3"
+    OTHER = "BAAI/bge-large-en-v1.5"
+
+    async def _world(self, legacy: bool, *, points: int = 235):  # noqa: ANN202
+        config = _make_config_service()
+        damaged = {"name": "records", "embedding_model": self.MODEL}
+        if legacy:
+            await config.set_config(MANIFEST_CONFIG_KEY, {"records": damaged})
+        else:
+            await config.set_config(MANIFEST_ENTRY_PREFIX + "records", damaged)
+        vdb = _make_vdb(exists=True, dimension=1024)
+        vdb.get_collection_info.side_effect = None
+        vdb.get_collection_info.return_value = VectorCollectionInfo("records", exists=True, dense_dimension=1024, points_count=points)
+        return _make_registry(vector_db_service=vdb, config_service=config)
+
+    @staticmethod
+    def _ctx(model: str) -> RecordContext:
+        return RecordContext(org_id="org-1", embedding_model=model)
+
+    @pytest.mark.asyncio
+    async def test_the_same_model_searches_and_its_write_replaces_the_entry(self, legacy, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        registry = await self._world(legacy)
+        query = QueryContext(org_id="org-1", embedding_model=self.MODEL)
+        assert await registry.resolve_for_query(query) == ["records"]
+
+        assert await registry.ensure_collection(self._ctx(self.MODEL), 1024) == "records"
+
+        entries = await registry._manifest_store.list(fresh=True, strict=True)  # raises while the damaged value counts
+        assert entries == [ManagedCollection("records", "records", 1024, "single", self.MODEL)]
+        assert registry._manifest_store.kept_models() == {}
+        assert await registry.resolve_for_query(query) == ["records"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", [None, "cpu"], ids=["no-mode", "cpu-mode"])
+    async def test_another_model_is_refused_and_the_entry_stays(self, legacy, mode, monkeypatch) -> None:
+        if mode:
+            monkeypatch.setenv("PIPESHUB_AI_MODE", mode)
+        else:
+            monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+        registry = await self._world(legacy)
+        for refused in (
+            lambda: registry.ensure_collection(self._ctx(self.OTHER), 1024),
+            lambda: registry.check_writer_model("records", self.OTHER),
+            lambda: registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model=self.OTHER)),
+        ):
+            with pytest.raises(EmbedderMismatchError) as raised:
+                await refused()
+            assert not isinstance(raised.value, EmbedderLabelMissingError)  # the model is known, so its label is not missing
+        await registry._manifest_store.get("records", fresh=True)
+        assert registry._manifest_store.kept_models() == {"records": self.MODEL}
+
+    @pytest.mark.asyncio
+    async def test_an_empty_collection_is_relabelled_for_another_model(self, legacy, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        registry = await self._world(legacy, points=0)
+        await registry.ensure_collection(self._ctx(self.OTHER), 1024)
+        entry = await registry._manifest_store.get("records", fresh=True)
+        assert entry.embedding_model == self.OTHER
 
 
 # ---------------------------------------------------------------------------
