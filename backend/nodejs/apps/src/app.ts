@@ -234,7 +234,6 @@ import {
   unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
-  type MigrationConfig,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
