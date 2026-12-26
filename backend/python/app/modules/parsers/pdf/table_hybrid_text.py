@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import statistics
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,6 +22,8 @@ MARK_RE = re.compile(r"^\(?\d{1,2}\)?$|^[*†‡§#]{1,3}$")
 SMALL_GLYPH = 0.75  # a mark's size is at most this share of the cell's text
 RAISE = 0.12  # and its baseline is higher than the line's by this share of the text size
 LINE_JOIN_H = 0.5  # words of one line: centres within this many median heights
+_ASCII_SIGNS = frozenset("+-()%")  # compared after NFKC, so the small and fullwidth forms count too
+_MATH_SIGNS = frozenset("\u2212\u2213\u00b1\u2052")  # minus, minus-plus, plus-minus, commercial minus: not dashes in Unicode
 RAISED_MARKS_LAST = False  # off: against geometric order alone, putting raised marks last lost tables on labelled pages and won none
 BBOX_PAD_PT = 0.5  # the table's top edge moves to the dropped caption row's bottom plus this
 
@@ -29,9 +32,16 @@ def has_content(text: str) -> bool:
     return any(ch.isalnum() for ch in text)
 
 
+def is_value_sign(ch: str) -> bool:
+    """A character that changes a value on its own: any dash (the text layer writes a minus as a hyphen, a non-breaking
+    hyphen, an en dash or a fullwidth form), a minus or plus-minus sign, a bracket or a percent sign."""
+    return unicodedata.category(ch) == "Pd" or ch in _MATH_SIGNS or unicodedata.normalize("NFKC", ch) in _ASCII_SIGNS
+
+
 def is_content_word(text: str) -> bool:
-    """A letter or a digit, or a sign that changes a value (a dot leader is neither)."""
-    return has_content(text) or text.strip() in _VALUE_SIGNS
+    """A letter or a digit, or a word of value signs alone (``-``, ``+/-``, ``-%``); a dot leader or a slash is neither."""
+    t = text.strip()
+    return has_content(t) or (any(is_value_sign(ch) for ch in t) and all(ch == "/" or is_value_sign(ch) for ch in t))
 
 
 def strip_leader(text: str) -> str:
@@ -236,11 +246,6 @@ def split_rows_at_rules(
         else:
             out.append({**c, "r0": base[r0], "r1": base[r1 - 1] + size[r1 - 1]})
     return out, at, sum(len(v) for v in cuts.values())
-
-
-# A word of these alone still changes a value when it is lost (a minus or a bracket before an amount, a percent sign).
-_VALUE_SIGNS = frozenset({"-", "+", "\u2212", "\u2013", "(", ")", "%"})
-VALUE_SIGN_CHARS = frozenset("".join(_VALUE_SIGNS))
 
 
 def unassigned_content(words: list[Word], emitted_ids: set[int], dropped_ids: set[int]) -> list[int]:

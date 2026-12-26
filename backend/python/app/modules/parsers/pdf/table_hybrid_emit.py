@@ -176,13 +176,12 @@ def evidence_content_excess(grid: list[list[str]] | None, words: list[dict[str, 
 
 
 def evidence_sign_excess(grid: list[list[str]] | None, words: list[dict[str, Any]]) -> int:
-    """Value signs (``-`` ``+`` ``(`` ``)`` ``%`` and the minus and en dashes) in the evidence table's grid that the box's
-    own words do not hold. One is enough to change a value, so it is not weighed against ``CONTENT_EXTRA_MIN``."""
+    """Value signs (``tt.is_value_sign``: dashes, minus signs, ``+`` ``(`` ``)`` ``%``) in the evidence table's grid that the
+    box's own words do not hold. One is enough to change a value, so it is not weighed against ``CONTENT_EXTRA_MIN``."""
     import collections
 
-    signs = tt.VALUE_SIGN_CHARS
-    have = collections.Counter(ch for row in (grid or []) for cell in row for ch in str(cell or "") if ch in signs)
-    box = collections.Counter(ch for w in words for ch in str(w["text"]) if ch in signs)
+    have = collections.Counter(ch for row in (grid or []) for cell in row for ch in str(cell or "") if tt.is_value_sign(ch))
+    box = collections.Counter(ch for w in words for ch in str(w["text"]) if tt.is_value_sign(ch))
     return sum((have - box).values())
 
 
