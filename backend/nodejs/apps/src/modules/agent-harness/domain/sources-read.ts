@@ -202,6 +202,28 @@ export function withoutReadAsAgent(value: unknown): unknown {
 }
 
 /**
+ * The files the replies before an answer's last one may repeat, given the messages its run took, in order: those of every
+ * message but the last, which only the last reply came after. The run's own list need not name a file it was handed.
+ * Undefined when one has no id to check.
+ */
+export function filesBehindEarlier(
+  taken: ReadonlyArray<{ attachments?: unknown }>,
+): string[] | undefined {
+  const ids = taken
+    .slice(0, -1)
+    .flatMap(({ attachments }) =>
+      Array.isArray(attachments)
+        ? attachments.map((file: unknown) =>
+            isObject(file) ? file.recordId : undefined,
+          )
+        : [],
+    );
+  return ids.every((id): id is string => typeof id === 'string' && id !== '')
+    ? [...new Set(ids)]
+    : undefined;
+}
+
+/**
  * The records a run read, when its stored list says that it is all of them, the calls that name nothing counted;
  * undefined for any other list, and for none. A live item is in no list that a reader can be checked against.
  * Nor is a memory: what a run knew from one is in no record, so its list is not all of it.

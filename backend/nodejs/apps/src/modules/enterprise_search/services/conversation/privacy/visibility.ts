@@ -80,7 +80,10 @@ import {
 } from '../../../utils/viewer-redaction';
 import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
-import { allItRead } from '../../../../agent-harness/domain/sources-read';
+import {
+  allItRead,
+  filesBehindEarlier,
+} from '../../../../agent-harness/domain/sources-read';
 import {
   afterLastInput,
   finishedReplies,
@@ -6641,7 +6644,8 @@ export interface EarlierRepliesOptions {
 
 /**
  * `views` of other people's answers, each with the replies its run finished before the last one and the messages its
- * asker added, where `viewer` can open everything that run read. The run's list decides (`allItRead`), as it is stored:
+ * asker added, where `viewer` can open everything that run read and the files those replies came after
+ * (`filesBehindEarlier`). The run's list decides (`allItRead`), as it is stored:
  * an answer with no such list stays as it is, with its last reply. So does one that is hidden or shown through a share,
  * and one whose transcript marks no last reply. An added message is its asker's question: without an excerpt it quotes, and with the files the
  * reader can open; it names who added it (`askedBy`).
@@ -6689,7 +6693,18 @@ export async function withEarlierReplies<M extends object>(
       viewer.orgId,
     )
     .catch(() => []);
-  const lists = asked.map((_, n) => allItRead(reads[n]));
+  // A file handed to the run with a message is behind each reply after it, whether or not the run's list names it.
+  const lists = asked.map(({ parts }, n) => {
+    const read = allItRead(reads[n]);
+    const files = filesBehindEarlier(
+      parts.flatMap((part) =>
+        part !== null && isTakenInput(part) ? [part] : [],
+      ),
+    );
+    return read === undefined || files === undefined
+      ? undefined
+      : [...read, ...files];
+  });
   const ids = new Set(
     asked.flatMap(({ parts }, n) => {
       const list = lists[n];
