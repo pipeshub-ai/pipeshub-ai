@@ -143,6 +143,7 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
             fields: message.fields,
             label: message.label ?? null,
             ...(message.stored !== undefined && { stored: message.stored }),
+            ...(message.copied === true ? { copied: true } : {}),
           }),
         ),
       }),

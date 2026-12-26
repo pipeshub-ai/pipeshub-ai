@@ -158,6 +158,7 @@ export function sourceMessage(
         failures,
       ),
     }),
+    ...(message['copied'] === true ? { copied: true } : {}),
   };
 }
 
