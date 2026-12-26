@@ -207,7 +207,7 @@ async def test_a_record_of_the_own_answer_that_is_published_too_stays_the_reader
     assert scope.accessible == PUBLISHED and not scope.published_via
 
 
-async def _search_end_to_end(change: Any = None) -> tuple[Any, dict[str, Any]]:  # noqa: ANN401
+async def _search_end_to_end(change: Any = None, **kwargs: Any) -> tuple[Any, dict[str, Any]]:  # noqa: ANN401
     """An unscoped search of a reader with one published record; ``change(service)`` alters the stand-ins first."""
     graph, _ = _graph()
     graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, *_a, **_k: [
@@ -218,7 +218,7 @@ async def _search_end_to_end(change: Any = None) -> tuple[Any, dict[str, Any]]: 
     if change is not None:
         change(service)
     with patch("app.agents.actions.knowledge_graph.location.resolve_ancestor_locations", AsyncMock(return_value={})):
-        answer = await service.search_with_filters(queries=["q"], user_id=sw.USER, org_id=sw.ORG, filter_groups={})
+        answer = await service.search_with_filters(queries=["q"], user_id=sw.USER, org_id=sw.ORG, filter_groups={}, **kwargs)
     return service, answer
 
 
@@ -311,6 +311,53 @@ async def test_the_own_answer_keeps_its_order_and_only_the_cut_removes_from_it()
     assert [r["_key"] for r in answer["records"]] == ["r-a", "r-p", "r-b", "r-c"]
     answer, _ = await _searches(_answer("a", "b", "c", "d"), joint, limit=5)
     assert _order(answer) == ["a0", "p0", "b0", "c0", "d0"], "room for every match: nothing is cut"
+
+
+def _sorted_later(answer: dict[str, Any]) -> list[str]:
+    """The order the search API and the context builder read an answer in."""
+    return [h["content"] for h in sorted(answer["searchResults"], key=lambda h: (-(h["score"] or 0.0), h.get("distanceFromMatch") or 0))]
+
+
+@pytest.mark.parametrize(("joint", "placed"), [
+    (("p", "q", "a", "b", "c"), ["p0", "q0", "a0", "b0", "c0"]),
+    (("a", "p", "q", "b", "c"), ["a0", "p0", "q0", "b0", "c0"]),
+    (("a", "b", "p", "c", "q"), ["a0", "b0", "p0", "c0", "q0"]),
+])
+@pytest.mark.parametrize("published_score", [0.001, 0.99])
+async def test_a_later_sort_by_score_keeps_the_places(joint: tuple[str, ...], placed: list[str], published_score: float) -> None:
+    """The two searches' scores do not compare; the own passages keep theirs (two of them equal here)."""
+    own, second = _answer("a", "b", "c"), _answer(*joint)
+    for hit, score in zip(own["searchResults"], (0.9, 0.5, 0.5), strict=True):
+        hit["score"] = score
+    for hit in second["searchResults"]:
+        hit["score"] = published_score
+    answer, _ = await _searches(own, second)
+    assert _order(answer) == _sorted_later(answer) == placed
+    assert [h["score"] for h in answer["searchResults"] if h["content"] in ("a0", "b0", "c0")] == [0.9, 0.5, 0.5]
+
+
+async def test_with_source_variety_on_a_published_hit_takes_the_place_a_full_source_gave_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One record per source on the first page: the second own record of source X follows the published one of source Y."""
+    for name, value in {"SEARCH_SOURCE_DIVERSITY": "true", "SEARCH_DIVERSITY_WINDOW": "10",
+                        "SEARCH_DIVERSITY_PER_SOURCE": "1", "SEARCH_DIVERSITY_POOL": "1"}.items():
+        monkeypatch.setenv(name, value)
+    first, second, published = (sw.VRID[r] for r in (sw.REC_IN, sw.REC_OUT, sw.REC_B))
+
+    def two_sources(service: Any) -> None:  # noqa: ANN401
+        service.graph_provider.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, *_a, **_k: [
+            {"_key": i, "id": i, "virtualRecordId": sw.VRID.get(i), "origin": "CONNECTOR", "recordName": i, "mimeType": "text/plain",
+             "connectorName": "Y" if i == sw.REC_B else "X", "connectorId": sw.APP_A, "webUrl": "http://x/" + i} for i in ids
+        ])
+        service._execute_parallel_searches = AsyncMock(side_effect=lambda *_a, **_k: [
+            {"score": score, "content": v, "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": v, "orgId": sw.ORG, "point_id": v}}
+            for v, score in ((first, 0.9), (second, 0.8), (published, 0.7))
+        ])
+
+    retrieval = "app.modules.retrieval.retrieval_service."
+    with patch(retrieval + "describe_search_records", AsyncMock()), patch(retrieval + "attach_provenance", AsyncMock()):
+        _, answer = await _search_end_to_end(two_sources, knowledge_search=True)
+    assert _order(answer) == _sorted_later(answer) == [first, published, second]
 
 
 def _expanded(answer: dict[str, Any]) -> dict[str, Any]:

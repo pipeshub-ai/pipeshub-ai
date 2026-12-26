@@ -8,6 +8,7 @@ carries its incomplete flags, so the readable chunks still answer; when no chunk
 """
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
@@ -198,22 +199,32 @@ def _matches(section: list[dict[str, Any]]) -> int:
 def _placed(own: dict[str, Any], joint: dict[str, Any], published: set[str], limit: int) -> dict[str, Any]:
     """``own`` with the ``published`` passages of ``joint`` at the places ``joint`` ranks them. The own passages keep their
     order and fill the other places; the limit cuts the last of them. ``joint`` never reorders them: it ranks them among
-    fewer passages than their own search did."""
-    rest, hits, used, place = iter(_sections(own)), [], 0, 0
+    fewer passages than their own search did. A placed section's score lies between those of the own sections around it,
+    as later steps sort by score and the two searches' scores do not compare."""
+    rest, page, used, place = iter(_sections(own)), [], 0, 0
 
     def fill(until: int) -> None:
         nonlocal used
         while used < until and (section := next(rest, None)) is not None:
-            hits.extend(section)
+            page.append((section, section[0].get("score") or 0.0))
             used += _matches(section)
 
     for section in _sections(joint):
         if (section[0].get("metadata") or {}).get("virtualRecordId") in published:
             fill(place)
-            hits.extend(section)
+            page.append((section, None))
             used += _matches(section)
         place += _matches(section)
     fill(limit)
+    hits: list[dict[str, Any]] = []
+    for at, (section, score) in enumerate(page):
+        above = next((s for _, s in reversed(page[:at]) if s is not None), None)
+        below = next((s for _, s in page[at + 1:] if s is not None), None)
+        if score is None and (above is not None or below is not None):
+            between = math.nextafter(below, math.inf) if above is None else math.nextafter(above, -math.inf) if below is None else (above + below) / 2
+            hits.extend({**hit, "score": between} for hit in section)
+        else:
+            hits.extend(section)
     order = list(dict.fromkeys((hit.get("metadata") or {}).get("recordId") for hit in hits))
     records = {r.get("_key"): r for r in [*(joint.get("records") or []), *(own.get("records") or [])]}
     out = {**own, "searchResults": hits, "records": [records[key] for key in order if key in records],
