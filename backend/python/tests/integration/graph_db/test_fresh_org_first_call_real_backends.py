@@ -39,6 +39,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -113,7 +114,8 @@ async def test_an_address_changed_after_the_read_is_not_overwritten(graph: tuple
 
 
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:
-    await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)
+    async with org_document(*graph):
+        await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)
 
 
 @pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}], ids=["removed", "switched-off"])
@@ -124,8 +126,10 @@ async def test_an_heir_who_cannot_act_gets_nothing(graph: tuple[Any, str], state
 @pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])
 @pytest.mark.parametrize("kind", GIVEN_BACK)
 async def test_a_collection_given_back_leaves_the_heir_what_they_had(graph: tuple[Any, str], kind: str, role_before: str | None) -> None:
-    await a_collection_given_back_leaves_the_heir_what_they_had(*graph, kind, role_before)
+    async with org_document(*graph):
+        await a_collection_given_back_leaves_the_heir_what_they_had(*graph, kind, role_before)
 
 
 async def test_a_collection_that_does_not_come_back_is_closed_to_the_restored_person(graph: tuple[Any, str]) -> None:
-    await a_collection_that_does_not_come_back_is_closed_to_the_restored_person(*graph)
+    async with org_document(*graph):
+        await a_collection_that_does_not_come_back_is_closed_to_the_restored_person(*graph)

@@ -1320,6 +1320,8 @@ for from in 1 2 3; do
   cp "$WORK/.env" "$TMP_ROOT/env.before"
   : >"$DOCKER_LOG"
   RUN_ENV=("FAIL_PS_FROM=pipeshub-ai@$from")
+  # The health wait after the restart looks the app up too. When that fails the run would end 1 (not healthy).
+  (( from < 3 )) || RUN_ENV+=(PIPESHUB_ALLOW_UNHEALTHY=1)
   run_install --enable-engines
   RUN_ENV=()
   if (( from < 3 )); then

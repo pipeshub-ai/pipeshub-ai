@@ -66,6 +66,7 @@ interface Row {
   is_deleted: boolean;
   s3: unknown;
   azure_blob: unknown;
+  gcs: unknown;
   local: unknown;
   storage_vendor: string;
   idempotency_key: string | null;
@@ -82,7 +83,7 @@ interface Row {
 
 const COLS = `id, org_id, document_name, alternate_document_name, document_path, is_versioned_file, mutation_count, permissions,
   initiator_user_id, initiator_unset, size_in_bytes, mime_type, extension, version_history, custom_metadata, current_version, tags, deleted_by_user_id,
-  is_deleted, s3, azure_blob, local, storage_vendor, idempotency_key, idempotency_fingerprint, upload_lease_token,
+  is_deleted, s3, azure_blob, gcs, local, storage_vendor, idempotency_key, idempotency_fingerprint, upload_lease_token,
   upload_lease_expires_at, awaiting_direct_upload, artifact_set, retired_at, version, created_at, updated_at`;
 /** Writers in flight on one document (a 65th gets `DocumentBusy`). */
 const MAX_WRITERS = 64;
@@ -101,6 +102,7 @@ const NO_INITIATOR = '000000000000000000000000';
 const VENDOR_COLUMN: Record<string, string> = {
   s3: 's3',
   azureBlob: 'azure_blob',
+  gcs: 'gcs',
   local: 'local',
 };
 /** The dotted names `setFields` is called with: a key inside a storage info document. */
@@ -108,6 +110,7 @@ const DOTTED: Record<string, [string, string]> = {
   'local.localPath': ['local', 'localPath'],
   'azureBlob.url': ['azure_blob', 'url'],
   's3.url': ['s3', 'url'],
+  'gcs.url': ['gcs', 'url'],
 };
 
 const ms = (d: Date | null): number | undefined =>
@@ -144,6 +147,7 @@ function docOf(r: Row): DocumentRow {
     ['deletedByUserId', r.deleted_by_user_id],
     ['s3', r.s3],
     ['azureBlob', r.azure_blob],
+    ['gcs', r.gcs],
     ['local', r.local],
     ['idempotencyKey', r.idempotency_key],
     ['idempotencyFingerprint', r.idempotency_fingerprint],
@@ -202,6 +206,7 @@ function versionsOf(list: unknown): unknown[] {
     const out = keep(v, VERSION_FIELDS);
     if (v?.s3) out.s3 = keep(v.s3, ['url']);
     if (v?.azureBlob) out.azureBlob = keep(v.azureBlob, ['url']);
+    if (v?.gcs) out.gcs = keep(v.gcs, ['url']);
     if (v?.local) out.local = keep(v.local, ['url', 'localPath']);
     return out;
   });
@@ -263,6 +268,9 @@ function setClauses(p: Params, set: Record<string, unknown>): string[] {
         break;
       case 'azureBlob':
         out.push(`azure_blob = ${p.add(json(storageInfo(v, ['url'])))}::jsonb`);
+        break;
+      case 'gcs':
+        out.push(`gcs = ${p.add(json(storageInfo(v, ['url'])))}::jsonb`);
         break;
       case 'local':
         out.push(
@@ -344,6 +352,7 @@ async function insert(
     ['is_deleted', i.isDeleted ?? false],
     ['s3', json(storageInfo(i.s3, ['url']))],
     ['azure_blob', json(storageInfo(i.azureBlob, ['url']))],
+    ['gcs', json(storageInfo(i.gcs, ['url']))],
     ['local', json(storageInfo(i.local, ['url', 'localPath']))],
     ['storage_vendor', i.storageVendor],
     ['idempotency_key', i.idempotencyKey ?? null],
@@ -377,6 +386,7 @@ async function insert(
     'custom_metadata',
     's3',
     'azure_blob',
+    'gcs',
     'local',
     'artifact_set',
   ]);
@@ -1507,8 +1517,9 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
             AND ($5::jsonb IS NULL OR $5::jsonb->>(e->>'version') IN (
               COALESCE(e->'s3'->>'localPath', e->'s3'->>'url'),
               COALESCE(e->'azureBlob'->>'localPath', e->'azureBlob'->>'url'),
+              COALESCE(e->'gcs'->>'localPath', e->'gcs'->>'url'),
               COALESCE(e->'local'->>'localPath', e->'local'->>'url')))
-            THEN (e - 's3' - 'azureBlob' - 'local') || jsonb_build_object('prunedAt', $4::bigint) ELSE e END ORDER BY i), '[]'::jsonb)
+            THEN (e - 's3' - 'azureBlob' - 'gcs' - 'local') || jsonb_build_object('prunedAt', $4::bigint) ELSE e END ORDER BY i), '[]'::jsonb)
           FROM jsonb_array_elements(version_history) WITH ORDINALITY AS t(e, i))
         WHERE org_id = $1 AND id = $2`,
         [
