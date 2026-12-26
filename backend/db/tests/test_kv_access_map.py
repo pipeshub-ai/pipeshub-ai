@@ -155,7 +155,7 @@ _DEAD = "named in config_node_constants, read by no code"
 _LIST = "listed in encrypted_store.py as stored unencrypted, not read there"
 # Reachable from a service's entry module but never read by it at run time, with why.
 _COMMON_NOT_READ = {
-    "/services/connectors/*": _CONN, "/services/oauth/*": _CONN, "/services/oauth-code-claims/*": _CONN,
+    "/services/connectors/*": _CONN, "/services/oauth/*": _CONN,
     "/services/oauths/*": _TOOLS, "/services/toolset*": _TOOLS,
     "/services/api-toolsets*": _TOOLS, "/services/mcp*": _TOOLS, "/services/agents/*": _QUERY, "/services/webSearch": _QUERY,
     "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "

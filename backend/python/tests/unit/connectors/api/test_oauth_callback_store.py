@@ -38,7 +38,7 @@ LOGGER = "app.test.oauth_callback_store"
 EVENT = "http.request.end"
 OLD = {"access_token": "at-old", "refresh_token": "rt-old"}
 NEW = {"access_token": "at-new", "refresh_token": "rt-new"}
-CLAIMS = "/services/oauth-code-claims/"
+CLAIMS = "/services/oauth/code-claims/"
 
 
 class FlakyKV(InMemoryKeyValueStore):
