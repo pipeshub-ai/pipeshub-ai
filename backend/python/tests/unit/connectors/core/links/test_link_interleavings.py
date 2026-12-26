@@ -22,6 +22,7 @@ from app.connectors.core.base.data_processor.link_phase2 import (
 )
 from app.models.entities import RecordType
 from tests.unit.connectors.core.links.link_world import (
+    FULL_BUDGET,
     MUTATIONS,
     ORG,
     READ_COMMITTED,
@@ -33,7 +34,8 @@ from tests.unit.connectors.core.links.link_world import (
     run_world,
 )
 
-pytestmark = pytest.mark.timeout(900)
+# A bounded world takes seconds; the bound fails a test that grows past it instead of the job at its limit.
+pytestmark = pytest.mark.timeout(900 if FULL_BUDGET else 300)
 
 MODES = [READ_COMMITTED, SNAPSHOT]
 
