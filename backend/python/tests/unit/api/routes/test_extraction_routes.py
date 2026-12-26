@@ -955,10 +955,12 @@ async def test_a_classify_refused_for_model_access_in_the_service_fails_the_stag
 
     for answer, fails in ((wire.json(), True), ({**wire.json(), "error_code": ExtractionLLMError.code}, False)):
         reply = httpx.Response(424, json=answer)
-        with patch.object(client, "_post_for_job", new=AsyncMock(return_value=reply)), watch_refusals() as seen:
-            with pytest.raises(ExtractionClientError):
+        with patch.object(client, "_post_for_job", new=AsyncMock(return_value=reply)):
+            with watch_refusals(), pytest.raises(ExtractionClientError):
                 await client.classify(BlocksContainer(blocks=[], block_groups=[]), "org-123")
-            result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
+            # A fresh watcher, so only a refusal the stage itself passes on can fail it.
+            with watch_refusals() as seen:
+                result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
         assert result.outcome is StageOutcome.RETRY
         # Any other failed call is still retried.
         final = _fail_refused_model_access(result, seen)

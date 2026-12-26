@@ -142,11 +142,22 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
   };
 }
 
-const LITELLM_PROXY = 'litellmProxy';
+// The gateway providers whose background work goes out with the connection's service key, and where an admin allows
+// that key a model.
+const BACKGROUND_KEY_ALLOWED_IN: ReadonlyMap<string, string> = new Map([
+  ['litellmProxy', 'in LiteLLM'],
+  ['openAICompatible', 'in your gateway'],
+]);
 // The only kinds background work calls through a gateway. The others are left out: image, speech and decision checks
 // send the model's own key (image and speech reach the proxy's /health; decision builds its client with `apiKey`), and
 // the AI service has no health check at all for a stored ocr, slm, reasoning or multiModal entry (it answers 400).
 const BACKGROUND_CALLS: ReadonlySet<string> = new Set(['llm', 'embedding']);
+// The AI service's check codes for a call refused for usage, not for the model or the key (`health.py`).
+const LIMIT_REFUSALS: ReadonlySet<string> = new Set([
+  'rate_limit',
+  'quota_exceeded',
+  'budget_exceeded',
+]);
 
 /** A connection member's configuration once these forwarding settings are applied to it. */
 function forwardingConfiguration(
@@ -177,7 +188,7 @@ function forwardingConfiguration(
 }
 
 /**
- * Whether background work (indexing, extraction) on this LiteLLM model will go out with the connection's service key
+ * Whether background work (indexing, extraction) on this gateway model will go out with the connection's service key
  * instead of the model's own key once the settings are saved. The same rule as the AI service's `background_api_key`.
  */
 function usesBackgroundKey(
@@ -187,7 +198,7 @@ function usesBackgroundKey(
 ): boolean {
   if (
     !BACKGROUND_CALLS.has(modelType) ||
-    entry.provider !== LITELLM_PROXY ||
+    !BACKGROUND_KEY_ALLOWED_IN.has(entry.provider) ||
     !body.enabled ||
     body.serviceAuth !== 'apiKey'
   ) {
@@ -211,7 +222,7 @@ function backgroundKeyTarget(entry: AIModelConfiguration): string {
 }
 
 /**
- * LiteLLM can allow the service key fewer models than each model's own key, and nothing else tries the key before
+ * A gateway can allow the service key fewer models than each model's own key, and nothing else tries the key before
  * indexing does: the model checks run with the model's own key. So each model of the connection is checked with the
  * settings applied (a check is sent as the service, with the service key) before anything is saved.
  * `checked` maps each model tried to `backgroundKeyTarget`; null when no model uses the key.
@@ -293,13 +304,23 @@ async function checkBackgroundKey(
         status: result.status,
       };
     }
+    // A rate limit or a spent budget says nothing about which models the key may use, and its message says what to do.
+    if (result.reasonCode && LIMIT_REFUSALS.has(result.reasonCode)) {
+      return {
+        status: 400,
+        refusal: {
+          status: 'error',
+          message: `The check of the service API key for background work with ${name} was turned down: ${result.message} Nothing was saved.`,
+        },
+      };
+    }
     return {
       status: 400,
       refusal: {
         status: 'error',
         message:
           `The service API key for background work can't be used with ${name}: ${result.message} ` +
-          'Nothing was saved. Allow this model for the key in LiteLLM, or clear the key.',
+          `Nothing was saved. Allow this model for the key ${BACKGROUND_KEY_ALLOWED_IN.get(entry.provider) ?? 'in your gateway'}, or clear the key.`,
       },
     };
   }

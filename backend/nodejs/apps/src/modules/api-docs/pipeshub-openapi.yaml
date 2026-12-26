@@ -91371,7 +91371,7 @@ paths:
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
         A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
-        On a LiteLLM connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
+        On a LiteLLM or OpenAI Compatible connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -91421,7 +91421,7 @@ paths:
                 serviceApiKey:
                   type: string
                   maxLength: 512
-                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. A key of only spaces is refused.
+                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. Strings are trimmed first, so a key of only spaces also clears it.
       responses:
         '200':
           description: Settings written
@@ -91437,7 +91437,7 @@ paths:
                   updated:
                     type: integer
         '400':
-          description: Invalid settings, a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`), or a LiteLLM service key for background work that one of the connection's models refused (`status` and `message`). Nothing is stored.
+          description: Invalid settings, a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`), or a gateway service key for background work that one of the connection's models refused (`status` and `message`). Nothing is stored.
           content:
             application/json:
               schema:
@@ -91479,8 +91479,41 @@ paths:
                         enum: [error]
                       message:
                         type: string
+        '502':
+          description: The provider failed while answering the check of a model with the service key for background work, so the key was neither accepted nor refused. Nothing was saved; try again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: A stored setting this route needs cannot be used just now (`ErrorResponse`, see `ConfigUnavailable`), or the check of a model with the service key for background work answered 503, so the key was neither accepted nor refused. Nothing was saved.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
         '504':
           description: The check of a model with the service key for background work timed out (the check's own answer), or the request to the AI service did not answer in time (`ErrorResponse`), so the key was neither accepted nor refused. Nothing is stored; send the request again.
           content:

@@ -1873,11 +1873,12 @@ class TestDefaultTemperatureProviderGating:
         "openai.gpt-6-luna",
         "gpt-6.1-sol",
     ])
-    def test_litellm_proxy_sends_no_temperature_to_models_that_refuse_it(self, model) -> None:
-        """LiteLLM answers 400 UnsupportedParamsError for temperature=0.2 on these."""
+    @pytest.mark.parametrize("provider", [LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value])
+    def test_a_gateway_sends_no_temperature_to_models_that_refuse_it(self, model, provider) -> None:
+        """LiteLLM answers 400 UnsupportedParamsError for temperature=0.2 on these, also behind OpenAI Compatible."""
         from langchain_core.messages import HumanMessage
 
-        llm = get_generator_model(LLMProvider.LITELLM_PROXY.value, self._base_config(model))
+        llm = get_generator_model(provider, self._base_config(model))
 
         assert "temperature" not in llm._get_request_payload([HumanMessage(content="hi")])
 
@@ -1889,10 +1890,11 @@ class TestDefaultTemperatureProviderGating:
         "gpt-5-chat-latest",
         "openai/gpt-5.2-chat-latest",
     ])
-    def test_litellm_proxy_keeps_the_configured_temperature_for_other_models(self, model) -> None:
+    @pytest.mark.parametrize("provider", [LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value])
+    def test_a_gateway_keeps_the_configured_temperature_for_other_models(self, model, provider) -> None:
         from langchain_core.messages import HumanMessage
 
-        llm = get_generator_model(LLMProvider.LITELLM_PROXY.value, self._base_config(model))
+        llm = get_generator_model(provider, self._base_config(model))
 
         assert llm._get_request_payload([HumanMessage(content="hi")])["temperature"] == 0.6
 
@@ -1957,14 +1959,14 @@ class TestDefaultTemperatureProviderGating:
         assert mock_cls.call_args.kwargs["temperature"] == 0.6
 
     @patch("langchain_openai.ChatOpenAI")
-    def test_openai_compatible_gpt5_name_still_forces_temperature_regardless_of_flag(self, mock_cls):
-        """The gpt-5.x name heuristic is independent of the provider gate —
-        it still applies even without `isReasoning` set explicitly."""
+    def test_openai_compatible_gpt5_name_sends_no_temperature_regardless_of_flag(self, mock_cls):
+        """The gpt-5.x name heuristic is independent of the provider gate. Behind a gateway the model may be Bedrock's,
+        which refuses any temperature, so none is sent and OpenAI's own takes its default of 1."""
         mock_cls.return_value = MagicMock()
         config = self._base_config("gpt-5.6-luna")
         get_generator_model(LLMProvider.OPENAI_COMPATIBLE.value, config)
         call_kwargs = mock_cls.call_args.kwargs
-        assert call_kwargs["temperature"] == 1
+        assert call_kwargs["temperature"] is None
 
 
 # ---------------------------------------------------------------------------
