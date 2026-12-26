@@ -158,6 +158,9 @@ describe("another person's answer whose label names memories", () => {
       if (label !== CASES[7]?.[1]) {
         Object.assign(rows.at(-1) as Fields, { sourcesRead: none, sourcesGiven: undefined });
         expect(await last(), 'without lists').to.equal(shown);
+        // Its lists were kept, but don't say that a memory reached it.
+        Object.assign(rows.at(-1) as Fields, { sourcesGiven: none });
+        expect(await last(), 'with lists that do not say so').to.equal(shown);
       }
     });
 
@@ -271,10 +274,30 @@ describe("another person's answer whose label names memories", () => {
       });
     });
 
-    it('is asked of no run whose lists were kept', async () => {
+    it('is asked of no run whose lists were kept, where they or its label say that none did', async () => {
       turn(naming(), { sourcesRead: none });
+      turn({ complete: false, sources: [] }, { sourcesRead: { ...none, memories: false } });
       expect(await last()).to.equal('open');
       expect(asked).to.deep.equal([]);
+    });
+
+    it("with both lists, but no word of a memory and a label that isn't whole: its run tells", async () => {
+      turn({ complete: false, sources: [] }, { sourcesRead: none });
+      const toldNext = async (): Promise<unknown> => (await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)).memories;
+      expect(await last()).to.equal('open');
+      expect(await toldNext()).to.equal(undefined);
+      given.add(String(rows.at(-1)?.runId));
+      expect(await last()).to.equal('no_access');
+      expect(await toldNext()).to.equal(true);
+      isDown = true;
+      expect(await last()).to.equal('access_check_unavailable');
+    });
+
+    it('a copy that kept its lists is judged by its label, and shown where that names no memory', async () => {
+      turn(naming('m-private'), { runId: undefined, copied: true, sourcesRead: none });
+      expect(await last()).to.equal('no_access');
+      turn(naming(), { runId: undefined, copied: true, sourcesRead: none });
+      expect(await last()).to.equal('open');
     });
   });
 
@@ -292,7 +315,7 @@ describe("another person's answer whose label names memories", () => {
   });
 
   it('answers no memory reached cost nothing more', async () => {
-    for (let i = 0; i < 3; i += 1) turn(naming(), { sourcesRead: none });
+    for (let i = 0; i < 3; i += 1) turn(naming(), { sourcesRead: { ...none, memories: false } });
     expect(reasons(await read(CAROL))).to.deep.equal(['open', 'open', 'open']);
     expect([labelReads, world.sessionReads.length]).to.deep.equal([0, 0]);
   });

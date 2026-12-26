@@ -1334,14 +1334,12 @@ const labelVerdicts = async <M extends ViewerMessage>(
     const row = m as {
       copied?: unknown;
       runId?: unknown;
-      sourcesGiven?: unknown;
     };
     const reached = reachedByMemory(m);
-    // One whose lists were kept says so itself; only a harness run is given a memory. A copy names no run to ask.
+    // One whose list says none did needs no other word; only a harness run is given a memory. A copy names no run to ask.
     if (
-      !reached &&
-      ((row.sourcesGiven != null && !readIsUnknown(m)) ||
-        (row.runId == null && !(row.copied === true && readIsUnknown(m))))
+      saysNoMemory(m) ||
+      (!reached && row.runId == null && row.copied !== true)
     )
       continue;
     const before = settled.get(idOfValue(m._id) ?? '');
@@ -1387,6 +1385,14 @@ const labelVerdicts = async <M extends ViewerMessage>(
         if (label?.complete === true && memories.length > 0)
           named.set(m, memories);
         else if (listsSayMemory(m)) settle(m, ANSWER_LOST);
+        else if (
+          (label?.complete === true && keptBothLists(m)) ||
+          // A copy names no run to ask: one that kept its list is judged by that.
+          ((m as { runId?: unknown }).runId == null &&
+            !reachedByMemory(m) &&
+            !readIsUnknown(m))
+        )
+          settle(m, null);
         else older.push(m);
       }
       // Kept before a label or a list named memories, so the run's own journal tells.
@@ -3228,11 +3234,14 @@ const memoryGivers = async (
         copied?: boolean;
         label?: unknown;
         runId?: string | null;
-        sourcesGiven?: unknown;
       };
       if (reachedByMemory(m)) return true;
-      if (row.sourcesGiven != null && !readIsUnknown(m)) return false;
-      if (row.runId == null) return row.copied === true || row.label != null;
+      if (saysNoMemory(m)) return false;
+      const kept = keptBothLists(m);
+      if (kept && parseTurnLabel(row.label ?? undefined)?.complete === true)
+        return false;
+      if (row.runId == null)
+        return !kept && (row.copied === true || row.label != null);
       try {
         return (await memoryReached?.(orgId, row.runId)) !== false;
       } catch {
@@ -3603,6 +3612,24 @@ const listsSayMemory = (row: object): boolean => {
   return (
     parseSourcesRead(m.sourcesRead)?.memories === true ||
     parseSourcesGiven(m.sourcesGiven)?.memories === true
+  );
+};
+
+/** Whether both lists of an answer were kept: its label is then from after labels named memories. */
+const keptBothLists = (row: object): boolean =>
+  ((row as { sourcesGiven?: unknown }).sourcesGiven ?? null) !== null &&
+  !readIsUnknown(row);
+
+/** Whether an answer says itself that no memory reached it. A list stored before lists said so leaves that open. */
+const saysNoMemory = (row: object): boolean => {
+  const m = row as { messageType?: unknown; sourcesRead?: unknown };
+  return (
+    !reachedByMemory(row) &&
+    (parseSourcesRead(m.sourcesRead)?.memories === false ||
+      // A bare error holds nothing its run was given.
+      (m.messageType === 'error' &&
+        (m.sourcesRead ?? null) === null &&
+        keptBothLists(row)))
   );
 };
 

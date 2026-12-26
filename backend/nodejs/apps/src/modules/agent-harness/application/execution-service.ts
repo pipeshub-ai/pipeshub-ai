@@ -1690,11 +1690,11 @@ export class ExecutionService {
       run.runId,
     );
     const label = labelWithRead(await this.turnLabel(run, events, work), own);
-    const read =
+    const read = withMemories(
+      own,
       (label.memories?.length ?? 0) > 0 ||
-      (await this.hasMemory(run.orgId, events, run.runId))
-        ? withMemories(own)
-        : own;
+        (await this.hasMemory(run.orgId, events, run.runId)),
+    );
     const stored = read !== undefined ? { sourcesRead: read } : {};
     // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
     const storable = (part: Record<string, unknown>): boolean =>

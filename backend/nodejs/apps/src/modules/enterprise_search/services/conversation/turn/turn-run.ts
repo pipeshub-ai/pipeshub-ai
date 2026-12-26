@@ -43,6 +43,10 @@ export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage => {
   const runId = run.lease?.runId ?? run.runId ?? runIdOfRow(message);
   return {
     ...message,
+    // Only a harness run is given a memory. What an earlier answer took from one counts by `sourcesGiven`.
+    ...(message.sourcesRead && {
+      sourcesRead: { ...message.sourcesRead, memories: false },
+    }),
     ...(run.requestedBy && { requestedBy: String(run.requestedBy) }),
     ...(run.inReplyTo && { inReplyTo: String(run.inReplyTo) }),
     ...(runId !== undefined && { runId }),
