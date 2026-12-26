@@ -975,7 +975,8 @@ class Outlook:
 
         sent = await self.client.me_messages_message_send(message_id=draft["id"])
         if not sent.success:
-            if not 400 <= (graph_error_status(sent.error) or 0) < 500:  # the answer was lost, so Outlook may have sent it
+            status = graph_error_status(sent.error) or 0
+            if status == 408 or not 400 <= status < 500:  # the answer was lost, so Outlook may have sent it
                 return False, json.dumps({"error": (
                     f"Outlook did not confirm that the {what} was sent (message id {draft['id']}). It may have been: tell "
                     "the user to look in Sent Items and Drafts, and don't send it again before they say it is not there."

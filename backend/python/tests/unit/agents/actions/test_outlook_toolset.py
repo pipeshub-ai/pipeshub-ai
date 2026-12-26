@@ -626,7 +626,7 @@ class TestReplyTools:
         ol.client.me_delete_messages.assert_awaited_once_with(message_id="DRAFT")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("lost", ["Outlook API call failed: ", "Code: 504 gateway"])
+    @pytest.mark.parametrize("lost", ["Outlook API call failed: ", "Code: 504 gateway", "Read timeout (status 408)"])
     async def test_a_reply_that_may_have_been_sent_is_not_called_failed(self, lost) -> None:
         ol = _replying(to=[ANA], me_messages_message_send=AsyncMock(return_value=_mock_graph_response(success=False, error=lost)))
         err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA]))
