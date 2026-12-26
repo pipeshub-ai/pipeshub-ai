@@ -401,7 +401,9 @@ async def test_health_image_probe_asks_for_a_decision_on_key_providers(monkeypat
         "app.services.embeddings.multimodal.factory.MultimodalEmbeddingFactory.create",
         side_effect=RuntimeError("stop"),
     ) as create, pytest.raises(_ImageEmbeddingSettingsError):
-        await _probe_image_embedding({"provider": provider, "configuration": {}}, "m", 8, MagicMock())
+        await _probe_image_embedding(
+            {"provider": provider, "configuration": {}}, "m", 8, MagicMock(), dense_embeddings=MagicMock(),
+        )
     assert create.call_args.args[0].allow_ambient_credentials is True
     assert seen == [{"provider": provider, "configuration": {}}]
 
@@ -672,7 +674,7 @@ async def test_health_probe_reads_the_real_secret_field_name() -> None:
     ), pytest.raises(_ImageEmbeddingSettingsError):
         await _probe_image_embedding(
             {"provider": "bedrock", "configuration": {"awsAccessKeyId": "AK", "awsAccessSecretKey": "SK"}},
-            "m", 1024, MagicMock(),
+            "m", 1024, MagicMock(), dense_embeddings=MagicMock(),
         )
     assert captured["config"].aws_secret_access_key == "SK"
 
@@ -709,7 +711,7 @@ async def test_health_image_probe_reports_missing_bedrock_keys_as_credentials_re
         "app.services.embeddings.multimodal.factory.MultimodalEmbeddingFactory.create",
         return_value=BedrockMultimodalProvider(model_name="m", aws_access_key_id="AK"),
     ), patch("boto3.client") as client, pytest.raises(CredentialsRequiredError) as raised:
-        await _probe_image_embedding(config, "m", 1024, MagicMock())
+        await _probe_image_embedding(config, "m", 1024, MagicMock(), dense_embeddings=MagicMock())
     client.assert_not_called()
 
     response = await _model_setup_failed_response("embedding model", config, "m", raised.value)

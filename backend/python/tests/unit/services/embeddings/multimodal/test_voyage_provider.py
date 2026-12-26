@@ -68,3 +68,22 @@ class TestVoyageMultimodalProvider:
     def test_provider_name(self) -> None:
         provider = VoyageMultimodalProvider(dense_embeddings=MagicMock())
         assert provider.provider_name == "voyage"
+
+    @pytest.mark.parametrize(("model", "expected"), [
+        ("voyage-multimodal-3", True),
+        ("voyage-multimodal-3.5", True),
+        ("voyage-3.5", False),  # a text model would embed the image's base64 as text
+    ])
+    def test_only_a_multimodal_model_supports_images(self, model: str, expected: bool) -> None:
+        provider = VoyageMultimodalProvider(dense_embeddings=MagicMock(model=model))
+        assert provider.supports_multimodal() is expected
+
+    def test_a_real_voyage_model_is_read_by_its_name(self) -> None:
+        from app.utils.custom_embeddings import VoyageEmbeddings
+
+        dense = VoyageEmbeddings(model="voyage-multimodal-3.5", voyage_api_key="pa-test-key")
+        assert VoyageMultimodalProvider(dense_embeddings=dense).supports_multimodal() is True
+
+    @pytest.mark.parametrize("dense_embeddings", [None, MagicMock()])
+    def test_no_model_name_means_no_image_support(self, dense_embeddings) -> None:
+        assert VoyageMultimodalProvider(dense_embeddings=dense_embeddings).supports_multimodal() is False

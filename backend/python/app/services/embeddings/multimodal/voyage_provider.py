@@ -1,4 +1,4 @@
-"""Voyage native multimodal image embedding (voyage-multimodal-3).
+"""Voyage native multimodal image embedding (voyage-multimodal-*).
 
 Delegates to the already-multimodal-aware LangChain ``Embeddings`` instance
 (``app.utils.custom_embeddings.VoyageEmbeddings``), which knows how to turn a
@@ -22,6 +22,7 @@ from app.services.llm_gateway.embedding_gateway import (
     get_embedding_gateway,
 )
 from app.services.llm_gateway.wire import refused_by_allowance
+from app.utils.custom_embeddings import is_voyage_multimodal_model
 from app.utils.error_class import failure_reason
 
 _CONCURRENCY_LIMIT = 5
@@ -34,6 +35,10 @@ class VoyageMultimodalProvider(IMultimodalEmbeddingProvider):
     ) -> None:
         self.dense_embeddings = dense_embeddings
         self.logger = logger
+
+    def supports_multimodal(self) -> bool:
+        # Only a voyage-multimodal* model embeds images; any other model would embed the image's base64 as text.
+        return is_voyage_multimodal_model(getattr(self.dense_embeddings, "model", None))
 
     @property
     def provider_name(self) -> str:
