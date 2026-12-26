@@ -13663,6 +13663,7 @@
        "class": "MemoryService",
        "access": "SharedCitationService",
        "actors": "fake:schedules.actors",
+       "chats": "fake:sessions",
        "choices": "undefined",
        "journal": "ExecutionService",
        "logger": "fake:logger",
@@ -14118,6 +14119,7 @@
     "records": "fake:recordAccess"
    },
    "actors": "fake:schedules.actors",
+   "chats": "fake:sessions",
    "choices": "undefined",
    "journal": {
     "class": "ExecutionService",
