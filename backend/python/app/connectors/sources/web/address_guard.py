@@ -55,6 +55,8 @@ from app.utils.web_fetch_proxy import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from aiohttp import (
         ClientHandlerType,
         ClientMiddlewareType,
@@ -296,6 +298,7 @@ def guarded_session_kwargs(
     https_only: bool = False,
     operator_hosts: bool = True,
     trusted_proxy_hosts: frozenset[str] = frozenset(),
+    connector_class: Callable[..., aiohttp.TCPConnector] = aiohttp.TCPConnector,
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
@@ -322,6 +325,8 @@ def guarded_session_kwargs(
 
     ``trusted_proxy_hosts`` are proxy hosts the resolver never refuses, for a session whose own
     proxy settings send it through them; the hosts sent through the proxy are the caller's to check.
+
+    ``connector_class`` builds the session's connector (a read-only connector's, which checks each request).
     """
     allow_private = allow_private and not public_https_only
     use_operator_hosts = operator_hosts and not public_https_only
@@ -332,7 +337,7 @@ def guarded_session_kwargs(
         if ca_file:
             connector_kwargs["ssl"] = ssl.create_default_context(cafile=ca_file)
     return {
-        "connector": aiohttp.TCPConnector(
+        "connector": connector_class(
             resolver=GuardedResolver(
                 allow_private=allow_private,
                 allowed_hosts=use_operator_hosts,
@@ -355,10 +360,13 @@ def guarded_session_kwargs(
 
 def create_guarded_session(
     *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True,
-    middlewares: tuple[ClientMiddlewareType, ...] = (), **kwargs: object,
+    middlewares: tuple[ClientMiddlewareType, ...] = (),
+    connector_class: Callable[..., aiohttp.TCPConnector] = aiohttp.TCPConnector, **kwargs: object,
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``; ``middlewares`` run after the address guard's."""
-    session_kwargs = guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts)
+    session_kwargs = guarded_session_kwargs(
+        allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts, connector_class=connector_class,
+    )
     session_kwargs["middlewares"] = (*session_kwargs["middlewares"], *middlewares)  # type: ignore[misc]
     return aiohttp.ClientSession(
         **aiohttp_tracing("public_web"),

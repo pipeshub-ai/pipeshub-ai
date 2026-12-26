@@ -24,7 +24,11 @@ import requests
 from requests.adapters import HTTPAdapter
 from yarl import URL
 
-from app.sources.client.http.read_only import ReadOnlyMiddleware, SourceWriteRefused
+from app.sources.client.http.read_only import (
+    ReadOnlyConnector,
+    ReadOnlyMiddleware,
+    SourceWriteRefused,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -61,6 +65,8 @@ class ClientCensus:
 def _recording(init: Any, kept: list[Any]) -> Any:  # noqa: ANN401
     def __init__(self: Any, *args: object, **kwargs: object) -> None:  # noqa: ANN401
         init(self, *args, **kwargs)
+        # An aiohttp session drops its connector when it closes: keep what it was built with.
+        self._census_connector = getattr(self, "_connector", None)
         kept.append(self)
     return __init__
 
@@ -109,9 +115,15 @@ async def assert_every_client_refuses_writes(
     for aiohttp_session in aiohttp_sessions:
         guards = [m for m in aiohttp_session._middlewares if isinstance(m, ReadOnlyMiddleware)]
         assert guards, "an aiohttp session was built without the read-only middleware"
+        # A request may replace the middlewares (middlewares=()), never the connector.
+        connector = aiohttp_session._census_connector
+        assert isinstance(connector, ReadOnlyConnector), "an aiohttp session was built without the read-only connector"
         for method, url in writes:
+            request = SimpleNamespace(method=method, url=URL(url), headers={})
             with pytest.raises(SourceWriteRefused):
-                await guards[0](SimpleNamespace(method=method, url=URL(url), headers={}), async_tripwire)
+                await guards[0](request, async_tripwire)
+            with pytest.raises(SourceWriteRefused):
+                await connector.connect(request, [], None)  # type: ignore[arg-type]
     checked = len(httpx_clients) + len(sessions) + len(aiohttp_sessions)
     assert checked, "the census saw no client"
     return checked

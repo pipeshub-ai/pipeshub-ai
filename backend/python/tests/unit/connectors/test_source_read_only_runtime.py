@@ -440,7 +440,8 @@ class TestTheCensusFindsEveryUnguardedClient:
     async def test_the_guarded_clients_pass(self, guard, monkeypatch: pytest.MonkeyPatch) -> None:
         census = ClientCensus().watch(monkeypatch)
         credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
-        await aiohttp.ClientSession(middlewares=(guard.aiohttp_middleware(),)).close()
+        await aiohttp.ClientSession(middlewares=(guard.aiohttp_middleware(),),
+                                    connector=guard.aiohttp_connector_class()()).close()
         guard.httpx_client()
         box_network_session(4, read_only=guard)
         client = await BoxClient.build_with_config(
