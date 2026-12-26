@@ -805,6 +805,20 @@ export class MongoExecutionStore
     }));
   }
 
+  async putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean> {
+    const written = await AgentRunModel.updateOne(
+      { orgId: eq(orgId), runId: eq(runId), revision, status: 'queued' },
+      [{ $set: { notBefore: { $add: [this.time.expr(), ms] } } }],
+      { ...MAJORITY_WRITE, updatePipeline: true },
+    );
+    return written.matchedCount === 1;
+  }
+
   async relaxRequirement(
     orgId: string,
     runId: string,

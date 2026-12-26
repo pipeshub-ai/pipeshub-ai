@@ -21,7 +21,7 @@ const wordsOf = (turn: Record<string, unknown>): string =>
  * Whether everything a run was given of its chat's earlier turns may still be told to the person it runs for: asked
  * again for a run that goes on after a wait, whose model reads those turns again. Only something it was given and may
  * not be told any more counts: access that got wider, or a message written since, changes nothing. A run whose host
- * chose its turns, and a child, which was given none, are the same.
+ * chose its turns is the same, and so is a child: its caller asks about the run that started it.
  */
 export const checkGivenHistory = async (
   check: SenderHistoryCheck | undefined,

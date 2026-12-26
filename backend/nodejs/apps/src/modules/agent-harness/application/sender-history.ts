@@ -34,7 +34,10 @@ export interface SenderHistory {
   };
   /** What the answers it is given used, and what it picks that its sender can't open (`SourcesGiven`): its own answer is then judged by it too. */
   given: SourcesGiven;
-  /** The runs of others whose answers the chat shows the sender whole: no other answer of theirs is given. */
+  /**
+   * The runs of others whose answers the reader check shows the sender whole: no other answer of theirs is given. The
+   * label check is not told here, so an answer the chat shows by its label alone is not among them.
+   */
   shownRuns?: string[];
   /** The check could not answer for a source (the access service or the time was out): what it leaves out is unknown. */
   unchecked?: true;

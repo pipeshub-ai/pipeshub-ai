@@ -5,20 +5,26 @@
  */
 import { expect } from 'chai';
 import { ChildRunService } from '../../../../../src/modules/agent-harness/application/child-run-service';
-import type { SenderHistory } from '../../../../../src/modules/agent-harness/application/sender-history';
+import type { SenderHistory, SenderHistoryCheck } from '../../../../../src/modules/agent-harness/application/sender-history';
 import { InteractionService } from '../../../../../src/modules/agent-harness/application/interaction-service';
 import { JournalService } from '../../../../../src/modules/agent-harness/application/journal-service';
-import { ExecutionService } from '../../../../../src/modules/agent-harness/application/execution-service';
+import {
+  ADMISSION_CHECK_HOLDS_MS,
+  CLAIM_NEXT_CANDIDATES,
+  ExecutionService,
+  HISTORY_CHECK_BACKOFF_MS,
+} from '../../../../../src/modules/agent-harness/application/execution-service';
+import { knowledgeLimitOf, runWithRequestContext } from '../../../../../src/libs/context/request-context';
 import { HarnessUnavailableError } from '../../../../../src/modules/agent-harness/domain/errors';
 import { APPROVAL_WAIT_ENV, HarnessRun } from '../../../../../src/modules/agent-harness/domain/execution';
 import { inlineContentRef } from '../../../../../src/modules/agent-harness/domain/run-content';
 import { principalRefFor } from '../../../../../src/modules/agent-harness/domain/run-spec';
-import { ExecutionStore } from '../../../../../src/modules/agent-harness/ports/execution-store';
+import { ClaimSubject, ExecutionStore } from '../../../../../src/modules/agent-harness/ports/execution-store';
 import { agentDefinition } from '../agent-definition';
 import { testCipher } from '../data-protection';
 import { workerEvent } from '../journal-fixtures';
 import { HARNESS_ENABLED } from '../rollout';
-import { ContractHarness, DURABLE_CAPABILITIES, START, conflictCode } from './harness';
+import { ContractHarness, DURABLE_CAPABILITIES, START, Tenant, conflictCode } from './harness';
 
 const HOUR = 60 * 60_000;
 const LEASE = 60_000;
@@ -100,13 +106,15 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
         ...over,
       });
     /** The second turn of a chat, working. */
-    const working = async (check: SenderHistory = OPEN): Promise<HarnessRun> => {
-      const turn = { agentKey: 'agent-1', authorization: 'Bearer user', deadlineMs: 24 * HOUR };
+    const working = async (check: SenderHistory = OPEN, person: Partial<Tenant> = {}): Promise<HarnessRun> =>
+      h.claim(await queued(check, person), 'worker-a', LEASE);
+    const queued = async (check: SenderHistory = OPEN, person: Partial<Tenant> = {}): Promise<HarnessRun> => {
+      const turn = { ...person, agentKey: 'agent-1', authorization: 'Bearer user', deadlineMs: 24 * HOUR };
       h.setSenderHistory(async () => check);
       const first = await h.admit(turn);
       await commit(await h.claim(first.run, 'worker-0', LEASE), 'done', { status: 'completed', outcome: 'answer' });
       const { run } = await h.admit({ ...turn, sessionId: first.sessionId });
-      return h.claim(run, 'worker-a', LEASE);
+      return run;
     };
     const errorOf = async (run: HarnessRun): Promise<unknown> =>
       (await h.backend.journal.readRun(run.orgId, run.runId, 0, 100)).find((event) => event.type === 'run.failed')?.data?.['errorType'];
@@ -186,9 +194,58 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
           continue;
         }
         h.setSenderHistory(async () => OPEN);
+        h.setNow(START + HISTORY_CHECK_BACKOFF_MS);
         const claimed = await h.claim(await get(run), 'worker-b', LEASE);
         expect(claimed.status).to.equal('running');
         await commit(claimed, 'done', { status: 'completed', outcome: 'answer' });
+      }
+    });
+
+    const poll = () => h.service.claimNext({ role: 'dispatched', workerId: 'w', attemptId: 'attempt-w', leaseDurationMs: LEASE });
+
+    it('runs whose check cannot answer never keep another organization waiting; they are tried again later', async () => {
+      const { orgId } = h.newTenant();
+      const stuck: HarnessRun[] = [];
+      for (let n = 0; n < CLAIM_NEXT_CANDIDATES; n += 1) {
+        const run = await working(OPEN, { ...h.newTenant(), orgId });
+        await answer(await ask(run));
+        stuck.push(run);
+      }
+      h.setNow(START + 1);
+      const healthy = await working(OPEN, h.newTenant());
+      await answer(await ask(healthy));
+      h.setSenderHistory(async (query) => {
+        if (query.orgId === orgId) throw new Error('conversation store down');
+        return OPEN;
+      });
+      expect((await poll())?.run.runId).to.equal(healthy.runId);
+      for (const run of stuck) expect((await get(run)).status).to.equal('queued');
+      expect(await poll()).to.equal(null);
+      h.setSenderHistory(async () => OPEN);
+      h.setNow(START + 1 + HISTORY_CHECK_BACKOFF_MS);
+      expect(stuck.map(({ runId }) => runId)).to.include((await poll())?.run.runId);
+    });
+
+    it('a check that never answers is given up on before the worker gives up on its claim', async function () {
+      this.timeout(30_000);
+      for (let n = 0; n < 2; n += 1) await answer(await ask(await working(OPEN, h.newTenant())));
+      h.setSenderHistory(() => new Promise(() => undefined));
+      const started = Date.now();
+      expect(await poll()).to.equal(null);
+      expect(Date.now() - started).to.be.lessThan(9_000);
+    });
+
+    it('a first claim long after the admission asks again; one soon after it does not', async () => {
+      for (const [waitedMs, status] of [
+        [ADMISSION_CHECK_HOLDS_MS - 1, 'running'],
+        [ADMISSION_CHECK_HOLDS_MS, 'failed'],
+      ] as const) {
+        h.setNow(START);
+        const run = await queued();
+        h.setSenderHistory(async () => leavingOut('one'));
+        h.setNow(START + waitedMs);
+        await h.claim(run, 'worker-a', LEASE).catch(() => undefined);
+        expect((await get(run)).status).to.equal(status);
       }
     });
 
@@ -233,8 +290,8 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       expect((await h.claim(await get(run), 'worker-b', LEASE)).status).to.equal('running');
     });
 
-    /** `h.service` over a store that says the run was given the answer of another person's run. */
-    const givenAnothers = (): ExecutionService =>
+    /** `h.service` over a store whose claim subjects read as `change` makes them. */
+    const serviceWhere = (change: (subject: ClaimSubject) => ClaimSubject, check: SenderHistoryCheck): ExecutionService =>
       new ExecutionService({
         store: new Proxy(h.backend.executionStore, {
           get: (target, property) => {
@@ -242,9 +299,7 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
             if (property === 'readClaimSubject')
               return async (orgId: string, runId: string) => {
                 const subject = await target.readClaimSubject(orgId, runId);
-                return subject === null
-                  ? null
-                  : { ...subject, audience: { sessionRole: 'owner', ownerRef: 'p_actor', ownRuns: [], visibleRuns: ['run-of-carol'] } };
+                return subject === null ? null : change(subject);
               };
             return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
           },
@@ -254,8 +309,14 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
         history: h.backend.history ?? null,
         inputs: h.backend.inputs ?? null,
         capabilities: DURABLE_CAPABILITIES,
-        senderHistory: () => async () => checkNow(),
+        senderHistory: () => check,
       });
+    /** The run was given the answer of another person's run. */
+    const givenAnothers = (): ExecutionService =>
+      serviceWhere(
+        (subject) => ({ ...subject, audience: { sessionRole: 'owner', ownerRef: 'p_actor', ownRuns: [], visibleRuns: ['run-of-carol'] } }),
+        async () => checkNow(),
+      );
     let checkNow: () => Promise<SenderHistory> | SenderHistory;
 
     it("another person's answer it was given: shown still, it goes on; hidden or gone, it ends; unknown, it waits", async () => {
@@ -275,7 +336,64 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       }
     });
 
+    it("a child that starts from an earlier engine's state is judged by what its parent was given; any other child goes on", async () => {
+      const children = new ChildRunService({
+        runs: h.backend.executionStore,
+        inputs: h.backend.inputs,
+        children: h.backend.childRuns!,
+        journals: new JournalService(h.backend.payloads, testCipher()),
+      });
+      for (const [carries, now, status] of [
+        [true, leavingOut('one'), 'failed'],
+        [true, OPEN, 'running'],
+        [false, leavingOut('one'), 'running'],
+      ] as const) {
+        h.setNow(START);
+        const run = await working();
+        const { childRunId } = await children.spawn(
+          { orgId: run.orgId, runId: run.runId, workerId: run.workerId!, attemptId: run.attemptId!, fence: run.fence },
+          { invocationId: 't1.0', goal: 'fix it', grants: {} },
+        );
+        const child = await h.claim((await h.service.get(run.orgId, childRunId))!, 'worker-c', LEASE);
+        h.setNow(START + 2 * LEASE);
+        await serviceWhere((subject) => {
+          if (!carries || subject.run.runId !== childRunId) return subject;
+          const spec = subject.pinned!.spec as { extensions?: Record<string, unknown> };
+          const own = spec.extensions?.['x.pipeshub'] as Record<string, unknown> | undefined;
+          return {
+            ...subject,
+            pinned: { ...subject.pinned!, spec: { ...spec, extensions: { ...spec.extensions, 'x.pipeshub': { ...own, engineCarry: { runId: 'run-before' } } } } as never },
+          };
+        }, async () => now)
+          .claim({ orgId: child.orgId, runId: childRunId, workerId: 'worker-d', attemptId: 'attempt-d', leaseDurationMs: LEASE })
+          .catch(() => undefined);
+        expect((await get(child)).status).to.equal(status);
+        if (status === 'failed') await expectEnded(child);
+      }
+    });
+
     describe('before a decision sets it going', () => {
+      it('a decision with a token limited to some knowledge never ends it; the next claim asks as the person', async () => {
+        for (const isLost of [false, true]) {
+          const run = await ask(await working());
+          // What the limit leaves out reads as closed while the request of the person's token is under way.
+          h.setSenderHistory(async ({ actorId }) =>
+            isLost || knowledgeLimitOf(actorId) !== undefined ? leavingOut('one') : OPEN,
+          );
+          await runWithRequestContext(
+            { rootId: 'r', userId: run.actorId, knowledgeLimit: { apps: ['app-1'], recordGroups: [], records: [] } },
+            async () => {
+              await h.service.recheckHistory(run.orgId, run.runId, async () => false);
+              await answer(run);
+            },
+          );
+          expect((await get(run)).status).to.equal('queued');
+          await h.claim(await get(run), 'worker-b', LEASE).catch(() => undefined);
+          if (isLost) await expectEnded(run);
+          else expect((await get(run)).status).to.equal('running');
+        }
+      });
+
       it('one a worker still holds ends too: the worker’s next commit is refused', async () => {
         const run = await working();
         await commit(run, 'ask', undefined, [askEvent()]);

@@ -238,7 +238,7 @@ type CheckedHistory = Pick<
   | 'sourcesGivenThrough'
 >;
 
-/** With `shownRuns`: the other participants' runs whose answers the chat shows the sender; absent where nothing checks. */
+/** With `shownRuns`: the other participants' runs whose answers the reader check shows the sender; absent where nothing checks. */
 type HistoryChecked = CheckedHistory & { shownRuns?: ReadonlySet<string> };
 
 /** What a turn's question picks to search, for the check of what its sender can open; undefined when it picks nothing. */
@@ -621,11 +621,7 @@ export class RunAdmissionService {
     }
     // Before the policy steps: a turn whose history leaves answers out is given no memory that could carry them.
     const { shownRuns, ...history } = await this.checkedHistory(request);
-    const checked = withQuestionSources(
-      history,
-      request,
-      this.questionSources,
-    );
+    const checked = withQuestionSources(history, request, this.questionSources);
     Object.assign(command, checked);
     if (checked.pinnedHistory !== undefined)
       request = { ...request, pinnedHistory: checked.pinnedHistory };
@@ -1110,7 +1106,7 @@ export class RunAdmissionService {
    * remembered: the run pins them, the next admission asks again. Read before
    * the store's transaction (the check is a call to the record authority); a
    * turn that ends after this read is simply not among them. Any failure
-   * lists none. With `shownRuns`, only those the chat shows the sender too:
+   * lists none. With `shownRuns`, only those the reader check shows the sender too:
    * the check a run that goes on after a wait is held to (`checkGivenHistory`).
    */
   private async visibleRuns(

@@ -807,6 +807,23 @@ export class PgExecutionStore
     }));
   }
 
+  async putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean> {
+    return inOrgTransaction(orgId, async (_tx, k) => {
+      const { rowCount } = await k.query(
+        `/* pipeshub:harness.runs_put_off */ UPDATE harness.runs
+          SET doc = jsonb_set(doc, '{notBefore}', to_jsonb($4::double precision))
+          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $3`,
+        [orgId, runId, revision, (await this.time.now(k)) + ms],
+      );
+      return rowCount === 1;
+    });
+  }
+
   async relaxRequirement(
     orgId: string,
     runId: string,

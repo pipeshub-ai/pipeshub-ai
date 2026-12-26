@@ -199,6 +199,16 @@ export interface ExecutionStore {
     requires: RunRequirements,
   ): Promise<boolean>;
   /**
+   * Puts a queued run's `notBefore` `ms` past the store's now, so the queue moves on to other runs meanwhile. A
+   * compare-and-set on `revision`: false when the run moved.
+   */
+  putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean>;
+  /**
    * Queued runs that require `feature` and that a worker was refused for at
    * least `waitedMs` ago (DB time), oldest wait first, with whether a claim
    * already pinned their spec (DUR2: no live worker serves the feature).

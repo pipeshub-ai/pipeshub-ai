@@ -118,7 +118,9 @@ import {
   resolutionJournalEvents,
   runAsksKey,
 } from '../domain/interactions';
-import { isWorkingJob } from '../domain/run-lists';
+import { isWorkingJob, listedCarry } from '../domain/run-lists';
+import { withTimeout } from '../../../libs/services/cache/fail-fast-cache';
+import { knowledgeLimitOf } from '../../../libs/context/request-context';
 import {
   APPROVAL_NOT_POSSIBLE_MESSAGE,
   notApprovableAsks,
@@ -212,6 +214,25 @@ export const CLAIM_NEXT_CANDIDATES = 5;
 export const WAITING_SCAN_LIMIT = 20;
 /** How long a run waits in the queue after the payload store failed it. */
 export const PAYLOAD_STORE_BACKOFF_MS = 30_000;
+
+/** How long a run waits in the queue after the check of what it was given could not answer. */
+export const HISTORY_CHECK_BACKOFF_MS = 30_000;
+/** The longest one such check may take: a worker waits 10 s for its claim. */
+const HISTORY_CHECK_TIMEOUT_MS = 5000;
+/** A claim-next that has spent this long starts no other candidate, so its last check still ends in time. */
+export const CLAIM_NEXT_BUDGET_MS = 3000;
+/** A first claim this long after the admission asks again what the admission had checked. */
+export const ADMISSION_CHECK_HOLDS_MS = 60_000;
+
+/** A claim refused because the check of what the run was given could not answer: the run is put off. */
+class HistoryUnansweredError extends HarnessConflictError {
+  constructor() {
+    super(
+      'RUN_NOT_CLAIMABLE',
+      'What the run was given of its chat could not be checked',
+    );
+  }
+}
 
 /** Journal page size for the run tree's skipped connects (WP-64). */
 const SKIP_SCAN_PAGE = 500;
@@ -873,7 +894,8 @@ export class ExecutionService {
   /**
    * A run that goes on after a wait (an approval, a child, a lost worker) reads the earlier turns it was admitted with
    * again: once one of them may not be told to its actor any more, the run ends and they ask again. A check that can't
-   * answer leaves it queued, until its deadline ends it. A first claim follows its admission's own check.
+   * answer puts it off, so the queue moves on to other runs, until its deadline ends it. A first claim soon after the
+   * admission follows the admission's own check.
    */
   private async refuseChangedHistory(
     subject: ClaimSubject,
@@ -882,26 +904,56 @@ export class ExecutionService {
     const { run } = subject;
     // One that waits for a person is no claim's to end; one without its history is failed for that.
     if (
-      run.fence === 0 ||
+      (run.fence === 0 &&
+        this.clock.now() - run.createdAt < ADMISSION_CHECK_HOLDS_MS) ||
       history === 'not_visible' ||
       (run.status !== 'queued' && !WORKER_OWNED_RUN_STATUSES.has(run.status))
     )
       return;
-    const verdict = await this.givenHistory(subject, history);
+    const verdict = await withTimeout(
+      this.givenHistory(subject, history),
+      HISTORY_CHECK_TIMEOUT_MS,
+    ).catch((): GivenHistoryVerdict => 'unknown');
     if (verdict === 'same') return;
-    if (verdict === 'changed') await this.endForChangedHistory(run);
+    if (verdict === 'unknown') {
+      await this.store.putOff(
+        run.orgId,
+        run.runId,
+        run.revision,
+        HISTORY_CHECK_BACKOFF_MS,
+      );
+      throw new HistoryUnansweredError();
+    }
+    await this.endForChangedHistory(run);
     throw new HarnessConflictError(
       'RUN_NOT_CLAIMABLE',
-      verdict === 'changed'
-        ? 'What the run was given of its chat changed'
-        : 'What the run was given of its chat could not be checked',
+      'What the run was given of its chat changed',
     );
   }
 
-  private givenHistory(
-    { run, audience }: ClaimSubject,
+  /**
+   * A child is given no turns of the chat. One that starts from an earlier engine's state (`engineCarry`) holds what
+   * that engine was told, so it is judged by what the run that started it was given.
+   */
+  private async givenHistory(
+    subject: ClaimSubject,
     history: HistoryTurnEntry[] | null,
   ): Promise<GivenHistoryVerdict> {
+    const { run, audience } = subject;
+    if (run.parent !== undefined) {
+      if (listedCarry(subject.pinned?.spec) === null) return 'same';
+      const above = await this.store.readClaimSubject(
+        run.orgId,
+        run.parent.runId,
+      );
+      if (above === null) return 'changed';
+      const parent = { ...above, run: await this.inputs.open(above.run) };
+      if (parent.run.parent !== undefined) return 'same';
+      const given = await this.admittedHistory(parent);
+      return given === 'not_visible'
+        ? 'unknown'
+        : this.givenHistory(parent, given);
+    }
     return checkGivenHistory(this.senderHistory(), {
       run,
       turns: history ?? run.input?.previousConversations ?? [],
@@ -927,7 +979,8 @@ export class ExecutionService {
    * Before a person's decision sets a run going: the same check, with `othersPass` for the other participants' answers
    * the run was given, which only the person's own credential answers in full. A changed one ends the run, held by a
    * worker or not (its next commit is refused), and the decision with it; a check that can't answer refuses the
-   * decision, and the ask stays open.
+   * decision, and the ask stays open. A decision made with a token limited to some knowledge is not asked about here:
+   * what that token leaves out says nothing of what the person may open, and the run's next claim asks as the person.
    */
   async recheckHistory(
     orgId: string,
@@ -935,7 +988,12 @@ export class ExecutionService {
     othersPass?: (runIds: readonly string[]) => Promise<boolean>,
   ): Promise<void> {
     const read = await this.store.readClaimSubject(orgId, runId);
-    if (read === null || TERMINAL_RUN_STATUSES.has(read.run.status)) return;
+    if (
+      read === null ||
+      TERMINAL_RUN_STATUSES.has(read.run.status) ||
+      knowledgeLimitOf(read.run.actorId) !== undefined
+    )
+      return;
     const subject = { ...read, run: await this.inputs.open(read.run) };
     const history = await this.admittedHistory(subject);
     if (history === 'not_visible') return;
@@ -1045,11 +1103,12 @@ export class ExecutionService {
         sightedFeatures(command.worker.features),
       );
     }
+    const started = performance.now();
     const order: ClaimOrder =
       command.aboveClass !== undefined
         ? { above: command.aboveClass }
         : { floor: this.floor.next() };
-    const candidates = await this.store.nextClaimable(
+    let candidates = await this.store.nextClaimable(
       command.role,
       T_CLAIM_MS,
       CLAIM_NEXT_CANDIDATES,
@@ -1063,14 +1122,20 @@ export class ExecutionService {
     ) {
       await this.markWaiting(command, command.worker);
     }
-    for (const candidate of candidates) {
+    let hasPutOff = false;
+    for (
+      let candidate = candidates.shift();
+      candidate !== undefined;
+      candidate = candidates.shift()
+    ) {
+      const { orgId, runId } = candidate;
       try {
         // The per-run phase runs as the candidate's org, as the cross-org pick found it.
-        return await forEnumeratedOrg(candidate.orgId, CLAIM_JOB, () =>
+        return await forEnumeratedOrg(orgId, CLAIM_JOB, () =>
           this.claimRun(
             {
-              orgId: candidate.orgId,
-              runId: candidate.runId,
+              orgId,
+              runId,
               workerId: command.workerId,
               attemptId: command.attemptId,
               leaseDurationMs: command.leaseDurationMs,
@@ -1083,10 +1148,12 @@ export class ExecutionService {
         );
       } catch (error) {
         if (!isSkippableClaimError(error)) throw error;
+        hasPutOff ||= error instanceof HistoryUnansweredError;
         this.logger.debug(
           'run.claim_next_skipped',
           harnessLogMeta('run.claim_next_skipped', {
-            ...candidate,
+            orgId,
+            runId,
             role: command.role,
             reason:
               error instanceof HarnessConflictError
@@ -1097,6 +1164,19 @@ export class ExecutionService {
                     ? error.errorType
                     : 'not_found',
           }),
+        );
+      }
+      if (!hasPutOff) continue;
+      // Runs put off held the places of others: read on, while the worker still waits for the answer.
+      if (elapsedMs(started) >= CLAIM_NEXT_BUDGET_MS) return null;
+      if (candidates.length === 0) {
+        hasPutOff = false;
+        candidates = await this.store.nextClaimable(
+          command.role,
+          T_CLAIM_MS,
+          CLAIM_NEXT_CANDIDATES,
+          command.worker,
+          order,
         );
       }
     }

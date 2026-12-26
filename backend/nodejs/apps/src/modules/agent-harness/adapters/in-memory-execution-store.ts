@@ -1280,6 +1280,18 @@ export class InMemoryExecutionStore
       .map(([key, run]) => ({ run: copy(run), pinned: this.pins.has(key) }));
   }
 
+  async putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean> {
+    const run = this.runs.get(scope(orgId, runId));
+    if (run?.status !== 'queued' || run.revision !== revision) return false;
+    run.notBefore = this.clock.now() + ms;
+    return true;
+  }
+
   async relaxRequirement(
     orgId: string,
     runId: string,
