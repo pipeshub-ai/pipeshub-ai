@@ -690,9 +690,10 @@ class CollectionRegistry:
             # No epoch orders this write against another writer's, so it adds the entry or replaces the one judged above.
             # One recorded since, maybe for another model, is judged like any other.
             # A stored value that names no model leaves nothing to judge, so it is replaced like an absent one.
-            if known != entry and not await self._manifest_store.record(
+            written = known != entry and await self._manifest_store.record(
                 entry, only_if_absent=known is None, over_malformed=True, only_if_still=known
-            ):
+            )
+            if not written and await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True) != entry:
                 await self._record_in_manifest(name, ctx, embedding_size)
             return
         await self._manifest_store.record(entry)
