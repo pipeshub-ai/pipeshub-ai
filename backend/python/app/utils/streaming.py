@@ -88,7 +88,7 @@ from app.utils.error_class import (
 )
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
-from app.utils.llm import LLMUnavailableError
+from app.utils.llm import LLMUnavailableError, provider_cannot_serve_now
 from app.utils.logger import create_logger
 from app.utils.message_chunks import merge_message_chunks_off_loop
 from app.utils.opik import get_llm_invoke_config, get_opik_tracer
@@ -1388,9 +1388,9 @@ async def invoke_with_structured_output_and_reflection(
             first and every reflection retry), excluding the wait for an
             indexing slot. A timed-out call counts as a failed attempt.
         raise_call_errors: Raise the first call's error (a timeout, an outage),
-            and the last reflection call's timeout, instead of returning None,
-            so a caller can tell a starved call from a reply that did not fit
-            the schema.
+            the last reflection call's timeout, and a reflection the provider
+            cannot serve now, instead of returning None, so a caller can tell a
+            starved call from a reply that did not fit the schema.
         prompt_cache: The cache strategy ``messages`` were built with (its
             ``system`` block); its ``finalize`` is applied here. If the provider
             refuses a cache parameter or marker, that call (the first or a
@@ -1609,6 +1609,9 @@ Respond only with valid JSON that matches the schema."""
                 raise
             except Exception as reflection_error:
                 if raise_unavailable and isinstance(reflection_error, LLMUnavailableError):
+                    raise
+                # Not a reply that did not fit: the correction could not be asked for now.
+                if raise_call_errors and provider_cannot_serve_now(reflection_error):
                     raise
                 if raise_truncated and isinstance(reflection_error, TruncatedReplyError):
                     raise

@@ -1028,7 +1028,7 @@ async def _parse_file(
                 },
             )
         except LLMUnavailableError as exc:
-            # The model provider could not serve a call (VLM OCR): not a fault of the parsing service. As a 500 the client
+            # The model provider could not serve a call (VLM OCR, a table): not a fault of the parsing service. As a 500 the client
             # re-sent the whole parse and charged its breaker for it; a 424 is neither, and the indexer retries the record.
             logger.warning(
                 "Parse deferred: provider=%s, the model provider could not serve (%s)",
@@ -1042,10 +1042,12 @@ async def _parse_file(
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "The model provider could not serve; retry later",
                         # ``sent`` as the extraction service's 424 carries it: a refusal before any request left (an open
-                        # circuit) is waited for by the indexer without counting a delivery, as in process.
+                        # circuit), and a throttle that named a wait (``rate_limited``), are waited for by the indexer
+                        # without counting a delivery, as in process.
                         "details": {
                             "requestId": message_id, "error_type": type(exc).__name__,
                             "sent": exc.sent, "retry_after": exc.retry_after,
+                            "rate_limited": getattr(exc, "rate_limited", False) is True,
                         },
                     },
                 },

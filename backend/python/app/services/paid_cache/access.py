@@ -268,6 +268,13 @@ def start_run(
     )
 
 
+def retry_buys_nothing_twice() -> bool:
+    """Whether the record in flight can be handed back and retried without paying again for an answer it already has:
+    each one so far is stored. False with no record in flight (nothing to hand back) and with the cache off."""
+    identity, run = ambient_identity(), current_run()
+    return identity is not None and run is not None and run.matches(*identity) and run.unstored == 0
+
+
 async def complete_run(
     run: RunScope | None, config_service: "ConfigurationService", logger: logging.Logger | None = None,
     *, sweep: bool = False,

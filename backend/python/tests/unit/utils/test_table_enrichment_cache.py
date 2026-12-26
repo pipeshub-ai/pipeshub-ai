@@ -242,7 +242,7 @@ async def test_csv_header_detection_and_generation_are_cached(store: MemoryResul
 
     detections, generations = _Calls(), _Calls()
 
-    async def structured(llm: object, messages: list, model: type) -> object:
+    async def structured(llm: object, messages: list, model: type, **_k: object) -> object:
         if model is CSVHeaderDetection:
             detections.n += 1
             return CSVHeaderDetection(has_headers=True, num_header_rows=1, confidence="high", reasoning="first row")
@@ -263,7 +263,7 @@ async def test_csv_header_detection_and_generation_are_cached(store: MemoryResul
 
 async def test_a_header_list_of_the_wrong_length_is_not_stored(store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch) -> None:
 
-    async def structured(llm: object, messages: list, model: type) -> object:
+    async def structured(llm: object, messages: list, model: type, **_k: object) -> object:
         return TableHeaders(headers=["only-one"])
 
     monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
@@ -277,7 +277,7 @@ async def test_excel_header_detection_is_cached(store: MemoryResultStore, monkey
 
     calls = _Calls()
 
-    async def structured(llm: object, messages: list, model: type) -> object:
+    async def structured(llm: object, messages: list, model: type, **_k: object) -> object:
         calls.n += 1
         return ExcelHeaderDetection(has_headers=True, num_header_rows=1, confidence="high", reasoning="top row")
 

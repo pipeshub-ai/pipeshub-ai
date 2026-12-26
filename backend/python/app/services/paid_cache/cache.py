@@ -359,8 +359,7 @@ class PaidResultCache:
         """
         scope = self._scope_of(key)
         if not (enabled() and PAID_RESULT_ROUTES.available):
-            await self._stop_if_orphan(key, "call")
-            return _plain(await compute())
+            return await self._unstored(key, compute, scope)
         path = key.relative_path()
         if not writes_enabled():
             return await self._read_only(key, path, compute, scope, validate)
@@ -408,8 +407,14 @@ class PaidResultCache:
                 self._count(key, "hit")
                 return value
         self._count(key, "miss")
+        return await self._unstored(key, compute, scope)
+
+    async def _unstored(self, key: CacheKey, compute: Callable[[], Awaitable[Any]], scope: RunScope | None) -> Any:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
         await self._stop_if_orphan(key, "call")
-        return _plain(await compute())
+        value = _plain(await compute())
+        if scope is not None:
+            scope.unstored += 1
+        return value
 
     async def purge_record(self, org_id: str, record_id: str, *, before_ms: int | None = None) -> None:
         """Removes every stored result of the record (a refresh; the record goes on). Raises on a storage failure.
