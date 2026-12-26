@@ -293,7 +293,7 @@ async def test_the_sweep_leaves_a_job_on_hold_until_the_hold_ends(monkeypatch: p
         # Touched: it does not fill the next pass's page.
         assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).scanned == 0
     hold.held.return_value = False
-    h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
+    h.clock.advance(60_001)  # the last one was paused: it does not wait for another backstop
     assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 1
 
 

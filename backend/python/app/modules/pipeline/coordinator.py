@@ -444,7 +444,10 @@ class Coordinator:
             with for_org(state.org_id, job="stage_sweep"):
                 if not await work_held(state.org_id, state.connector_id, models=True):
                     return False
-                _ = await self._states.cas(state.key, expected=state.status, new=state.status)
+                # As an unpublished claim, a paused one too: the first pass after the hold sends it, not one a whole backstop later.
+                _ = await self._states.cas(
+                    state.key, expected=state.status, new=ProgressStatus.QUEUED, patch=StageStatePatch(published_at_ms=None)
+                )
                 return True
 
         queued = await self._states.stale(
