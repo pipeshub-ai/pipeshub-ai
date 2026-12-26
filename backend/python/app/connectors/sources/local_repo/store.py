@@ -660,6 +660,17 @@ class Repo:
         # the per-user quota is read and then spent across several of the user's repositories.
         self._user_lock = _lock_for(f"user:{self.dir.parent}")
         self.limits = limits()
+        # Set by a caller that may change only the repository of this connector: ``diff``, ``store`` and a commit are then refused, as on a removed
+        # repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
+        self.only_connector_id: str | None = None
+
+    def _belongs_to(self, connector_id: str | None) -> bool:
+        """Whether the repository is the connector's (None: whichever it is). Call it under the repository's lock."""
+        return connector_id is None or read_json_object(self.dir / "repo.json").get("connectorId") == connector_id
+
+    def _refuse_another_connectors(self) -> None:
+        if not self._belongs_to(self.only_connector_id):
+            raise FileNotFoundError(str(self.dir))
 
     # ------------------------------------------------------------ state
     def exists(self) -> bool:
@@ -1259,12 +1270,13 @@ class Repo:
         with db.read() as conn:
             return bool(ManifestDB.get_meta(conn, "schema_version"))
 
-    def update_meta(self, *, incarnation: str | None = None, **updates: Any) -> bool:  # noqa: ANN401
+    def update_meta(self, *, incarnation: str | None = None, only_connector_id: str | None = None, **updates: Any) -> bool:  # noqa: ANN401
         """``save_meta`` for a repository that still exists: False, and nothing written, when it was removed. A sync that ends after its repository was
         removed must not make it again (``save_meta`` starts a new repository). With ``incarnation``, only while the repository under the key is still
-        that one: a write meant for a removed repository never lands on the one registered again in its place."""
+        that one: a write meant for a removed repository never lands on the one registered again in its place; with ``only_connector_id``, only while
+        it still belongs to that connector."""
         with self._lock:
-            if not self.exists() or not self.is_incarnation(incarnation):
+            if not self.exists() or not self.is_incarnation(incarnation) or not self._belongs_to(only_connector_id):
                 return False
             self.save_meta(**updates)
             return True
@@ -1391,6 +1403,7 @@ class Repo:
         key (``on_published`` would otherwise be told of a build of the replacement)."""
         expected = incarnation
         with self._lock:
+            self._refuse_another_connectors()
             if expected is not None and not self.is_incarnation(expected):
                 raise FileNotFoundError(str(self.dir))
             db = self._db(create=True)
@@ -1468,6 +1481,7 @@ class Repo:
         with self._lock:
             if not self.exists():
                 raise FileNotFoundError(str(self.dir))
+            self._refuse_another_connectors()
             self._db(create=True)
             return self.current_incarnation()
 
@@ -2489,6 +2503,7 @@ class Repo:
         out, lim = Diff(), self.limits
         doomed: list[str] = []
         with self._lock:
+            self._refuse_another_connectors()
             started = _perf()
             db = self._db()
             if db is None:
@@ -2611,6 +2626,7 @@ class Repo:
         with self._user_lock, self._user_file_lock(), self._lock:
             if not self.exists():
                 raise FileNotFoundError(str(self.dir))  # removed (a purge of the user's folder) while this batch waited: nothing is made again
+            self._refuse_another_connectors()
             db = self._db(create=True)
             self.objects.mkdir(parents=True, exist_ok=True)
             user_total = self.user_bytes()
@@ -2821,7 +2837,7 @@ class Repo:
         ``only_connector_id``: remove it only while it still belongs to that connector. A delete that runs later (the connector's deletion is an
         event) must not take the files of a repository that was registered again under the same key in the meantime."""
         with self._lock:
-            if only_connector_id is not None and read_json_object(self.dir / "repo.json").get("connectorId") != only_connector_id:
+            if not self._belongs_to(only_connector_id):
                 logger.info("local repo: a repository now belongs to another connector; its files are left", extra={"repo_key": self.key})
                 return False
             with _builds_guard:
