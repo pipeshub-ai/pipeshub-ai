@@ -150,6 +150,55 @@ async def test_watchdog_thread_reports_a_blocked_loop(logger, caplog) -> None:
     stall_lines = [w for w in _warnings(caplog) if "has not run for" in w]
     assert len(stall_lines) == 1
     assert "test_watchdog_thread_reports_a_blocked_loop" in stall_lines[0]
+    # The loop thread stood still in one call, so its stack is not qualified.
+    assert "was running while this stack was read" not in stall_lines[0]
+
+
+def test_a_stack_read_while_the_loop_thread_moves_says_so(logger, caplog, monkeypatch) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
+    in_first, leave_first, in_second, release = (threading.Event() for _ in range(4))
+
+    def first_step() -> None:
+        in_first.set()
+        leave_first.wait(5)
+
+    def second_step() -> None:
+        in_second.set()
+        release.wait(5)
+
+    def two_steps() -> None:
+        first_step()
+        second_step()
+
+    format_stack = loop_lag_monitor.traceback.format_stack
+
+    def format_while_the_thread_moves(frame, limit=None) -> list[str]:
+        lines = format_stack(frame, limit=limit)
+        leave_first.set()
+        assert in_second.wait(5)
+        return lines
+
+    thread = threading.Thread(target=two_steps)
+    thread.start()
+    try:
+        assert in_first.wait(5)
+        monitor._loop_thread_id = thread.ident
+        monitor._last_tick = clock.now
+        clock.now += 3.0
+        with monkeypatch.context() as patched, caplog.at_level(logging.WARNING, logger=logger.name):
+            patched.setattr(loop_lag_monitor.traceback, "format_stack", format_while_the_thread_moves)
+            assert monitor.check_stalled() is True
+    finally:
+        leave_first.set()
+        release.set()
+        thread.join()
+
+    warnings = _warnings(caplog)
+    assert len(warnings) == 1
+    assert warnings[0].startswith("Event loop worker has not run for 2.5s; it is executing:\n")
+    assert "first_step" in warnings[0]
+    assert "was running while this stack was read" in warnings[0].splitlines()[-1]
 
 
 async def _yield_to_the_monitor() -> None:
