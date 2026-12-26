@@ -4319,6 +4319,20 @@ class TestNoHelpCenter:
         assert zendesk_connector.full_sync_coverage().complete is False
         assert zendesk_connector._skipped_this_sync == ["Help Center"]
 
+    async def test_a_404_after_a_page_of_categories_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, [])
+        zendesk_connector.data_source.list_categories.side_effect = [
+            _make_response(data={"categories": [{"id": 5}], "next_page": "p2"}),
+            _make_response(success=False, status_code=404, error="refused"),
+        ]
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
 
 class TestHelpCenterHierarchy:
     """Zendesk nests up to five section levels under a flat top-level category. Filed

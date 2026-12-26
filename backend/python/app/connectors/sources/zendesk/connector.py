@@ -2260,7 +2260,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             datasource.list_categories, "categories", refused=refused
         )
         if not categories_complete:
-            if refused == [HttpStatusCode.NOT_FOUND.value] and not await self._stores_help_center():
+            if not categories and refused == [HttpStatusCode.NOT_FOUND.value] and not await self._stores_help_center():
                 self.logger.info("Zendesk: this account has no Help Center")
                 return False
             self._skip("Help Center")
