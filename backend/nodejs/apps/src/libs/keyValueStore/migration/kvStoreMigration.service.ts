@@ -50,19 +50,39 @@ export const GENERATED_KEYS: readonly string[] = [
   '/services/indexing/spendGuard/hmacKey',
 ];
 
-/** The settings etcd holds. A key with a lease expires by itself (a claim, a sign-in state): copied, it would stay. */
-async function etcdSettingNames(etcd: Etcd3): Promise<string[]> {
-  const { kvs } = await etcd.getAll().exec();
-  return kvs
-    .filter((kv) => String(kv.lease || 0) === '0')
-    .map((kv) => kv.key.toString())
-    .filter((name) => name !== MIGRATION_FLAG_KEY);
+/** The names etcd holds, without their values: every value at once would be held in memory for nothing. */
+async function etcdKeys(etcd: Etcd3): Promise<string[]> {
+  const names = await etcd.getAll().keys();
+  return names.filter((name) => name !== MIGRATION_FLAG_KEY);
+}
+
+/**
+ * The value of a setting; null where the key is gone or has a lease. A leased key expires by itself (a claim, a sign-in
+ * state): copied, it would stay.
+ */
+async function etcdSetting(etcd: Etcd3, key: string): Promise<string | null> {
+  const [kv] = (await etcd.get(key).exec()).kvs;
+  return kv && String(kv.lease || 0) === '0' ? kv.value.toString() : null;
+}
+
+/** How the settings in Redis differ from etcd's, by key name. */
+interface EtcdDifference {
+  etcdSettings: number;
+  /** Only etcd holds them. */
+  missing: string[];
+  /** Both hold them, with other values. */
+  changed: string[];
+  /** Only Redis holds them. */
+  extra: string[];
 }
 
 /** `unknown`: the Redis user may not read outside its namespace. */
 export type CopiedOutside = boolean | 'unknown';
-/** How many keys a conflict message names. */
+/** How many keys a message names. */
 const NAMED_KEYS = 20;
+
+const named = (keys: readonly string[]): string =>
+  `${keys.slice(0, NAMED_KEYS).join(', ')}${keys.length > NAMED_KEYS ? `, and ${String(keys.length - NAMED_KEYS)} more` : ''}`;
 
 // An unreachable etcd is not copied from, so stopping it serves where ETCD_URL cannot be removed: Compose sets it
 // itself, and the chart sets it with etcd.enabled.
@@ -294,18 +314,33 @@ export class KVStoreMigrationService {
     const held = await this.redisSettings();
     if (held.every((name) => GENERATED_KEYS.includes(name))) return false;
     const difference = await this.compareWithEtcd(held);
-    return difference === null || difference.changed > 0;
+    return (
+      difference === null ||
+      difference.changed.length + difference.extra.length > 0
+    );
   }
 
-  /** Whether Redis and etcd hold the same settings, neither having one the other lacks. Throws where it cannot tell. */
-  async holdsExactlyEtcd(): Promise<boolean> {
+  /**
+   * What keeps Redis and etcd from holding the same settings, neither having one the other lacks: a line for each kind,
+   * with key names and no values. None where they hold the same; null where etcd cannot be reached.
+   */
+  async differencesFromEtcd(): Promise<string[] | null> {
     const difference = await this.compareWithEtcd(await this.redisSettings());
-    return (
-      difference !== null &&
-      difference.etcdKeys > 0 &&
-      difference.missing === 0 &&
-      difference.changed === 0
-    );
+    if (difference === null) return null;
+    const lines = (
+      [
+        ['Only etcd holds', difference.missing],
+        ['Only Redis holds', difference.extra],
+        ['Redis holds another value for', difference.changed],
+      ] as const
+    )
+      .filter(([, keys]) => keys.length > 0)
+      .map(
+        ([what, keys]) =>
+          `${what} ${String(keys.length)} key(s): ${named(keys)}`,
+      );
+    if (difference.etcdSettings === 0) lines.unshift('etcd holds no settings.');
+    return lines;
   }
 
   /** The settings Redis holds. One with an expiry is a lease of a service already running there. */
@@ -315,14 +350,20 @@ export class KVStoreMigrationService {
     const redis = provider.createClient();
     try {
       const held: string[] = [];
+      let noTtl = false;
       for await (const key of provider.scanKeys(names.pattern())) {
         const name = key.slice(names.prefix.length);
         if (name === MIGRATION_FLAG_KEY) continue;
         // -1: no expiry. The app needs no TTL right of its own, so a user without it has every key counted, which
         // can only stop or warn more.
         const expiry = await redis.ttl(key).catch((error: unknown) => {
-          if ((error as Error).message.startsWith('NOPERM')) return -1;
-          throw error;
+          if (!(error as Error).message.startsWith('NOPERM')) throw error;
+          if (!noTtl)
+            this.logger.warn(
+              'The Redis user may not run TTL, so keys that expire are compared as settings',
+            );
+          noTtl = true;
+          return -1;
         });
         if (expiry === -1) held.push(name);
       }
@@ -332,13 +373,10 @@ export class KVStoreMigrationService {
     }
   }
 
-  /**
-   * Reads both stores and writes neither. `missing`: etcd keys Redis lacks. `changed`: Redis keys that etcd lacks, or
-   * holds with another value. null when etcd cannot be reached.
-   */
+  /** Reads both stores and writes neither. null when etcd cannot be reached. */
   private async compareWithEtcd(
     held: readonly string[],
-  ): Promise<{ etcdKeys: number; missing: number; changed: number } | null> {
+  ): Promise<EtcdDifference | null> {
     if (!(await this.isEtcdAvailable())) return null;
     try {
       await this.connect();
@@ -346,21 +384,26 @@ export class KVStoreMigrationService {
       if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
       const names = this.redisNames();
       const unmatched = new Set(held);
-      const difference = { etcdKeys: 0, missing: 0, changed: 0 };
-      for (const key of await etcdSettingNames(etcd)) {
-        const value = await etcd.get(key).string();
+      const difference: EtcdDifference = {
+        etcdSettings: 0,
+        missing: [],
+        changed: [],
+        extra: [],
+      };
+      for (const key of await etcdKeys(etcd)) {
+        const value = await etcdSetting(etcd, key);
         if (value === null) continue;
-        difference.etcdKeys += 1;
-        if (!unmatched.delete(key)) difference.missing += 1;
+        difference.etcdSettings += 1;
+        if (!unmatched.delete(key)) difference.missing.push(key);
         else if (
           !GENERATED_KEYS.includes(key) &&
           (await redis.get(names.key(key))) !== value
         )
-          difference.changed += 1;
+          difference.changed.push(key);
       }
-      difference.changed += [...unmatched].filter(
+      difference.extra = [...unmatched].filter(
         (name) => !GENERATED_KEYS.includes(name),
-      ).length;
+      );
       return difference;
     } finally {
       await this.disconnect();
@@ -410,7 +453,7 @@ export class KVStoreMigrationService {
       };
 
       // Get all keys from etcd
-      const allKeys = await etcdSettingNames(etcd);
+      const allKeys = await etcdKeys(etcd);
       this.logger.info(`Found ${allKeys.length} keys in etcd`);
 
       // Read everything first, so that a conflict or an unreadable key leaves Redis as it was
@@ -418,11 +461,10 @@ export class KVStoreMigrationService {
       const conflicts: string[] = [];
       for (const key of allKeys) {
         try {
-          // Get value from etcd (raw bytes)
-          const value = await etcd.get(key).string();
+          const value = await etcdSetting(etcd, key);
           if (value === null) {
             result.skippedKeys.push(key);
-            this.logger.debug(`Skipped key (null value): ${key}`);
+            this.logger.debug(`Skipped key (gone or leased): ${key}`);
             continue;
           }
           // the same key, with the value as it is (preserving encryption)
@@ -510,6 +552,8 @@ export class KVStoreMigrationService {
       hosts: [hostWithPort],
       dialTimeout: this.config.etcd.dialTimeout || 5000,
       ...(credentials ? { credentials } : {}),
+      // no limit: the list of names alone can pass gRPC's 4 MiB, and the copy would then fail at every start
+      grpcOptions: { 'grpc.max_receive_message_length': -1 },
     });
 
     // Connect to Redis

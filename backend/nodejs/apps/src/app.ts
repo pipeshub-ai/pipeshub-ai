@@ -117,6 +117,7 @@ import { withDeadline } from './modules/storage/utils/call-deadline';
 import { enforceDataEdition } from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
+  etcdNotCompared,
   etcdCopy,
   etcdNotCopied,
   recordEtcdCopy,
@@ -1934,14 +1935,15 @@ export class Application {
 
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
-      if (
-        !(await migration.holdsExactlyEtcd()) &&
-        // read again: another replica may have moved the record, and saved settings since
-        etcdCopy(process.env) !== 'never'
-      ) {
-        throw (await migration.isMigrationCompleted())
-          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
-          : etcdNotCopied(process.env);
+      const differences = await migration.differencesFromEtcd();
+      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+        // a flag an earlier start set says nothing about what etcd holds now
+        if (!(await migration.isMigrationCompleted()))
+          throw etcdNotCopied(process.env);
+        const { prefix } = migration.redisNames();
+        throw differences === null
+          ? etcdNotCompared(process.env, prefix)
+          : etcdCopiedEarlier(process.env, prefix, differences);
       }
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);

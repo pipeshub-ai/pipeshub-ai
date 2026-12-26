@@ -13,9 +13,34 @@ import {
   GENERATED_KEYS,
 } from '../../../../src/libs/keyValueStore/migration/kvStoreMigration.service'
 
-/** etcd's answer for these keys; a key in `leased` carries a lease. */
-const kvsOf = (keys: Record<string, string>, leased: readonly string[] = []) =>
-  Object.keys(keys).map((k) => ({ key: Buffer.from(k), lease: leased.includes(k) ? '7587' : '0' }))
+/**
+ * etcd as the client shows it: a listing of names, and one key with its value and lease. A listing with the values is
+ * refused, as one above 4 MiB is. A key in `leased` carries a lease.
+ */
+const fakeEtcd = (
+  keys: Record<string, string>,
+  leased: readonly string[] = [],
+  beforeRead?: () => Promise<void>,
+) => ({
+  getAll: () => ({
+    keys: async () => Object.keys(keys),
+    exec: async () => {
+      throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max')
+    },
+  }),
+  get: (k: string) => {
+    const read = async () => (await beforeRead?.(), keys[k])
+    return {
+      string: async () => (await read()) ?? null,
+      exec: async () => {
+        const value = await read()
+        const kv = value === undefined ? [] : [{ value: Buffer.from(value), lease: leased.includes(k) ? '7587' : '0' }]
+        return { kvs: kv }
+      },
+    }
+  },
+  close: async () => {},
+})
 
 describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
   afterEach(() => {
@@ -219,6 +244,16 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     })
 
     describe('private methods', () => {
+      it('takes an answer of any size from etcd: a long list of names or one large value must not stop the copy', async () => {
+        const made = sinon.stub(etcd3, 'Etcd3').callsFake(() => ({ close: async () => {} }) as any)
+        const service = new KVStoreMigrationService(mockConfig)
+        sinon.stub(service as any, 'redisProvider').returns({ createClient: () => ({}) })
+
+        await (service as any).connect()
+
+        expect(made.firstCall.args[0]).to.deep.include({ grpcOptions: { 'grpc.max_receive_message_length': -1 } })
+      })
+
       it('disconnect should handle null clients', async () => {
         const service = new KVStoreMigrationService(mockConfig)
         // Both clients are null by default
@@ -341,8 +376,8 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'connect').resolves()
       sinon.stub(service as any, 'disconnect').resolves()
 
-      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }] }) }
-      const mockGet = { string: sinon.stub().resolves(null) }
+      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGet = { string: sinon.stub().resolves(null), exec: sinon.stub().resolves({ kvs: [] }) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns(mockGet),
@@ -367,8 +402,9 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'connect').resolves()
       sinon.stub(service as any, 'disconnect').resolves()
 
-      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }] }) }
-      const mockGet = { string: sinon.stub().rejects(new Error('etcd read error')) }
+      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const failed = new Error('etcd read error')
+      const mockGet = { string: sinon.stub().rejects(failed), exec: sinon.stub().rejects(failed) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns(mockGet),
@@ -395,10 +431,10 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'setMigrationCompleted').resolves()
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
-      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }, { key: Buffer.from('key2'), lease: '0' }] }) }
+      const mockGetAll = { keys: sinon.stub().resolves(['key1', 'key2']) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
-        get: sinon.stub().returns({ string: sinon.stub().resolves('value') }),
+        get: sinon.stub().returns({ string: sinon.stub().resolves('value'), exec: sinon.stub().resolves({ kvs: [{ value: Buffer.from('value'), lease: '0' }] }) }),
         close: sinon.stub().resolves(),
       }
       ;(service as any).redisClient = {
@@ -430,7 +466,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
         ;(service as any).redisClient = {}
         ;(service as any).etcdClient = {
-          getAll: sinon.stub().returns({ exec: sinon.stub().resolves({ kvs: [] }) }),
+          getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
         }
 
         const result = await service.migrate(options)
@@ -453,10 +489,10 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
       const mockSetStub = sinon.stub().resolves('OK')
-      const mockGetAll = { exec: sinon.stub().resolves({ kvs: [{ key: Buffer.from('key1'), lease: '0' }] }) }
+      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
-        get: sinon.stub().returns({ string: sinon.stub().resolves('val') }),
+        get: sinon.stub().returns({ string: sinon.stub().resolves('val'), exec: sinon.stub().resolves({ kvs: [{ value: Buffer.from('val'), lease: '0' }] }) }),
         close: sinon.stub().resolves(),
       }
       ;(service as any).redisClient = {
@@ -496,11 +532,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           publish: async () => 0,
           quit: async () => 'OK',
         }
-        ;(service as any).etcdClient = {
-          getAll: () => ({ exec: async () => ({ kvs: kvsOf(etcd, hooks.leased) }) }),
-          get: (k: string) => ({ string: async () => (await hooks.beforeRead?.(), etcd[k]) }),
-          close: async () => {},
-        }
+        ;(service as any).etcdClient = fakeEtcd(etcd, hooks.leased, hooks.beforeRead)
       })
       return service
     }
@@ -632,6 +664,28 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(contract.creates.flatMap((c) => c.generated ?? [])).to.deep.equal([...GENERATED_KEYS])
     })
 
+    it('asks etcd for names only: all values in one answer can pass the 4 MiB a client takes', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1' }).migrate()
+      expect(result.error).to.equal(undefined)
+      expect(data.get(a)).to.equal('1')
+    })
+
+    it('fails, writing nothing, when etcd cannot list its keys', async () => {
+      const data = new Map<string, string>()
+      const service = start(data, { '/a': '1' })
+      ;(service as any).connect.callsFake(async () => {
+        ;(service as any).redisClient = { quit: async () => 'OK' }
+        ;(service as any).etcdClient = {
+          getAll: () => ({ keys: async () => Promise.reject(new Error('etcd went away')) }),
+          close: async () => {},
+        }
+      })
+      const result = await service.migrate()
+      expect(result).to.include({ success: false, error: 'etcd went away' })
+      expect(data.size).to.equal(0)
+    })
+
     it('copies no key that has a lease: without its expiry it would stay for good', async () => {
       const data = new Map<string, string>()
       const result = await start(data, { '/a': '1', '/lease': 'x' }, { leased: ['/lease'] }).migrate()
@@ -688,11 +742,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       })
       sinon.stub(service as any, 'connect').callsFake(async () => {
         ;(service as any).redisClient = redisOf(data, forbidOld)
-        ;(service as any).etcdClient = {
-          getAll: () => ({ exec: async () => ({ kvs: kvsOf(etcd) }) }),
-          get: (k: string) => ({ string: async () => etcd[k] }),
-          close: async () => {},
-        }
+        ;(service as any).etcdClient = fakeEtcd(etcd)
       })
       return service
     }
