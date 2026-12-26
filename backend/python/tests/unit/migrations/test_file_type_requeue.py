@@ -271,7 +271,25 @@ async def test_a_raster_image_refused_at_registry_version_7_is_requeued_once() -
     _, config, kafka = await _run(graph, config=config)
     assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r6"]
     assert graph.status("r4") == FTNS and graph.status("r5") == FTNS and graph.status("r7") == FTNS
-    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION == 8
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+
+    _, _, again = await _run(graph, config=config)
+    assert again.events == []
+
+
+async def test_a_mail_file_refused_at_registry_version_8_is_requeued_once() -> None:
+    """Version 9 made .eml indexable: one refused by its extension, or with no name but the mail mime, is taken back.
+    A web archive under the same mime (what `mimetypes` calls it) is still refused, so it is not."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "mail.eml", ext="eml"), _file("r2", "forwarded", ext=None, mime="message/rfc822"),
+        _file("r3", "page.mht", ext="mht", mime="message/rfc822"), _file("r4", "scan.tif", ext="tif"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 8, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+    assert sorted(kafka.ids()) == ["r1", "r2"]
+    assert graph.status("r3") == FTNS and graph.status("r4") == FTNS
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION == 9
 
     _, _, again = await _run(graph, config=config)
     assert again.events == []
