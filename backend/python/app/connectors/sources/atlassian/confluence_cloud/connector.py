@@ -91,6 +91,7 @@ from app.connectors.core.constants import (
     IconPaths,
     OAuthConfigKeys,
 )
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -121,6 +122,9 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
+)
+from app.connectors.sources.atlassian.confluence_cloud.declaration import (
+    confluence_declaration,
 )
 from app.connectors.sources.atlassian.core.adf_markdown import media_reference
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
@@ -176,6 +180,7 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
+from app.models.content_state import content_state_of
 from app.models.entities import (
     AppUser,
     CommentRecord,
@@ -882,6 +887,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         policy = self._client_policy
         reset_at = policy.quota_reset_at if policy else None
         return reset_at if reset_at and self._quota_hit_in_run else None
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return confluence_declaration()
 
     async def init(self) -> bool:
         """Initialize the Confluence connector with credentials and client."""
@@ -3249,9 +3257,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not read the stored records of space {space.short_name}; nothing removed: {e}")
             return False
 
-        settled = True
+        settled = await self._store_content_states(space, stored, existing)
         if not listing.full:
-            settled = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
+            settled = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing) and settled
         else:
             # The content search leaves archived pages out; Confluence still shows them to those
             # allowed, so a full sync keeps them as stored rather than unlinking them.
@@ -3320,6 +3328,24 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 just_listed=listing.full and not listing.resumed,
             ) and settled
         return settled
+
+    async def _store_content_states(self, space: RecordGroup, stored: list[Record], existing: dict[str, str]) -> bool:
+        """Store whether each stored page or blog post is current or archived, from the listing just read to the end.
+
+        The content search never returns an archived page, so the page sync cannot say so; the listing reads every
+        stored item at no extra source call. One batched write per space and type, of only the states that changed.
+        False when it failed, so the caller holds the checkpoint and the next sync writes them.
+        """
+        states = {
+            r.id: state for r in stored
+            if (state := content_state_of(existing.get(r.external_record_id))) is not None
+        }
+        try:
+            await self.data_entities_processor.set_content_states(self.connector_id, states)
+        except Exception as e:
+            log_skipped_part(self.logger, e, f"Could not store the content states of space {space.short_name}")
+            return False
+        return True
 
     async def _resync_moved_pages(
         self, space: RecordGroup, stored: list[Record], parents: dict[str, str], *, just_listed: bool

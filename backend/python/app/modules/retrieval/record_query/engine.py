@@ -26,6 +26,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from app.models.content_state import ContentState
 from app.modules.attributes.definition import ANY_SOURCE
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
@@ -125,6 +126,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
+
+CONTENT_STATE = "content_state"
 
 # Admitted records one query counts before its total is reported as approximate.
 SCAN_CAP = 20_000
@@ -346,6 +349,8 @@ async def run_record_query(
     # A count stopped among records none of which the user can read reads as one
     # that found nothing: "approximate" would say such records exist.
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
+    # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
+    admitted_rows, archived = _split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
@@ -364,6 +369,12 @@ async def run_record_query(
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = _notes(query, walk, approximate=result.approximate)
+    if archived_matched := tally(query, archived).matched:
+        result.archived_not_counted = len(archived_matched)
+        result.notes.append(policy.archived_not_counted(
+            [str(r.get("recordType") or "") for r in archived_matched],
+            None if result.approximate else len(archived_matched),
+        ))
     result.not_exact = _qualifiers(query, walk)
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
@@ -378,6 +389,36 @@ async def run_record_query(
         result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
     )
     return result
+
+
+def leaves_out_archived(query: RecordQuery) -> bool:
+    """Whether ``query`` leaves archived records out: it names content_state nowhere (a condition, nested or added by an
+    extension, the grouping, the aggregate or describe). The query tool has no condition that names a matched record
+    by its own id."""
+    name = CONTENT_STATE
+    conditions = list(walk_conditions(query.where))
+    for cond in _added(query):
+        if cond.resolution is not None:
+            conditions += walk_conditions(list(cond.resolution.conditions))
+    if any(isinstance(c, FieldCondition) and c.field == name for c in conditions):
+        return False
+    by = query.group_by
+    return not (name in query.describe or query.aggregate.field == name or (by is not None and by.field == name))
+
+
+def is_archived(row: Row) -> bool:
+    """A record its source stores as archived; one with no stored state is not stated, and counted."""
+    return str(row.get(field_spec(CONTENT_STATE).row_name) or "").lower() == ContentState.ARCHIVED.value
+
+
+def _split_archived(query: RecordQuery, rows: list[Row]) -> tuple[list[Row], list[Row]]:
+    """``rows`` without the archived ones, and those, when the query leaves archived records out."""
+    if not leaves_out_archived(query):
+        return rows, []
+    kept, archived = [], []
+    for row in rows:
+        (archived if is_archived(row) else kept).append(row)
+    return kept, archived
 
 
 def _page_bounds(
@@ -1096,6 +1137,6 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
 
 __all__ = [
     "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
-    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
+    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
     "row_view", "run_record_query",
 ]

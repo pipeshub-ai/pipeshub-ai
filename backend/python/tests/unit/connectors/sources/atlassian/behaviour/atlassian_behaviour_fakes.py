@@ -199,6 +199,10 @@ class FakeRecordsDb:
         self.fail_delete_for: set[str] = set()
         self.fail_stored_permission_reads = False
         self.kept_records: list[str] = []
+        # Stored content state by record id, and each batch the connector asked to write.
+        self.content_states: dict[str, str] = {}
+        self.content_state_writes: list[dict[str, str]] = []
+        self.fail_content_states = False
         self.full_sync = False
         self.unlinked_record_groups: list[str] = []
         self.fail_group_listing = False
@@ -312,6 +316,20 @@ class FakeRecordsDb:
             key=lambda r: r.id,
         )
         return [r for r in rows if after_key is None or r.id > after_key][:limit]
+
+    async def set_content_states(self, connector_id: str, states: dict[str, Any]) -> int:
+        """As the processor: nothing while the release switch is off; then only the states that changed."""
+        from app.models import content_state
+
+        if not content_state.CONTENT_STATE_WRITE or not states:
+            return 0
+        if self.fail_content_states:
+            raise RuntimeError("store unavailable")
+        stored = {r.id for r in self.records.values() if r.connector_id == connector_id}
+        changed = {k: v.value for k, v in states.items() if k in stored and self.content_states.get(k) != v.value}
+        self.content_state_writes.append(dict(changed))
+        self.content_states.update(changed)
+        return len(changed)
 
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
         """Noted as seen by the full sync in progress, under the external ids its record writes are tracked by."""

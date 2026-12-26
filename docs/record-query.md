@@ -348,6 +348,21 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   the deadline or the ceiling before any record was admitted is
   `stopped_before_any`: the answer states no number and no "exact" (it
   would otherwise tell a restricted asker "none" as a fact).
+- Archived content: a query that names `content_state` nowhere (a
+  condition, the grouping, the aggregate or `describe`) leaves records stored
+  as `archived` out of rows, totals and groups, as their source does.
+  The split runs after the access check, over admitted records, so
+  `archived_not_counted` and its fixed line (`policy.ARCHIVED_NOT_COUNTED`,
+  "2 archived pages are not counted; name content_state to include them")
+  count only archived records the asker can open that matched the rest of
+  the query. An approximate answer gives the line with no number. A record
+  with no stored state is not stated and is counted as before. The rule is
+  one predicate on the stored `contentState`, whatever the connector; search
+  ranking does not read it. Confluence Cloud writes the state from the space
+  listing its removal check reads on every sync (one batched write of the
+  states that changed, no extra source call), and declares the field, both
+  behind the release switch `content_state.CONTENT_STATE_WRITE` (off in the
+  release whose record schema first accepts the field).
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
   awaiting a re-sync).
