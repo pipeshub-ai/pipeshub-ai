@@ -205,17 +205,18 @@ function readIdArray(value: unknown): string[] | undefined {
 }
 
 /**
- * Narrows one request-supplied list to a project's allowed set: an empty/
- * absent request list means "the caller didn't narrow this turn" and falls
- * back to the *whole* project set (the composer's default, fully-selected
- * state); a non-empty request list is intersected with the project set so
- * the caller can only deselect, never add beyond what the project allows.
+ * Narrows one request-supplied list to a project's allowed set: an absent
+ * request list means "the caller didn't narrow this turn" and falls back to
+ * the *whole* project set (the composer's default, fully-selected state); a
+ * list that was sent is intersected with the project set so the caller can
+ * only deselect, never add beyond what the project allows. An empty list is
+ * everything deselected.
  */
 function narrowToProjectScope(
   requested: string[] | undefined,
   projectSet: string[],
 ): string[] {
-  if (!requested || requested.length === 0) return projectSet;
+  if (!requested) return projectSet;
   const allowed = new Set(projectSet);
   return requested.filter((id) => allowed.has(id));
 }
@@ -252,19 +253,34 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    (Python) to return *no* records for an empty effective scope instead
  *    of falling back to "search everything the user can access" (see
  *    `ChatQuery.strictScope` in chatbot.py/agent.py).
- *  - `tools` — `requested ∩ project.tools`, same empty-means-whole-set
- *    fallback. Agent mode only; `chatbot.py`'s `ChatQuery` has no `tools`
- *    field so plain chat mode silently ignores it.
+ *  - `tools` — `requested ∩ project.tools`; the whole project set only when
+ *    the request carried no list. Unlike the sources, an empty list is every
+ *    tool turned off, as outside a project. Agent mode only; `chatbot.py`'s
+ *    `ChatQuery` has no `tools` field so plain chat mode silently ignores it.
  *
- * No-ops when `project` is undefined, so call sites can call this
- * unconditionally after resolving (or not) a project link.
+ * Without a `project` it only keeps an asked-for strict scope, and no source for `noSources`, so call sites can call this
+ * unconditionally after resolving (or not) a project link. `noSources` is `asksNoSources`'s answer.
  */
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
   project: ProjectDto | undefined,
   noSources = false,
 ): void {
-  if (!project) return;
+  if (!project) {
+    // What was asked within a project stays so when the project can't be loaded.
+    const { strictScope } = (aiPayload.filters ?? {}) as {
+      strictScope?: unknown;
+    };
+    if (noSources || strictScope === true) aiPayload.strictScope = true;
+    // A list left out would be filled with every source by the assistant's agent; one sent empty stays empty.
+    if (noSources)
+      aiPayload.filters = {
+        ...((aiPayload.filters ?? {}) as Record<string, unknown>),
+        apps: [],
+        kb: [],
+      };
+    return;
+  }
   const context = ProjectService.buildContext(project);
 
   if (context.instructions) {
@@ -330,7 +346,7 @@ export function applyProjectScope(
   ): string[] =>
     namesSources
       ? (requested ?? []).filter((id) => projectSet.includes(id))
-      : narrowToProjectScope(requested, projectSet);
+      : projectSet;
   // A collection may be sent under `apps` like any other app.
   const collectionsUnderApps = (requestedApps ?? []).filter((id) =>
     projectKb.includes(id),
@@ -393,7 +409,7 @@ export function applyProjectScope(
 }
 
 /** As the search service words a selection with nothing to search (`selection_scope.py`). */
-const SELECTION_EMPTY_MESSAGE =
+export const SELECTION_EMPTY_MESSAGE =
   'Nothing in your selection is available to search. The items may have been removed, or you may no longer have access to them.';
 
 /** Whether a request picks stand-ins and no source the project lists. */
@@ -487,6 +503,21 @@ export function bareToolFullName(key: string): string {
   const colon = key.indexOf(':');
   return colon >= 0 ? key.slice(colon + 1) : key;
 }
+
+/**
+ * Whether a turn is asked with every project source turned off (`noSources`). The flag counts for a chat in a project,
+ * also one that can't be loaded, and for a question marked as narrowed in a project (`appliedFilters.narrowed`): the
+ * chat may have left it since, and none must not become everything. Elsewhere it is ignored.
+ */
+export const asksNoSources = (
+  noSources: unknown,
+  inProject: boolean,
+  appliedFilters: unknown,
+): boolean =>
+  noSources === true &&
+  (inProject ||
+    (appliedFilters as { narrowed?: unknown } | null | undefined)?.narrowed ===
+      true);
 
 /**
  * Loads the project for an *existing* session's `projectId` (follow-up

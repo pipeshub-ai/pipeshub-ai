@@ -24,7 +24,7 @@ from tests.unit.events.test_events import (
 )
 
 MIMES = [m for m in sorted(file_types.MIME_FORMATS) if m] + ["text/plain", "application/octet-stream", "unknown"]
-EXTS = ["md", "txt", "csv", "json", "docm", "dotx", "potx", "pptm", "xlsm", "log", "cfg", "docx", "pdf", "py", "yaml", "html", "rtf", "odt", "unknown", "msg", "tsv"]
+EXTS = ["md", "txt", "csv", "json", "docm", "dotx", "potx", "pptm", "xlsm", "log", "cfg", "docx", "pdf", "py", "yaml", "html", "rtf", "odt", "unknown", "msg", "eml", "tsv"]
 SAMPLES = {"docm": samples.make_docm("s"), "dotx": samples.make_dotx("s"), "potx": samples.make_potx("s"),
            "pptm": samples.make_pptm("s"), "xlsm": samples.make_xlsm("s")}
 

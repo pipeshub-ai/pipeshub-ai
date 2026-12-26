@@ -430,7 +430,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect(await fx.countHits(b.citationIds as string[])).to.equal(2);
     });
 
-    it('QA-CIT3b-4: delete drops the rows in the caller\'s unit: a unit that fails keeps the hits and their rows', async function () {
+    it('delete drops the rows in the caller\'s unit: a unit that fails keeps the hits and their rows', async function () {
       const v = fx.verifications;
       if (!v || !fx.transactional) return this.skip();
       const s = await make(org, alice);
@@ -440,13 +440,16 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       let failed: unknown;
       try {
         await fx.uow.run(async (tx) => {
-          await repo.delete(org, alice, s._id, undefined, tx);
+          // The delete took the search inside the unit: it answers it, and a second one finds nothing left.
+          expect((await repo.delete(org, alice, s._id, undefined, tx))?._id).to.equal(s._id);
+          expect(await repo.delete(org, alice, s._id, undefined, tx)).to.equal(null);
           throw new Error('the caller fails after the delete');
         }, { org });
       } catch (error) {
         failed = error;
       }
-      expect(failed).to.be.instanceOf(Error);
+      expect(failed).to.be.instanceOf(Error).with.property('message', 'the caller fails after the delete');
+      expect((await repo.findVisible(org, alice, s._id))?._id).to.equal(s._id);
       expect(await fx.countHits(hitIds)).to.equal(2);
       expect([...(await v.getVerifications(org, hitIds)).keys()].sort()).to.deep.equal([...hitIds].sort());
     });

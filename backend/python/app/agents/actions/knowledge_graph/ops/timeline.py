@@ -962,7 +962,7 @@ def _api_response(
     if any(lost_to_storage(r) for r in responses):
         payload[STORAGE_INCOMPLETE_FLAG] = True
         if not search_results:
-            # Nothing readable in any period, and storage lost some of it: an outage, not "no results" (SEC-184).
+            # Nothing readable in any period, and storage lost some of it: an outage, not "no results".
             return storage_outage(payload)
     return payload
 
@@ -1210,7 +1210,7 @@ def _render_period(
 def _remember_shown(state: ChatState, shown: _Shown) -> None:
     """Record what was shown the way knowledgegraph__search does: the citation
     pipeline, the fetch tool and the retrieval trace all read these."""
-    from app.utils.chat_helpers import merge_into_records_map
+    from app.utils.chat_helpers import merge_into_records_map, note_search_neighbours
 
     state["final_results"] = dedupe_append_final_results(state.get("final_results", []), shown.units)
     live = state.get("virtual_record_id_to_result")
@@ -1223,6 +1223,7 @@ def _remember_shown(state: ChatState, shown: _Shown) -> None:
         for vrid, record in shown.records.items() if isinstance(record, dict)
     ])
     remember_shown_results(state, shown.units, shown.records)
+    note_search_neighbours(state, shown.units, shown.records)
     remember_trail_groups(state, shown.units, shown.records)
     if shown.named:
         remember_record_ids(state, shown.named, names=shown.named)

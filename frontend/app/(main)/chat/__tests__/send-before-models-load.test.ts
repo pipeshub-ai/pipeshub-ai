@@ -32,6 +32,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 const { useChatStore, ASSISTANT_CTX } = await import('../store');
 const { buildExternalStoreConfig } = await import('../runtime');
 const { temporaryChatStarted } = await import('../utils/delete-temporary-chat');
+const { filtersToRestore, restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 
 const MODEL = { modelKey: 'model-1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' };
 const initialSettings = useChatStore.getState().settings;
@@ -90,6 +91,59 @@ describe('sending before the model list has loaded', () => {
     expect(useChatStore.getState().slots[slotId].composerRestore ?? undefined).toBe(back);
   });
 
+  describe('refused after the wait', () => {
+    const file = { recordId: 'rec-1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v-1' };
+    const failed = [
+      { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      { role: 'assistant', id: 'error-1', content: [{ type: 'text', text: '' }], metadata: { custom: { failed: true } } },
+    ];
+    /** A chat limited to one source; the wait for the model list ends with it `closed` or open. */
+    const chatWith = (closed: boolean) => {
+      const slotId = useChatStore.getState().createSlot(null);
+      useChatStore.setState({ activeSlotId: slotId });
+      useChatStore.getState().updateSlot(slotId, { messages: failed as never });
+      useChatStore.getState().setFilters({ apps: ['lost'], kb: [] });
+      fetchModelsForContext.mockImplementation(async (ctxKey: string) => {
+        useChatStore.getState().setDefaultModelForCtx(ctxKey, MODEL);
+        if (closed) useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+        return [];
+      });
+      return slotId;
+    };
+    const slotOf = (slotId: string) => useChatStore.getState().slots[slotId];
+
+    it('keeps a question with files above the box, files and named sources included', async () => {
+      const slotId = chatWith(true);
+      await send(slotId, { attachments: [file] });
+
+      expect(streamMessageForSlot).not.toHaveBeenCalled();
+      expect(slotOf(slotId).composerRestore ?? null).toBeNull();
+      expect(slotOf(slotId).queue).toMatchObject([
+        { query: 'hello', attachments: [file], failed: expect.stringContaining("can't open any of the sources") },
+      ]);
+    });
+
+    it('leaves the failed turn a retry came from until the question goes', async () => {
+      const refused = chatWith(true);
+      await send(refused, { failedReply: 'error-1' });
+      expect(slotOf(refused).messages).toEqual(failed);
+      expect(slotOf(refused).composerRestore ?? null).toBeNull();
+
+      useChatStore.setState((s) => ({ collectionMetaCache: {}, settings: { ...s.settings, defaultModels: {} } }));
+      const sent = chatWith(false);
+      await send(sent, { failedReply: 'error-1' });
+      expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
+      expect(slotOf(sent).messages).toEqual([]);
+    });
+
+    it('sends a question tried again twice during the wait once', async () => {
+      const slotId = chatWith(false);
+      streamMessageForSlot.mockImplementation((id: string) => useChatStore.getState().updateSlot(id, { isStreaming: true }));
+      await Promise.all([send(slotId, { failedReply: 'error-1' }), send(slotId, { failedReply: 'error-1' })]);
+      expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('does not refetch when a model is already known', async () => {
     const slotId = useChatStore.getState().createSlot(null);
     useChatStore.getState().setDefaultModelForCtx(ASSISTANT_CTX, MODEL);
@@ -143,5 +197,91 @@ describe('sending before the model list has loaded', () => {
     await sending;
 
     expect(streamMessageForSlot.mock.calls[0][2]).not.toHaveProperty('temporary');
+  });
+
+  it.each([
+    ['the project', { projectScope: null }],
+    ['the chat', { activeSlotId: null }],
+  ])('keeps the actions and sources picked in a project when %s is left while the send waits', async (_, left) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+    useChatStore.setState((state) => ({
+      activeSlotId: slotId,
+      settings: { ...state.settings, queryMode: 'agent' },
+      universalAgentToolCatalogFullNames: ['jira.create_issue'],
+      projectScope: { projectId: 'p1', toolCatalogFullNames: ['jira.create_issue'], knowledgeDefaults: { apps: ['a', 'b'], kb: [] } } as never,
+      projectKnowledgeScope: { apps: ['a'], kb: [] },
+      projectStreamTools: [],
+    }));
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.setState(left);
+      loaded();
+      await sending;
+
+      const request = streamMessageForSlot.mock.calls[0][2];
+      expect(request).toMatchObject({ projectId: 'p1', filters: { apps: ['a'] } });
+      expect(request.agentStreamTools).toEqual([]);
+    } finally {
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.setState({ universalAgentToolCatalogFullNames: [] });
+    }
+  });
+
+  it.each([
+    ['the picked sources', {}, { apps: [{ id: 'a', name: 'A', nodeType: 'app', connector: '' }], kb: [] }, { filters: { apps: ['a'] } }],
+    [
+      'that a project chat was limited to sources it could not list',
+      { projectId: 'p1' },
+      { apps: [], kb: [], narrowed: true },
+      { filters: { apps: [], kb: [] }, noSources: true, appliedFilters: { narrowed: true } },
+    ],
+  ])('keeps %s when the chat is left while the send waits', async (_, chat, asked, sent) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, chat);
+    useChatStore.setState({ activeSlotId: slotId });
+    restoreAppliedFilters(filtersToRestore([asked], false), false);
+
+    const sending = send(slotId);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    useChatStore.setState((state) => ({ activeSlotId: null, settings: { ...state.settings, filters: { apps: [], kb: [] } } }));
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject(sent);
+  });
+
+  it.each([
+    ['a project question', '', { projectId: 'p1' }, undefined, '?agentId=agent-1'],
+    ['a first agent question', '?agentId=agent-1', {}, 'agent-1', ''],
+  ])('sends %s to whom it was asked when the address changes while the send waits', async (_, before, chat, agentId, after) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    window.history.replaceState(null, '', `/chat${before}`);
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, chat);
+    useChatStore.setState({ activeSlotId: slotId, agentKnowledgeScope: { apps: ['picked'], kb: [] } });
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      window.history.replaceState(null, '', `/chat${after}`);
+      useChatStore.setState({ agentKnowledgeScope: null });
+      loaded();
+      await sending;
+
+      const request = streamMessageForSlot.mock.calls[0][2];
+      expect(request.agentId).toBe(agentId);
+      if (agentId) expect(request.filters.apps).toEqual(['picked']);
+      else expect(request.projectId).toBe('p1');
+    } finally {
+      window.history.replaceState(null, '', '/');
+      useChatStore.setState({ agentKnowledgeScope: null });
+    }
   });
 });

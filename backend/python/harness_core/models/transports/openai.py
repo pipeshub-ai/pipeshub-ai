@@ -13,8 +13,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, override
 
-import orjson
-
 from harness_core import bindings
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.messages import (
@@ -854,15 +852,16 @@ class OpenAITransport(LLMTransport):
         CPU per answer. The kwargs here are already plain JSON data (no aliased
         or base64-formatted fields on the Responses params), so the transform is
         a no-op for them. None for a client that is not the SDK's (test stubs)
-        and for data orjson refuses (non-str keys, ints over 64 bits). One
-        difference: orjson writes NaN as null, where json wrote a NaN token the
-        API rejects.
+        and for data the encoder refuses (non-str keys, NaN or infinity, text
+        that is not valid UTF-8): the SDK path then builds the body as before.
         """
         if not isinstance(self._client, self._openai.AsyncOpenAI):
             return None
+        if any(not isinstance(key, str) for key in kwargs):
+            return None
         try:
-            return orjson.dumps(kwargs)
-        except TypeError:
+            return json.dumps(kwargs, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        except (TypeError, ValueError, RecursionError):
             return None
 
     async def _raw_response_events(self, kwargs: dict[str, Any]) -> AsyncIterator[Any]:
@@ -888,11 +887,7 @@ class OpenAITransport(LLMTransport):
             async for raw in _sse_data(response.iter_bytes()):
                 if raw.startswith(b"[DONE]"):
                     break
-                try:
-                    data = orjson.loads(raw)
-                except orjson.JSONDecodeError:
-                    # json also accepts NaN/Infinity tokens and lone surrogates
-                    data = json.loads(raw.decode("utf-8"))
+                data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None
@@ -906,7 +901,7 @@ class OpenAITransport(LLMTransport):
 
     def _open_chat_stream(self, kwargs: dict[str, Any]) -> Any:
         """A streamed `chat.completions.create(**kwargs)` sent pre-encoded, as `_open_responses_stream` sends a
-        Responses request; None to let the SDK build it: a client that is not the SDK's, data orjson refuses
+        Responses request; None to let the SDK build it: a client that is not the SDK's, data the encoder refuses
         (`_encoded_body`), or an Azure client, which routes a chat request to its deployment by the model in the
         JSON body it builds itself."""
         if not isinstance(self._client, self._openai.AsyncOpenAI) or isinstance(
@@ -941,11 +936,7 @@ class OpenAITransport(LLMTransport):
             async for raw in _sse_data(response.iter_bytes()):
                 if raw.startswith(b"[DONE]"):
                     break
-                try:
-                    data = orjson.loads(raw)
-                except orjson.JSONDecodeError:
-                    # json also accepts NaN/Infinity tokens and lone surrogates
-                    data = json.loads(raw.decode("utf-8"))
+                data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None

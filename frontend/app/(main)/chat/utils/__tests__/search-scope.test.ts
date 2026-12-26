@@ -18,6 +18,7 @@ function state(overrides: Partial<SearchScopeState> = {}): SearchScopeState {
     slots: {},
     projectScope: PROJECT,
     projectKnowledgeScope: null,
+    projectKnowledgeScopeRestoredFor: null,
     activeProjectId: null,
     ...overrides,
   };
@@ -72,6 +73,23 @@ describe('searchScopeOf', () => {
       null,
     );
     expect(out).toEqual({ projectId: 'p-slot', filters: { apps: [], kb: [] } });
+  });
+
+  it('uses what was picked for a project before its details load, and only for that project', () => {
+    const search = (projectId: string, picked: { apps: string[]; kb: string[] }) =>
+      searchScopeOf(
+        state({
+          projectScope: null,
+          activeSlotId: 's1',
+          slots: { s1: { projectId } },
+          projectKnowledgeScope: picked,
+          projectKnowledgeScopeRestoredFor: 'p-slot',
+        }),
+        null,
+      );
+    expect(search('p-slot', { apps: ['app-1'], kb: [] })).toEqual({ projectId: 'p-slot', filters: { apps: ['app-1'], kb: [] } });
+    expect(search('p-slot', { apps: [], kb: [] })).toMatchObject({ noSources: true });
+    expect(search('p-other', { apps: ['app-1'], kb: [] })).toEqual({ projectId: 'p-other', filters: { apps: [], kb: [] } });
   });
 
   it('asks outside any project once the chat was moved out of the one the page still holds', () => {

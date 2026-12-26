@@ -662,20 +662,23 @@ describe('Chat page — new chat', () => {
 });
 
 describe('Chat page — opening a conversation', () => {
+  /** The chat's loader, by its words: the page has other status regions, which wait empty for theirs. */
+  const loader = () => screen.queryByText('Loading…', { selector: '[role="status"]' });
+
   it('shows a loader until the history arrives, then the messages', async () => {
     let resolve: (v: ReturnType<typeof conversationDetail>) => void = () => {};
     fetchConversation.mockImplementation(() => new Promise((r) => { resolve = r; }));
 
     renderPage('conversationId=conv-1');
 
-    expect(screen.getByRole('status').textContent).toBe('Loading…');
+    expect(loader()).toBeTruthy();
     await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.anything()));
 
     await act(async () => resolve(conversationDetail()));
 
     expect(await screen.findByText('How many vacation days do I get?')).toBeTruthy();
     expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(loader()).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
     // The pane header names the chat, from the loaded conversation when the sidebar has no row for it.
     expect(screen.getByText('Vacation')).toBeTruthy();
@@ -691,6 +694,20 @@ describe('Chat page — opening a conversation', () => {
     expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
     const slots = Object.values(useChatStore.getState().slots);
     expect(slots.find((slot) => slot.convId === 'conv-1')?.projectId).toBe('proj-7');
+  });
+
+  it('a source an older question marks as deleted no longer counts as open from an earlier check', async () => {
+    const gone = { id: 'gone', name: '', nodeType: 'app', connector: 'KB', deleted: true };
+    useChatStore.setState({ collectionMetaCache: { gone: { name: 'Handbook', nodeType: 'app', connector: 'KB', unavailable: false } } });
+    fetchConversation.mockResolvedValueOnce(conversationDetail({
+      messages: [
+        apiMessage({ _id: 'u1', messageType: 'user_query', content: 'From the handbook?', appliedFilters: { apps: [gone], kb: [] } } as never),
+        apiMessage({ _id: 'u2', messageType: 'user_query', content: 'And in general?' } as never),
+      ],
+    }));
+    renderPage('conversationId=conv-1');
+    expect(await screen.findByText('And in general?')).toBeTruthy();
+    expect(useChatStore.getState().collectionMetaCache.gone).toMatchObject({ name: '', unavailable: true });
   });
 
   describe('a temporary chat opened by its address', () => {
@@ -1313,7 +1330,7 @@ describe('Chat page — opening a conversation', () => {
     renderPage('conversationId=conv-1');
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    await waitFor(() => expect(loader()).toBeNull());
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastError.mock.calls[0][0]).toBe('Server error');
   });
@@ -1328,7 +1345,7 @@ describe('Chat page — opening a conversation', () => {
     expect(toastError).toHaveBeenCalledWith(
       "We couldn't open this conversation. Refresh the page to try again.",
     );
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(loader()).toBeNull();
   });
 
   it('stays quiet about the conversation when the whole server is unreachable', async () => {
@@ -1339,7 +1356,7 @@ describe('Chat page — opening a conversation', () => {
     renderPage('conversationId=conv-1');
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    await waitFor(() => expect(loader()).toBeNull());
     expect(toastError).not.toHaveBeenCalled();
   });
 

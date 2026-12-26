@@ -17,6 +17,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import type { AppliedFilterNode } from '@/chat/types';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { askedAgainHere, checkSources, sourceChecksDone } from '../check-sources';
+import { noteDeletedSources } from '../restore-applied-filters';
 import { isPlainChat, nothingOpenIn, openTurnScope, picksAreClosed, withoutClosedSources } from '../open-scope';
 
 const refusal = (statusCode: number) => ({ type: ErrorType.NOT_FOUND, message: 'no', statusCode });
@@ -57,11 +58,55 @@ describe('checkSources', () => {
   });
 
   it('lifts the mark of a source that opens again, and takes the nodes of a stored question', async () => {
-    useChatStore.setState({ collectionMetaCache: { back: closed } });
+    hub.getNodeChildren.mockRejectedValueOnce(refusal(404));
+    await checkSources({ apps: ['back'] });
+    expect(meta().back?.unavailable).toBe(true);
     await checkSources({ apps: [node('back')] });
     expect(meta().back?.unavailable).toBe(false);
     // No place in the answer: the lookup of places is left to ask for it.
     expect(meta().back?.ancestorIds).toBeUndefined();
+  });
+
+  it('says a source is open that was never refused here, so an older mark on a question no longer closes it', async () => {
+    hub.getNodeChildren.mockResolvedValue({ breadcrumbs: [{ id: 'gone', name: 'Handbook', nodeType: 'app' }] });
+    const turn = { apps: [{ ...node('gone'), deleted: true }], kb: [] };
+    expect(nothingOpenIn(turn, meta())).toBe(true);
+    await checkSources(turn);
+    expect(meta().gone).toMatchObject({ unavailable: false, name: 'Handbook' });
+    expect(nothingOpenIn(turn, meta())).toBe(false);
+    // Asked again, the question carries no mark on.
+    expect(openTurnScope(turn as never)?.apps).toEqual([node('gone')]);
+
+    hub.getNodeChildren.mockRejectedValue(refusal(404));
+    await checkSources(turn);
+    expect(nothingOpenIn(turn, meta())).toBe(true);
+  });
+
+  it('a chat read since that marks a source as deleted closes it again, also in an older question, until a new check', async () => {
+    await checkSources({ apps: [node('gone')] });
+    useChatStore.setState({ collectionMetaCache: { gone: { ...node('gone'), unavailable: false }, open: { ...node('open'), unavailable: false } } });
+    const older = { apps: [{ ...node('gone'), deleted: true }], kb: [] };
+    noteDeletedSources([older, null, { apps: [node('open')], kb: [] }]);
+    expect(meta().gone).toMatchObject({ name: '', unavailable: true });
+    expect(meta().open?.unavailable).toBe(false);
+    expect(openTurnScope(older)).toBeNull();
+
+    hub.getNodeChildren.mockResolvedValue({ breadcrumbs: [{ id: 'gone', name: 'Handbook', nodeType: 'app' }] });
+    await checkSources(older);
+    expect(openTurnScope(older)?.apps).toEqual([node('gone')]);
+  });
+
+  it('a check made before the chat was read does not lift its mark when it answers after it', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    hub.getNodeChildren.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    useChatStore.setState({ collectionMetaCache: { gone: { ...node('gone'), unavailable: false } } });
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000 });
+    const earlier = checkSources({ apps: ['gone'] });
+    vi.setSystemTime(2_000);
+    noteDeletedSources([{ apps: [{ ...node('gone'), deleted: true }], kb: [] }]);
+    answer({ breadcrumbs: [{ id: 'gone', name: 'Handbook', nodeType: 'app' }] });
+    await earlier;
+    expect(meta().gone?.unavailable).toBe(true);
   });
 
   it('gives a source that opens again its name and place back, and keeps those it has', async () => {
@@ -200,6 +245,11 @@ describe('the scope a plain chat asks in', () => {
 
     pick(['lost', 'other']);
     expect(openTurnScope({ apps: [node('lost')], kb: [] })?.apps).toEqual([{ id: 'other', name: 'Other', nodeType: 'app', connector: 'KB' }]);
+
+    // Deleted since, as the stored question says: no lookup has to know it.
+    const gone = { ...node('gone'), deleted: true };
+    expect(openTurnScope({ apps: [gone, node('open')], kb: [] })?.apps).toEqual([node('open')]);
+    expect(openTurnScope({ apps: [gone], kb: [] })?.apps.map(({ id }) => id)).toEqual(['other']);
 
     for (const apps of [['lost'], []]) {
       useToastStore.setState({ toasts: [] });

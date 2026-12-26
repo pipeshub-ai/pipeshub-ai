@@ -325,7 +325,9 @@ describe('project.controller', () => {
       stubNoTeamMemberships()
       const current = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
       const updated = makeProjectDoc({ visibility: 'private', linkedKnowledgeBaseId: 'kb-1' })
-      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: current })
+      sinon.stub(ProjectService, 'assertAccess')
+        .resolves({ role: 'owner', project: updated })
+        .onFirstCall().resolves({ role: 'owner', project: current })
       const updateStub = sinon.stub(ProjectService, 'update').resolves(updated)
       sinon.stub(ProjectService, 'computeRole').returns('owner')
       const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
@@ -489,7 +491,7 @@ describe('project.controller', () => {
 
       for (const [failure, status, message] of [
         [new ConflictError('The project was changed. Reload it.'), 409, 'The project was changed. Reload it.'],
-        [new Error('database gone'), 503, 'The sharing was not saved.'],
+        [new Error('database gone'), 503, 'The sharing may not have been saved. Reload the project to see its sharing.'],
         // Theirs no more: they can't share it again, so they are not told to.
         [new NotFoundError('Project not found'), 404, ''],
       ] as const) {
@@ -511,6 +513,31 @@ describe('project.controller', () => {
         expect(revokeStub.calledOnce).to.be.true
       }
       expect(syncStub.called).to.be.false
+    })
+
+    it("leaves the org's access to a save that shared the project after this one, and takes it when that can't be read", async () => {
+      stubNoTeamMemberships()
+      const wasPrivate = makeProjectDoc({ visibility: 'private', linkedKnowledgeBaseId: 'kb-1' })
+      const assertAccess = sinon.stub(ProjectService, 'assertAccess')
+      sinon.stub(ProjectService, 'update').resolves(wasPrivate)
+      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+
+      for (const [read, revokes] of [
+        [() => Promise.resolve({ role: 'owner', project: { ...wasPrivate, visibility: 'org' } }), 0],
+        [() => Promise.resolve({ role: 'owner', project: wasPrivate }), 1],
+        [() => Promise.reject(new Error('database gone')), 1],
+      ] as const) {
+        assertAccess.reset()
+        assertAccess.callsFake(read as never)
+        assertAccess.onFirstCall().resolves({ role: 'owner', project: wasPrivate })
+        revokeStub.resetHistory()
+        await updateProject(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
+          createMockResponse(),
+          createMockNext(),
+        )
+        expect(revokeStub.callCount).to.equal(revokes)
+      }
     })
 
     it("leaves the org's access alone when a list was changed since it was read", async () => {

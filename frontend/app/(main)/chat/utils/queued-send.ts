@@ -157,20 +157,31 @@ export function retryQueued(slotId: string, id: string): void {
   );
 }
 
+/** A question that could not go waits first in line above the box, with its files, even when the queue is full. */
+export function giveBackWithFiles(slotId: string, message: QueuedMessage, failed?: string): void {
+  const { query, attachments, mentionIds, requestExtras, turn } = message;
+  requeueFirst(
+    slotId,
+    {
+      query,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(mentionIds?.length ? { mentionIds } : {}),
+      ...(requestExtras ? { requestExtras } : {}),
+      ...(turn ? { turn } : {}),
+      clientMessageId: newQueuedId(),
+      queuedAt: Date.now(),
+    },
+    failed,
+  );
+}
+
 /**
  * A question the setup card lets go of waits above the box, with its files, instead of being lost: first in line,
  * since it was asked before what waits, and even when the queue is full.
  */
 export function keepHeldQuestion({ slotId, question, attachments, mentionIds, turn }: HeldQuestion): void {
   if (!slotOf(slotId)) return;
-  requeueFirst(slotId, {
-    query: question,
-    ...(attachments?.length ? { attachments } : {}),
-    ...(mentionIds?.length ? { mentionIds } : {}),
-    ...(turn ? { turn } : {}),
-    clientMessageId: newQueuedId(),
-    queuedAt: Date.now(),
-  });
+  giveBackWithFiles(slotId, { query: question, attachments, mentionIds, turn });
   holdQueue(slotId);
   // The chat page keeps the tab's copy, and it may not be the page in front.
   const convId = slotOf(slotId)?.convId;

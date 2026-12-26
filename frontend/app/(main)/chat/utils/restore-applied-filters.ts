@@ -1,7 +1,7 @@
 import { useChatStore } from '@/chat/store';
 import { isHiddenSource } from '@/chat/project-types';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
-import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { BELOW_APP_KEYS, bucketFor, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { isToolApprovalResumeQuery } from '@/chat/tool-approval';
 
@@ -130,6 +130,23 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
   };
 }
 
+/** The question says whether its sources were narrowed, and lists none of them: what it was limited to is not known. */
+export const lostPicks = (applied: AppliedFilters | null | undefined): boolean =>
+  applied?.narrowed !== undefined && !BUCKETS.some((bucket) => (applied[bucket] ?? []).some(isSelected));
+
+/** Stands for picks that a question could not list: a source nobody can open, so nothing is asked until others are chosen. */
+const CLOSED_PICK: AppliedFilterNode = {
+  id: '00000000-0000-4000-8000-000000000000',
+  name: '',
+  nodeType: 'app',
+  connector: '',
+  deleted: true,
+};
+
+/** A selection without that stand-in, which is never sent nor stored. */
+export const withoutClosedPick = (filters: ChatKnowledgeFilters): ChatKnowledgeFilters =>
+  openSources(filters, (id) => id === CLOSED_PICK.id);
+
 /** The question holds only sources named with @, which scoped that question and say nothing about the chat's own. */
 const namesOnly = (applied: AppliedFilters): boolean => {
   const nodes = BUCKETS.flatMap((bucket) => applied[bucket] ?? []);
@@ -140,16 +157,40 @@ const namesOnly = (applied: AppliedFilters): boolean => {
  * The stored filters a reopened chat goes on with, from those of its questions, oldest first: the latest question's.
  * In a project chat a question with none (a web search) and an older one that only names sources do not say what the
  * chat was on, so the latest question before them that does decides, also when that one had every source off.
+ * In any other chat, one asked while no pick could be opened, or in a project the chat has left (`lostPicks`), leaves it
+ * on a source nobody can open. An older question's picks don't say: some may have been taken off since.
  */
 export function filtersToRestore(
   asked: ReadonlyArray<AppliedFilters | null | undefined>,
   inProject: boolean
 ): AppliedFilters | null | undefined {
   const latest = asked.at(-1);
-  if (!inProject) return latest;
+  if (!inProject) return lostPicks(latest) ? { apps: [CLOSED_PICK], kb: [] } : latest;
   const says = (applied: AppliedFilters | null | undefined) =>
     applied != null && (applied.narrowed !== undefined || !namesOnly(applied));
   return [...asked].reverse().find(says) ?? latest;
+}
+
+/** A source deleted since a question was asked: shown and left out like any the person can't open, with no name. */
+const deletedMeta = (node: AppliedFilterNode): CollectionMeta => ({
+  name: '',
+  nodeType: node.nodeType,
+  connector: node.connector,
+  ancestorIds: useChatStore.getState().collectionMetaCache[node.id]?.ancestorIds ?? [],
+  unavailable: true,
+  refusedAt: Date.now(),
+});
+
+/**
+ * The questions of a chat read just now mark sources as deleted: a check that found one open before does not hold any
+ * more, also for a question that is not the latest. Only a check made from here on can lift it (`refusedAt`).
+ */
+export function noteDeletedSources(asked: ReadonlyArray<AppliedFilters | null | undefined>): void {
+  const { collectionMetaCache: known, setCollectionMetaCache } = useChatStore.getState();
+  const gone = asked
+    .flatMap((applied) => BUCKETS.flatMap((bucket) => applied?.[bucket] ?? []))
+    .filter((node) => selectable(true)(node) && node.deleted === true && known[node.id]?.unavailable === false);
+  if (gone.length > 0) setCollectionMetaCache(Object.fromEntries(gone.map((node) => [node.id, deletedMeta(node)])));
 }
 
 /**
@@ -200,15 +241,7 @@ export function restoreAppliedFilters(
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
       if (node.deleted) {
-        // Shown and left out like any source the person can't open, with no name.
-        meta[node.id] = {
-          name: '',
-          nodeType: node.nodeType,
-          connector: node.connector,
-          ancestorIds: store.collectionMetaCache[node.id]?.ancestorIds ?? [],
-          unavailable: true,
-          refusedAt: Date.now(),
-        };
+        meta[node.id] = deletedMeta(node);
         continue;
       }
       // A scope an API caller sent is stored by id alone; the pill then looks its name up.
