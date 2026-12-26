@@ -3841,6 +3841,8 @@ parsing_in_file() { # args: file
   LC_ALL=C awk '
     NR == 1 { sub(/^\357\273\277/, "") }
     { sub(/\r$/, "") }
+    # Services brought in from another file, or merged in from an anchor, are not read here.
+    /^(["\047]?include["\047]?[ \t]*:|<<[ \t]*:)/ { unread = 1 }
     /^[^ \t#]/ {
       in_services = /^["\047]?services["\047]?[ \t]*:([ \t]+&[^ \t]+)?[ \t]*(#.*)?$/; depth = 0
       if (!in_services && /^["\047]?services["\047]?[ \t]*:/) unread = 1
@@ -3848,6 +3850,7 @@ parsing_in_file() { # args: file
     !in_services || /^[ \t]*(#.*)?$/ { next }
     { match($0, /^ */); if (!depth) depth = RLENGTH }
     RLENGTH == depth && /^ *["\047]?parsing["\047]?[ \t]*:([ \t]|$)/ { found = 1 }
+    RLENGTH == depth && /^ *(<<[ \t]*:|\?([ \t]|$))/ { unread = 1 }
     END { exit found ? 0 : unread ? 2 : 1 }' "$1"
 }
 
