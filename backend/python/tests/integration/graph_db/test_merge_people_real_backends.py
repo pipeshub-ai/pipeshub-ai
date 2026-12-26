@@ -17,6 +17,7 @@ import pytest
 from neo4j import AsyncGraphDatabase
 
 from app.config.constants.arangodb import CollectionNames as C
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db import people_merge_support as cases
 from tests.integration.real_graph import (
@@ -171,7 +172,21 @@ async def test_edges_move_in_bounded_batches(store: cases.Store, monkeypatch: py
 
 
 async def test_an_edge_without_an_edge_type_moves(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    await cases.check_null_edge_type(store, monkeypatch)
+    """Neo4j may hold one from before the edge schema. ArangoDB's own schema refuses to store one."""
+    g = store.graph
+    if isinstance(g, Neo4jProvider):
+        await cases.check_null_edge_type(store, monkeypatch, lambda record, person: g.client.execute_query(
+            "MATCH (r:Record {id: $r}), (p:Person {id: $p}) "
+            "CREATE (r)-[:ENTITYRELATIONS {createdAtTimestamp: 1, updatedAtTimestamp: 1}]->(p)",
+            parameters={"r": record, "p": person}))
+        return
+    k = await cases.seed_apps(g, store.org)
+    await cases.add_people(g, k, {"pC": (f"{k['conf']}:acc-4", 5, None)}, store.org)
+    with pytest.raises(ArangoQueryError, match="entity relations schema"):
+        await g.batch_create_entity_relations([
+            {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
+             "updatedAtTimestamp": 1}])
+    assert await store.edges(g, store.org) == []
 
 
 async def test_an_edge_between_the_two_nodes_is_dropped_not_looped(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,6 +311,7 @@ async def test_the_range_read_seeks_the_source_key_index(store: cases.Store) -> 
         assert any("IndexSeek" in o for o in operators), operators
         assert not any("LabelScan" in o or "AllNodesScan" in o for o in operators), operators
         return
+    await cases.seed_settled(store)      # among a handful of people every index costs the same, and any may be taken
     client = g.http_client
     real_aql = client.execute_aql
 

@@ -294,15 +294,14 @@ async def check_moves_in_batches(store: Store, monkeypatch: pytest.MonkeyPatch) 
     assert set(await store.persons(g, org)) == {k["pJ"]}
 
 
-async def check_null_edge_type(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+async def check_null_edge_type(store: Store, monkeypatch: pytest.MonkeyPatch, write: Callable[[str, str], Awaitable[object]]) -> None:
+    """``write(record id, person id)`` stores an edge without a type, as an older version could."""
     no_grace(monkeypatch)
     g, org = store.graph, store.org
     k = await seed_apps(g, org)
     await add_people(g, k, {"pJ": (f"{k['jira']}:acc-4", 1, None), "pC": (f"{k['conf']}:acc-4", 5, None)}, org)
-    await g.batch_create_entity_relations([
-        {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
-         "updatedAtTimestamp": 1},
-    ])
+    await write(k["r1"], k["pC"])
+    assert {p for _, p in (await store.named(g, org))[k["r1"]]} == {k["pC"]}
     run = await merge(store)
     assert getattr(run, "failed", 0) == 0
     assert set(await store.persons(g, org)) == {k["pJ"]}

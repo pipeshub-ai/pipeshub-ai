@@ -104,7 +104,7 @@ async def test_edges_move_in_bounded_batches(store: cases.Store, monkeypatch: py
 
 
 async def test_an_edge_without_an_edge_type_is_not_stored(store: cases.Store) -> None:
-    """The other stores keep one, so there the merge moves it; here there is never one to move."""
+    """So there is never one to move here."""
     k = await cases.seed_apps(store.graph, store.org)
     await cases.add_people(store.graph, k, {"pC": (f"{k['conf']}:acc-4", 5, None)}, store.org)
     edge = {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
