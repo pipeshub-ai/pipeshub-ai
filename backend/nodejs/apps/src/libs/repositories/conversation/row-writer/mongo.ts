@@ -169,16 +169,22 @@ const allocateRows = async (
 /**
  * Takes `k` change stamps from the session's `rev` for rows changed in place and returns the first; the block is
  * `[first .. first + k - 1]`. Taken in the same transaction as the row write, before it: then no reader can see the
- * new `rev` without the row.
+ * new `rev` without the row. With `sinceRun`, only while that run is the last that took the chat; in a transaction the
+ * session stays locked, so none takes it before the row is written.
  */
 export const reserveChangeRevs = async (
   sessionId: { toString(): string } | string,
   k: number,
   tx?: Tx | ClientSession | null,
   orgId?: string,
+  sinceRun?: string,
 ): Promise<number> => {
   const updated = await ChatSession.findOneAndUpdate(
-    { _id: String(sessionId), orgId: orgOfCall(orgId) },
+    {
+      _id: String(sessionId),
+      orgId: orgOfCall(orgId),
+      ...(sinceRun !== undefined && { activeRunId: sinceRun }),
+    },
     { $inc: { rev: k } },
     {
       returnDocument: 'after',
@@ -517,12 +523,16 @@ export async function rewriteQuestion(
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // Only a session of the org takes the stamp: an id from elsewhere changes nothing.
-  const changeRev = await reserveChangeRevs(sessionId, 1, session, orgId).catch(
-    (e: unknown) => {
-      if (e instanceof NotFoundError) return null;
-      throw e;
-    },
-  );
+  const changeRev = await reserveChangeRevs(
+    sessionId,
+    1,
+    session,
+    orgId,
+    writer?.sinceRun,
+  ).catch((e: unknown) => {
+    if (e instanceof NotFoundError) return null;
+    throw e;
+  });
   if (changeRev === null) return null;
   const question: QueryFilter<IChatSessionMessageDocument> = {
     _id: messageId,

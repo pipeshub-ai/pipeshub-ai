@@ -6,11 +6,14 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import type { ConversationRepository, NewMessage } from '../../../src/libs/repositories/conversation';
+import * as searchUtils from '../../../src/modules/enterprise_search/utils/utils';
+import { historyForModel, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { LeaseLostError } from '../../../src/modules/enterprise_search/services/conversation/turn/run-lease';
 import { addMessageStream, forkConversation, getConversationById, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
-import { FakeAIBackend, FakeSSEResponse } from '../../modules/enterprise_search/controller/chat-test-harness';
+import { FakeAIBackend, FakeSSEResponse, streamCalled } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { inOrg } from '../pg-store-harness';
@@ -337,6 +340,94 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(answersOf(all, 'avocet')).to.deep.equal([]);
     expect(answersOf(all, 'plover')).to.have.length(1);
   });
+
+  for (const error of [new LeaseLostError('run-1'), new Error('the answer was not stored')])
+    for (const taken of [false, true])
+      it(`an edited question ${taken ? 'keeps its words and file once another run took the chat' : 'goes back while no other run took the chat'} (${error.name})`, async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const FILE = { recordId: OWN, recordName: 'f.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
+        const chat = await inOrg(
+          org,
+          async () => {
+            const opened = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }] } as never,
+              question('start'),
+            );
+            const rows = await repo.appendMessages(opened._id, org, plainTurn('the last'));
+            return { chatId: opened._id, lastAnswer: rows.at(-1)!._id };
+          },
+          ann,
+        );
+        const stored = () => inOrg(org, async () => (await repo.listMessages(chat.chatId, { orgId: org, withSenders: true })).map((row) => row.dto), ann);
+
+        accessCheckBreakers.reset();
+        const ai = new FakeAIBackend();
+        ai.install();
+        ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [OWN], accessibleUrls: [], unmatchedUrls: [] } }));
+        const save = sinon.stub(searchUtils, 'handleRegenerationSuccess').callsFake(async () => {
+          const edited = (await stored()).find((row) => row.content === 'the edited question')!;
+          expect(edited.attachments!.map((f) => f.recordId)).to.deep.equal([OWN]);
+          if (taken) {
+            // The other run reads the question as it is now, answers it from the file, and is done before this one's write fails.
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const run = (await repo.reserveRun({ kind: 'chat' }, chat.chatId, { orgId: org, userId: ann }, 0))!;
+            await repo.appendMessages(chat.chatId, org, [
+              { messageType: 'bot_response', content: 'what the file says', requestedBy: ann, inReplyTo: edited._id, createdAt: new Date(), updatedAt: new Date(), sourcesRead: { recordIds: [], complete: true } } as unknown as NewMessage,
+            ]);
+            await repo.releaseRun(run);
+          }
+          throw error;
+        });
+        const res = new FakeSSEResponse();
+        let refused: unknown;
+        const turnDone = inOrg(
+          org,
+          () =>
+            behindGuard(realGuards(), 'regenerate', regenerateAnswers(appConfig, turnDeps({ appConfig })) as never)(
+              {
+                headers: { authorization: 'Bearer token' },
+                params: { conversationId: chat.chatId, messageId: chat.lastAnswer },
+                body: { query: 'the edited question', attachments: [FILE] },
+                query: {},
+                user: { userId: ann, orgId: org, email: 'ann@example.com' },
+                context: { requestId: 'req-3' },
+              } as never,
+              res as never,
+              ((failed: unknown) => (refused = failed)) as never,
+            ),
+          ann,
+        );
+        while (ai.streamCalls.length === 0 && refused === undefined && !res.writableEnded) await new Promise((resolve) => setTimeout(resolve, 5));
+        await streamCalled(ai, 1);
+        ai.send('RUN_FINISHED', { runId: 'r', result: { answer: 'an answer that is lost', citations: [], confidence: 'High' } });
+        ai.finish();
+        await turnDone;
+        await res.ended;
+        expect(refused, 'refused').to.equal(undefined);
+        expect(save.calledOnce).to.equal(true);
+        sinon.restore();
+
+        const rows = await stored();
+        const asked = rows.filter((row) => row.messageType === 'user_query').at(-1)!;
+        expect([asked.content, (asked.attachments ?? []).map((f) => f.recordId)]).to.deep.equal(taken ? ['the edited question', [OWN]] : ['the last asked', []]);
+        if (!taken) return;
+
+        // `bob` can't open the file: neither his page nor what a model is told for him has the answer made from it.
+        const page = async (user: string, open: string[]) => (await shownTo(org, user, chat.chatId, open)).map((row) => row.content);
+        expect(await page(bob, [])).to.not.include('what the file says');
+        expect(await page(bob, [OWN])).to.include('what the file says');
+        const history = async (open: string[]) => {
+          accessCheckBreakers.reset();
+          const access = new FakeAIBackend();
+          access.install();
+          access.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
+          const told = await inOrg(org, () => historyForModel(appConfig, viewerOf(bob, org), ann, rows as never), bob);
+          sinon.restore();
+          return told.map((row) => (row as unknown as { content: string }).content);
+        };
+        expect(await history([])).to.not.include('what the file says');
+        expect(await history([OWN])).to.include('what the file says');
+      });
 
   it("a follow-up in the owner's private copy of the chat leaves out what the page leaves out", async () => {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();

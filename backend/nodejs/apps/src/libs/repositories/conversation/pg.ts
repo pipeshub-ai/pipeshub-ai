@@ -707,15 +707,16 @@ const authorshipParams = (
     v != null ? (oidOf(String(v)) ?? null) : null,
   ) as [string | null, string | null, string | null];
 
-/** Takes `k` change stamps from the session's `rev` under its row lock; the first of them. */
+/** Takes `n` change stamps from the session's `rev` under its row lock; the first of them. With `sinceRun`, only while that run is the last that took the chat. */
 async function takeChangeRevs(
   k: PgKernelTx,
   sessionId: string,
   n: number,
+  sinceRun?: string,
 ): Promise<number> {
   const { rows } = await k.query<{ rev: number }>(
-    '/* pipeshub:conversation.reserve_change_revs */ UPDATE conversation.chat_sessions SET rev = rev + $3 WHERE org_id = $1 AND id = $2::text RETURNING rev',
-    [k.orgId, sessionId, n],
+    `/* pipeshub:conversation.reserve_change_revs */ UPDATE conversation.chat_sessions SET rev = rev + $3 WHERE org_id = $1 AND id = $2::text${sinceRun === undefined ? '' : ' AND active_run_id = $4'} RETURNING rev`,
+    [k.orgId, sessionId, n, ...(sinceRun === undefined ? [] : [sinceRun])],
   );
   if (!rows[0]) throw new NotFoundError('Chat session not found');
   return rows[0].rev - n + 1;
@@ -3365,7 +3366,12 @@ export class PgConversationRepository
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       // Only a session of the org takes the stamp (the row policy hides any other): an id from elsewhere changes nothing.
-      const changeRev = await takeChangeRevs(k, sid, 1).catch((e: unknown) => {
+      const changeRev = await takeChangeRevs(
+        k,
+        sid,
+        1,
+        writer?.sinceRun,
+      ).catch((e: unknown) => {
         if (e instanceof NotFoundError) return null;
         throw e;
       });
@@ -4425,6 +4431,7 @@ export class PgConversationRepository
             erasure_requested_at = COALESCE($5::bigint, s.erasure_requested_at),
             status = COALESCE($6, s.status),
             last_activity_at = COALESCE($7::timestamptz, s.last_activity_at),
+            active_run_id = CASE WHEN $3::text IS NULL THEN s.active_run_id END, -- bound: a harness run takes the chat
             updated_at = $8
           WHERE s.org_id = $1 AND s.id = $2::text`,
         [

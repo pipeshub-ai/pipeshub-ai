@@ -561,6 +561,11 @@ export interface QuestionWriter {
   userId: string;
   /** Write only while the question still has this change stamp: put back an edit, never what came after it. */
   atChangeRev?: number;
+  /**
+   * Write only while no run has taken the chat since this one did, whether it still answers or is done: a run that
+   * took the chat may have read the question as it is, and its answer is judged by what the question names.
+   */
+  sinceRun?: string;
   appliedFilters?: NewMessage['appliedFilters'];
   referenceData?: NewMessage['referenceData'];
   /**
@@ -1604,7 +1609,7 @@ export interface ConversationRepository {
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
    * they ask it with; its files stay with whoever put them there. Any other question stays whose it is. Null too when
-   * the question was written since `writer.atChangeRev`.
+   * the question was written since `writer.atChangeRev`, or another run took the chat since `writer.sinceRun`.
    */
   updateUserQueryContent(
     messageId: string,

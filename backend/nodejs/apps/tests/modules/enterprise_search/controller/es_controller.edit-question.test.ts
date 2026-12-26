@@ -70,6 +70,8 @@ function editFlow(options: {
   answersSentTwice?: boolean | string
   /** Whose the chat was until it was handed to the one who asks now. */
   handedOverFrom?: string
+  /** Changed answers to the card, sent in place of an edit. */
+  answers?: string
   /** The row asked again is an earlier failure, which a run that is ended writes over. */
   failed?: boolean
 }): Flow {
@@ -155,6 +157,7 @@ function editFlow(options: {
         body: {
           ...(options.edit === undefined ? {} : { query: options.edit }),
           ...(options.files === undefined ? {} : { attachments: options.files }),
+          ...(options.answers === undefined ? {} : { answers: options.answers }),
         },
         existing: session,
         replacedMessageId: String(bot._id),
@@ -1197,6 +1200,30 @@ describe('es_controller editing the last question', () => {
         }
       })
     }
+
+    for (const [what, options, stored, changed] of [
+      ['the question', { edit: 'What changed in v2?' }, FIRST_QUESTION, 'What changed in v2?'],
+      ["a card's answers", { turn: 'card', answers: CARD_ANSWERS.replace('Pop', 'Jazz') }, CARD_ANSWERS, CARD_ANSWERS.replace('Pop', 'Jazz')],
+    ] as const)
+      for (const error of [new Error('database is down'), new LeaseLostError('run-1')])
+        for (const taken of [false, true])
+          it(`${taken ? 'leaves' : 'puts back'} ${what} when the new answer is not saved (${error.name}) and ${taken ? 'another run took the chat since' : 'no other run took the chat'}`, async () => {
+            const save = sinon.stub(searchUtils, 'handleRegenerationSuccess')
+            const run = await start(options)
+            const chat = () => (run.conversation() as unknown as { get(path: string): unknown }).get('activeRunId')
+            save.callsFake(async () => {
+              expect(lastQuestion(run)).to.equal(changed)
+              expect(chat(), 'this run took the chat').to.be.a('string')
+              // It is done already: that it holds the chat no more changes nothing.
+              if (taken) await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2', status: 'Complete' } })
+              throw error
+            })
+            run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+            await end(run)
+
+            expect(save.calledOnce).to.equal(true)
+            expect(lastQuestion(run)).to.equal(taken ? changed : stored)
+          })
 
     for (const turn of ['plain', 'card'] as const)
       it(`keeps the edited question with its answer when the saved answer of a ${turn} turn cannot be shown`, async () => {

@@ -3436,6 +3436,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect((await w.read())[0]!.content).to.equal('heron question');
         });
 
+        it('written for a run only while no other run took the chat since, whether that one still answers or is done', async () => {
+          const w = await setup();
+          const take = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const run = (await repo.reserveRun(CHAT, w.chat._id, actor(w.org, w.bob), 0))!;
+            await repo.releaseRun(run);
+            return run.runId;
+          };
+          const first = await take();
+          const edited = (await w.edit(w.bob, 'osprey question', { sinceRun: first }))!;
+          // Released, but nobody came after it.
+          const back = (await w.edit(w.bob, 'heron question', { sinceRun: first, atChangeRev: edited.changeRev }))!;
+          expect(back.content).to.equal('heron question');
+
+          const again = (await w.edit(w.bob, 'osprey question', { sinceRun: first }))!;
+          const second = await take();
+          const before = (await w.read())[0]!;
+          expect(await w.edit(w.bob, 'heron question', { sinceRun: first, atChangeRev: again.changeRev }), 'put back').to.equal(null);
+          expect(await w.edit(w.bob, 'crane question', { sinceRun: first }), 'an edit').to.equal(null);
+          expect(await w.edit(w.bob, 'crane question', { sinceRun: '' }), 'a run nobody knows').to.equal(null);
+          expect((await w.read())[0]).to.deep.equal(before);
+          expect(await w.edit(w.bob, 'crane question', { sinceRun: second }, fx.newId()), 'another org').to.equal(null);
+          expect((await w.edit(w.bob, 'crane question', { sinceRun: second }))!.content).to.equal('crane question');
+        });
+
         it('its own writer edits it, or the chat was never handed over: it stays as it is but for its words', async () => {
           const never = await setup();
           await never.edit(never.ann, 'osprey question');

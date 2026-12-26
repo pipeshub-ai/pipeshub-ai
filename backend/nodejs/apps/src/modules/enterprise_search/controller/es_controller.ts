@@ -3460,13 +3460,18 @@ async function regenerateAnswersInternal(
     let answersRow: MessageDto | null = null;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
+    /** The run that took the chat for this turn; one that is not known matches none, so nothing is written over. */
+    const sinceRun = gate.lease?.runId ?? reservation?.runId ?? '';
     // The new words are whoever asks now's, with the picks this turn asks with; a question put back is whose it was.
     const asksNow: QuestionWriter = {
+      sinceRun,
       userId: String(userId),
       appliedFilters: (asked ?? shownQuestion).appliedFilters,
       saidBy: String(userId),
     };
     const askedBefore = (row: TurnRow, edited: MessageDto): QuestionWriter => ({
+      // The edited question stays once another run took the chat: its answer may rest on a file only the edit names.
+      sinceRun,
       atChangeRev: edited.changeRev,
       userId:
         compareAskerOf(row, String(existingConversation?.userId)) ??
@@ -3983,7 +3988,7 @@ async function regenerateAnswersInternal(
         } else if (dbError instanceof LeaseLostError) {
           streamRun.end(stoppedEnding());
           outcome = 'stopped';
-          // The answer went nowhere, so its question goes back, unless whoever holds the chat now wrote it since.
+          // The answer went nowhere, so its question goes back, unless another run took the chat since.
           await restoreOriginalQuestion();
           lastFrame = () => {
             res.write(STOPPED_FRAME);
