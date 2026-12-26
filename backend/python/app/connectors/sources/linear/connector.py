@@ -195,6 +195,8 @@ PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
 # Renamed when listings included archived issues, and again when an issue came to name its cycle and link to its
 # project: Linear does not advance an issue's updatedAt for that, so a key with no checkpoint re-lists each team once.
 TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
+# Sync point set while label groups should have stopped answering and that could not be stored
+LABEL_GROUPS_UNRETIRED = "label_groups_unretired"
 # Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
 PENDING_PROJECTS_KEY = "projects-pending-write"
 
@@ -2013,7 +2015,14 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         config, org_id = self.config_service, self.data_entities_processor.org_id
         writes = entities.writes_claims(self.connector_name)
         # Before Linear is asked: the groups must stop answering whether or not it does.
-        retired = writes or await self._retire_label_group_coverage()
+        overdue = bool((await self.issues_sync_point.read_sync_point(LABEL_GROUPS_UNRETIRED) or {}).get("due"))
+        retired = True
+        if overdue or not writes:
+            retired = await self._retire_label_group_coverage()
+            if retired is overdue:
+                await self.issues_sync_point.update_sync_point(LABEL_GROUPS_UNRETIRED, {"due": int(not retired)})
+        if writes and not retired:
+            return  # values written now would answer together with those left from before
         try:
             labels = await self._api.all_nodes(
                 "issueLabels", ["issueLabels"], {"includeArchived": True}, page_size=LABEL_PAGE_SIZE, explicit_end=True)
@@ -2052,7 +2061,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     async def _retire_label_group_coverage(self) -> bool:
         """While values are not written, issues and groups change without the stored values following. The groups stop
-        answering, and the first sync that writes values again reads every issue. False when that could not be stored."""
+        answering, and the first sync that writes values again reads every issue. False when that could not be stored: the
+        next sync tries again, also when it writes values (``LABEL_GROUPS_UNRETIRED``)."""
         coverage = CoverageStore(self.config_service)
         org_id = self.data_entities_processor.org_id
         try:

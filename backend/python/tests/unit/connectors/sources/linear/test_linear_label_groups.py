@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.linear import listing_checkpoint
 from app.connectors.sources.linear.api_gateway import (
     LinearAuthError,
     LinearRateLimited,
@@ -638,6 +639,48 @@ async def test_a_resumed_run_does_not_pay_what_was_owed_after_it_started() -> No
     assert (await checkpoint.begin(reads=reads)).is_full
 
 
+@pytest.mark.parametrize("between", ["finish", "ask"])
+async def test_a_reindex_that_asks_while_the_request_is_being_written_is_not_lost(between: str) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    await _sync(connector)
+    checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
+    await checkpoint.ask_reread(UPDATED)
+    run = await checkpoint.begin()
+    point = connector.issues_sync_point
+    write, interleaved = point.update_sync_point_if.side_effect, []
+
+    async def slow(key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        if not interleaved:
+            interleaved.append(key)
+            await other.ask_reread(UPDATED - 50)
+        return await write(key, expected, data)
+
+    point.update_sync_point_if.side_effect = slow
+    await (checkpoint.finish(run) if between == "finish" else checkpoint.ask_reread(UPDATED))
+    assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_label_past_those_remembered_by_id_is_still_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
+    linear = _Linear(_workspace(), a=["late-1"], b=["late-2"])
+    connector, store = _world(linear)
+    connector._now.return_value = LATER  # past the issues' last change, so only the wait lists them again
+    for _ in range(5):
+        await _sync(connector)
+    assert await _checkpoint(connector) == LATER and linear.since[-1] is not None
+    linear.labels = [*_workspace(), _label("late-2", "Late 2")]  # in no group: no group changed either
+    await _sync(connector)
+    assert store.values("b") == {} and store.values("a") is None
+    for _ in range(4):  # the team is held for its other issue first
+        await _sync(connector)
+    assert linear.since[-1] is not None, "read again only when Linear lists other labels"
+    linear.labels.append(_label("late-1", "Late 1"))
+    await _sync(connector)
+    assert store.values("a") == {} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
 # ---------------------------------------------------------------- the switch, and an unreachable Linear
 
 @pytest.mark.usefixtures("claims_on")
@@ -656,6 +699,26 @@ async def test_the_switch_turned_off_is_noticed_though_the_labels_cannot_be_read
     assert INDEXED not in (await _coverage(connector)).values()
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
     linear.failing = False
+    await _sync(connector)
+    assert linear.since[-1] is None
+    assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_that_could_not_be_closed_with_the_switch_off_are_closed_before_values_are_written_again(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    restore = _coverage_down(connector)
+    linear.held = {"a": ["s2"]}
+    await _sync(connector)
+    assert (await _coverage(connector))[SEVERITY] == INDEXED, "it could not be stored"
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    restore()
+    await connector._load_label_groups(["team-1"])
+    assert INDEXED not in (await _coverage(connector)).values()
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
