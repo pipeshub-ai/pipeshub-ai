@@ -437,8 +437,8 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
-          // Picked for the chat as well: a reopened chat goes on with it.
-          ...(mentionIds.has(id) && ownPicks[key]?.includes(id) ? { picked: true } : {}),
+          // Picked for the chat as well: a reopened chat goes on with it. Said either way, as older rows did not.
+          ...(mentionIds.has(id) ? { picked: ownPicks[key]?.includes(id) ?? false } : {}),
         };
       });
 
