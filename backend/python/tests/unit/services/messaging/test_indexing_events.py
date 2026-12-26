@@ -11,6 +11,7 @@ import pytest
 from app.core import org_context
 from app.platform_events import catalog
 from app.services.messaging import broker_events
+from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.producer import PgMessagingProducer
@@ -146,6 +147,35 @@ class TestIndexingConsumers:
 
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
+    @BROKERS
+    async def test_a_hand_back_without_an_attempt_is_requeued_not_a_retry(self, broker: str) -> None:
+        with captured_events("message.consumed") as events:
+            await _run(broker, _handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)))
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["requeued"]
+
+    @BROKERS
+    async def test_a_hand_back_the_broker_did_not_take_stays_a_retry(self, broker: str) -> None:
+        def setup(c) -> None:  # noqa: ANN001
+            c._requeue_message = AsyncMock(side_effect=ConnectionError("broker down"))
+            if broker == "kafka":
+                c._scheduler = object()  # fair scheduling: the message is re-buffered here, not raised
+                c._IndexingKafkaConsumer__rebuffer_after_failed_handback = AsyncMock()
+
+        with captured_events("message.consumed") as events:
+            await _run(broker, _handler(concurrency.RecordLeaseHeld("busy")), setup=setup)
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
+
+    @BROKERS
+    async def test_a_hand_back_given_up_at_the_backstop_is_a_dead_letter(self, broker: str) -> None:
+        with captured_events("message.consumed") as events, patch.object(
+            concurrency, "record_delivery", AsyncMock(return_value=(9, True))
+        ):
+            await _run(broker, _handler(concurrency.RequeueWithoutAttempt("parse slot wait ran out")))
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["dead_letter"]
+
     async def test_redis_lag_is_the_age_of_the_stream_entry(self) -> None:
         from tests.unit.services.messaging.test_indexing_message_binding import _redis
 
@@ -182,6 +212,32 @@ class TestPostgresQueue:
 
         assert (retried["outcome"], retried["lag_ms"]) == ("retry", None)
         assert (dead["outcome"], dead["message_type"]) == ("dead_letter", "unknown")
+
+    @pytest.mark.parametrize(("still_claimed", "outcome"), [(True, "requeued"), (False, "retry")])
+    async def test_a_hand_back_is_requeued_once_the_queue_took_it(self, still_claimed: bool, outcome: str) -> None:
+        consumer = _pg(_handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)))
+        consumer.queue.nack.return_value = still_claimed
+
+        (consumed,) = await self._settle(consumer, _value())
+
+        assert consumed["outcome"] == outcome
+
+    @pytest.mark.parametrize(("still_claimed", "outcome"), [(True, "requeued"), (False, "retry")])
+    async def test_a_wait_for_the_embedding_precision_is_requeued_too(self, still_claimed: bool, outcome: str) -> None:
+        consumer = _pg(_handler())
+        consumer.precision_filter = MagicMock(hand_back=MagicMock(return_value={0: 60.0}))
+        consumer.queue.nack.return_value = still_claimed
+
+        (consumed,) = await self._settle(consumer, _value())
+
+        assert consumed["outcome"] == outcome
+
+    async def test_a_hand_back_charged_at_the_limit_stays_a_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PG_QUEUE_HANDBACK_LIMIT", "0")
+
+        (consumed,) = await self._settle(_pg(_handler(concurrency.RequeueWithoutAttempt("wait"))), _value())
+
+        assert consumed["outcome"] == "retry"
 
     async def test_a_delivery_of_another_topic_is_announced_too(self) -> None:
         consumer = PgMessagingConsumer(
