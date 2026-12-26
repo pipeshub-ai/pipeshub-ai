@@ -169,6 +169,29 @@ describe('P7.3 memory service (SV)', () => {
     ).to.equal(true);
   });
 
+  it('SV-2b: a token limited to certain knowledge gets no memory whose sources are not all known, and cannot open, edit or review one; it can still delete it', async () => {
+    records.grant('Bearer alice', 'r1');
+    const readable = await seed({ ownerId: 'alice', label: labelOf('r1') });
+    const unknown = { ownerId: 'alice', label: { complete: false, sources: [] } };
+    const quarantined = await seed({ ...unknown, status: 'proposed' });
+    await seed({ ownerId: 'alice', status: 'pending', label: null });
+    const limited: MemoryViewer = { ...viewerOf('alice'), knowledgeLimited: true };
+
+    expect((await service.listOwn(limited)).map((m) => m.memoryId)).to.deep.equal([readable.memoryId]);
+    const missing = await refusal(service.getOwn(limited, 'no-such-memory'));
+    for (const attempt of [
+      service.getOwn(limited, quarantined.memoryId),
+      service.editOwn(limited, quarantined.memoryId, 'New words'),
+      service.reviewOwn(limited, quarantined.memoryId, 'accepted'),
+    ])
+      expect(await refusal(attempt)).to.equal(missing);
+    expect((await store.get(ORG, quarantined.memoryId))?.status).to.equal('proposed');
+
+    expect(await service.listOwn(viewerOf('alice'))).to.have.length(3);
+    await service.deleteOwn(limited, quarantined.memoryId);
+    expect(await store.get(ORG, quarantined.memoryId)).to.equal(null);
+  });
+
   it('SV-3: another user cannot list, edit, review or delete a memory', async () => {
     const alices = await seed({
       ownerId: 'alice',
