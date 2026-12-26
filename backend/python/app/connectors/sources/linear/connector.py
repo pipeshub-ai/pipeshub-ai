@@ -276,6 +276,8 @@ def _is_transient_linear_failure(response: GraphQLResponse) -> bool:
 
 # Page sizes. Each is chosen so the query stays well under Linear's 10,000 point cap.
 ISSUE_PAGE_SIZE: int = 50
+# The fewest labels an issue query carries inline (``labels(first: 20)`` of the listing).
+INLINE_ISSUE_LABELS: int = 20
 # Projects carry their teams and issues inline; 25 a page costs about 6,800 of Linear's
 # 10,000 points per query, 50 is refused
 PROJECT_PAGE_SIZE: int = 10
@@ -1946,6 +1948,23 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     continue
                 raise
 
+    async def _read_all_labels(self, issue_data: dict[str, Any]) -> None:
+        """Give *issue_data* every label of its issue: the issue queries carry only the first ones.
+
+        ``labelIds`` names them all, so only an issue whose inline list is full and leaves some out costs a request.
+        Below a full list a missing id is a label Linear does not list, which asking again would not bring.
+        Raises a ``LinearApiError`` when the list cannot be read: a cut one would read as labels taken off the issue.
+        """
+        nodes = [n for n in (issue_data.get("labels") or {}).get("nodes") or [] if n]
+        if len(nodes) < INLINE_ISSUE_LABELS:
+            return
+        label_ids = issue_data.get("labelIds")
+        if isinstance(label_ids, list) and set(label_ids) <= {n.get("id") for n in nodes}:
+            return
+        issue_data["labels"] = {"nodes": await self._api.all_nodes(
+            "labelsOfIssue", ["issue", "labels"], {"id": issue_data["id"]},
+            page_size=NESTED_PAGE_SIZE, explicit_end=True)}
+
     async def _issue_to_records(
         self,
         issue_data: dict[str, Any],
@@ -1969,6 +1988,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             connector_id=self.connector_id,
             external_record_id=issue_id
         )
+
+        await self._read_all_labels(issue_data)
 
         # Transform issue to TicketRecord with existing record info
         ticket_record = self._transform_issue_to_ticket_record(
@@ -5903,6 +5924,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     return None
             elif not self._team_in_filter(team_id):
                 return None  # its team is left out by the filter; the record stays unlinked
+
+            await self._read_all_labels(issue_data)
 
             # Transform issue to ticket record
             ticket_record = self._transform_issue_to_ticket_record(issue_data, team_id, record)
