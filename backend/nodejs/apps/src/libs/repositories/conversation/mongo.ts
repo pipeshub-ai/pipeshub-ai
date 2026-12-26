@@ -52,7 +52,8 @@ import {
 import { CHAT_SOURCE_KIND, cleanBlockFill } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
 import { handedOverChats, notAnEarlierOwners } from './hand-overs/mongo';
-import { withTheirOwners } from './hand-overs/rows';
+import { withoutOthersTurns, withTheirOwners } from './hand-overs/rows';
+import { UNNAMED_FAILURE } from './hand-overs/turn-writer';
 import {
   audienceOf,
   changesOfRows,
@@ -581,20 +582,18 @@ const named = async (
     await withTheirOwners([row], orgId, { session: sessionOf(tx ?? undefined) })
   )[0] ?? row;
 
-/** The label fields, and the sender beside them: with it a row of a chat that was handed over says whose it is. */
-const LABEL_READ_FIELDS = [...MESSAGE_LABEL_FIELDS, 'senderId'].join(' ');
+/** The fields a label is read with: every name a row may store is one of them. */
+const LABEL_READ_FIELDS = MESSAGE_LABEL_FIELDS.join(' ');
 
-/** Rows read with `LABEL_READ_FIELDS`, as `asOfItsOwner` names them, without the sender. */
+/** Rows read with `LABEL_READ_FIELDS`, as `withTheirOwners` names them. */
 const labelRows = async (
   read: readonly object[],
   orgId: string,
 ): Promise<MessageLabelRow[]> =>
-  (
-    await withTheirOwners(
-      read.map((row) => toPlain<MessageLabelRow & { senderId?: string }>(row)),
-      orgId,
-    )
-  ).map(({ senderId: _senderId, ...row }) => row);
+  withTheirOwners(
+    read.map((row) => toPlain<MessageLabelRow>(row)),
+    orgId,
+  );
 
 const toRow = (dto: MessageDto): MessageRow => ({ dto });
 
@@ -1330,30 +1329,53 @@ export class MongoConversationRepository implements ConversationRepository {
       .exec();
     if (own.length === 0) return { ids: [], truncated: false };
     const searched = own.slice(0, limit).map((row) => row._id);
+    const handed = await handedOverChats(searched, orgId);
+    const matching = {
+      orgId: oid(orgId),
+      sessionId: { $in: searched },
+      // A row with no author is the owner's of its time (`notAnEarlierOwners`).
+      authorUserId: { $in: [owner, null] },
+      requestedBy: { $in: [owner, null] },
+      senderId: { $in: [owner, null] },
+      ...notAnEarlierOwners(owner, handed),
+      ...NOT_REMOVED,
+      messageType: { $ne: 'tool_call' },
+      content: { $regex: escapedSearch, $options: 'i' },
+    };
     const rows = await ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;
     }>([
       {
-        $match: {
-          orgId: oid(orgId),
-          sessionId: { $in: searched },
-          // A row with no author is the owner's of its time (`notAnEarlierOwners`).
-          authorUserId: { $in: [owner, null] },
-          requestedBy: { $in: [owner, null] },
-          senderId: { $in: [owner, null] },
-          ...notAnEarlierOwners(owner, await handedOverChats(searched, orgId)),
-          ...NOT_REMOVED,
-          messageType: { $ne: 'tool_call' },
-          content: { $regex: escapedSearch, $options: 'i' },
-        },
+        $match: { ...matching, $nor: [UNNAMED_FAILURE] },
       },
       { $group: { _id: '$sessionId' } },
       // One more than asked for tells whether the search was cut short.
       { $limit: limit + 1 },
     ]);
+    // A failed run that names no one is its turn's, so whose it is is read apart.
+    const failed = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        ...matching,
+        ...UNNAMED_FAILURE,
+      }),
+      { sessionId: 1, seq: 1, messageType: 1 },
+    )
+      .sort({ _id: -1 })
+      .limit(limit + 1)
+      .lean()
+      .exec();
+    const ids = new Set(rows.map((r) => String(r._id)));
+    for (const { sessionId } of await withoutOthersTurns(
+      failed,
+      owner,
+      orgId,
+      handed,
+    ))
+      ids.add(String(sessionId));
     return {
-      ids: rows.slice(0, limit).map((r) => String(r._id)),
-      truncated: rows.length > limit || own.length > limit,
+      ids: [...ids].slice(0, limit),
+      truncated:
+        ids.size > limit || failed.length > limit || own.length > limit,
     };
   }
 

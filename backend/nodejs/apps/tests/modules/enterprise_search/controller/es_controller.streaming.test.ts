@@ -868,7 +868,7 @@ describe('es_controller streaming answers', () => {
       prepare: (store) => {
         const prepared = addMessage.prepare(store)
         prepared.existing?.set('conversationErrors', [
-          { message: CHAT_ERROR_MESSAGES.failed, errorType: 'internal_error', stack: 'Error: boom\n    at /srv/pipeshub/secret-internal.ts:42' },
+          { message: CHAT_ERROR_MESSAGES.failed, errorType: 'internal_error', requestedBy: String(prepared.existing?.get('userId')), stack: 'Error: boom\n    at /srv/pipeshub/secret-internal.ts:42' },
         ])
         return prepared
       },

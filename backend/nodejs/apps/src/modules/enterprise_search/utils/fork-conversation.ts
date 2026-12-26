@@ -50,6 +50,7 @@ import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
+  saysNobody,
 } from '../../agent-harness/domain/memory-parts';
 import {
   harnessVersionOf,
@@ -417,7 +418,8 @@ export const saidByOf = (
   ownerId: string | undefined,
 ): string | undefined => {
   const copied = (row as { copied?: unknown }).copied === true;
-  if (copied && row.messageType === 'user_query') return undefined;
+  if (copied && (row.messageType === 'user_query' || saysNobody(row)))
+    return undefined;
   return rowAuthorOf(
     row,
     idOfValue(row.senderId) ?? (copied ? undefined : ownerId),
@@ -1169,8 +1171,8 @@ const copyOf = (
   row: MessageRow,
   authorId: string | undefined,
   saidBy: string | undefined,
-): NewMessage =>
-  withPartAuthor(
+): NewMessage => {
+  const copy = withPartAuthor(
     withOwnAuthor(
       withExpiredApprovals(
         stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
@@ -1179,7 +1181,15 @@ const copyOf = (
       row.dto,
     ),
     saidBy,
+  );
+  // A row that does not say whose it is reads as the chat owner's unless it is marked as a copy (`registrationOf`).
+  return (
+    PART_MESSAGE_TYPES.includes(copy.messageType) &&
+    copy.metadata?.partAuthorId == null
+      ? { ...copy, copied: true }
+      : copy
   ) as unknown as NewMessage;
+};
 
 /** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */
 export const compareAskerOf = (
@@ -1471,18 +1481,9 @@ export async function copyBranchTurnArtifacts(
  * that thread. Truncating before appending makes a repeat after a failure
  * land in the same state.
  */
-/** Whether a row is the chat owner's: its question's or note's author, or whoever asked for it; a row with neither is the owner's. */
-const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
-  const { authorUserId, requestedBy } = row as MessageDto & {
-    authorUserId?: { toString(): string } | null;
-    requestedBy?: { toString(): string } | null;
-  };
-  const by =
-    row.messageType === 'user_query' || row.messageType === 'note'
-      ? authorUserId
-      : requestedBy;
-  return (by?.toString() ?? ownerId) === ownerId;
-};
+/** Whether a row is the chat owner's (`rowAuthorOf`). */
+const isOwnersRow = (row: MessageDto, ownerId: string): boolean =>
+  rowAuthorOf(row, ownerId) === ownerId;
 
 const SOMEONE_ELSES_TURN =
   'Someone else has written in this chat since the compared question, so the other answer cannot replace it';

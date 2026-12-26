@@ -361,11 +361,58 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
             await sync(w, copy);
             expect(await authorsOf(w, copy)).to.deep.equal(Array.from({ length: known }, () => w.user));
             const unknown = (await messagesOf(w, copy)).filter((m) => m.content === 'whose is this?' || m.content === 'unknown');
-            expect(unknown.map((m) => m.metadata?.partAuthorId)).to.deep.equal([undefined, undefined]);
-            // Reads of a chat that was handed over name whose chat it was then; that is no claim about whose words these are.
-            const reads = copy === s ? w.user : undefined;
-            expect(unknown.map((m) => [m.authorUserId, m.requestedBy])).to.deep.equal([[reads, reads], [undefined, reads]]);
+            // Handed over, the rows read as those of whoever had the chat, so its next owner is not taken for them; no note
+            // of who said them is made up.
+            const had = copy === s ? w.user : undefined;
+            expect(unknown.map((m) => [m.authorUserId, m.requestedBy, m.metadata?.partAuthorId ?? null])).to.deep.equal([
+              [had, had, null],
+              [undefined, had, null],
+            ]);
           }
+        });
+      });
+
+      it("an older copy that notes nobody, in a chat handed over, is credited to nobody when it is copied on; a noted one keeps its author", async () => {
+        const w = world();
+        const next = fx.newId(), former = fx.newId();
+        const copied = (row: NewMessage, over: object = {}) => ({ ...row, ...over, copied: true }) as NewMessage;
+        const noted = { metadata: { partAuthorId: former } };
+        const chat = async () => {
+          const s = await open(w, {}, [['mine', 'ok']], labelled);
+          await repo.appendMessages(s, w.org, [
+            copied(q('whose is this?')), copied(labelled('unknown')),
+            copied(q('whose is that?')), copied(labelled('it names who asked'), { requestedBy: former }),
+            copied(q('noted'), noted), copied(labelled('noted too'), noted),
+          ]);
+          return s;
+        };
+        const notesOf = async (session: string) =>
+          Object.fromEntries((await messagesOf(w, session)).map((m) => [m.content, m.metadata?.partAuthorId ?? null]));
+        const NOTED = { mine: w.user, ok: w.user, 'whose is this?': null, unknown: null, 'whose is that?': null, noted: former, 'noted too': former };
+        await w.as(async () => {
+          // Never handed over: as before.
+          const own = await forkOf(w, await chat(), w.user);
+          expect(await notesOf(own)).to.deep.equal({ ...NOTED, 'it names who asked': former });
+
+          const s = await chat();
+          await repo.transferOwners(w.org, [s], w.user, next);
+          const fork = await forkOf(w, s, next);
+          const again = await forkOf(w, fork, next);
+          await repo.appendMessages(s, w.org, [q('once more')]);
+          const source = (await repo.findHarnessSession(s, w.org))!.session;
+          const last = (await messagesOf(w, s)).at(-1)!;
+          const branch = await onStore(() => createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, next, w.org, null, repo));
+          for (const copy of [fork, again, branch.conversation._id])
+            expect(await notesOf(copy)).to.deep.equal({ ...NOTED, 'it names who asked': null });
+
+          // What nobody is known to have said is in nobody's memory, so removing a person leaves none of it under another's name.
+          for (const copy of [fork, again]) {
+            await sync(w, copy);
+            expect(await authorsOf(w, copy)).to.deep.equal([w.user, w.user, former, former]);
+          }
+          await registry.eraseAuthor(w.org, w.user);
+          await registry.eraseAuthor(w.org, former);
+          for (const copy of [fork, again]) expect(await authorsOf(w, copy)).to.deep.equal([]);
         });
       });
 

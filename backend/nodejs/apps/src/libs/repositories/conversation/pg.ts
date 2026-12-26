@@ -71,6 +71,7 @@ import {
   type FileRow,
   type HandedChat,
 } from './chat-files';
+import { asItsWriters, TURN_WRITER } from './hand-overs/turn-writer';
 import {
   cleanBlockFill,
   cleanCitation,
@@ -213,19 +214,22 @@ const IN_OWNERS_TIME = `NOT EXISTS (SELECT 1 FROM conversation.chat_sessions h,
     AND m.sender_id IS DISTINCT FROM h.user_id)`;
 /** The row `m` names who asked, or is its chat's present owner's: one that names no one is the owner's of its time. */
 const NAMED_OR_OWNERS = `(COALESCE(m.requested_by, m.author_user_id) IS NOT NULL OR ${IN_OWNERS_TIME})`;
+/** The row `m` is not someone else's, or nobody's, by its turn's question (`TURN_WRITER`), read by its chat's owner. */
+const NOT_OTHERS_TURN = `(SELECT s.user_id = COALESCE(${TURN_WRITER}, s.user_id)
+  FROM conversation.chat_sessions s WHERE s.org_id = m.org_id AND s.id = m.session_id)`;
 
 // The label columns (provenance, label_history) are left out on purpose: no statement that returns rows names them.
 const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.content_format, m.status, m.confidence,
   m.citations, m.follow_up_questions, m.feedback, m.metadata, m.model_info, m.applied_filters, m.attachments, m.reference_data,
   m.tools, m.reasoning, m.parts, m.unavailable_tools, m.label_ver, m.created_at, m.updated_at, m.sender_id, m.harness, m.author_user_id,
-  m.requested_by, m.in_reply_to, m.change_rev, m.consent, ${HANDED_CHAT}`;
+  m.requested_by, m.in_reply_to, m.change_rev, m.consent, ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
 /**
  * What the reader check reads of a message (`MESSAGE_LABEL_FIELDS`): the label and its archive, the text and steps it
  * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
   m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to,
-  m.sender_id, ${HANDED_CHAT}`;
+  m.sender_id, ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
 interface LabelSqlRow {
   id: string;
   session_id: string;
@@ -245,6 +249,7 @@ interface LabelSqlRow {
   consent_to: unknown[];
   sender_id: string | null;
   handed: HandedChat | null;
+  turn_writer: string | null;
 }
 const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   _id: r.id,
@@ -261,17 +266,16 @@ const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.removed_at !== null && { removedAt: r.removed_at }),
   ...(r.requested_by !== null && { requestedBy: r.requested_by }),
   ...(r.author_user_id !== null && { authorUserId: r.author_user_id }),
+  ...(r.sender_id !== null && { senderId: r.sender_id }),
   ...(r.run_id !== null && { runId: r.run_id }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
 });
-const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => {
-  const { senderId: _senderId, ...row } = asOfItsOwner(
-    { ...storedLabelRow(r, orgId), senderId: r.sender_id },
+const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow =>
+  asOfItsOwner(
+    asItsWriters(storedLabelRow(r, orgId), r.turn_writer),
     r.handed ?? undefined,
   );
-  return row;
-};
 /** A removed row stays, emptied, as a marker that it changed; every read of a chat's rows skips it. */
 const LIVE_ROW = 'm.removed_at IS NULL';
 
@@ -299,6 +303,7 @@ const MACROS = {
   L: LABEL_COLS,
   LIVE: LIVE_ROW,
   NAMED: NAMED_OR_OWNERS,
+  NOT_OTHERS_TURN,
   OWNERS_TIME: IN_OWNERS_TIME,
   C: CITATION_COLS,
   OW: OWNER,
@@ -1238,15 +1243,19 @@ export class PgConversationRepository
       );
       const row = rows[0];
       if (!row) return null;
-      const d = sessionDto(row, k.orgId, LEAN_SHAPE);
+      // Only the newest stored failure, whose run `failReason` is from: cut before the read leaves out another person's.
+      const newest = {
+        ...row,
+        conversation_errors: row.conversation_errors.slice(-1),
+      };
+      const d = sessionDto(newest, k.orgId, LEAN_SHAPE);
       const out: Record<string, unknown> = { rev: row.rev };
       for (const f of DETAIL_FIELDS) {
         const v = (d as unknown as Record<string, unknown>)[f];
         if (v !== undefined) out[f] = v;
       }
-      // Only the newest saved failure: whose run `failReason` is from.
       if (d.conversationErrors?.length)
-        out.conversationErrors = d.conversationErrors.slice(-1);
+        out.conversationErrors = d.conversationErrors;
       if (row.failed_run_by !== null) out.failedRunBy = row.failed_run_by;
       return keepEarlierOwners(d, out) as unknown as SessionDetailDto;
     });
@@ -1779,7 +1788,7 @@ export class PgConversationRepository
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND (m.sender_id IS NULL OR m.sender_id = $3::text)
             AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
-            AND @{NAMED}
+            AND @{NAMED} AND @{NOT_OTHERS_TURN}
           ORDER BY m.id DESC LIMIT $5`),
         [
           k.orgId,
@@ -1895,7 +1904,7 @@ export class PgConversationRepository
           WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
             AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
             AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
-            AND @{NAMED}
+            AND @{NAMED} AND @{NOT_OTHERS_TURN}
           GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`),
         [k.orgId, owner, `%${likeEscape(text)}%`, cap + 1],
       );
@@ -3373,6 +3382,7 @@ export class PgConversationRepository
       // Read and held first, so the revision the write leaves says whether this write changed the text.
       const held = await k.query<{
         content_rev: number | null;
+        change_rev: number | null;
         seq: number;
         attachments: unknown;
         files_put_by: unknown;
@@ -3383,7 +3393,7 @@ export class PgConversationRepository
         owner_id: string;
         handed_over: unknown;
       }>(
-        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.change_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
             m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
             s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
           FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
@@ -3392,6 +3402,11 @@ export class PgConversationRepository
       );
       const before = held.rows[0];
       if (!before) return null;
+      if (
+        writer?.atChangeRev !== undefined &&
+        before.change_rev !== writer.atChangeRev
+      )
+        return null;
       const { becomes, filesPutBy } = questionAfterEdit(
         {
           seq: before.seq,

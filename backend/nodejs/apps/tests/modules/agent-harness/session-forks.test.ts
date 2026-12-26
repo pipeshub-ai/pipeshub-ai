@@ -1,3 +1,4 @@
+import { asOfItsOwner } from '../../../src/libs/repositories/conversation/chat-files';
 import { expect } from 'chai';
 import { PART_AUTHOR_FIELD, registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { sourceMessage } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
@@ -119,6 +120,24 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(authors(copied('user_query', { authorUserId: OWNER }))).to.deep.equal([undefined]);
     expect(authors(copied('user_query', { authorUserId: OWNER, metadata: { [PART_AUTHOR_FIELD]: BOB } }))).to.deep.equal([BOB]);
     expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, undefined]);
+  });
+
+  it("an older copy that notes nobody, read from a chat handed over, is credited to nobody; noted, or never handed over, it is as it was", () => {
+    const CAROL = 'carol';
+    const chat = { ownerId: OWNER, handedOver: [{ from: CAROL, seq: 9 }] };
+    const authors = (row: Record<string, unknown>, handedOver: boolean): unknown => {
+      const stored = { content: 'words', citations: [], copied: true, seq: 2, ...row };
+      const read = sourceMessage(asOfItsOwner(stored, handedOver ? chat : undefined, true));
+      return forkTranscript([read], read.senderId ?? OWNER, OWNER)[0]?.fields.metadata?.[PART_AUTHOR_FIELD] ?? null;
+    };
+    for (const messageType of ['user_query', 'bot_response']) {
+      expect(authors({ messageType }, true), messageType).to.equal(null);
+      expect(authors({ messageType, metadata: { modelVersion: '1' } }, true), messageType).to.equal(null);
+      expect(authors({ messageType, metadata: { [PART_AUTHOR_FIELD]: BOB } }, true), messageType).to.equal(BOB);
+      expect(authors({ messageType, copied: false }, true), 'not a copy: the earlier owner\'s').to.equal(CAROL);
+    }
+    expect(authors({ messageType: 'bot_response', requestedBy: BOB }, true)).to.equal(null);
+    expect(authors({ messageType: 'bot_response', requestedBy: BOB }, false)).to.equal(BOB);
   });
 
   it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {

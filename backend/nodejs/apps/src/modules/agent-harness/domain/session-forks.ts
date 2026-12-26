@@ -13,7 +13,7 @@ import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
-import { PART_AUTHOR_FIELD } from './memory-parts';
+import { PART_AUTHOR_FIELD, saysNobody } from './memory-parts';
 
 /** The messages a turn keeps: its question and its final answer. */
 export type ForkMessageType = 'user_query' | 'bot_response';
@@ -162,7 +162,7 @@ const saidByOf = (
   ownerId: string,
 ): string | undefined =>
   message.copied === true
-    ? message.messageType === 'user_query'
+    ? message.messageType === 'user_query' || saysNobody(message.fields)
       ? undefined
       : (message.senderId ?? undefined)
     : (message.senderId ?? ownerId);

@@ -21,6 +21,7 @@ import { defaultListSelect } from '../../../../modules/enterprise_search/schema/
 import { toPlain } from '../../plain';
 import { withoutHandOvers } from '../chat-files';
 import { handedOverChats, notAnEarlierOwners } from '../hand-overs/mongo';
+import { withoutOthersTurns } from '../hand-overs/rows';
 import {
   PROJECT_LIST_ORDER,
   type ListIndex,
@@ -428,6 +429,7 @@ export async function findContentCandidates(
   if (own.length === 0) return none;
   const scanCut = own.length > limits.sessions;
   own.splice(limits.sessions);
+  const handed = await handedOverChats(own, q.orgId);
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
@@ -437,7 +439,7 @@ export async function findContentCandidates(
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
     content: { $regex: escapedSearch, $options: 'i' },
-    ...notAnEarlierOwners(owner, await handedOverChats(own, q.orgId)),
+    ...notAnEarlierOwners(owner, handed),
     ...NOT_REMOVED,
   };
   // The caller's own words match as they are; their own answers only while the reader check shows them.
@@ -466,13 +468,21 @@ export async function findContentCandidates(
   )
     .sort({ _id: -1 })
     .limit(limits.answers)
-    .select('_id sessionId messageType requestedBy labelVer content parts')
+    .select(
+      '_id sessionId seq messageType requestedBy authorUserId senderId labelVer content parts',
+    )
     .lean()
     .exec();
+  const owned = await withoutOthersTurns(answers, owner, q.orgId, handed);
   return {
     sessionIds,
     truncated: scanCut || rows.length > limits.sessions,
-    answers: toPlain<ContentCandidates['answers']>(answers),
+    answers: toPlain<ContentCandidates['answers']>(
+      owned.map(
+        ({ seq: _seq, authorUserId: _author, senderId: _sender, ...answer }) =>
+          answer,
+      ),
+    ),
   };
 }
 

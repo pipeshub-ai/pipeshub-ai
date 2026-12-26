@@ -4,9 +4,19 @@
  */
 import mongoose, { type ClientSession } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
-import type { IChatSessionDocument } from '../../../../modules/enterprise_search/types/conversation.interfaces';
+import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
+import type {
+  IChatSessionDocument,
+  IChatSessionMessageDocument,
+} from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { asQueryFilter } from '../../../utils/mongo-filter';
-import { HANDED_OVER, placesOfOthers, type HandedChat } from '../chat-files';
+import {
+  HANDED_OVER,
+  ownerStretches,
+  placesOfOthers,
+  type HandedChat,
+} from '../chat-files';
+import { NOBODY } from './turn-writer';
 
 /** Of `sessionIds`, the chats that were handed over. */
 export async function handedOverChats(
@@ -44,6 +54,95 @@ export async function handedOverChats(
       },
     ]),
   );
+}
+
+interface QuestionNames {
+  sessionId: unknown;
+  seq: number;
+  senderId?: mongoose.Types.ObjectId | null;
+  authorUserId?: mongoose.Types.ObjectId | null;
+  requestedBy?: mongoose.Types.ObjectId | null;
+}
+
+/**
+ * Whose each of `rows` is, which name no one (`asksItsTurn`); none for a row that is its chat owner's. `handed` are the
+ * chats of the rows that were handed over.
+ */
+export async function turnWriters(
+  rows: ReadonlyArray<{ sessionId: unknown; seq: number }>,
+  orgId: unknown,
+  handed: ReadonlyMap<string, HandedChat>,
+  session?: ClientSession | null,
+): Promise<Map<object, string>> {
+  const writers = new Map<object, string>();
+  if (rows.length === 0) return writers;
+  const upTo = new Map<string, number>();
+  for (const { sessionId, seq } of rows) {
+    const chat = String(sessionId);
+    upTo.set(chat, Math.max(seq, upTo.get(chat) ?? seq));
+  }
+  // One after the other: a transaction's reads can't run side by side.
+  const questions = await ChatSessionMessage.find(
+    asQueryFilter<IChatSessionMessageDocument>({
+      orgId,
+      messageType: 'user_query',
+      $or: [...upTo].map(([sessionId, seq]) => ({
+        sessionId: new mongoose.Types.ObjectId(sessionId),
+        seq: { $lt: seq },
+      })),
+    }),
+    { sessionId: 1, seq: 1, senderId: 1, authorUserId: 1, requestedBy: 1 },
+  )
+    .sort({ seq: -1 })
+    .session(session ?? null)
+    .lean<QuestionNames[]>();
+  const unnamed: Array<{ sessionId: unknown }> = [];
+  for (const row of rows) {
+    const chat = String(row.sessionId);
+    const asked = questions.find(
+      (q) => q.seq < row.seq && String(q.sessionId) === chat,
+    );
+    const writer = asked?.senderId ?? asked?.authorUserId ?? asked?.requestedBy;
+    if (writer != null) writers.set(row, String(writer));
+    else unnamed.push(row);
+  }
+  if (unnamed.length === 0) return writers;
+  const ids = [...new Set(unnamed.map((row) => String(row.sessionId)))];
+  const chats = new Map([...handed].filter(([id]) => ids.includes(id)));
+  const neverHanded = ids.filter((id) => !chats.has(id));
+  if (neverHanded.length > 0) {
+    const found = await ChatSession.find(
+      asQueryFilter<IChatSessionDocument>({ _id: { $in: neverHanded }, orgId }),
+      { userId: 1 },
+    )
+      .session(session ?? null)
+      .lean<Array<{ _id: unknown; userId: unknown }>>();
+    for (const { _id, userId } of found)
+      chats.set(String(_id), {
+        ownerId: String(userId),
+        handedOver: undefined,
+      });
+  }
+  if (chats.size === 0) return writers;
+  const written = await ChatSessionMessage.distinct(
+    'sessionId',
+    asQueryFilter<IChatSessionMessageDocument>({
+      orgId,
+      $or: [...chats].flatMap(([id, chat]) =>
+        ownerStretches(chat).flatMap(({ ownerId, after, upTo }) =>
+          ['senderId', 'authorUserId', 'requestedBy'].map((name) => ({
+            sessionId: new mongoose.Types.ObjectId(id),
+            seq: { $gt: after, ...(upTo !== undefined && { $lte: upTo }) },
+            [name]: { $nin: [null, new mongoose.Types.ObjectId(ownerId)] },
+          })),
+        ),
+      ),
+    }),
+  ).session(session ?? null);
+  const byOthers = new Set((written as unknown[]).map(String));
+  for (const row of unnamed)
+    if (byOthers.has(String(row.sessionId))) writers.set(row, NOBODY);
+  return writers;
 }
 
 /**

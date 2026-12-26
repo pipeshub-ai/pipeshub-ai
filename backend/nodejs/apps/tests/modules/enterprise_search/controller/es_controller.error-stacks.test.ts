@@ -19,6 +19,7 @@ const STACK_FILE = 'secret-internal.ts'
 const savedError = {
   message: CHAT_ERROR_MESSAGES.failed,
   errorType: 'internal_error',
+  requestedBy: OWNER.toString(),
   stack: `Error: boom\n    at /srv/pipeshub/${STACK_FILE}:42`,
 }
 

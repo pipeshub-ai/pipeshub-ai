@@ -498,7 +498,7 @@ describe('shared chats: per-viewer citations', () => {
   })
 
   it('archive search leaves owner-only fields out for a user the chat is shared with', async () => {
-    const owned = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER, accessLevel: 'read' }], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }], source: 'assistant' }
+    const owned = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER, accessLevel: 'read' }], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET, requestedBy: OWNER }], source: 'assistant' }
     sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
     // The caller's own matching answers, which the content search checks for them: none here.
     sinon.stub(ChatSessionMessage, 'find').returns(chain([]))
@@ -520,7 +520,7 @@ describe('shared chats: per-viewer citations', () => {
 
   it('archived list: a user the chat is shared with gets no owner-only fields, the owner does', async () => {
     stubAccess([])
-    const archived = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER, failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }] }
+    const archived = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER, failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET, requestedBy: OWNER }] }
     sinon.stub(ChatSession, 'find').returns(chain([archived]))
     sinon.stub(ChatSession, 'countDocuments').resolves(1)
     sinon.stub(ChatSessionMessage, 'find').returns(chain([]))
@@ -534,7 +534,7 @@ describe('shared chats: per-viewer citations', () => {
   })
 
   it('every list that adds computed fields keeps owner-only fields for the owner only', () => {
-    const c = { initiator: OWNER, sharedWith: [], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }] }
+    const c = { initiator: OWNER, sharedWith: [], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET, requestedBy: OWNER }] }
     expect(JSON.stringify(addComputedFields(c as any, VIEWER))).to.not.contain(SECRET)
     expect(addComputedFields(c as any, OWNER).failReason).to.equal(SECRET)
   })
@@ -2084,6 +2084,28 @@ describe('a question that opens with a quote, in what a turn and a run send to a
       })
     }
   }
+
+  it("a run's closing frame says why a run failed only to who asked it", async () => {
+    stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+    const entry = (message: string, requestedBy: string) => ({ message, requestedBy })
+    const frame = (who: string, by: string) =>
+      redactRunConversationFor(
+        appConfig,
+        viewerOf(who, ORG),
+        {
+          _id: SESSION, orgId: ORG, initiator: OWNER, userId: OWNER, sharedWith: [{ userId: VIEWER }], messages: [],
+          status: 'Failed', failReason: 'why', failedRunBy: by, conversationErrors: [entry('earlier', OWNER), entry('why', by)],
+        },
+        { citationsDecided: true, checkFailed: false },
+      )
+    const own = await frame(OWNER, OWNER)
+    expect(own.failReason).to.equal('why')
+    expect(own.conversationErrors).to.deep.equal([entry('earlier', OWNER), entry('why', OWNER)])
+    const anothers = await frame(OWNER, VIEWER)
+    expect(anothers).to.not.have.any.keys('failReason', 'failedRunBy')
+    expect(anothers.conversationErrors).to.deep.equal([entry('earlier', OWNER)])
+    for (const by of [OWNER, VIEWER]) expect(await frame(VIEWER, by)).to.not.have.any.keys('failReason', 'failedRunBy', 'conversationErrors')
+  })
 })
 
 describe('the people a turn was filtered to', () => {
