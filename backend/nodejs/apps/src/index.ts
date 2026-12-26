@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from './libs/http/proxy-agent';
 import { applyStoreUmbrella } from './libs/config/storeUmbrella';
 import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
@@ -23,6 +25,7 @@ config({ quiet: true });
 enforceTlsFloor();
 applyStoreUmbrella();
 checkStartup();
+assertNativeProxySupport();
 // The imports above created the logger before .env was loaded.
 Logger.applyEnv();
 // Every default-instance axios call, each retry included, writes its upstream.call.end line.

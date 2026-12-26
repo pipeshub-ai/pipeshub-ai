@@ -149,7 +149,9 @@ class TestTokenRequests:
             await provider.session
         await provider.close()
 
-        kwargs.assert_called_once_with(allow_private=True, public_https_only=public_only, https_only=True)
+        kwargs.assert_called_once_with(
+            allow_private=True, public_https_only=public_only, https_only=True, operator_proxy=not public_only,
+        )
 
     @pytest.mark.parametrize(
         ("scope", "app", "public_only"),

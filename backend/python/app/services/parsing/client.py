@@ -37,6 +37,7 @@ from app.services.base_client import (
     earlier_attempt_delivered,
 )
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
+from app.services.llm_gateway.gateway import RateLimited
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.paid_cache.access import ambient_identity
@@ -383,13 +384,21 @@ class ParsingClient(BaseServiceClient):
                     raise DoclingUnavailableError(message)
                 # The service's Docling never received the file: wait for it, as the in-process path does.
                 raise DoclingNotServing(message)
-            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("sent") is False and not earlier_attempt_delivered(response):
-                # The model provider refused before any request left (its circuit is open): carried as the cause, so the
-                # record waits for it without an attempt (``provider_refusal_wait``), as in process. After an earlier 5xx
-                # of this call (which may have sent the file's model calls) it stays counted, like Docling's answer.
+            rate_limited = details.get("rate_limited") is True
+            if (
+                code == ParseErrorCode.PARSE_BACKPRESSURE
+                and (rate_limited or details.get("sent") is False)
+                and not (earlier_delivered or earlier_attempt_delivered(response))
+            ):
+                # The model provider refused before any request left (its circuit is open), or is throttling and named a wait:
+                # carried as the cause, so the record waits for it without an attempt (``provider_refusal_wait``,
+                # ``provider_rate_limit_wait``), as in process. After an earlier 5xx of this call (which may have sent the
+                # file's model calls) it stays counted, like Docling's answer.
                 message = error.get("message", "The model provider could not serve")
-                raise ParsingClientError(code=code, message=message, details=details) from LLMUnavailableError(
-                    message, sent=False, retry_after=details.get("retry_after")
+                retry_after = details.get("retry_after")
+                raise ParsingClientError(code=code, message=message, details=details) from (
+                    RateLimited(message, provider="", retry_after=retry_after) if rate_limited
+                    else LLMUnavailableError(message, sent=False, retry_after=retry_after)
                 )
             if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("reason") == AI_SETTINGS_UNAVAILABLE_REASON:
                 # The service deferred before it did any work (it could not read the workspace's AI settings): not the

@@ -131,7 +131,7 @@ async def test_a_poison_copy_is_re_armed_a_bounded_number_of_times_and_then_ends
         if graph.settle_owed_copy.await_count:
             break
         rearms += 1
-        clock.now = graph.set_owed_due_time.await_args.args[3]  # read again at its due time
+        clock.now = row["classifyOwedDueAt"] = graph.set_owed_due_time.await_args.args[3]  # stored, and read again at that time
     assert graph.settle_owed_copy.await_count == 1, "it ended"
     assert rearms <= 20, rearms
     assert clock.now - NOW >= OWED_GIVE_UP_MS

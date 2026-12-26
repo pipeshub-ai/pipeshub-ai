@@ -305,6 +305,21 @@ async def test_resolve_one_adjacency_and_one_permission_call() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_placeholder_folder_is_left_out_of_the_line_but_stays_on_the_trail() -> None:
+    mock_provider = MagicMock()
+    mock_provider.get_record_parent_adjacency = AsyncMock(return_value=_jira_adjacency_payload())
+    mock_provider.check_access = AsyncMock(
+        return_value=AccessCheck(node_ids=frozenset({"rg1", "epic"}), placeholder_ids=frozenset({"epic"}))
+    )
+    trails: dict[str, Any] = {}
+    locs = await resolve_ancestor_locations(
+        ["story"], graph_provider=mock_provider, org_id="org", user_key="uk", trails_out=trails,
+    )
+    assert locs["story"] == "Jira (App ID: app1) -> PROJ (Record Group ID: rg1)"
+    assert [seg["id"] for seg in trails["story"]] == ["app1", "rg1", "epic"]
+
+
+@pytest.mark.asyncio
 async def test_resolve_denied_middle_renders_prefix_only() -> None:
     mock_provider = MagicMock()
     mock_provider.get_record_parent_adjacency = AsyncMock(

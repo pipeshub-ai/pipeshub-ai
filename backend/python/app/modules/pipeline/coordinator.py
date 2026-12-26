@@ -36,6 +36,7 @@ from app.modules.pipeline.publisher import PublisherNotBoundError
 from app.modules.pipeline.registry import StageRegistry
 from app.modules.pipeline.stage import HeadlineStatusWriter, Stage, StageStateStore
 from app.services.resource_governor.models import ParseTier
+from app.utils.logging_fields import log_once
 
 STAGE_JOB_EVENT = "stageJob"
 # A published job still QUEUED after this long may have been lost by the broker (a trimmed stream).
@@ -77,6 +78,8 @@ class FollowerRedrive(StrEnum):
     CLAIMED = "claimed"  # claimed and published (or left claimed for the sweep to publish)
     REFUSED = "refused"  # another run owns the state, or it is not claimable
     UNRECORDED = "unrecorded"  # the runtime never saw this revision
+    HELD = "held"  # this installation starts no such run (``may_run_for_followers``): nothing was written
+    PUT_OFF = "put_off"  # a state of the revision names another organization: nothing was written
 
 
 @dataclass(frozen=True)
@@ -133,8 +136,11 @@ class Coordinator:
         clock_ms: Callable[[], int] = _now_ms,
         pause_store: PauseStore | None = None,
         followers: FollowerPublishing | None = None,
+        may_run_for_followers: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         super().__init__()
+        # Asked before each classification run for copies (``followers.may_run_for_followers``); without it every run may start.
+        self._may_run_for_followers = may_run_for_followers
         self._followers = followers
         # Where a revision's pause budget lives; only a forced claim starts it over (``pause_budget``).
         self._pause_store = pause_store
@@ -228,7 +234,7 @@ class Coordinator:
         return job.job_id
 
     async def redrive_for_followers(
-        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative, *, org_id: str
     ) -> FollowerRedrive:
         """Re-run a stage for a revision whose state was superseded (or never made), bound to ONE owed copy.
 
@@ -237,7 +243,8 @@ class Coordinator:
         ``NOT_APPLICABLE``. One that does not apply to the representative's view is recorded SKIPPED (not
         superseded). Otherwise it claims from ``{NOT_STARTED, missing, SKIPPED with superseded}`` only: never
         from FAILED (its copies follow the revision's next outcome) and never from COMPLETED. BULK priority,
-        not forced, and a refused publish leaves the claim for the sweep."""
+        not forced, and a refused publish leaves the claim for the sweep. ``org_id`` is the copies' organization.
+        ``HELD`` and ``PUT_OFF`` write nothing: the copies stay owed."""
         if not self._registry.has(stage):
             return FollowerRedrive.NOT_APPLICABLE
         states = await self._states.get_many(virtual_record_id, rev)
@@ -261,11 +268,21 @@ class Coordinator:
             ))
         ):
             return FollowerRedrive.REFUSED
-        if not getattr(target, "runs_when_not_applicable", False) and not target.applies(
-            view, self._policy_for(view.org_id)
-        ):
-            await self._skip_for_followers(target, view, existing)
-            return FollowerRedrive.SKIPPED
+        by_policy = not getattr(target, "runs_when_not_applicable", False)
+        if by_policy and self._may_run_for_followers is not None and not await self._may_run_for_followers():
+            if log_once("followers:held"):
+                self._logger.warning(
+                    "Copies that need a new classification keep waiting: with this graph store, one is started for them only"
+                    " when the installation has exactly one organization"
+                )
+            return FollowerRedrive.HELD
+        if any(s.org_id and s.org_id != org_id for s in states.values()):
+            return FollowerRedrive.PUT_OFF
+        if by_policy:
+            policy = await self._policy(view.org_id)
+            if not target.applies(view, policy):
+                skipped = await self._skip_for_followers(target, view, existing, policy.skip_reason(target.name))
+                return FollowerRedrive.SKIPPED if skipped else FollowerRedrive.REFUSED
         job = self._job_for(
             target.name, target.version, view, priority=Priority.BULK, trigger="followers", force=False
         )
@@ -277,11 +294,13 @@ class Coordinator:
             _ = await self._headlines.set_headline(view.record_ids, target.headline, ProgressStatus.QUEUED, rev=view.rev)
         return FollowerRedrive.CLAIMED
 
-    async def _skip_for_followers(self, stage: Stage[Any], view: RecordView, existing: StageState | None) -> None:
+    async def _skip_for_followers(
+        self, stage: Stage[Any], view: RecordView, existing: StageState | None, reason: str
+    ) -> bool:
         """End the stage SKIPPED (not superseded) for a revision it does not apply to, as a terminal outcome:
-        ``followers_due`` is written with it, so the copies settle as genuinely SKIPPED."""
+        ``followers_due`` is written with it, so the copies settle as genuinely SKIPPED. False when another writer
+        changed the state first: nothing was written, so nothing of this call settles the copies."""
         job = self._job_for(stage.name, stage.version, view, priority=Priority.BULK, trigger="followers", force=False)
-        reason = "not applicable to this record"
         marks = StageStatePatch(
             reason=reason, superseded=False, followers_due=True, followers_after_key=None, published_at_ms=None
         )
@@ -290,14 +309,14 @@ class Coordinator:
                 update={"followers_due": True}
             )
             if not await self._states.create_if_absent(state):
-                return
+                return False
             attempt = 0
         else:
             if not await self._states.cas(
                 job.state_key, expected=existing.status, new=ProgressStatus.SKIPPED, patch=marks,
                 expected_attempt=existing.attempt,
             ):
-                return
+                return False
             attempt = existing.attempt
         if stage.headline is not None:
             _ = await self._headlines.set_headline(
@@ -310,6 +329,7 @@ class Coordinator:
                     row=True, attempt=attempt,
                 )
             )
+        return True
 
     def stage_names(self) -> tuple[str, ...]:
         """The runnable stages, in dependency order."""

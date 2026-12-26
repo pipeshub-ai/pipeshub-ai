@@ -2521,7 +2521,7 @@ components:
             required: [modelType, role, modelKey, reason]
             properties:
               modelType: { $ref: '#/components/schemas/ModelType' }
-              role: { type: string, nullable: true, description: The role, or null for the type's default }
+              role: { type: string, nullable: true, description: "The role, or null for the type's default" }
               modelKey: { type: string }
               reason:
                 type: string
@@ -11425,12 +11425,174 @@ components:
               type: object
               nullable: true
               additionalProperties: false
-              properties: {}
+              properties:
+                id:
+                  type: string
+                  description: The record's id. Absent on some graph databases.
+                threadId:
+                  type: string
+                isParent:
+                  type: boolean
+                internalDate:
+                  type: string
+                  nullable: true
+                  description: The mailbox's own time for the mail.
+                subject:
+                  type: string
+                  nullable: true
+                date:
+                  type: string
+                  nullable: true
+                from:
+                  type: string
+                  nullable: true
+                to:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                cc:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                bcc:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                  description: As in the mailbox copy this record was synced from.
+                messageIdHeader:
+                  type: string
+                  nullable: true
+                  description: The mail's `Message-ID` header.
+                historyId:
+                  type: string
+                  nullable: true
+                webUrl:
+                  type: string
+                  nullable: true
+                labelIds:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                conversationIndex:
+                  type: string
+                  nullable: true
+                  description: The thread position Outlook gives a mail.
             ticketRecord:
               type: object
               nullable: true
               additionalProperties: false
-              properties: {}
+              properties:
+                id:
+                  type: string
+                  description: The record's id. Absent on some graph databases.
+                orgId:
+                  type: string
+                status:
+                  type: string
+                  nullable: true
+                  description: The normalised status, or the source's own word when none matches.
+                sourceStatus:
+                  type: string
+                  nullable: true
+                  description: The status as the source names it.
+                stateCategory:
+                  type: string
+                  nullable: true
+                  description: The kind of status, for example `done`. Null when no rule maps the status.
+                priority:
+                  type: string
+                  nullable: true
+                type:
+                  type: string
+                  nullable: true
+                deliveryStatus:
+                  type: string
+                  nullable: true
+                assignee:
+                  type: string
+                  nullable: true
+                assigneeEmail:
+                  type: string
+                  nullable: true
+                assignee_source_id:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                  description: The assignees' ids in the source.
+                reporterName:
+                  type: string
+                  nullable: true
+                reporterEmail:
+                  type: string
+                  nullable: true
+                reporter_source_id:
+                  type: string
+                  nullable: true
+                  description: The reporter's id in the source.
+                creatorName:
+                  type: string
+                  nullable: true
+                creatorEmail:
+                  type: string
+                  nullable: true
+                is_email_hidden:
+                  type: boolean
+                  description: The source hides people's emails, so the email fields hold the source's own ids instead.
+                dueDateTimestamp:
+                  type: number
+                  nullable: true
+                  description: Midnight UTC of the due date (epoch ms).
+                resolvedAtTimestamp:
+                  type: number
+                  nullable: true
+                  description: When it was resolved or closed (epoch ms). Null while open.
+                assigneeSourceTimestamp:
+                  type: number
+                  nullable: true
+                creatorSourceTimestamp:
+                  type: number
+                  nullable: true
+                reporterSourceTimestamp:
+                  type: number
+                  nullable: true
+                labels:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                milestone:
+                  type: string
+                  nullable: true
+                fixVersions:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                components:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                iterations:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                  description: The names of its sprints or iterations.
+                iterationIds:
+                  type: array
+                  nullable: true
+                  items:
+                    type: string
+                  description: The source ids of `iterations`, in the same order.
+                storyPoints:
+                  type: number
+                  nullable: true
         stageStates:
           type: array
           description: |
@@ -14306,7 +14468,8 @@ components:
           type: boolean
           description: |
             True when a node named with @ (`mentioned`) was also part of the chat's own selection, so a reopened chat
-            goes on with it. Never used for retrieval. Absent otherwise and on older messages.
+            goes on with it, and `false` when it was named for that question alone. The MCP server's chat tool asks its
+            follow-ups with the picked ones. Absent on nodes that were not named and on older messages.
         deleted:
           type: boolean
           readOnly: true
@@ -14315,10 +14478,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Rich filter state selected by the user, used for display and persistence only.
+        Rich filter state selected by the user, for display and persistence. Of a request only
+        `narrowed` reaches a search, beside `noSources`.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
-        On a saved user message it is what the request sent as `appliedFilters`. When the
+        On a saved user message it is what the request sent as `appliedFilters`, with its `recordIds` among `records`. When the
         request sent none, it holds the ids the turn was narrowed to in `filters`, without
         names, and it is absent when the request sent no `filters` either (in an agent chat:
         the agent's own knowledge). A list the request left out stays absent (in an agent
@@ -14367,7 +14531,17 @@ components:
           description: |
             Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
-            named with @ only (`mentioned` without `picked`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
+            named with @ only (`mentioned` without `picked`), when `true`. A follow-up of the MCP server's chat tool
+            does the same. Sent as `true` beside `noSources`, no source is searched even once the chat has left its
+            project. When the request sent no `appliedFilters`, the server sets it from `filters`
+            and `noSources`. Absent on older messages and in other chats.
+        limitedFurther:
+          type: boolean
+          readOnly: true
+          description: |
+            True when the question was also limited by `filters.people` or `filters.entityFilters` that are not stored
+            here. The MCP server's chat tool can't repeat them, so its follow-up is answered with 422. Absent otherwise;
+            ignored in a request.
         people:
           type: array
           maxItems: 5
@@ -14565,8 +14739,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -14684,9 +14861,11 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names such as
             "jira.create_issue") that the AI agent is permitted to invoke for this
-            request. When omitted the agent may use any configured tool. Applicable
-            only when `chatMode` is `agent`. Web search is not governed by this
-            list; `agentCapabilities.webSearch` turns it on or off.
+            request. When omitted the agent may use any configured tool; an empty
+            list leaves out all of them. A chat in a project never gets more than
+            the project's own tools. Applicable only when `chatMode` is `agent`.
+            Web search is not governed by this list;
+            `agentCapabilities.webSearch` turns it on or off.
             `agentCapabilities.actions` set to `false` leaves out every toolset
             and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
@@ -15067,8 +15246,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -15348,8 +15530,12 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            the question was stored with `appliedFilters.narrowed` `true`: it
+            comes from a project the chat has left since, and no source is
+            searched.
         createdAfter:
           $ref: '#/components/schemas/TurnDateBound'
         createdBefore:
@@ -15458,7 +15644,10 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names
             such as `jira.create_issue`) the agent may invoke when
-            regenerating. Applicable only in agent chat modes. Regenerating
+            regenerating. When omitted the agent may use any configured tool;
+            an empty list leaves out all of them. A chat in a project never gets
+            more than the project's own tools.
+            Applicable only in agent chat modes. Regenerating
             in the assistant's agent mode, web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
             Regenerating a named agent's message (`AgentRegenerateRequest`),
@@ -15567,8 +15756,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -15863,8 +16055,11 @@ components:
             Inside a project: the caller turned every one of the project's
             sources off. Empty `filters` then search only the project's own
             uploaded files instead of its whole scope. Left out, empty
-            `filters` in a project mean the whole project. Ignored outside a
-            project.
+            `filters` in a project mean the whole project. When the project
+            can't be loaded for the turn, as after the caller lost access to
+            it, no source is searched. Ignored outside a project, unless
+            `appliedFilters.narrowed` is `true`: that question comes from a
+            project the chat has left since, and no source is searched.
         query:
           type: string
           minLength: 1
@@ -16355,6 +16550,27 @@ components:
             collaborator's question, and the answer their run wrote. Absent on
             the owner's turns. The owner reads such an answer's citations and
             artifacts as checked against their own access.
+        authorUserId:
+          type: string
+          format: objectId
+          description: |
+            On a question: the caller's own user id, when they asked it. Absent on
+            another person's question.
+        requestedBy:
+          type: string
+          format: objectId
+          description: |
+            On an answer, error or tool turn: the caller's own user id, when they
+            asked for it. Absent on a turn another person asked for.
+        inReplyTo:
+          type: string
+          format: objectId
+          description: The `_id` of the question this turn answers.
+        labelVer:
+          type: string
+          description: |
+            Opaque version of an answer's or error's stored text. It changes when
+            the text does; compare it for equality only.
         foreignTurn:
           type: boolean
           description: |
@@ -17199,6 +17415,10 @@ components:
           type: object
           additionalProperties: true
           description: Free-form metadata attached to the conversation.
+        rev:
+          type: integer
+          minimum: 0
+          description: The conversation's change counter; it goes up each time the conversation changes.
         lastActivityAt:
           type: integer
           description: Unix timestamp of last activity
@@ -18669,6 +18889,25 @@ components:
         blockId:
           type: string
           nullable: true
+        externalRevisionId:
+          type: string
+          description: The source's own revision token (ETag, rev, change key) when the content was read. Absent when the source gives none.
+        blockHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: The block's reconciliation hash as `<alg>-<digest>` (for example `sha256-…`).
+        recordHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: Hash of the whole item as `<alg>-<digest>`, when the source gives one.
+        fetchedAt:
+          type: string
+          format: date-time
+          description: When PipesHub read the content of this hit.
+        indexedAt:
+          type: string
+          format: date-time
+          description: When that content was last synced from its source.
         isBlock:
           type: boolean
           nullable: true
@@ -19599,14 +19838,14 @@ components:
           type: string
           description: |
             The source's own revision token (ETag, rev, change key) when the content was read; for a `chat`
-            citation, the message's content revision. Absent when the source gives none. Not yet written.
+            citation, the message's content revision. Absent when the source gives none.
         blockId:
           type: string
-          description: Stable identity of the cited block; for a `chat` citation, the message part version. Not yet written.
+          description: Stable identity of the cited block; for a `chat` citation, the message part version.
         span:
           type: object
           additionalProperties: false
-          description: Offsets in the block's normalised text, end excluded, when narrower than the block. Not yet written.
+          description: Offsets in the block's normalised text, end excluded, when narrower than the block.
           required:
             - start
             - end
@@ -19622,7 +19861,7 @@ components:
           additionalProperties: false
           description: |
             The verbatim text the citation rests on, with context to find it again (W3C TextQuoteSelector).
-            A `chat` citation on an answer never holds one. Removed when the record is deleted. Not yet written.
+            A `chat` citation on an answer never holds one. Removed when the record is deleted.
           required:
             - exact
           properties:
@@ -19639,23 +19878,23 @@ components:
         blockHash:
           type: string
           pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
-          description: The block's reconciliation hash as `<alg>-<digest>` (for example `sha256-…`). Not yet written.
+          description: The block's reconciliation hash as `<alg>-<digest>` (for example `sha256-…`).
         quoteHash:
           type: string
           pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
-          description: Hash of the normalised quote as `<alg>-<digest>`. Not yet written.
+          description: Hash of the normalised quote as `<alg>-<digest>`.
         recordHash:
           type: string
           pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
-          description: Hash of the whole item as `<alg>-<digest>`, when the source gives one. Not yet written.
+          description: Hash of the whole item as `<alg>-<digest>`, when the source gives one.
         fetchedAt:
           type: string
           format: date-time
-          description: When PipesHub read the content this citation quotes. Not yet written.
+          description: When PipesHub read the content this citation quotes.
         indexedAt:
           type: string
           format: date-time
-          description: When that content was last synced from its source, for an indexed record. Not yet written.
+          description: When that content was last synced from its source, for an indexed record.
         sourceCreatedAtTimestamp:
           type: integer
           format: int64
@@ -20726,6 +20965,9 @@ components:
         systemPrompt:
           type: string
           description: System instructions that define agent behavior
+        orgId:
+          type: string
+          description: ID of the organization the agent belongs to.
         createdBy:
           type: string
           format: objectId
@@ -20973,6 +21215,9 @@ components:
           type: integer
           format: int64
           description: Unix epoch timestamp in milliseconds when the agent was created.
+        orgId:
+          type: string
+          description: ID of the organization the agent belongs to.
         createdBy:
           type: string
           description: MongoDB user ID of the agent creator
@@ -22065,6 +22310,21 @@ components:
               type: integer
               minimum: 0
               example: 0
+            toolsetCredentials:
+              type: integer
+              minimum: 0
+              description: How many of the agent's own toolset sign-ins were removed. Always 0 unless it is a service-account agent; absent when removing them failed.
+              example: 0
+            mcpCredentials:
+              type: integer
+              minimum: 0
+              description: The same count for MCP servers.
+              example: 0
+            apiToolsetCredentials:
+              type: integer
+              minimum: 0
+              description: The same count for API toolsets.
+              example: 0
     AgentTemplate:
       type: object
       description: |
@@ -22647,6 +22907,10 @@ components:
         conversationSource:
           type: string
           enum: [agent_chat]
+        rev:
+          type: integer
+          minimum: 0
+          description: The conversation's change counter; it goes up each time the conversation changes.
         lastActivityAt:
           type: integer
           format: int64
@@ -22714,9 +22978,9 @@ components:
       additionalProperties: false
       description: |
         Envelope returned by `DELETE /agents/{agentKey}/conversations/{conversationId}`.
-        When the conversation does not exist, belongs to a different agent, or
-        was already deleted, the API still returns HTTP 200 with
-        `conversation: null`.
+        A conversation that does not exist, belongs to a different agent, or was
+        already deleted is a `404`.
+        `conversation` is null when another request deleted it while this one was running.
       required:
         - message
         - conversation
@@ -22866,6 +23130,27 @@ components:
           description: |
             Copied from another conversation by a fork: its saved steps are
             kept, but it names none of the original's runs.
+        authorUserId:
+          type: string
+          format: objectId
+          description: |
+            On a question: the caller's own user id, when they asked it. Absent on
+            another person's question.
+        requestedBy:
+          type: string
+          format: objectId
+          description: |
+            On an answer, error or tool turn: the caller's own user id, when they
+            asked for it. Absent on a turn another person asked for.
+        inReplyTo:
+          type: string
+          format: objectId
+          description: The `_id` of the question this turn answers.
+        labelVer:
+          type: string
+          description: |
+            Opaque version of an answer's or error's stored text. It changes when
+            the text does; compare it for equality only.
         answerHidden:
           $ref: '#/components/schemas/HiddenAnswer'
         activityWithheld:
@@ -23903,6 +24188,9 @@ components:
           example: "IDLE"
         pendingFullSync:
           type: boolean
+        awaitingFirstSync:
+          type: boolean
+          description: Turned on, and its first sync has not finished yet.
         desktopOnline:
           type: boolean
         ownerDeviceId:
@@ -60019,7 +60307,8 @@ paths:
                         type: boolean
                         description: |
                           `true` on a temporary chat: it is in no list, and once it is a day old the
-                          server's clean-up deletes it. Absent on any other conversation.
+                          server's clean-up deletes it, later if its files could not be deleted yet.
+                          Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:
@@ -60189,6 +60478,27 @@ paths:
                                 (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
                                 request was blocked because it looked like it carried a secret (`secret_blocked`). The web
                                 app and the Slack bot show a notice with the answer.
+                            authorUserId:
+                              type: string
+                              format: objectId
+                              description: |
+                                On a question: the caller's own user id, when they asked it. Absent on
+                                another person's question.
+                            requestedBy:
+                              type: string
+                              format: objectId
+                              description: |
+                                On an answer, error or tool turn: the caller's own user id, when they
+                                asked for it. Absent on a turn another person asked for.
+                            inReplyTo:
+                              type: string
+                              format: objectId
+                              description: The `_id` of the question this turn answers.
+                            labelVer:
+                              type: string
+                              description: |
+                                Opaque version of an answer's or error's stored text. It changes when
+                                the text does; compare it for equality only.
                             answerHidden:
                               $ref: '#/components/schemas/HiddenAnswer'
                             activityWithheld:
@@ -61141,13 +61451,29 @@ paths:
           description: |
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or is an agent
-            conversation (`HTTP_NOT_FOUND`, "Conversation not found").
+            conversation (`CONVERSATION_NOT_FOUND`, "Conversation not found").
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            Answered before the stream opens when the chat is continued by the MCP server's chat tool
+            and every source it was limited to is stored without its id, so none can be asked for again
+            (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
+            may have been removed, or you may no longer have access to them."). Also when the last
+            question was limited by people or entity filters that are not stored with it
+            (`limitedFurther`), which the chat tool can't repeat.
+
+            A source stored with its id is not checked here. Whether it still exists and the caller
+            can read it is settled after the stream opens, where a turn that has nothing else to
+            answer from ends with a `RUN_ERROR` event instead of this status.
           content:
             application/json:
               schema:
@@ -61627,6 +61953,10 @@ paths:
                         type: object
                         additionalProperties: true
                         description: Free-form metadata attached to the conversation.
+                      rev:
+                        type: integer
+                        minimum: 0
+                        description: The conversation's change counter; it goes up each time the conversation changes.
                       lastActivityAt:
                         type: integer
                         format: int64
@@ -68622,7 +68952,7 @@ paths:
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or belongs to another
             agent, including an `agentKey` that names no agent
-            (`HTTP_NOT_FOUND`, "Conversation not found"); where the agent harness
+            (`CONVERSATION_NOT_FOUND`, "Conversation not found"); where the agent harness
             serves the chat, also when no agent with this key is one the caller
             may use (`HTTP_NOT_FOUND`, "Agent not found").
           content:
@@ -68631,6 +68961,21 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            Answered before the stream opens when the chat is continued by the MCP server's chat tool
+            and every source it was limited to is stored without its id, so none can be asked for again
+            (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
+            may have been removed, or you may no longer have access to them."). Also when the last
+            question was limited by people or entity filters that are not stored with it
+            (`limitedFurther`), which the chat tool can't repeat.
+
+            A source stored with its id is not checked here. Whether it still exists and the caller
+            can read it is settled after the stream opens.
           content:
             application/json:
               schema:
@@ -68856,6 +69201,15 @@ paths:
             `HTTP_COLLABORATOR_TURNS_DISABLED` (shared with `write`; a collaborator's
             message runs only on the durable harness, `POST …/runs`) or
             `HTTP_VIEWER_READ_ONLY` (shared with `read`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            Answered before the stream opens when the conversation does not
+            exist, is deleted, belongs to another user or belongs to another
+            agent (`CONVERSATION_NOT_FOUND`, "Conversation not found").
           content:
             application/json:
               schema:
@@ -70269,14 +70623,9 @@ paths:
         `DELETE /conversations/{conversationId}` does.
 
         The controller scopes the lookup by `_id`, `orgId`, `userId`, and
-        `agentKey`. If no matching writable conversation is found, the route is
-        intentionally a no-op and still returns HTTP 200 with `conversation: null`.
-
-        This makes the operation idempotent:
-
-        - deleting a nonexistent conversation returns success with `null`
-        - deleting through a different `agentKey` returns success with `null`
-        - deleting an already deleted conversation returns success with `null`
+        `agentKey`. If no matching writable conversation is found, the route answers
+        `404` (`CONVERSATION_NOT_FOUND`): a conversation that does not exist, belongs
+        to a different `agentKey`, or was already deleted.
 
         **Artifacts:** before the conversation is marked deleted, every artifact
         the caller created in it is deleted for good (every version and stored
@@ -70302,7 +70651,7 @@ paths:
             format: objectId
       responses:
         '200':
-          description: Conversation deleted or no-op delete completed successfully
+          description: Conversation deleted
           content:
             application/json:
               schema:
@@ -71168,6 +71517,12 @@ paths:
         host gets `200` with `success: false` and one message
         for every refused host. A team connector follows the deployment's
         address policy.
+
+        **Access tokens:**
+
+        An OAuth access token or a personal access token can only test saved
+        settings: send `connectorId` with an empty `auth`. Any auth value from
+        a token is refused with `403`.
       operationId: testConnectorConnection
       x-pipeshub-sdk: true
       security:
@@ -75268,11 +75623,14 @@ paths:
         app is the organization's or not named. They never change an organization app, an admin's
         included. `auth.connectorScope` is set by the server from the connector; a sent
         value is ignored.
+
+        **Interactive session only:**
+
+        OAuth access tokens and personal access tokens are refused with `403`.
       operationId: updateConnectorAuthConfig
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       parameters:
         - name: connectorId
           in: path
@@ -88316,12 +88674,14 @@ paths:
         walks the registered types.
 
         Body fields other than `oauthInstanceName`, `config` and `baseUrl` are ignored.
+
+        **Interactive session only:**
+
+        OAuth access tokens and personal access tokens are refused with `403`.
       operationId: createOAuthConfig
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2:
-            - connector:write
       parameters:
         - name: connectorType
           in: path
@@ -88485,11 +88845,14 @@ paths:
         **Admin Only:**
 
         Only an admin can update, including apps another admin created.
+
+        **Interactive session only:**
+
+        OAuth access tokens and personal access tokens are refused with `403`.
       operationId: updateOAuthConfig
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       parameters:
         - name: connectorType
           in: path
@@ -88624,12 +88987,14 @@ paths:
 
         The server does not check whether connectors still use the configuration:
         it is deleted either way, and those connectors lose their OAuth app.
+
+        **Interactive session only:**
+
+        OAuth access tokens and personal access tokens are refused with `403`.
       operationId: deleteOAuthConfig
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2:
-            - connector:delete
       parameters:
         - name: connectorType
           in: path
@@ -93440,7 +93805,10 @@ paths:
                     type: object
                     additionalProperties:
                       type: boolean
-                    description: Key-value map of every known feature flag to its resolved boolean value.
+                    description: |
+                      Key-value map of every known feature flag to its resolved boolean value. While the install's
+                      agent harness is switched off its flags are left out, except `ENABLE_KNOWLEDGE_PUBLICATIONS`
+                      where it is on: publications can still be listed and revoked.
                     example:
                       ENABLE_BETA_CONNECTORS: false
                       ENABLE_MCP: true
@@ -96943,8 +97311,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getChatHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -97492,7 +97863,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getChatHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -98500,8 +98873,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getAgentHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -98897,7 +99273,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getAgentHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -101479,7 +101857,7 @@ paths:
                         contentKey: { type: string }
                         text: { type: string }
                         speaker: { type: string, enum: [user, assistant] }
-                        saidAt: { type: integer, description: When it was said, epoch milliseconds }
+                        saidAt: { type: integer, description: "When it was said, epoch milliseconds" }
                         origin: { type: string, enum: [typed, unknown] }
         '400': { description: Invalid request }
         '401': { description: Missing or invalid attempt token }
@@ -103133,7 +103511,7 @@ paths:
                         version: { type: string }
                         text: { type: string }
                         speaker: { type: string, enum: [user, assistant] }
-                        saidAt: { type: integer, minimum: 0, description: When it was said, epoch ms UTC }
+                        saidAt: { type: integer, minimum: 0, description: "When it was said, epoch ms UTC" }
                         origins:
                           type: array
                           items:
@@ -103465,7 +103843,7 @@ paths:
         its records as well as what they can open themselves; a service-account agent answers each caller only
         from what that caller can read or was published to them. Only an owner of the container or an org admin
         may publish, decided from the caller's own credential (the org and the publisher are never read from the
-        body). Labs `ENABLE_KNOWLEDGE_PUBLICATIONS` must be on.
+        body). Labs `ENABLE_KNOWLEDGE_PUBLICATIONS` and the agent harness must be on.
       security:
         - bearerAuth: []
         - oauth2: [kb:write]
@@ -103491,7 +103869,9 @@ paths:
       tags: [Knowledge Base]
       summary: List a container's publications
       operationId: listKnowledgePublications
-      description: Every publication of the container, revoked ones included (audit), for its owners and org admins.
+      description: |
+        Every publication of the container, revoked ones included (audit), for its owners and org admins. Served
+        whatever the agent harness switch says.
       security:
         - bearerAuth: []
         - oauth2: [kb:read]
@@ -103527,7 +103907,9 @@ paths:
       tags: [Knowledge Base]
       summary: Revoke a publication
       operationId: revokeKnowledgePublication
-      description: Revoked at once; the next search no longer uses it. The publication is kept with who revoked it and when.
+      description: |
+        Revoked at once; the next search no longer uses it. The publication is kept with who revoked it and when.
+        Served whatever the agent harness switch says.
       security:
         - bearerAuth: []
         - oauth2: [kb:write]

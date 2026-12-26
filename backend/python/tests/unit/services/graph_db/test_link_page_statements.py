@@ -1,4 +1,4 @@
-"""The backfill page and the catch-up page of a store read the same row.
+"""The backfill page and the catch-up pages of a store read the same row.
 
 Statements are literal text, so each page repeats the row (and, on PostgreSQL, the holder join) instead of formatting
 a shared fragment in. A change to one page's row that misses the other would key records differently depending on
@@ -26,6 +26,7 @@ def test_neo4j_pages_read_the_same_row() -> None:
 
 
 def test_postgres_pages_read_the_same_row_and_holder() -> None:
-    for part in (("SELECT r.id,", 'END AS "holderUrls"'), ("FROM graph.nodes r LEFT JOIN LATERAL", ") h ON true")):
-        assert _between(pg_link_keys._BACKFILL_PAGE, *part) == _between(pg_link_keys._CATCH_UP_PAGE, *part), part
-    assert '"updatedAtTimestamp"' in pg_link_keys._CATCH_UP_PAGE
+    for page in (pg_link_keys._CATCH_UP_PAGE, pg_link_keys._CATCH_UP_PAGE_LONG):
+        for part in (("SELECT r.id,", 'END AS "holderUrls"'), ("LEFT JOIN LATERAL", ") h ON true")):
+            assert _between(pg_link_keys._BACKFILL_PAGE, *part) == _between(page, *part), part
+        assert '"updatedAtTimestamp"' in page

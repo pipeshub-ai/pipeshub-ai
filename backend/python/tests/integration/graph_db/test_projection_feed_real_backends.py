@@ -350,14 +350,14 @@ async def test_values_of_an_earlier_revision_are_not_read(graph) -> None:
     assert await _stored_values(provider, org, key) is not None, "kept until the next write replaces them"
 
 
+@pytest.mark.parametrize("graph", ["arango"], indirect=True)  # its name matches `-k arango`: no other store is started there
 @pytest.mark.parametrize("change", ["delete", "bump"])
 async def test_on_arango_a_change_committed_inside_the_write_of_values_never_leaves_them_wrong(graph, change: str,
                                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    """The other order: the write of the values reads the record and holds its write open, and the delete or the claim write
-    commits inside it. A delete then makes the write fail; values written under a claim write are not read as current."""
+    """ArangoDB alone writes the values with a read of the record. The other order: the write of the values reads the record and
+    holds its write open, and the delete or the claim write commits inside it. A delete then makes the write fail; values written
+    under a claim write are not read as current."""
     provider, org = graph
-    if _store(provider) != "arango":
-        pytest.skip(f"not applicable on {_store(provider)}: a write that only reads the record is ArangoDB's alone")
     key = (await _new_records(provider, org))[0]
     rev = (await _record(provider, key))["attrRev"]
     client = provider.http_client
@@ -391,10 +391,9 @@ async def test_on_arango_a_change_committed_inside_the_write_of_values_never_lea
     assert await provider.read_resolved_values(org, [key]) == {}
 
 
+@pytest.mark.parametrize("graph", ["arango"], indirect=True)
 async def test_on_arango_a_delete_leaves_a_tombstone_that_expires_and_a_new_record_of_the_key_replaces(graph) -> None:
     provider, org = graph
-    if _store(provider) != "arango":
-        pytest.skip(f"not applicable on {_store(provider)}: only ArangoDB keeps the values outside the record")
     from app.services.graph_db.arango.arango_http_provider import (
         RECORD_VALUES_TOMBSTONE_TTL_S,
     )
