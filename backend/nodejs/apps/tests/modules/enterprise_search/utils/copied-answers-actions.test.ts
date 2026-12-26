@@ -86,6 +86,7 @@ describe('a copied answer that ran an action is not generated again', () => {
     ].map((fields, i) => ({ dto: { sessionId: SOURCE, orgId: ORG, seq: i + 1, ...fields } }))
     const appended: object[] = []
     const repo = {
+      countMessages: async () => rows.length,
       createSession: async (fields: object) => ({ ...fields, _id: '6b0c9de2521a64a72eef9999' }),
       listMessages: async (id: string, q: { skip: number; limit: number }) => (id === 'target' ? [] : rows.slice(q.skip, q.skip + q.limit)),
       appendMessages: async (_id: string, _org: string, batch: object[]) => void appended.push(...batch),
