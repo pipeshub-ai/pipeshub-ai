@@ -28,7 +28,7 @@ import {
 import { ConfigService } from "../../../modules/tokens_manager/services/cm.service";
 import { slackJwtGenerator } from "../../../libs/utils/createJwt";
 import { markdownToSlackMrkdwn } from "./utils/md_to_mrkdwn";
-import { slackLink } from "./utils/slack-escape";
+import { slackFileLink } from "./utils/slack-escape";
 import { createSlackAGUIEventHandler, type SlackHandOff } from "./utils/agui-stream";
 import { handOffText } from "./utils/hand-off";
 import {
@@ -898,7 +898,7 @@ async function processSlackMessage(
       }
       postedArtifactKeys.add(dedupeKey);
       postedArtifactKeys.add(link);
-      const text = `*Artifact:* ${slackLink(link, fileName)}`;
+      const text = `*Artifact:* ${slackFileLink(link, fileName)}`;
       queuedStreamAppend = queuedStreamAppend
         .then(async () => {
           await typedClient.chat.postMessage({
