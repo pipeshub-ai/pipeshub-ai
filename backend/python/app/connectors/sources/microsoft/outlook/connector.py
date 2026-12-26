@@ -2906,6 +2906,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     is_updated = True
                     self.logger.debug(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
 
+                if message.web_link and message.web_link != existing_record.weburl:  # one that could not be read before
+                    metadata_changed = True
+                    is_updated = True
+
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
             # Create email record with folder information
@@ -3043,9 +3047,6 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         attachment_record_id = existing_record.id if existing_record else str(uuid.uuid4())
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
-
-        if not parent_weburl:
-            self.logger.warning(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -4311,7 +4312,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not message:
                 self.logger.warning(f"Email {message_id} not found at source, may have been deleted")
                 return None
-            message.web_link = record.weburl or message.web_link  # as the sync linked it (_use_regular_links)
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             folder_id = record.external_record_group_id or ""
             folder_name = OutlookDefaults.UNKNOWN_FOLDER_LABEL
@@ -4350,7 +4351,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not message:
                 self.logger.warning(f"Parent message {parent_message_id} not found at source")
                 return None
-            message.web_link = record.weburl or message.web_link  # as the sync linked it (_use_regular_links)
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             # attachments are Pydantic Attachment objects from _get_message_attachments_external
             attachments = await self._get_message_attachments_external(user_id, parent_message_id)

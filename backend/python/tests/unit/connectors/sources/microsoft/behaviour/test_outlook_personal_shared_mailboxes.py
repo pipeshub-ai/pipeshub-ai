@@ -129,9 +129,10 @@ class TestOutlookPersonalSharedMailboxes:
         assert len(personal_api.calls("GET", me_delta_path())) == 1
 
     async def test_its_mail_is_synced_when_those_links_cannot_be_read(self, personal, personal_api) -> None:
-        serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
+        serve_me_delta(personal_api, dict.fromkeys((None, "D1"), page([], delta_link=me_delta_url("D1"))))
         personal_api.on("GET", HELP_FOLDERS, page([folder(HELP_INBOX, "Inbox")]))
-        mails = page([message("h1", "Printer down")], delta_link=delta_url("H1", HELP, HELP_INBOX))
+        mails = page([message("h1", "Printer down", attachments=True)], delta_link=delta_url("H1", HELP, HELP_INBOX))
+        personal_api.on("GET", f"/v1.0/users/{HELP}/messages/h1/attachments", page([file_attachment("a1")]))
         personal_api.on("GET", delta_path(HELP, HELP_INBOX), lambda request: (
             json_response(mails) if "ImmutableId" in request.headers["Prefer"] else graph_error(403, "ErrorAccessDenied")
         ))
@@ -141,6 +142,14 @@ class TestOutlookPersonalSharedMailboxes:
 
         assert self.db.records["h1"].weburl == ""
         assert personal.full_sync_coverage().complete is True
+
+        # Reading the mail in Outlook sends it again, unchanged but for its change key.
+        personal_api.on("GET", delta_path(HELP, HELP_INBOX), by_id_kind(
+            message("h1", "Printer down", change_key="k2", attachments=True), delta_link=delta_url("H2", HELP, HELP_INBOX),
+        ))
+        await personal.run_sync()
+
+        assert [self.db.records[i].weburl for i in ("h1", "a1")] == [regular_link("h1")] * 2
 
     async def test_a_reindex_keeps_its_link(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
