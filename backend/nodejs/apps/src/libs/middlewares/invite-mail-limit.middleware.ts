@@ -41,6 +41,12 @@ export function createInviteMailLimiter(
     next: NextFunction,
   ): Promise<void> => {
     let over = false;
+    const counted: [key: string, by: number][] = [];
+    const add = async (key: string, by: number): Promise<number> => {
+      const total = await redis.increment(key, { ttl: 7200, by });
+      counted.push([key, by]);
+      return total;
+    };
     try {
       const { user } = req as Request & {
         user?: { userId?: unknown; orgId?: unknown };
@@ -51,12 +57,9 @@ export function createInviteMailLimiter(
         return;
       }
       const hour = Math.floor(Date.now() / HOUR_MS);
-      const add = (key: string, by: number): Promise<number> =>
-        redis.increment(`rl:invite:${key}:${String(hour)}`, {
-          ttl: 7200,
-          by,
-        });
-      const sent = await add(`by:${String(user?.userId)}`, count);
+      const keyOf = (name: string): string =>
+        `rl:invite:${name}:${String(hour)}`;
+      const sent = await add(keyOf(`by:${String(user?.userId)}`), count);
       over = sent > inviteMailsPerHour();
       if (!over) {
         // Every address of a long list too: one could be hidden among many others.
@@ -69,7 +72,7 @@ export function createInviteMailLimiter(
               .update(`${String(user?.orgId)}|${address}`)
               .digest('hex')
               .slice(0, 32);
-            return add(`to:${digest}`, 1);
+            return add(keyOf(`to:${digest}`), 1);
           }),
         );
         over = counts.some((n) => n > INVITE_MAILS_PER_ADDRESS_PER_HOUR);
@@ -80,6 +83,16 @@ export function createInviteMailLimiter(
       });
     }
     if (over) {
+      // Nothing was sent: what this request counted is given back.
+      await Promise.all(
+        counted.map(([key, by]) =>
+          redis.increment(key, { ttl: 7200, by: -by }),
+        ),
+      ).catch((error: unknown) => {
+        logger.error('A refused invitation stays counted', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
       logger.warn('Rate limit exceeded for invitation mail');
       res.setHeader(
         'Retry-After',

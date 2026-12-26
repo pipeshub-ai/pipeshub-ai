@@ -1009,7 +1009,9 @@ export function createUserRouter(container: Container) {
     ValidationMiddleware.validate(bulkInviteValidationSchema),
     limitInvites((req) => {
       const { emails } = req.body as { emails: string[] };
-      return { count: emails.length, to: emails };
+      // Each address once, as the handler mails them.
+      const to = [...new Set(emails.map((e) => e.trim().toLowerCase()))];
+      return { count: to.length, to };
     }),
     async (
       req: AuthenticatedUserRequest,

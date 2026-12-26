@@ -56,6 +56,15 @@ describe('createInviteMailLimiter', () => {
     expect(await send({ count: 1, to: ['bob@example.com'] }, 'someone')).to.equal(undefined);
   });
 
+  it('a refused request gives back what it counted', async () => {
+    for (let i = 0; i < INVITE_MAILS_PER_ADDRESS_PER_HOUR; i++) await send({ count: 1, to: ['ada@example.com'] });
+    for (let i = 0; i < INVITE_MAILS_PER_ADDRESS_PER_HOUR; i++)
+      expect(await send({ count: 2, to: ['ada@example.com', 'bob@example.com'] })).to.be.instanceOf(TooManyRequestsError);
+    expect(await send({ count: 1, to: ['bob@example.com'] })).to.equal(undefined);
+    expect(await send({ count: 200, to: [] })).to.be.instanceOf(TooManyRequestsError);
+    expect(await send({ count: 80, to: [] })).to.equal(undefined);
+  });
+
   it('finds an address that is hidden among many others', async () => {
     process.env.INVITE_MAILS_PER_HOUR = '100000';
     const padded = (round: number) => ['ada@example.com', ...Array.from({ length: 30 }, (_, i) => `r${round}p${i}@example.com`)];
@@ -79,7 +88,7 @@ describe('createInviteMailLimiter', () => {
   it('counts the addresses of an uploaded list', () => {
     const controller = Object.create(UserController.prototype) as UserController;
     const mailOf = (buffer?: Buffer) => controller.inviteMailOfFile({ body: buffer ? { fileBuffer: { buffer } } : {} } as never);
-    expect(mailOf(Buffer.from('email\nAda@example.com\nbob@example.com\nada@example.com\n')))
+    expect(mailOf(Buffer.from('email\nAda@example.com\nbob@example.com\nada@example.com\ninvalid@\n')))
       .to.deep.equal({ count: 2, to: ['ada@example.com', 'bob@example.com'] });
     expect(mailOf()).to.deep.equal({ count: 0, to: [] });
   });

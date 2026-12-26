@@ -2818,9 +2818,9 @@ export class UserController {
         ? this.normalizeEmails(this.parseEmailsFromFile(buffer))
         : [];
       // Longer lists are refused by the import.
-      return to.length > MAX_BULK_INVITE
-        ? { count: 0, to: [] }
-        : { count: to.length, to };
+      if (to.length > MAX_BULK_INVITE) return { count: 0, to: [] };
+      const valid = to.filter((email) => isValidEmail(email));
+      return { count: valid.length, to: valid };
     } catch {
       return { count: 0, to: [] };
     }
