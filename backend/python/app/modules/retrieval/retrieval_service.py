@@ -222,7 +222,7 @@ from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
-from harness_core.deadline import extra_s
+from harness_core.deadline import DependencyTimeout, extra_s
 from harness_core.knowledge.publications import (
     Publication,
     ScopeInputs,
@@ -692,6 +692,12 @@ EMBEDDING_TIMED_OUT_MESSAGE = (
     "The embedding model took too long to respond, so no results are shown. "
     "Please try again in a minute."
 )
+# The embedding model could not serve the query: a 5xx (a local model that is not installed is one) or no connection. Some of these pass and some need an admin, so it says both. Allowlisted by the Node gateway like the
+# messages above.
+EMBEDDING_DOWN_MESSAGE = (
+    "Search can't run because the embedding model isn't available right now. "
+    "Try again in a minute; if it keeps failing, an admin can check the embedding model in Workspace > AI Models."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -928,6 +934,13 @@ class QueryEmbeddingRefusedError(Exception):
         super().__init__("the embedding provider refused the query")
 
 
+class QueryEmbeddingUnavailableError(Exception):
+    """The embedding model could not serve the query (a 5xx or no connection), after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding model is unavailable")
+
+
 class QueryEmbeddingTimedOutError(TimeoutError):
     """The embedding model did not answer the query within its time limit, after any retries."""
 
@@ -991,16 +1004,24 @@ async def _embed_within(
 @contextmanager
 def _naming_provider_failures() -> Iterator[None]:
     """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, its refusal as
-    ``QueryEmbeddingRefusedError`` and a call that ran out of time as ``QueryEmbeddingTimedOutError``, anything else as it is."""
+    ``QueryEmbeddingRefusedError``, a call that ran out of time as ``QueryEmbeddingTimedOutError`` and the model's outage as
+    ``QueryEmbeddingUnavailableError``, anything else as it is."""
     try:
         yield
+    except _STORE_FAILURES:
+        # A 503 of the settings store, not of the model.
+        raise
     except Exception as exc:
-        if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
+        kind = EmbeddingGateway.retry_kind(exc)
+        if kind is RetryKind.THROTTLE:
             raise QueryEmbeddingRateLimitedError from exc
         if EmbeddingGateway.is_refusal(exc):
             raise QueryEmbeddingRefusedError from exc
-        if classify_error(exc) == "timeout":
+        # DependencyTimeout: the local client's own bound on a run's tool call, which carries no status.
+        if classify_error(exc) == "timeout" or isinstance(exc, DependencyTimeout):
             raise QueryEmbeddingTimedOutError from exc
+        if kind is RetryKind.TRANSIENT:
+            raise QueryEmbeddingUnavailableError from exc
         raise
 
 
@@ -3088,6 +3109,9 @@ class RetrievalService:
         except QueryEmbeddingTimedOutError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_TIMED_OUT_MESSAGE, Status.EMBEDDING_TIMED_OUT)
+        except QueryEmbeddingUnavailableError as e:
+            log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_DOWN_MESSAGE, Status.EMBEDDING_UNAVAILABLE)
         except Exception as e:
             # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -4582,16 +4606,18 @@ class RetrievalService:
         async def embed(text: str) -> list[float]:
             if (cached := held.get(text)) is not None:
                 return cached
-            vector = await asyncio.wait_for(await_with_retry(
-                # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
-                lambda: reporting_throttles(
-                    dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
-                ),
-                max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
-                operation="aembed_query",
-                service_name="retrieval",
-                throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
-            ), timeout=deadline)
+            # Around the dense call only: a sparse embedder that fails beside it is not the configured model's failure.
+            with _naming_provider_failures():
+                vector = await asyncio.wait_for(await_with_retry(
+                    # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
+                    lambda: reporting_throttles(
+                        dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
+                    ),
+                    max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
+                    operation="aembed_query",
+                    service_name="retrieval",
+                    throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
+                ), timeout=deadline)
             if cache is not None and isinstance(vector, list):
                 cache.put(org_id, config_hash, text, vector)
             return vector
@@ -4607,7 +4633,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"):
             if wait is not None:
                 dense_query_embeddings, sparse_query_embeddings, sparse_only = await _embed_within(
                     queries, dense_tasks, sparse_embedder if supports_sparse else None, wait,
@@ -4862,6 +4888,7 @@ class RetrievalService:
             Status.EMBEDDING_RATE_LIMITED: 503,
             Status.EMBEDDING_REFUSED: 503,
             Status.EMBEDDING_TIMED_OUT: 503,
+            Status.EMBEDDING_UNAVAILABLE: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

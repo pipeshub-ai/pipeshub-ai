@@ -12,6 +12,9 @@ import sinon from 'sinon';
 import {
   ORG_JOB_WITHOUT_STEPS_WAIT_MS,
   PrincipalErasureRunner,
+  LIVE_ACCOUNT_LIMIT_MS,
+  LIVE_ACCOUNT_RECHECK_MS,
+  UNSENT_SETTLE_MS,
   type OrgErasureSteps,
 } from '../../../src/modules/agent-harness/application/principal-erasure';
 import { ImmediateOrgErasureSteps } from '../../../src/modules/agent-harness/application/org-erasure-steps';
@@ -190,7 +193,11 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 });
 
 /** Every dependency recorded, so a whole job can be walked step by step over fakes. */
-function fullWorld(job: PrincipalErasureJob, options: { workspaces?: boolean } = {}) {
+function fullWorld(
+  job: PrincipalErasureJob,
+  carriedBy: (orgId: string, ids: readonly string[]) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
+  options: { workspaces?: boolean; isMember?: (orgId: string, userId: string) => Promise<boolean> } = {},
+) {
   let stored: PrincipalErasureJob | null = { ...job };
   const info = sinon.stub();
   const calls: Array<{ name: string; args: unknown[] }> = [];
@@ -215,6 +222,7 @@ function fullWorld(job: PrincipalErasureJob, options: { workspaces?: boolean } =
     jobs,
     orgSteps: null,
     recorder: { ownerChanged: record('ownerChanged') },
+    members: { isMember: record('isMember', options.isMember ?? (() => Promise.resolve(false))) },
     unsent: {
       uploads: {
         unsent: record('unsent', (_org: unknown, _before: unknown, _limit: unknown, after: unknown) =>
@@ -228,7 +236,9 @@ function fullWorld(job: PrincipalErasureJob, options: { workspaces?: boolean } =
                 next: 'up-2',
               }
             : { uploads: [{ recordId: 'up-3', ownerId: 'u-gone', conversationId: 'c' }], remaining: false, next: null }),
+        markSent: record('markSent'),
       },
+      carriers: { orgs: () => Promise.resolve(['org-1']), carriedBy },
       eraser: {
         eraseAttachments: record('eraseAttachments', (_org: unknown, items: unknown[]) => ({
           attachments: items.length,
@@ -261,6 +271,7 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
         kind: 'user',
         userId: 'u-gone',
         step: 'journal_transfers',
+        requestedAt: NOW - UNSENT_SETTLE_MS,
         transfers: [{ sessionId: 's-shared', to: 'admin-1' }],
       }),
     );
@@ -282,6 +293,107 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(w.named('eraseUserEngineChoices')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
   });
 
+  const uploadsJob = (overrides: Partial<PrincipalErasureJob> = {}) =>
+    orgJob({ kind: 'user', userId: 'u-gone', step: 'unsent_uploads', requestedAt: NOW - UNSENT_SETTLE_MS, ...overrides });
+  const erasedBy = (w: ReturnType<typeof fullWorld>) =>
+    w.named('eraseAttachments').flatMap((call) => (call.args[1] as Array<{ recordId: string }>).map((item) => item.recordId));
+
+  it('a file one of their messages carries stays and is marked sent; one no message carries goes', async () => {
+    const asked: Array<[string, readonly string[]]> = [];
+    const w = fullWorld(uploadsJob(), (orgId, ids) => {
+      asked.push([orgId, ids]);
+      return Promise.resolve(new Map(ids.includes('up-1') ? [['up-1', 's-shared']] : []));
+    });
+    await w.runner.tick(NOW);
+    expect(erasedBy(w)).to.deep.equal(['up-3']);
+    expect(w.named('markSent').map((call) => call.args)).to.deep.equal([['org-1', 's-shared', ['up-1']]]);
+    // Only their own uploads are asked about, in their organization.
+    expect(asked).to.deep.equal([['org-1', ['up-1']], ['org-1', ['up-3']]]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('erases nothing while the messages can not be read, and tries the step again', async () => {
+    let down = true;
+    const w = fullWorld(uploadsJob(), () => (down ? Promise.reject(new TypeError('down')) : Promise.resolve(new Map())));
+    await w.runner.tick(NOW);
+    expect(erasedBy(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 1, nextAttemptAt: NOW + erasureBackoffMs(1) });
+    down = false;
+    await w.runner.tick(NOW + erasureBackoffMs(1));
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('waits a few minutes after the deletion, so a message on its way is written first', async () => {
+    const w = fullWorld(uploadsJob({ requestedAt: NOW }));
+    await w.runner.tick(NOW);
+    expect(w.named('unsent')).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 0, nextAttemptAt: NOW + UNSENT_SETTLE_MS });
+    await w.runner.tick(NOW + UNSENT_SETTLE_MS);
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
+  });
+
+  const personalData = (w: ReturnType<typeof fullWorld>) =>
+    ['eraseAttachments', 'eraseUserCp', 'eraseUserCosts', 'eraseUserEngineChoices'].flatMap((name) => w.named(name));
+
+  it('an account restored during the wait keeps its files, access, costs and choices, and the job ends', async () => {
+    let restored = false;
+    const w = fullWorld(
+      uploadsJob({
+        step: 'journal_transfers',
+        requestedAt: NOW,
+        transfers: [{ sessionId: 's-shared', to: 'admin-1' }],
+      }),
+      undefined,
+      { isMember: () => Promise.resolve(restored) },
+    );
+    await w.runner.tick(NOW);
+    // The conversations that moved are the admin's: that work is done whatever happens to the account.
+    expect(w.named('ownerChanged')).to.have.length(1);
+    expect(w.named('reopenRetired')).to.have.length(1);
+    restored = true;
+    await w.runner.tick(NOW + UNSENT_SETTLE_MS);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.named('isMember')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
+    await w.runner.tick(NOW + LIVE_ACCOUNT_LIMIT_MS);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('an account still live when the wait ends may yet be marked deleted: the job looks again, and then erases', async () => {
+    let live = true;
+    const w = fullWorld(uploadsJob(), undefined, { isMember: () => Promise.resolve(live) });
+    await w.runner.tick(NOW);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 0, nextAttemptAt: NOW + LIVE_ACCOUNT_RECHECK_MS });
+    live = false;
+    await w.runner.tick(NOW + LIVE_ACCOUNT_RECHECK_MS);
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
+    expect(w.named('eraseUserCp')).to.have.length(1);
+    expect(w.stored()).to.equal(null);
+  });
+
+  for (const step of ['control_plane', 'cost_ledger', 'engine_choices'] as const)
+    it(`an account restored while the job waits at ${step} loses nothing more`, async () => {
+      const w = fullWorld(uploadsJob({ step, requestedAt: NOW - LIVE_ACCOUNT_LIMIT_MS }), undefined, { isMember: () => Promise.resolve(true) });
+      await w.runner.tick(NOW);
+      expect(personalData(w)).to.deep.equal([]);
+      expect(w.stored()).to.equal(null);
+    });
+
+  it('erases nothing while the account can not be looked up, and tries the step again', async () => {
+    const w = fullWorld(uploadsJob(), undefined, { isMember: () => Promise.reject(new TypeError('down')) });
+    await w.runner.tick(NOW);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 1 });
+  });
+
+  it('the account is looked up only after the wait: the job is written before the deletion ends', async () => {
+    const w = fullWorld(uploadsJob({ requestedAt: NOW }), undefined, { isMember: () => Promise.resolve(true) });
+    await w.runner.tick(NOW);
+    expect(w.named('isMember')).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', nextAttemptAt: NOW + UNSENT_SETTLE_MS });
+  });
 });
 
 describe('a step that fails after writing part of its progress keeps that progress', () => {
@@ -316,6 +428,7 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
       kind: 'user',
       userId: 'u-gone',
       step: 'owner_workspaces',
+      requestedAt: NOW - UNSENT_SETTLE_MS,
       transfers: [
         { sessionId: 's-1', to: 'admin-1' },
         { sessionId: 's-2', to: 'admin-1' },
@@ -385,7 +498,7 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
   });
 
   it('without the workspaces to reopen, the step fails and is retried, never passed as done', async () => {
-    const w = fullWorld(userJob(), { workspaces: false });
+    const w = fullWorld(userJob(), undefined, { workspaces: false });
     expect(await w.runner.tick(NOW)).to.equal(0);
     expect(w.stored()).to.deep.include({
       step: 'owner_workspaces',
@@ -396,7 +509,7 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
   });
 
   it('a job that moved no conversation passes the step without the workspaces', async () => {
-    const w = fullWorld({ ...userJob(), transfers: [] }, { workspaces: false });
+    const w = fullWorld({ ...userJob(), transfers: [] }, undefined, { workspaces: false });
     await w.runner.tick(NOW);
     expect(w.stored()).to.equal(null);
   });

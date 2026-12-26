@@ -214,6 +214,10 @@ const saidOf = (entry: MemoryEntry): Pick<RecalledMemory, 'unnamedReads'> =>
     ? { unnamedReads: entry.unnamedReads }
     : {};
 
+/** A label that leaves out a read can be checked for nobody but the memory's owner. */
+const namesAllTo = (entry: MemoryEntry, userId: string): boolean =>
+  entry.unnamedReads !== true || entry.ownerId === userId;
+
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
 
@@ -1756,7 +1760,11 @@ export class MemoryService {
         check: 'no_authority',
         passed: new Set(
           entries
-            .filter((entry) => entry.label?.sources.length === 0)
+            .filter(
+              (entry) =>
+                entry.label?.sources.length === 0 &&
+                namesAllTo(entry, run.actorId),
+            )
             .map((entry) => entry.memoryId),
         ),
       };
@@ -1778,7 +1786,10 @@ export class MemoryService {
     return { check: 'checked', passed: checked };
   }
 
-  /** The memories whose label passes for the viewer, one batch, nothing cached. */
+  /**
+   * The memories whose label passes for the viewer, one batch, nothing cached. One that may rest on reads its label
+   * does not name passes for its owner alone.
+   */
   protected async passing(
     viewer: MemoryViewer,
     entries: readonly MemoryEntry[],
@@ -1795,7 +1806,10 @@ export class MemoryService {
     entries: readonly MemoryEntry[],
     sessionId?: string,
   ): [CitationViewer, LabelledTurn[]] {
-    const labelled = entries.filter((entry) => entry.label?.complete === true);
+    const labelled = entries.filter(
+      (entry) =>
+        entry.label?.complete === true && namesAllTo(entry, viewer.userId),
+    );
     return [
       {
         authorization: viewer.authorization,
