@@ -40,7 +40,7 @@ export interface CitationViewer {
   sessionId?: string;
   runId?: string;
   requestId?: string;
-  surface: 'stream' | 'conversation' | 'admission' | 'memory';
+  surface: 'stream' | 'conversation' | 'admission' | 'memory' | 'approval';
   /** How long this view's check may take: a read's own budget. The authority's when not given. */
   timeoutMs?: number;
 }

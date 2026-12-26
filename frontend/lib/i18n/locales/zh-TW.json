@@ -8386,6 +8386,7 @@
     "refusedApprover": "只有此任務所代表的使用者或核准者可以核准。",
     "refusedNotAllowed": "您無法對此任務做出決定。",
     "refusedClosed": "此請求已不再開放。",
+    "refusedAccessLost": "此操作使用的某些內容已無法存取，因此無法執行。請拒絕它，然後在新對話中重新提問。",
     "expired": "已過期",
     "expiredDescription": "在有人做出決定之前，任務已結束。",
     "noAuthority": "只有此任務所代表的使用者或審核者可以做出決定。",

@@ -10,7 +10,9 @@
  * for them.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
+import type { CheckedSource } from '../projection/citation-source';
 import type { JournalEvent } from './journal';
+import { journalRecordIds } from './journal-record-redaction';
 
 export interface SourcesRead {
   /** Record ids, sorted, each once; a live item's temporary id (`live:`) too, which no record check can decide. */
@@ -37,6 +39,7 @@ export interface KnowledgeScope {
 export const MAX_SOURCES_READ = 2000;
 
 const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
+const RECORD_ID_KEYS = ['recordId', 'record_id', 'id', '_key'] as const;
 
 type Json = Record<string, unknown>;
 
@@ -86,7 +89,7 @@ class Collector {
       this.complete = false;
       return;
     }
-    const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);
+    const id = firstText(meta, RECORD_ID_KEYS);
     if (id === undefined) this.complete = false;
     else this.add(id);
   }
@@ -152,6 +155,52 @@ export function sourcesReadOfRun(
     else out.merge(child);
   }
   return out.result();
+}
+
+/** A record as the record authorization decides it: by its own access, or through a publication. */
+export type RecordSource = Exclude<CheckedSource, { kind: 'live' }>;
+
+/**
+ * The records whose text `runId`'s own tool calls gave it and that it read as the person it acts for, so that person
+ * could open each of them then: what they may have lost since. One read through a publication is named with it too.
+ * Not here: what a service agent read as itself (`SourcesRead.asAgent`), a live item (read with a sign-in at its
+ * source, which no indexed copy decides), and the folders and apps a listing only named. A record may be named twice.
+ */
+export function recordsReadAsPerson(
+  events: readonly RunEvent[],
+  runId: string,
+): RecordSource[] {
+  const read: RecordSource[] = [];
+  for (const { type, runId: reader, data } of events) {
+    if (type !== CITATIONS_EVENT || reader !== runId || !isObject(data))
+      continue;
+    if (data.asAgent === true) continue;
+    for (const recordId of journalRecordIds(type, data))
+      read.push({ kind: 'indexed', recordId });
+    for (const entries of [data.records, data.finalResults, data.toolRecords]) {
+      if (entries === null || typeof entries !== 'object') continue;
+      for (const entry of Object.values(entries) as unknown[]) {
+        if (!isObject(entry)) continue;
+        const meta = isObject(entry.metadata) ? entry.metadata : entry;
+        const recordId = firstText(meta, RECORD_ID_KEYS);
+        const publicationId = firstText(meta, ['publicationId']);
+        if (recordId !== undefined && publicationId !== undefined)
+          read.push({ kind: 'indexed', recordId, publicationId });
+      }
+    }
+  }
+  return read;
+}
+
+/** Whether the run read as a service agent itself (`SourcesRead.asAgent`); undefined when it read nothing. */
+export function readsAsAgent(
+  events: readonly RunEvent[],
+  runId: string,
+): boolean | undefined {
+  const read = events.find(
+    (event) => event.type === CITATIONS_EVENT && event.runId === runId,
+  );
+  return read === undefined ? undefined : read.data?.['asAgent'] === true;
 }
 
 const sameIds = (a: unknown, b: readonly string[]): boolean =>

@@ -68,7 +68,7 @@ class Graph:
             access.grant(rid, user=user_id)
         return getattr(access, name)
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict[str, Any]:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, Any]:
         if self.fail:
             raise ConnectionError("graph down")
         return {rid: self.records[rid] for rid in record_ids if rid in self.records}

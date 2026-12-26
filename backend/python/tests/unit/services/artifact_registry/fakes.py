@@ -85,7 +85,7 @@ class FakeGraphProvider:
                 self.access.user(user_id, org_id)
             self.access.grant(record_id, user=user_id)
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict[str, dict]:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, dict]:
         records = self.nodes["records"]
         return {rid: records[rid] for rid in record_ids if rid in records}
 

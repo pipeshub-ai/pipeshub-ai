@@ -8386,6 +8386,7 @@
     "refusedApprover": "이 작업의 요청자 또는 승인자만 승인할 수 있습니다.",
     "refusedNotAllowed": "이 작업에 대해 결정할 수 없습니다.",
     "refusedClosed": "이 요청은 더 이상 열려 있지 않습니다.",
+    "refusedAccessLost": "이 작업에서 사용한 항목에 더 이상 접근할 수 없어 실행할 수 없습니다. 거부한 다음 새 채팅에서 다시 요청하세요.",
     "expired": "만료됨",
     "expiredDescription": "아무도 결정하기 전에 작업이 끝났습니다.",
     "noAuthority": "이 작업을 실행한 사람이나 승인자만 결정할 수 있습니다.",
