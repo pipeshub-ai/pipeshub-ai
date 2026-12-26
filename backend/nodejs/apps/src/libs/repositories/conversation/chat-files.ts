@@ -1,5 +1,9 @@
 import type { FilePutBy } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { ChatFileRef, ChatHoldingFiles, QuestionFiles } from './types';
+import {
+  notedAuthorOf,
+  PART_AUTHOR_FIELD,
+} from '../../../modules/agent-harness/domain/memory-parts';
 
 export type { QuestionFiles } from './types';
 
@@ -176,6 +180,9 @@ export function writerOf(row: RowAuthorship): string | null {
  * `authorUserId` of a question or note): a row that names no one is the one's whose chat it was when it was written.
  * What is stored stays as it is. A row of the present owner stays as it is too, and so does every row of a chat that
  * was never handed over. `withSender`: such a row also names its writer as its sender, as a turn's history reads it.
+ *
+ * A row copied in from another chat that notes nobody as who said it is that person's to read, but whose words it holds
+ * is not known: its note reads null, so a copy of it credits nobody (`saysNobody`).
  */
 export function asOfItsOwner<T extends object>(
   row: T,
@@ -203,6 +210,13 @@ export function asOfItsOwner<T extends object>(
         ...(written && { authorUserId: writer }),
       }),
     ...(withSender && by.senderId == null && { senderId: writer }),
+    ...(by.copied === true &&
+      notedAuthorOf(row) === undefined && {
+        metadata: {
+          ...(row as { metadata?: object | null }).metadata,
+          [PART_AUTHOR_FIELD]: null,
+        },
+      }),
   };
 }
 
