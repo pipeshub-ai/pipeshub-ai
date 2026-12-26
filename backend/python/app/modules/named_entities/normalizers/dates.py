@@ -131,7 +131,7 @@ _DAY_FIRST_WORDS = frozenset("""
 """.split())
 _ENGLISH_WORDS = frozenset(
     "the and of for to are were been by with from this that these it not have you your our they their if can shall any please"
-    " after before until".split()
+    " after before until today tomorrow yesterday office visit here there about which would could should".split()
 )
 # A small word right before a date counts as one of these words too: there it is no part of a name. Not "9 am 07/03/2026", and
 # not "al" (Mobile, AL).
