@@ -736,6 +736,17 @@ async def test_a_step_that_says_nothing_keeps_the_answer_the_run_had() -> None:
     assert done.status == "completed" and await _answer(world) == PASTED
 
 
+async def test_a_message_queued_during_a_step_that_says_nothing_is_worked_on_too() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), reply(""), reply("The 2025 cap is 300 USD."))
+    queue = _Between(port, 3, lambda: world.journal.queue_input(RUN, "and the 2025 cap?"))
+    done = await world.run(world.kernel(queue, wrap=_rules()))
+
+    assert done.status == "completed" and len(port.calls) == 4
+    assert "and the 2025 cap?" in _all_text(port, 3) and "The 2025 cap is 300 USD." in await _answer(world)
+
+
 async def test_a_message_queued_during_the_step_is_worked_on_afterwards() -> None:
     world, saved = _world()
     world.admit(text=ASK, max_turns=15)

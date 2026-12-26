@@ -1535,7 +1535,7 @@ class _ClaimedRun:
         return await self._cut_off_before(source) + text
 
     async def _keep_answer(self, turn: int, *, truncated_by: CutShort | None = None) -> NoReturn:
-        """A closing step the run could not take, or that said nothing: it ends on the answer it had.
+        """A closing step the run could not take: it ends on the answer it had.
         ``truncated_by``: the limit that stopped the step, when one did."""
         done = await self._complete_with(
             turn - 1,
@@ -2900,7 +2900,9 @@ class _ClaimedRun:
         cut = self._cut_reason(turn)
         parts = await self._cut_off_parts(turn)
         if await self._still_closes_failed_save(turn) is not None and not ("".join(parts) + message.text).strip():
-            await self._keep_answer(turn + 1)
+            # Nothing was said and nothing stopped the run: it ends on the answer it had, or takes a message queued
+            # meanwhile, as any reply does.
+            return await self._complete_with(turn, await self._answer_before_closing(), reason="closing_failed")
         # What the run answers with, should this be its last turn.
         answer, cut_off = await self._ending_answer(turn, message.text)
         # The answer-only turn has no turn after it to continue a cut answer in.
