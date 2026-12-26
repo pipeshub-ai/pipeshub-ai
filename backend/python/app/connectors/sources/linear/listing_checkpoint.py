@@ -163,11 +163,16 @@ class ListingCheckpoint:
         labels, start = set(awaits), run.since or EVERYTHING
         before = data.get("awaited_since") or 0
         if before and (start > before or not run.whole):  # the items that wait since then were not all read again
-            labels, start = labels | set(_split(data.get("awaited"))), min(start, before)
+            start, earlier = min(start, before), data.get("awaited") or ""
+            if earlier.startswith(OTHER_LABELS):  # kept as it is: labels listed since are still to be read for
+                return {"awaited": earlier, "awaited_since": start}
+            labels |= set(_split(earlier))
         if not labels:
             return {"awaited": "", "awaited_since": 0} if "awaited" in data else {}
-        too_many = len(labels) > MAX_AWAITED or any(x.startswith(OTHER_LABELS) for x in labels)
-        return {"awaited": OTHER_LABELS + run.listed_as if too_many else ",".join(sorted(labels)), "awaited_since": start}
+        if len(labels) > MAX_AWAITED:
+            # A continued run read its first items under an earlier list of labels, which no signature matches.
+            return {"awaited": OTHER_LABELS + ("" if run.resumed else run.listed_as), "awaited_since": start}
+        return {"awaited": ",".join(sorted(labels)), "awaited_since": start}
 
     async def has_read_whole(self, reads: str) -> bool:
         """Whether every item was read as ``reads``, and no value is owed."""
@@ -189,10 +194,11 @@ class ListingCheckpoint:
             return
         since = max(EVERYTHING + 1, changed_at - 1)
         for _ in range(REREAD_WRITES):
-            stored = await self._sync_point.read_sync_point(self._reread_key) or {}
-            if stored.get("asked") is None:
-                stored = {"since": 0, "asked": 0}
-                await self._sync_point.update_sync_point(self._reread_key, stored)
+            stored = await self._sync_point.read_sync_point(self._reread_key)
+            if not stored:
+                if await self._sync_point.create_sync_point_if_absent(self._reread_key, {"since": since, "asked": 1}):
+                    return
+                continue
             seen = {"since": stored["since"], "asked": stored["asked"]}
             # A sync that finishes, or another reindex, may write in between
             if await self._sync_point.update_sync_point_if(self._reread_key, seen, {

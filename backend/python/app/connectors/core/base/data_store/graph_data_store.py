@@ -1836,6 +1836,11 @@ class GraphTransactionStore(TransactionStore):
             sync_point_key, expected, sync_point_data, collection=CollectionNames.SYNC_POINTS.value
         )
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict) -> bool:
+        return await self.graph_provider.create_sync_point_if_absent(
+            sync_point_key, sync_point_data, collection=CollectionNames.SYNC_POINTS.value
+        )
+
     async def batch_upsert_record_group_permissions(
         self, record_group_id: str, permissions: list[Permission], connector_id: str, org_id: str
     ) -> None:

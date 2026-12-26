@@ -2015,14 +2015,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         config, org_id = self.config_service, self.data_entities_processor.org_id
         writes = entities.writes_claims(self.connector_name)
         # Before Linear is asked: the groups must stop answering whether or not it does.
-        overdue = bool((await self.issues_sync_point.read_sync_point(LABEL_GROUPS_UNRETIRED) or {}).get("due"))
-        retired = True
-        if overdue or not writes:
-            retired = await self._retire_label_group_coverage()
-            if retired is overdue:
-                await self.issues_sync_point.update_sync_point(LABEL_GROUPS_UNRETIRED, {"due": int(not retired)})
-        if writes and not retired:
-            return  # values written now would answer together with those left from before
+        retired = await self._label_groups_retired(writes)
         try:
             labels = await self._api.all_nodes(
                 "issueLabels", ["issueLabels"], {"includeArchived": True}, page_size=LABEL_PAGE_SIZE, explicit_end=True)
@@ -2031,10 +2024,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             definitions = kit.definitions(groups).definitions
             await self._narrow_restricted_groups(definitions)
             # Before the new definitions are saved: a run that stops in between finds the change again.
+            if not retired:
+                # Groups that may still answer keep the definitions their values are of, and get no newer values beside them.
+                return
             if writes:
                 await self._reopen_changed_groups(definitions, labels)
-            elif not retired:
-                return  # groups that may still answer keep the definitions their values are of
             found = await kit.register(config, org_id, groups)
         except Exception as e:
             # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
@@ -2058,6 +2052,28 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     for d in stored]
         if narrowed != list(stored):
             await catalog.save_scope(org_id, self.connector_id, narrowed)
+
+    async def _label_groups_retired(self, writes: bool) -> bool:
+        """Close the groups while values are not written, or when an earlier sync should have and could not. False when they
+        may still answer with values left from before. Never raises: the issues sync either way."""
+        point = self.issues_sync_point
+        try:
+            overdue = bool((await point.read_sync_point(LABEL_GROUPS_UNRETIRED) or {}).get("due"))
+        except Exception as e:
+            self.logger.warning("Linear label groups: whether some may still answer is unknown (%s)", type(e).__name__)
+            if writes:
+                return False
+            overdue = False
+        if writes and not overdue:
+            return True
+        retired = await self._retire_label_group_coverage()
+        if retired is overdue:
+            try:
+                await point.update_sync_point(LABEL_GROUPS_UNRETIRED, {"due": int(not retired)})
+            except Exception as e:
+                self.logger.warning("Linear label groups: the state of closing them was not stored (%s)", type(e).__name__)
+                return False
+        return retired
 
     async def _retire_label_group_coverage(self) -> bool:
         """While values are not written, issues and groups change without the stored values following. The groups stop

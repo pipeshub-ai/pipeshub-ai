@@ -14,6 +14,7 @@ from app.connectors.sources.linear.api_gateway import (
     LinearAuthError,
     LinearRateLimited,
 )
+from app.connectors.sources.linear.connector import LABEL_GROUPS_UNRETIRED
 from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_VERSION, VALUES_AS_OF
@@ -661,6 +662,54 @@ async def test_a_reindex_that_asks_while_the_request_is_being_written_is_not_los
     assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
 
 
+async def test_two_first_requests_for_a_reindex_are_both_kept() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    await _sync(connector)
+    checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
+    point = connector.issues_sync_point
+    read, interleaved = point.read_sync_point.side_effect, []
+
+    async def slow(key: str) -> dict[str, Any]:
+        found = await read(key)
+        if key == checkpoint._reread_key and not interleaved:
+            interleaved.append(key)
+            await other.ask_reread(UPDATED - 50)
+        return found
+
+    point.read_sync_point.side_effect = slow
+    await checkpoint.ask_reread(UPDATED)
+    assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
+
+
+async def test_a_continued_listing_does_not_take_a_changed_list_of_labels_as_read_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
+    connector, _ = _world(_Linear(_workspace()))
+    connector._now.return_value = LATER
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    waiting = await checkpoint.begin(reads="g", listed=["s1"])
+    await checkpoint.finish(waiting, awaits=["late-1", "late-2"])
+    cut_short = await checkpoint.begin(reads="g", listed=["s1"])
+    assert cut_short.since is not None
+    await checkpoint.advance(cut_short, "cursor")
+    continued = await checkpoint.begin(reads="g", listed=["s1", "late-1"])
+    assert continued.resumed
+    await checkpoint.finish(continued)
+    assert (await checkpoint.begin(reads="g", listed=["s1", "late-1"])).is_full
+
+
+async def test_labels_first_waited_for_by_a_continued_listing_are_read_for_once_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
+    connector, _ = _world(_Linear(_workspace()))
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    await checkpoint.advance(await checkpoint.begin(reads="g", listed=["s1"]), "cursor")
+    await checkpoint.finish(await checkpoint.begin(reads="g", listed=["s1", "late-1"]), awaits=["late-1", "late-2"])
+    again = await checkpoint.begin(reads="g", listed=["s1", "late-1"])
+    assert again.is_full
+    await checkpoint.finish(again, awaits=["late-2", "late-3"])
+    assert not (await checkpoint.begin(reads="g", listed=["s1", "late-1"])).is_full
+
+
 @pytest.mark.usefixtures("claims_on")
 async def test_a_label_past_those_remembered_by_id_is_still_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
@@ -722,6 +771,47 @@ async def test_groups_that_could_not_be_closed_with_the_switch_off_are_closed_be
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_group_made_restricted_is_closed_while_the_groups_still_cannot_be(monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    _coverage_down(connector)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    linear.labels = [*_workspace(), _label("s9", "Secret", parent="g-sev", team="team-1")]
+    await _sync(connector)
+    severity = (await _definitions(connector))[SEVERITY]
+    assert severity.visibility is Visibility.RESTRICTED and "s9" not in dict(severity.enum_values)
+    assert connector._group_of_label is None, "no value is written beside those left from before"
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("writes", [True, False])
+async def test_issues_sync_though_the_state_of_closing_the_groups_cannot_be_read_or_stored(
+        writes: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    connector._now.return_value = LATER
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", writes)
+    _coverage_down(connector)
+    point, listings = connector.issues_sync_point, len(linear.since)
+    for name in ("read_sync_point", "update_sync_point"):
+        call = getattr(point, name)
+        real = call.side_effect
+
+        async def refuse(key: str, *args: Any, _real: Any = real) -> Any:  # noqa: ANN401
+            if key == LABEL_GROUPS_UNRETIRED:
+                raise ConnectionError("down")
+            return await _real(key, *args)
+
+        call.side_effect = refuse
+    await _sync(connector)
+    assert len(linear.since) > listings and connector._group_of_label is None
 
 
 async def test_a_restricted_group_is_closed_though_the_coverage_cannot_be_read_and_values_are_not_written() -> None:

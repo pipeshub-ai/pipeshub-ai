@@ -36,6 +36,12 @@ class FakeSyncPoint:
         self.store[key] = {**self.store[key], **data}
         return True
 
+    async def create_sync_point_if_absent(self, key, data) -> bool:
+        if key in self.store:
+            return False
+        self.store[key] = dict(data)
+        return True
+
 
 class Clock:
     def __init__(self, now=NOW) -> None:
