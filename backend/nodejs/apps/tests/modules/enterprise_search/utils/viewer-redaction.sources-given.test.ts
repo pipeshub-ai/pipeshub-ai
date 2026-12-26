@@ -297,13 +297,13 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const hidden = (rows: ViewerMessage[]) =>
       rows.filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
 
-    it('counts for another reader of an answer given it, and hides nothing from the person who asked', async () => {
+    it('counts for the person who asked as for another reader of an answer given it', async () => {
       expect(await verdict(CAROL, deleted(), PICKED)).to.deep.equal(LOST)
       expect(await verdict(CAROL, deleted(), { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })).to.deep.equal(LOST)
-      expect(await verdict(DANA, deleted(), PICKED)).to.equal(undefined)
+      expect(await verdict(DANA, deleted(), PICKED)).to.deep.equal(LOST)
     })
 
-    it('counts for another reader in every later answer built on it, and in none for the person who asked', async () => {
+    it('counts in every later answer built on it, for the person who asked as for another reader', async () => {
       const rows = [picks(DANA), answer(2, { sourcesRead: NONE, sourcesGiven: NONE })]
       for (const seq of [3, 5]) {
         const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
@@ -311,17 +311,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         rows.push(ask(seq), answer(seq + 1, { sourcesRead: NONE, sourcesGiven: given }))
       }
       expect(hidden(await view(CAROL, deleted(), ...rows))).to.deep.equal([LOST, LOST, LOST])
-      expect(hidden(await view(DANA, deleted(), ...rows))).to.deep.equal([undefined, undefined, undefined])
+      expect(hidden(await view(DANA, deleted(), ...rows))).to.deep.equal([LOST, LOST, LOST])
     })
 
-    it('counts for the chat’s owner in an answer another person asked for, named with @ or not', async () => {
+    it('counts for the chat’s owner in an answer another person asked for, and in their own unless an agent’s chat only picked it', async () => {
       const rows = (who: string, mentioned: boolean) =>
         [picks(who, mentioned), answer(2, { requestedBy: who, sourcesRead: NONE, sourcesGiven: NONE })]
       const seen = async (who: string, mentioned: boolean, agentChat: boolean) =>
         hidden(await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows(who, mentioned), () => DANA, { known: deleted(), whole: true, agentChat }))
-      for (const [mentioned, agentChat] of [[false, false], [true, false], [true, true]] as const) {
+      for (const [mentioned, agentChat] of [[false, false], [true, false], [true, true], [false, true]] as const) {
         expect(await seen(CAROL, mentioned, agentChat)).to.deep.equal([LOST])
-        expect(await seen(DANA, mentioned, agentChat)).to.deep.equal([undefined])
+        expect(await seen(DANA, mentioned, agentChat)).to.deep.equal([agentChat && !mentioned ? undefined : LOST])
       }
     })
   })
