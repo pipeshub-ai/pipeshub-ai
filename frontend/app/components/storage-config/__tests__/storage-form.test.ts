@@ -132,3 +132,48 @@ describe('storage form', () => {
     expect(storageLocationChanged(null, { providerType: 's3' })).toBe(false);
   });
 });
+
+describe('keyless storage sign-in', () => {
+  const savedGcs: SavedStorage = {
+    providerType: 'gcs',
+    gcsBucketName: 'acme-files',
+    gcsAuth: 'serviceAccountKey',
+    hasGcsKey: true,
+    hasS3KeyPair: false,
+    hasAccountKey: false,
+    usesAzureConnectionString: false,
+  };
+
+  it('saves an Azure identity without any key, even one typed before switching', () => {
+    const form = {
+      providerType: 'azureBlob' as const,
+      azureAuth: 'identity' as const,
+      accountName: 'acct',
+      accountKey: 'typed',
+      containerName: 'files',
+    };
+    expect(isStorageFormValid({ ...form, accountKey: '' }, null)).toBe(true);
+    const body = storageConfigBody(form, null);
+    expect(body.azureAuthMethod).toBe('identity');
+    expect(body).not.toHaveProperty('accountKey');
+  });
+
+  it('asks for a Google key unless the server identity is chosen', () => {
+    const form = { providerType: 'gcs' as const, gcsBucketName: 'acme-files' };
+    expect(isStorageFormValid(form, null)).toBe(false);
+    expect(isStorageFormValid({ ...form, gcsAuth: 'applicationDefault' }, null)).toBe(true);
+    expect(storageConfigBody({ ...form, gcsAuth: 'applicationDefault', gcsServiceAccountKey: '{}' }, null)).toEqual({
+      storageType: 'gcs',
+      gcsBucketName: 'acme-files',
+      gcsAuthMethod: 'applicationDefault',
+    });
+  });
+
+  it('keeps a stored Google key only for the bucket it was saved with', () => {
+    const form = formFromSaved(savedGcs);
+    expect(form.gcsServiceAccountKey).toBe('');
+    expect(storageConfigBody(form, savedGcs).gcsServiceAccountKey).toBe(CONFIG_SECRET_PLACEHOLDER);
+    expect(isStorageFormValid({ ...form, gcsBucketName: 'other' }, savedGcs)).toBe(false);
+    expect(storageLocationChanged(savedGcs, { ...form, gcsBucketName: 'other' })).toBe(true);
+  });
+});
