@@ -132,6 +132,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
     });
 
+    it('appliedFilters keep that the question was limited by something not stored', async () => {
+      const org = fx.newId(), user = fx.newId();
+      for (const applied of [{ limitedFurther: true }, { kb: [{ id: 'k' }], limitedFurther: true }]) {
+        const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: applied });
+        const [row] = await repo.listMessages(s._id, { orgId: org });
+        expect(row!.dto.appliedFilters).to.deep.equal(applied);
+      }
+    });
+
     it('appliedFilters keep which sources named with @ were picked for the chat too', async () => {
       const org = fx.newId(), user = fx.newId();
       const node = { name: 'Plans', nodeType: 'app', connector: 'KB', mentioned: true };
@@ -1210,7 +1219,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await rowsOf(other, [c1!])).to.deep.equal([c1!]);
       });
 
-      it('QA-CIT3b-I1: hardDeleteTemporary deletes no citation of another org, whatever its messages name', async () => {
+      it('hardDeleteTemporary deletes no citation of another org, whatever its messages name', async () => {
         const org = fx.newId(), user = fx.newId(), other = fx.newId();
         const [theirs] = (await cite(other, 1)).map((c) => c._id);
         const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
@@ -1221,7 +1230,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await rowsOf(other, [theirs!])).to.deep.equal([theirs]);
       });
 
-      it('QA-CIT3b-I1: hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
+      it('hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
         const org = fx.newId(), user = fx.newId();
         const [own, shared] = (await cite(org, 2)).map((c) => c._id);
         const temporary = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
@@ -4174,6 +4183,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await repo.listRedactedRecordIds(org, ['last'])).to.deep.equal(['last']);
         expect(await repo.redactRecordText(org, ['last'])).to.deep.equal({ citations: 0, messages: 1 });
         expect(await partsOf(s._id, org, late!._id)).to.deep.include.members(cleared);
+      });
+
+      it('an answer that recorded no source is told apart from one that recorded nothing, on every read', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const session = await open(org, user);
+        const none = { recordIds: [], complete: true };
+        const given = { recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], readCut: true, complete: true };
+        await repo.appendMessages(session._id, org, [
+          botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),
+          botMsg('not known'),
+          botMsg('given some', { sourcesRead: none, sourcesGiven: given } as Partial<NewMessage>),
+        ]);
+        const rows = await repo.listMessages(session._id, { orgId: org });
+        const kept = rows
+          .filter(({ dto }) => dto.messageType === 'bot_response')
+          .map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
+        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [none, given]]);
       });
 
       it('a fork of a redacted citation copies it redacted', async () => {

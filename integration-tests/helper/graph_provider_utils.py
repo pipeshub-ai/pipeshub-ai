@@ -119,6 +119,10 @@ def _connector_status(pipeshub_client: "PipeshubClient", connector_id: str) -> s
     return pipeshub_client.get_connector(connector_id).get("status", AppStatus.IDLE.value)
 
 
+def connector_is_idle(pipeshub_client: "PipeshubClient", connector_id: str) -> bool:
+    return _connector_status(pipeshub_client, connector_id) == AppStatus.IDLE.value
+
+
 async def _record_counts(
     graph_provider: "GraphProviderProtocol", connector_id: str,
 ) -> tuple[int, int]:

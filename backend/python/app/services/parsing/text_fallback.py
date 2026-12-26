@@ -33,12 +33,14 @@ from app.modules.parsers.text.plain_text_parser import (
 )
 from app.modules.transformers.block_container_validator import strip_base64_images
 from app.services.parsing.interface import (
+    NeverTextFileError,
     ParseError,
     ParseErrorCode,
     ParseResult,
     ParserProvider,
 )
 from app.services.resource_governor.kinds import ParseKind
+from app.utils.llm import LLMUnavailableError
 from app.utils.user_errors import (
     is_image_partly_read_note,
     is_page_detection_failed_note,
@@ -56,8 +58,9 @@ INDEXING_NOTE_KEY = "indexing_note"
 # Formats whose files are text in the first place (``msg`` is not, but a stray one is read as text when it decodes),
 # taken from the registry: the types the text and structured-data routes parse.
 _TEXT_ROUTES = frozenset({
-    file_types.Route.JSON, file_types.Route.YAML, file_types.Route.HTML, file_types.Route.MSG, file_types.Route.CSV,
-    file_types.Route.TSV, file_types.Route.MD, file_types.Route.MDX, file_types.Route.TXT, file_types.Route.CODE,
+    file_types.Route.JSON, file_types.Route.YAML, file_types.Route.HTML, file_types.Route.MSG, file_types.Route.EML,
+    file_types.Route.CSV, file_types.Route.TSV, file_types.Route.MD, file_types.Route.MDX, file_types.Route.TXT,
+    file_types.Route.CODE,
 })
 TEXT_FALLBACK_FORMATS = frozenset(ft.format for ft in file_types.FILE_TYPES if ft.route in _TEXT_ROUTES and ft.format)
 
@@ -85,7 +88,7 @@ def is_clearable_parse_note(value: object) -> bool:
 # What stops a parse without saying anything about the file's content.
 _NOT_ABOUT_THE_FILE = (
     ParseWorkerError, ParseAbandonedError, IndexingError, MemoryError, TimeoutError, ConnectionError, OSError,
-    KeyboardInterrupt, SystemExit,
+    KeyboardInterrupt, SystemExit, LLMUnavailableError, NeverTextFileError,
 )
 
 
@@ -102,7 +105,8 @@ def is_content_rejection(exc: BaseException, *, never: tuple[type[BaseException]
     """Whether *exc* is a parser refusing the file's content (and so the bytes may be read as text).
 
     A ParseError counts only as PARSE_FAILED with no parse-worker fact; anything in its cause chain that is
-    a pool stop, an out-of-memory, a store or I/O error, or an ``IndexingError`` (a record gone, a retry) does not.
+    a pool stop, an out-of-memory, a store or I/O error, a model provider that could not serve, or an ``IndexingError``
+    (a record gone, a retry) does not.
     """
     for e in _chain(exc):
         # A plain DocumentProcessingError is a reader refusing the content (Docling's "Failed to parse ..."); its

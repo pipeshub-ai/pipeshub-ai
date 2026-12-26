@@ -130,7 +130,7 @@ class SnowflakeRESTClientViaPAT(HTTPClient):
 
 
 class SnowflakeRESTClientViaKeyPair(HTTPClient):
-    """Snowflake REST client via key-pair JWT (D-501).
+    """Snowflake REST client via key-pair JWT.
 
     A JWT lives at most an hour and a sync can run longer, so every request
     gets a current token: the data source copies the headers when it builds
@@ -207,7 +207,7 @@ class SnowflakeConnectionSettings(BaseModel):
     user: str = ""
     private_key: SecretStr = SecretStr("")
     passphrase: SecretStr = SecretStr("")
-    # None: the user's default role (D-502).
+    # None: the user's default role.
     role: str | None = None
 
     _signer: KeyPairSigner | None = PrivateAttr(default=None)

@@ -721,6 +721,7 @@ async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w
     from app.modules.indexing import keep_old_copy
     from app.modules.transformers.swap_commit import SwapCommitter
 
+    await w.p.batch_upsert_nodes([{"_key": "c1", "orgId": w.org, "name": "Drive", "type": "Drive", "isActive": True}], "apps")
     await w.record("committer", indexingStatus="COMPLETED", virtualRecordId="vr-new", extractionStatus="COMPLETED", md5Checksum=MD5)
     await w.owed("copy", md5Checksum=MD5, virtualRecordId="vr-old", lastIndexTimestamp=1000)
     await w.record("other", indexingStatus="COMPLETED", virtualRecordId="vr-old", md5Checksum="md5-different")

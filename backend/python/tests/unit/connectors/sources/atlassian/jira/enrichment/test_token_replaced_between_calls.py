@@ -22,9 +22,11 @@ from app.connectors.sources.atlassian.jira.enrichment import (
 from app.connectors.sources.atlassian.jira.enrichment.site_fields import (
     NOT_READ_LINE,
     NOT_RETURNED_LINE,
+    UNCONFIRMED_LINE,
 )
 from app.models.entities import OriginTypes, RecordType, TicketRecord
 from app.sources.client.jira.jira import JiraClient, JiraRESTClientViaToken
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -47,6 +49,7 @@ class Jira:
     def __init__(self, connector: Connectors = Connectors.JIRA) -> None:
         self.connector, self.stored = connector, "expired"
         self.has_issue = True
+        self.public = False  # whether an anonymous visitor finds the issue, without its private field
         self.others: dict[str, list[dict[str, Any]]] = {}  # token -> the fields its account sees
         self.names_account = False
         self.calls: list[tuple[str, str]] = []
@@ -73,7 +76,8 @@ class Jira:
         elif call == "myself":
             body = {"accountId": token, "name": token}
         else:
-            body = {"issues": [{"id": "1", "fields": {"customfield_2": {"value": "x"}}}] if known and self.has_issue else []}
+            values = {"customfield_1": {"value": "p"}, **({"customfield_2": {"value": "x"}} if known else {})}
+            body = {"issues": [{"id": "1", "fields": values}] if self.has_issue and (known or self.public) else []}
         then = self.after.pop(call, None)
         if then is not None:
             await then()
@@ -164,7 +168,7 @@ async def test_a_read_that_ends_after_the_new_tokens_list_does_not_replace_it(na
 
     jira.after["field"] = hold
     first = asyncio.create_task(jira.open())
-    await asyncio.wait_for(on_its_way.wait(), 5)
+    await settle(on_its_way.wait())
     late = field_lists._reads["field-list", "c1"]
     await jira.refresh()
     await jira.open()
@@ -219,3 +223,43 @@ async def test_opens_that_build_the_first_client_together_use_one() -> None:
         one, other = await asyncio.gather(*(service._get_data_source(jira.config, "c1", Connectors.JIRA) for _ in range(2)))
     assert len(built) == 2 and one is other is service._data_sources["c1"]
     assert one._client.get_token() == "live"
+
+
+def _list_is_known(*fields: dict[str, Any]) -> None:
+    field_discovery._discovery_cache["c1"] = (field_discovery.time.monotonic(), {})
+    site_fields.remember_site_fields("c1", list(fields))
+
+
+@CONNECTORS
+@pytest.mark.parametrize("names_account", [False, True])
+@pytest.mark.parametrize("when", ["signed out", "replaced after the search", "replaced during the check"])
+@pytest.mark.asyncio
+async def test_an_issue_found_with_a_token_that_is_not_signed_in_says_more_may_be_missing(
+    connector: Connectors, names_account: bool, when: str,
+) -> None:
+    jira = Jira(connector)
+    jira.public, jira.names_account = True, names_account
+    await jira.connect()
+    _list_is_known(PUBLIC, PRIVATE)
+    if when != "signed out":
+        jira.after["search" if when == "replaced after the search" else "myself"] = jira.refresh
+    text = await jira.open()
+    assert text.endswith(UNCONFIRMED_LINE) and "* Public field: p" in text and "Private field" not in text
+    # The next open with a good token shows everything, with no line.
+    await jira.refresh()
+    text = await jira.open()
+    assert "* Private field: x" in text and UNCONFIRMED_LINE not in text
+
+
+@CONNECTORS
+@pytest.mark.parametrize("names_account", [False, True])
+@pytest.mark.asyncio
+async def test_a_signed_in_open_is_not_asked_for_its_account_each_time(connector: Connectors, names_account: bool) -> None:
+    jira = Jira(connector)
+    jira.stored, jira.names_account = "live", names_account
+    await jira.connect()
+    _list_is_known(PUBLIC, PRIVATE)
+    for _ in range(3):
+        text = await jira.open()
+        assert "* Private field: x" in text and UNCONFIRMED_LINE not in text
+    assert [call for call, _ in jira.calls] == (["search"] * 3 if names_account else ["search", "myself", "search", "search"])
