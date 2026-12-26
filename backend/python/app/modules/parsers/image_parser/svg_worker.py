@@ -39,6 +39,7 @@ from pathlib import Path
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.utils.process_hardening import memory_cap
+from app.utils.untrusted_process import bare_environment
 
 _logger = logging.getLogger(__name__)
 
@@ -62,29 +63,10 @@ def _request(svg: str, width: int | None, height: int | None, scale: float, back
     return {"svg": svg, "width": width, "height": height, "scale": scale, "background": background}
 
 
-# The renderer parses hostile input, so it gets only what Python, cairo and
-# fontconfig need, never the service's secrets (database URIs, API keys).
-_ENV_ALLOWLIST = frozenset({
-    "PATH", "HOME", "TMPDIR", "TZ", "LANG", "LANGUAGE", "LD_LIBRARY_PATH",
-    "FONTCONFIG_FILE", "FONTCONFIG_PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME", "XDG_DATA_DIRS",
-    # The locale categories by name: a prefix would also pass LC_SECRET_TOKEN.
-    "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC",
-    "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_NAME",
-    "LC_PAPER", "LC_TELEPHONE",
-})
 # `-I` (isolated): no PYTHON* variables, no working directory on sys.path.
 _BOOT = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_module(sys.argv[3], run_name='__main__')"
 # CPU time a renderer may spend on one SVG beyond the wall-clock deadline.
 _CPU_SLACK_SECONDS = 2
-
-
-def _renderer_environment() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if key in _ENV_ALLOWLIST
-    }
 
 
 def _read_line(fd: int, deadline: float) -> bytes | None:
@@ -144,7 +126,7 @@ class _Spawner:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=_renderer_environment(),
+            env=bare_environment(),
             cwd="/" if os.name == "posix" else None,
             bufsize=0,
             start_new_session=os.name == "posix",
