@@ -479,7 +479,8 @@ services:
 
       # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
       - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
-      # Answers citing a record deleted before deletes cleaned conversations: "false" empties them, blank only counts them
+      # Answers citing a record deleted before deletes cleaned conversations: "false" empties them for good, "true" makes the
+      # clean-up report only. Blank follows the switch stored in the app, so they are emptied if that one says so.
       - JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=${JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN:-}
 
       # Auth / tokens
