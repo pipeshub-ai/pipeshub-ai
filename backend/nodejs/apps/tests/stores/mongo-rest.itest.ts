@@ -331,6 +331,7 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     const p = await repo.create(org, owner, { name: 'Passed on', tools: [] });
     const find = Project.findOne.bind(Project) as (...args: unknown[]) => Promise<unknown>;
     const read = sinon.stub(Project, 'findOne').callsFake((async (...args: unknown[]) => {
+      read.restore(); // only this read is held up: what asks again after the save is the store's own
       const found = await find(...args);
       await repo.transferOwner(org, owner, next, [p._id]);
       return found;
