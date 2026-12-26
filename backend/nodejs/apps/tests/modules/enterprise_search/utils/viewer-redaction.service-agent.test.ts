@@ -306,8 +306,9 @@ describe("the history sent to a person's model, each answer by its own asker", (
   })
 
   it("takes a copied row with neither a name nor a note for nobody's: it stays only while this person can open all it read", async () => {
-    const copy = { copied: true, requestedBy: undefined }
+    const copy = { copied: true, requestedBy: undefined, sourcesGiven: { recordIds: [], complete: true } }
     for (const citations of [[], citing(AGENT_READ)]) {
+      expect((await given({ ...copy, sourcesGiven: undefined, citations }, [AGENT_READ])).content, 'one that does not say what its run was given').to.equal('')
       expect((await given({ ...copy, citations })).content).to.equal('')
       expect((await given({ ...copy, citations }, [AGENT_READ])).content).to.not.equal('')
     }
