@@ -351,6 +351,7 @@ class TestAbstractMethodInventory:
         "owed_link_holders",
         "owed_link_keys",
         "link_backfill_page",
+        "link_catchup_page",
         "get_address_links_batch",
         "get_records_by_parent",
         "get_records_by_record_type",

@@ -81,6 +81,7 @@ class FakeGraphProvider:
         self.failing: set[str] = set()
         # Every batch lookup by field, in order: (collection, values).
         self.batch_reads: list[tuple[str, list[str]]] = []
+        self.config_service = None
 
     def add_user(self, user_id: str, *, key: str | None = None) -> None:
         self.users[user_id] = {"_key": key or user_id, "userId": user_id}
@@ -173,16 +174,24 @@ class FakeGraphProvider:
         return [e for e in self.edges[collection] if e["from_id"] == node_id]
 
     async def get_nodes_by_field_in(
-        self, collection: str, field_name: str, field_values: list[str], return_fields: list[str] | None = None,
+        self, collection: str, field_name: str, field_values: list[Any], return_fields: list[str] | None = None,
         transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict]:
         self._raise_if_failing("get_nodes_by_field_in")
         self.batch_reads.append((collection, list(field_values)))
-        wanted = set(field_values)
-        return [
-            {**doc, "_key": key, "id": key} for key, doc in self.nodes[collection].items()
-            if (key if field_name in ("id", "_key") else doc.get(field_name)) in wanted
-        ]
+        if collection == "users":
+            rows = [{**doc, "id": doc["_key"]} for doc in self.users.values() if doc["_key"] in field_values]
+        elif collection in ("artifacts", "records"):
+            rows = [
+                {**doc, "_key": key, "id": key} for key, doc in self.nodes[collection].items()
+                if (key if field_name in ("id", "_key") else doc.get(field_name)) in field_values
+            ]
+        else:
+            return await self.access.get_nodes_by_field_in(collection, field_name, field_values, return_fields=return_fields)
+        return [{field: row.get(field) for field in return_fields} for row in rows] if return_fields else rows
+
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        return []
 
     async def get_edges_to_node(
         self, node_ref: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,

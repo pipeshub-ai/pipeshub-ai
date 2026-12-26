@@ -265,6 +265,7 @@ from harness_core.kernel.durable.ports import (
     ModelBackoff,
     ModelCall,
     ModelFailed,
+    NoteAwarePreRunStep,
     RunEnding,
     SampledTurn,
     SteeringInput,
@@ -2141,9 +2142,12 @@ class _ClaimedRun:
 
     async def _run_pre_run(self, missing: list[PreRunStep]) -> None:
         slots: dict[str, JsonValue] = {}
+        noted = [ref for entry in self.session.entries if entry.note is not None for ref in entry.note.refs]
         for step in missing:
-            slots[PRE_RUN_SLOT_PREFIX + step.key] = await step.run(
-                self.claim.input_text
+            slots[PRE_RUN_SLOT_PREFIX + step.key] = await (
+                step.run_after_notes(self.claim.input_text, noted)
+                if isinstance(step, NoteAwarePreRunStep)
+                else step.run(self.claim.input_text)
             )
         events = [NewEvent("loop.state_saved", {"slots": slots})]
         events.extend(self._present_pre_run({**self.run.slots, **slots}))

@@ -20,6 +20,7 @@ from app.services.artifact_registry.registry import (
     ArtifactRegistryService,
     ArtifactStorageError,
 )
+from tests.support.shared_chats import SharedChats
 
 from .fakes import FakeBlobStore, FakeGraphProvider
 
@@ -88,9 +89,10 @@ class TestWhoMayDelete:
         assert blob.purge_calls == [(ORG, document_id)]
         assert document_id not in blob.documents
 
-    async def test_reader_from_a_shared_chat_is_refused_and_nothing_changes(self) -> None:
+    async def test_reader_from_a_shared_chat_is_refused_and_nothing_changes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         service, graph, blob = _make_service()
         artifact_id = await _create(service)
+        SharedChats(monkeypatch).opens = {(ORG, READER.user_id, artifact_id)}
         _share(graph, artifact_id)
 
         with pytest.raises(AccessDeniedError):
