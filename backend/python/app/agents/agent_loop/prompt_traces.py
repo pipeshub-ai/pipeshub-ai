@@ -17,13 +17,19 @@ Patterns covered:
 """
 from __future__ import annotations
 
+import re
 
-def traces_text() -> str:
+
+def traces_text(*, step_footer: bool = True) -> str:
     """Return the full worked-traces section string.
 
-    Call only when the model tier warrants it (``model_profile.inject_traces()``).
+    Call only when the model tier warrants it (``model_profile.inject_traces()``). ``step_footer=False``: the
+    footers as a loop that counts no steps writes them.
     """
-    return _WORKED_TRACES
+    return _WORKED_TRACES if step_footer else _STEP.sub("", _WORKED_TRACES)
+
+
+_STEP = re.compile(r"step \d+/\d+, ")
 
 
 _WORKED_TRACES = """

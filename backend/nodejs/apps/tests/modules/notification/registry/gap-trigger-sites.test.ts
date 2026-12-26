@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import '../../../../src/config';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
 import {
   resetNotifier,
@@ -45,6 +46,7 @@ describe('notices for people reached through a team, and for another person’s 
     emit = sinon.stub().resolves(true);
     resetNotifier();
     setNotifier(() => ({ emit }) as any);
+    sinon.stub(MongoProjectRepository.prototype, 'getLive').resolves(null);
   });
 
   afterEach(() => {

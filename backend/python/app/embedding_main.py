@@ -102,6 +102,9 @@ if TYPE_CHECKING:
 logger = create_logger("embedding_service")
 
 DEFAULT_DEVICE = os.getenv("EMBEDDING_SERVER_DEVICE", "cpu")
+# Texts of one batch are padded to its longest. A processor computes that padding like real text (a graphics card
+# hides it), so on "cpu" the length-sorted texts go in small batches: less work, the same vectors.
+CPU_ENCODE_BATCH = 4
 DEFAULT_NORMALIZE = os.getenv("EMBEDDING_SERVER_NORMALIZE", "true").lower() in (
     "1",
     "true",
@@ -1382,6 +1385,7 @@ class ModelManager:
                 # for every call while its logger is at INFO.
                 embeddings = model.encode(
                     texts,
+                    **({"batch_size": CPU_ENCODE_BATCH} if self._device == "cpu" else {}),
                     normalize_embeddings=self._normalize,
                     convert_to_numpy=True,
                     show_progress_bar=False,

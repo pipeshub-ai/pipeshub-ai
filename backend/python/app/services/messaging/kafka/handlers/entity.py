@@ -96,6 +96,7 @@ from app.services.principal_lifecycle.user_connectors import (
 from app.services.principal_lifecycle.user_handover import (
     give_back_handover,
     record_handover,
+    returned_collections,
 )
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
@@ -715,6 +716,9 @@ class EntityEventService(BaseEventService):
                 # user's own default is found below instead of a second one being made.
                 given = await give_back_handover(
                     self.graph_provider, self.app_container.config_service(), org_id, payload["userId"], user_key,
+                    heir_user_id=payload.get("heirUserId"),
+                    returned=returned_collections(payload),
+                    projects_to_follow=payload.get("projectsToFollow") is True,
                 )
                 if given:
                     self.logger.info("Restored user %s: %d item(s) given back by the heir", user_key, given)

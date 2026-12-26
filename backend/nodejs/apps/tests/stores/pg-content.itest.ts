@@ -198,6 +198,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           projects: scoped(new PgProjectRepository(), ledger, {
             create: 0,
             list: 0,
+            listWithLinkedKb: 0,
             listWithLinkedKbForMember: 0,
             removeUserFromAll: 0,
             listAccessibleIds: 0,
