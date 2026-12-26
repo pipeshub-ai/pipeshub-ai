@@ -252,9 +252,9 @@ async def test_a_record_an_answer_read_without_citing_it_is_redacted_too() -> No
     await _drain(ConversationRecordRedactionTask(node), graph)
 
     assert node.redacted == [("org-a", ["read-gone", "live:drive:1"])] or node.redacted == [("org-a", ["read-gone"])]
-    # The unfinished redactions' own walk first, then discovery.
+    # The unfinished redactions' own walk first, then discovery, which asks what it knows of a record before it redacts it.
     assert [p for p, _o, _b in node.calls if p != REDACT_PATH] == [
-        UNFINISHED_PATH, CITED_PATH, READ_PATH, CITED_PATH, CITED_PATH,
+        UNFINISHED_PATH, CITED_PATH, READ_PATH, REDACTED_PATH, CITED_PATH, CITED_PATH,
     ]
 
 
