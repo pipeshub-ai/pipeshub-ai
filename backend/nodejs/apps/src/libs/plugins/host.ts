@@ -26,6 +26,8 @@ export class PluginHost {
   private readonly names: string[] = [];
   private readonly middlewares: RequestHandler[] = [];
   private readonly routers: PluginRouter[] = [];
+  private readonly routeHooks: NamedHook[] = [];
+  private routesBuilt = false;
   private readonly startHooks: NamedHook[] = [];
   private readonly shutdownHooks: NamedHook[] = [];
   private readonly capabilities = new Map<string, unknown>();
@@ -44,6 +46,7 @@ export class PluginHost {
       const subscriptions: (() => () => void)[] = [];
       const middlewares: RequestHandler[] = [];
       const routers: PluginRouter[] = [];
+      const routeHooks: PluginHook[] = [];
       const startHooks: PluginHook[] = [];
       const shutdownHooks: PluginHook[] = [];
       const capabilities: [string, unknown][] = [];
@@ -68,6 +71,9 @@ export class PluginHost {
         },
         useRouter: (path, router) => {
           routers.push({ path, router });
+        },
+        onRoutes: (hook) => {
+          routeHooks.push(hook);
         },
         onStart: (hook) => {
           startHooks.push(hook);
@@ -98,6 +104,9 @@ export class PluginHost {
       }
       this.middlewares.push(...middlewares);
       this.routers.push(...routers);
+      for (const hook of routeHooks) {
+        this.routeHooks.push({ plugin: plugin.name, hook });
+      }
       for (const hook of startHooks) {
         this.startHooks.push({ plugin: plugin.name, hook });
       }
@@ -132,9 +141,17 @@ export class PluginHost {
     return this.capabilities.get(name) as PlatformCapabilities[K] | undefined;
   }
 
-  /** Start hooks, in the order they were registered. */
+  /** Route hooks, in the order they were registered; once per load. */
+  async buildRoutes(): Promise<PluginFailure[]> {
+    if (this.routesBuilt) return [];
+    this.routesBuilt = true;
+    return this.runHooks(this.routeHooks, 'start');
+  }
+
+  /** Route hooks if nothing built the routes yet, then start hooks, in the order they were registered. */
   async start(): Promise<PluginFailure[]> {
-    return this.runHooks(this.startHooks, 'start');
+    const failed = await this.buildRoutes();
+    return [...failed, ...(await this.runHooks(this.startHooks, 'start'))];
   }
 
   /** Shutdown hooks, last registered first. */
@@ -148,6 +165,8 @@ export class PluginHost {
     this.names.length = 0;
     this.middlewares.length = 0;
     this.routers.length = 0;
+    this.routeHooks.length = 0;
+    this.routesBuilt = false;
     this.startHooks.length = 0;
     this.shutdownHooks.length = 0;
     this.capabilities.clear();
