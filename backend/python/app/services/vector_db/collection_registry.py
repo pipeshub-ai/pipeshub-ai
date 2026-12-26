@@ -472,7 +472,10 @@ class CollectionRegistry:
             except Exception as e:
                 if strict:
                     raise
-                log_failure(self._logger, "vector.manifest.entry_rebuild_failed", e, level=logging.WARNING, collection=name)
+                # Driver and store error text is content; the level is the failure's class (an outage warns, a bug errs).
+                log_failure(
+                    self._logger, "vector.manifest.entry_rebuild_failed", e, include_error_text=False, collection=name
+                )
                 continue
             if written:
                 restored = True

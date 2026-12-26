@@ -75,7 +75,7 @@ def published(broker: str, topic: str, message: object, *, ok: bool, started: fl
 def consumed(
     broker: str, topic: str, event_type: object, *, outcome: str, duration_seconds: float, lag: int | None
 ) -> None:
-    """One delivery ended. ``outcome``: success, skipped, retry or dead_letter."""
+    """One delivery ended. ``outcome``: success, skipped, requeued (handed back to wait, no attempt used), retry or dead_letter."""
     if not platform_events.has_listeners("message.consumed"):
         return
     platform_events.emit(

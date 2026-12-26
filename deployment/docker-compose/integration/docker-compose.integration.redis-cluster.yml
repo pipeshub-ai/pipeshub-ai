@@ -44,7 +44,7 @@ services:
       MASTERS: "3"
       SLAVES_PER_MASTER: "0"
     ports:
-      - "17000-17002:17000-17002"
+      - "127.0.0.1:17000-17002:17000-17002"
     healthcheck:
       test:
         [

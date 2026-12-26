@@ -4798,6 +4798,31 @@
       }
     },
     {
+      "name": "archived content, which no source marks yet",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "field": "content_state",
+            "in": [
+              "archived"
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "not_offered",
+        "path": "queries.q.where[0].field"
+      }
+    },
+    {
       "name": "an amount that is missing",
       "form": "draft",
       "base": "draft",
@@ -11085,6 +11110,220 @@
         "code": "misplaced",
         "path": "queries.q.where[0].person.ids[1]",
         "use": "is"
+      }
+    },
+    {
+      "name": "Me among the keys",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "ids": [
+                "p-1",
+                "Me"
+              ]
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "misplaced",
+        "path": "queries.q.where[0].person.ids[1]",
+        "use": "is"
+      }
+    },
+    {
+      "name": "mE among the keys",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "ids": [
+                "p-1",
+                "mE"
+              ]
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "misplaced",
+        "path": "queries.q.where[0].person.ids[1]",
+        "use": "is"
+      }
+    },
+    {
+      "name": "ME among the keys",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "ids": [
+                "p-1",
+                "ME"
+              ]
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "misplaced",
+        "path": "queries.q.where[0].person.ids[1]",
+        "use": "is"
+      }
+    },
+    {
+      "name": "stored: me in capitals among the keys stops the tiles on that query",
+      "form": "stored",
+      "base": "stored",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "ids": [
+                "Me",
+                "p-1"
+              ]
+            }
+          }
+        }
+      ],
+      "tiles": {
+        "t1": {
+          "code": "misplaced",
+          "path": "queries.q.where[0].person.ids[0]",
+          "use": "is"
+        },
+        "t2": null
+      }
+    },
+    {
+      "name": "keys of people that only look like me",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "ids": [
+                "me-1",
+                "m e",
+                "myself",
+                "i"
+              ]
+            }
+          }
+        }
+      ],
+      "keys": {
+        "q": [
+          [
+            "person",
+            "me-1"
+          ],
+          [
+            "person",
+            "m e"
+          ],
+          [
+            "person",
+            "myself"
+          ],
+          [
+            "person",
+            "i"
+          ]
+        ],
+        "other": []
+      }
+    },
+    {
+      "name": "me is a key like any other for a container and a parent",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where"
+          ],
+          "value": [
+            {
+              "container": {
+                "ids": [
+                  "me",
+                  "ME"
+                ]
+              }
+            },
+            {
+              "parent": {
+                "ids": [
+                  "Me"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "keys": {
+        "q": [
+          [
+            "container",
+            "me"
+          ],
+          [
+            "container",
+            "ME"
+          ],
+          [
+            "parent",
+            "Me"
+          ]
+        ],
+        "other": []
       }
     },
     {

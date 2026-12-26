@@ -15,8 +15,8 @@ services:
   neo4j:
     image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
     ports:
-      - "7475:7474"
-      - "7688:7687"
+      - "127.0.0.1:7475:7474"
+      - "127.0.0.1:7688:7687"
     # The same heap and page cache as CI (permission-conformance.yml): smaller caps made Neo4j drop
     # connections near its cgroup limit or run out of heap partway through this suite and stall. The
     # fixture now holds deep chains, a second org and deleted-record cases; the container peaked at
@@ -39,7 +39,7 @@ services:
   arango:
     image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102
     ports:
-      - "8530:8529"
+      - "127.0.0.1:8530:8529"
     # Raised from 512m/384M: at those values this container was OOM-killed
     # (`OOMKilled=true`, exit 137) three times in a row while loading the
     # fixture, and a death mid-load is worse than a slow run -- `loaded_graph`
