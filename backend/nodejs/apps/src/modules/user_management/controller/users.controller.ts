@@ -103,6 +103,7 @@ import {
   EntitiesEventProducer,
   Event,
   EventType,
+  UserAddedEvent,
   UserUpdatedEvent,
   SyncAction,
 } from '../services/entity_events.service';
@@ -2145,6 +2146,12 @@ export class UserController {
 
       await getGroupRepository().removeFromAll(orgId, userId);
 
+      // Restored before and not everything came back: that is finished first, or it would stay with the earlier heir.
+      if (!user.isDeleted && user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(orgId, user);
+        if (failure) throw failure;
+      }
+
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
       const handOver = await deactivateUser(orgId, userId, {
         actorUserId: idOf(actorIdRaw),
@@ -2155,7 +2162,7 @@ export class UserController {
         await undoHandOver(orgId, userId, handOver);
         await ProjectFileAccessService.giveBack(config, orgId, userId, taken);
       };
-      const { heirUserId, handedOverProjects } = handOver;
+      const { heirUserId, handedOverProjects, heirProjectRoles } = handOver;
 
       // Before the user is marked deleted, so a failed erasure leaves the
       // user deletable and a retry reaches the keys again.
@@ -2186,6 +2193,7 @@ export class UserController {
         onlyLive: true,
         heirUserId,
         handedOverProjects,
+        heirProjectRoles,
         deleteData,
       });
       if (!removed) {
@@ -2375,8 +2383,9 @@ export class UserController {
       if (!req.user) {
         throw new NotFoundError('User not found');
       }
-      const org = await getOrgRepository().getLive(req.user.orgId as string);
-      const user = await getUserRepository().getForEdit(req.user.orgId, id);
+      const orgId = req.user.orgId;
+      const org = await getOrgRepository().getLive(orgId as string);
+      const user = await getUserRepository().getForEdit(orgId, id);
       if (!user) {
         throw new NotFoundError('User not found');
       }
@@ -2391,11 +2400,14 @@ export class UserController {
           'This account is deactivated. Reactivate it before you send the invite again.',
         );
       }
+      if (user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(orgId as string, user);
+        if (failure) throw failure;
+      }
 
       const email = user?.email;
       const inviter = req.user?.fullName as string | undefined;
       const userId = req.user?.userId;
-      const orgId = req.user?.orgId;
       const authToken = fetchConfigJwtGenerator(
         userId as string,
         orgId as string,
@@ -3048,10 +3060,15 @@ export class UserController {
     for (const restored of restoredUsers) {
       auditUserChange('user.restore', restored._id, 'invite');
     }
-    // What the delete handed to the heir comes back; the connectors service does the same for the graph on userAdded.
-    for (const removed of deletedUsers) {
-      if (restoredUsers.some((u) => u._id === removed._id))
-        await giveBackProjects(orgId, removed._id, removed.purge);
+    // Nothing that can fail stands between the restore and this, and one person's failure keeps nobody else from theirs;
+    // the first one is thrown once everything else is done. A restore an earlier invite could not finish is finished here.
+    let failed: Error | undefined;
+    for (const user of [
+      ...restoredUsers,
+      ...activeUsers.filter((u) => u.purge?.restoredAt !== undefined),
+    ]) {
+      const failure = await this.finishRestore(orgId, user);
+      failed ??= failure;
     }
 
     for (let i = 0; i < existingUsers.length; ++i) {
@@ -3185,20 +3202,6 @@ export class UserController {
           'User ID missing while inviting restored user. Please ensure user restoration was successful.',
         );
       }
-      const event: Event = {
-        eventType: EventType.NewUserEvent,
-        timestamp: Date.now(),
-        payload: {
-          orgId: orgId,
-          userId: userId,
-          email,
-          syncAction: SyncAction.Immediate,
-          restored: deletedUsers.some((u) => u._id === userId),
-        },
-      };
-      await this.eventService.start();
-      await this.eventService.publishEvent(event);
-
       const statusCode = await this.sendInviteMail(
         email,
         userId,
@@ -3216,6 +3219,8 @@ export class UserController {
       }
     }
 
+    if (failed) throw failed;
+
     return {
       invited: newUsers.length,
       restored: restoredUsers.length,
@@ -3226,6 +3231,68 @@ export class UserController {
       refused,
       refusedReason: refused.length > 0 ? seats.refusal.admin : undefined,
     };
+  }
+
+  /**
+   * What the delete handed to the heir comes back to the restored person, and the connectors service does the same for the
+   * graph on userAdded. Until all of it is written the account keeps what is to be given back (`purge.restoredAt`), so the
+   * next invite, resent invite or removal of the person runs this again. Returns the first error instead of throwing it.
+   */
+  private async finishRestore(
+    orgId: string,
+    { _id: userId, email, purge }: UserDto,
+  ): Promise<Error | undefined> {
+    if (!userId || !email) return undefined;
+    const restoredAt = purge?.restoredAt;
+    let failed: Error | undefined;
+    const report = (message: string, error: unknown): void => {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.logger.error(message, {
+        userId,
+        heirUserId: purge?.heirUserId,
+        projectIds: purge?.handedOverProjects,
+        error: failure.name,
+      });
+      failed ??= failure;
+    };
+    let returned: Partial<UserAddedEvent>;
+    try {
+      const returnedCollections = await giveBackProjects(orgId, userId, purge);
+      returned = { returnedCollections };
+      if (returnedCollections.length > 0 && purge?.heirUserId)
+        returned.heirUserId = purge.heirUserId;
+    } catch (error) {
+      report('Projects not given back to the restored user', error);
+      returned = { projectsToFollow: true };
+    }
+    try {
+      await this.eventService.start();
+      await this.eventService.publishEvent({
+        eventType: EventType.NewUserEvent,
+        timestamp: Date.now(),
+        payload: {
+          orgId,
+          userId,
+          email,
+          syncAction: SyncAction.Immediate,
+          restored: true,
+          ...returned,
+        },
+      });
+      if (!failed && restoredAt !== undefined)
+        await getUserRepository().setOpenRestore(
+          orgId,
+          userId,
+          restoredAt,
+          null,
+        );
+    } catch (error) {
+      report(
+        'Restored user not announced; what was handed over is not given back',
+        error,
+      );
+    }
+    return failed;
   }
 
   /**

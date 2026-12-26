@@ -79,10 +79,6 @@ NOT_LIMITED: dict[Key, str] = {
     ("toolsets", "GET", "/api/v1/toolsets/my-toolsets"): "the caller's own toolset instances",
     # Artifacts are conversation outputs kept in the artifact store, not connector or collection records.
     # Follow-up: decide whether a connected app's limit should reach them.
-    ("artifacts", "GET", "/api/v1/artifacts"): "artifact store, not connection records (follow-up)",
-    ("artifacts", "GET", "/api/v1/artifacts/{artifact_id}"): "artifact store, not connection records (follow-up)",
-    ("artifacts", "GET", "/api/v1/artifacts/{artifact_id}/versions"): "artifact store, not connection records (follow-up)",
-    ("artifacts", "GET", "/api/v1/artifacts/{artifact_id}/permissions"): "artifact store, not connection records (follow-up)",
     ("artifacts", "POST", "/api/v1/artifacts/copy"): "artifact store, not connection records (follow-up)",
 }
 
