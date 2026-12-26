@@ -316,6 +316,32 @@ def test_a_stall_deep_inside_a_library_still_names_the_code_that_called_it(logge
     assert "in library_frame" in warning
 
 
+def test_a_stall_right_after_one_still_being_reported_gets_its_own_stack(logger, caplog, monkeypatch) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, warn_after=1.0, stack_after=2.0, clock=clock)
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = clock.now
+    format_stack = loop_lag_monitor.traceback.format_stack
+
+    def format_while_the_loop_ticks(frame, limit=None) -> list[str]:
+        # Formatting reads source files: the loop can run again before the watchdog is done with the first stall.
+        monitor._last_tick = clock.now
+        return format_stack(frame, limit=limit)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        clock.now += 3.0
+        with monkeypatch.context() as patched:
+            patched.setattr(loop_lag_monitor.traceback, "format_stack", format_while_the_loop_ticks)
+            assert monitor.check_stalled() is True
+        clock.now += 4.0
+        assert monitor.check_stalled() is True
+        assert monitor.check_stalled() is False
+
+    assert [re.search(r"has not run for \S+s", w)[0] for w in _warnings(caplog)] == [
+        "has not run for 2.5s", "has not run for 3.5s",
+    ]
+
+
 def _wait_until_blocked_in(thread: threading.Thread, code: CodeType) -> None:
     deadline = time.monotonic() + SETTLE_S
     last, still = None, 0

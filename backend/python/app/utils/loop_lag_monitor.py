@@ -283,7 +283,9 @@ class LoopLagMonitor:
         self._pending_count = 0
         self._pending_max = 0.0
         self._last_warned: float | None = None
-        self._stall_reported = False
+        # Watchdog only: the tick of the last stall whose stack was logged. A stall is over once there is a newer
+        # tick, so nothing has to be reset, and a report still being written cannot hide the next stall.
+        self._reported_tick: float | None = None
         # Written by the watchdog: (the tick the stall follows, seconds late when read, stack). The tick
         # says which stall it is of, so one stored after its stall ended is never shown for the next.
         self._stall_sample: tuple[float, float, str] | None = None
@@ -378,8 +380,6 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
-                # The loop ran again, so the next stall gets its own stack.
-                self._stall_reported = False
                 self.observe(lag, now)
         finally:
             if generation == self._generation:
@@ -484,7 +484,7 @@ class LoopLagMonitor:
         if self.stack_after is None or last_tick is None or (at_tick is not None and at_tick[0] > last_tick):
             return False
         silent_for = reading.now - last_tick - self.interval
-        stalled = silent_for >= self.stack_after and not self._stall_reported
+        stalled = silent_for >= self.stack_after and self._reported_tick != last_tick
         sample = self._stall_sample
         unsampled = silent_for >= self.warn_after and (sample is None or sample[0] != last_tick)
         if not stalled and not unsampled:
@@ -498,7 +498,7 @@ class LoopLagMonitor:
             self._stall_sample = (last_tick, silent_for, stack)
         if not stalled:
             return False
-        self._stall_reported = True
+        self._reported_tick = last_tick
         self.stalls += 1
         self.logger.warning(
             "Event loop %s has not run for %.1fs (watchdog thread late for %.1fs of that: "
