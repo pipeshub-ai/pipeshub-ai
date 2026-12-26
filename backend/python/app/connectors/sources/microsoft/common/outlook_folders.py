@@ -2,6 +2,7 @@
 Outlook Personal and Outlook (team) connectors."""
 
 import functools
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from email.utils import parseaddr, quote
 from logging import Logger
@@ -40,7 +41,8 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import classify_error, log_failure, log_skipped_part
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
@@ -177,7 +179,9 @@ def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
 
-async def _use_regular_links(messages: list[Message], regular_page: Awaitable[Any], logger: Logger) -> None:
+async def _use_regular_links(
+    messages: list[Message], regular_page: Awaitable[Any], folder_id: str, logger: Logger,
+) -> None:
     """Replace each mail's link by the one in ``regular_page``, the same delta page read with regular ids.
 
     A permanent id does not say which mailbox a mail is in, so its link opens nothing for the readers of a shared
@@ -188,10 +192,13 @@ async def _use_regular_links(messages: list[Message], regular_page: Awaitable[An
     try:
         page = await regular_page
     except Exception as error:
-        logger.warning("Links of a shared mailbox's mail could not be read (%s)", type(error).__name__)
+        log_failure(logger, "outlook.shared_mailbox_links.failed", error, level=logging.WARNING,
+                    include_error_text=False, folder_id=folder_id)
         return
     if not page.success:
-        logger.warning("Links of a shared mailbox's mail could not be read (status %s)", graph_error_status(page.error))
+        status = graph_error_status(page.error)
+        log_event(logger, "outlook.shared_mailbox_links.failed", level=logging.WARNING, folder_id=folder_id,
+                  status_code=status, error_class=classify_error(status) if status else "unavailable")
         return
     links = {m.change_key: m.web_link for m in page.data.value or [] if m.web_link}
     for message in messages:
@@ -229,7 +236,7 @@ async def read_delta_pages(
         page = response.data
         messages = list(page.value or [])
         if shared_mailbox and messages:
-            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS), logger)
+            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS), folder_id, logger)
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
