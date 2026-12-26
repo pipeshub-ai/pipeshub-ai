@@ -62,10 +62,12 @@ def test_blocking_refuses_bad_host_names() -> None:
         block_hosts_script([])
 
 
-def test_blocking_refuses_an_ip_address() -> None:
+@pytest.mark.parametrize("name", ["TEST_AZURE_OPENAI_ENDPOINT", "TEST_OPENAI_COMPATIBLE_ENDPOINT"])
+@pytest.mark.parametrize(("endpoint", "address"), [("http://10.0.0.5:8000/v1", "10.0.0.5"), ("http://[fd00::5]:8000/v1", "fd00::5")])
+def test_provider_hosts_refuse_an_ip_address_and_name_the_setting(name: str, endpoint: str, address: str) -> None:
     """A hosts file maps names only, so the provider would stay reachable and the outage test would prove nothing."""
-    with pytest.raises(ValueError, match="10.0.0.5 is an IP address"):
-        block_hosts_script(ai_provider_hosts({"TEST_OPENAI_COMPATIBLE_ENDPOINT": "http://10.0.0.5:8000/v1"}))
+    with pytest.raises(ValueError, match=f"{name} uses the IP address {address}"):
+        ai_provider_hosts({name: endpoint})
 
 
 def test_hosts_are_blocked_and_restored_byte_for_byte(tmp_path: Path) -> None:

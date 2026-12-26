@@ -83,6 +83,14 @@ def stream_on_script(stream: str) -> str:
     return f'case "$({_stream_eval(_STREAM_ON_LUA, stream)})" in ON|UNCHANGED) ;; *) exit 1 ;; esac'
 
 
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def ai_provider_hosts(env: Mapping[str, str] | None = None) -> list[str]:
     """Every host the configured AI models may call: the public providers plus any configured endpoint."""
     env = os.environ if env is None else env
@@ -92,17 +100,11 @@ def ai_provider_hosts(env: Mapping[str, str] | None = None) -> list[str]:
         if not endpoint:
             continue
         host = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}").hostname
+        if host and _is_ip_address(host):
+            raise ValueError(f"{name} uses the IP address {host}, which a hosts file cannot block: use a host name")
         if host and host not in hosts:
             hosts.append(host)
     return hosts
-
-
-def _is_ip_address(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return True
 
 
 def block_hosts_script(hosts: Sequence[str], *, hosts_file: str = HOSTS_FILE, backup: str = HOSTS_BACKUP) -> str:
@@ -112,8 +114,6 @@ def block_hosts_script(hosts: Sequence[str], *, hosts_file: str = HOSTS_FILE, ba
     for host in hosts:
         if not _HOST_NAME.match(host):
             raise ValueError(f"not a host name: {host!r}")
-        if _is_ip_address(host):
-            raise ValueError(f"{host} is an IP address, which a hosts file cannot block: use a host name in the endpoint")
     lines = "".join(f"127.0.0.1 {h}\\n::1 {h}\\n" for h in hosts)
     saved, target, staged = shlex.quote(backup), shlex.quote(hosts_file), shlex.quote(f"{backup}.new")
     return (
