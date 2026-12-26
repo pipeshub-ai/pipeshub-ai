@@ -48,7 +48,13 @@ from app.utils.model_egress import (
     guard_httpx_client,
     guarded_async_client,
 )
-from app.utils.outbound_proxy import _hosts_in, is_internal_name, settings
+from app.utils.outbound_proxy import (
+    _EXPORTED,
+    _STANDARD_SPELLINGS,
+    _hosts_in,
+    is_internal_name,
+    settings,
+)
 from tests.support.log_capture import assert_not_logged, logged_line
 
 # Each client case starts a fresh interpreter that imports the application.
@@ -605,6 +611,19 @@ def test_process_monitor_exports_the_settings_before_the_services_start() -> Non
     assert "redis" in exported["NO_PROXY"].split(",")
 
 
+def test_the_start_script_and_the_native_launcher_pass_on_everything_the_helper_prints() -> None:
+    script = (REPO / "deployment" / "process_monitor.sh").read_text()
+    case = next(line for line in script.splitlines() if line.strip().startswith("HTTP_PROXY=*|"))
+    launcher = (REPO / "deployment" / "native" / "launcher" / "src" / "config.ts").read_text()
+
+    def listed(name: str) -> set[str]:
+        return set(re.findall(r'"(\w+)"', launcher.split(f"const {name} = ", 1)[1].split("]", 1)[0]))
+
+    assert set(re.findall(r"(\w+)=\*", case)) == set(_EXPORTED)
+    assert listed("OUTBOUND_OUTPUT") == set(_EXPORTED)
+    assert set(_STANDARD_SPELLINGS) <= listed("OUTBOUND_INPUT")
+
+
 # --- model and self-hosted endpoints behind the proxy --------------------------------------------------
 
 MODEL_NAMES = {
@@ -1037,6 +1056,27 @@ async def test_a_name_is_dialled_here_only_while_it_points_to_this_server(
         client.close()
     else:
         await client.aclose()
+    origin.close()
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_a_redirect_from_this_server_to_a_public_name_uses_the_proxy(
+    behind_proxy: _Proxy, blocking: bool,
+) -> None:
+    away = "http://public.external.test/next"
+    origin = _Server(lambda conn: (_head(conn), conn.sendall(
+        f"HTTP/1.1 302 Found\r\nLocation: {away}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())))
+    url = f"http://loop.external.test:{origin.port}/v1"
+    client = httpx.Client(timeout=5) if blocking else httpx.AsyncClient(timeout=5)
+    guard_httpx_client(client, url)
+    # A caller may still ask for redirects, request by request.
+    if blocking:
+        assert client.get(url, follow_redirects=True).text == "ok"
+        client.close()
+    else:
+        assert (await client.get(url, follow_redirects=True)).text == "ok"
+        await client.aclose()
+    assert behind_proxy.seen == [_sent(away)]
     origin.close()
 
 
@@ -1609,7 +1649,8 @@ def test_applying_the_settings_to_their_own_result_changes_nothing(tmp_path: Pat
     for values in itertools.product(*choices.values()):
         env = {**base, **{k: v for k, v in zip(choices, values, strict=True) if v is not None}}
         try:
-            env.update(settings(env))
+            # Only what the start script and the launcher pass on reaches the next process.
+            env.update({k: v for k, v in settings(env).items() if k in _EXPORTED})
         except ValueError:
             continue  # the start stops
         applied += 1
@@ -1617,6 +1658,17 @@ def test_applying_the_settings_to_their_own_result_changes_nothing(tmp_path: Pat
             changed.append((values, again))
     assert applied > 200
     assert not changed, f"{len(changed)} of {applied}: {changed[:2]}"
+
+
+def test_a_non_ascii_exemption_names_the_host_that_clients_look_up(caplog: pytest.LogCaptureFixture) -> None:
+    # Clients encode names with IDNA 2008, where straße.test and strasse.test are different domains.
+    out = settings({"PIPESHUB_HTTPS_PROXY": _OURS, "PIPESHUB_NO_PROXY": "straße.test, *.bücher.test, ☃.test"})
+    entries = out["NO_PROXY"].split(",")
+    assert "xn--strae-oqa.test" in entries
+    assert "strasse.test" not in entries
+    assert ".xn--bcher-kva.test" in entries
+    assert not any("n3h" in entry or "☃" in entry for entry in entries)
+    logged_line(caplog.records, logging.WARNING, "PIPESHUB_NO_PROXY: entry 3 is left out")
 
 
 @pytest.mark.parametrize("path", ["missing.pem", "."])
