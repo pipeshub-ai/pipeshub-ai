@@ -19,8 +19,10 @@ from tests.integration.graph_db.fresh_org_support import (
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
     a_removed_owners_team_gets_the_heir_until_a_restore,
+    a_service_account_of_a_used_name_gets_nothing,
     an_address_changed_after_the_read_is_not_overwritten,
     an_heir_who_cannot_act_gets_nothing,
+    an_owner_removed_first_passes_the_files_on,
     first_calls_after_signup,
 )
 from tests.integration.graph_db.postgres.pg_support import new_org
@@ -79,6 +81,12 @@ async def test_a_removed_owners_team_gets_the_heir_until_a_restore(pg_provider, 
     await a_removed_owners_team_gets_the_heir_until_a_restore(pg_provider, new_org())
 
 
+@pytest.mark.parametrize("only_shared", [False, True], ids=["keep-data", "delete-data"])
+async def test_an_owner_removed_first_passes_the_files_on(pg_provider, monkeypatch: pytest.MonkeyPatch, only_shared: bool) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await an_owner_removed_first_passes_the_files_on(pg_provider, new_org(), only_shared)
+
+
 @pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}], ids=["removed", "switched-off"])
 async def test_an_heir_who_cannot_act_gets_nothing(pg_provider, monkeypatch: pytest.MonkeyPatch, state: dict[str, bool]) -> None:
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
@@ -97,3 +105,8 @@ async def test_a_collection_given_back_leaves_the_heir_what_they_had(
 async def test_a_collection_that_does_not_come_back_is_closed_to_the_restored_person(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
     await a_collection_that_does_not_come_back_is_closed_to_the_restored_person(pg_provider, new_org())
+
+
+async def test_a_service_account_of_a_used_name_gets_nothing_of_the_earlier_one(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await a_service_account_of_a_used_name_gets_nothing(pg_provider, new_org(), new_org())

@@ -2750,6 +2750,8 @@
         "alreadyMembersSkipped_other": "{{count}} adres už patří členům, proto na ně nebyly odeslány pozvánky.",
         "noSeatsTitle": "Nebyli pozváni všichni",
         "noSeatsDescription": "Pro adresy, které zůstaly v seznamu, nebylo volné místo. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
+        "noSeatsForDescription": "Pro tyto adresy nebylo volné místo: {{emails}}. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
+        "notRestoredDescription": "Tyto osoby se teď nepodařilo vrátit zpět: {{emails}}. Za chvíli odešlete pozvánky znovu.",
         "alreadyMembersTitle": "Už jsou členy – pozvánky nebyly odeslány",
         "alreadyMembersDescription_one": "Tato adresa už patří aktivnímu členovi.",
         "alreadyMembersDescription_few": "Všechny adresy už patří aktivním členům.",

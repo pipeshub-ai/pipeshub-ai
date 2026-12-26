@@ -153,6 +153,7 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]>;
   /**
    * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps
@@ -164,7 +165,7 @@ export interface ProjectRepository {
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
    * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
-   * `onMemberDropped` gets each member row of the new owner that the move itself removed.
+   * In `tx` when given. `onMemberDropped` gets each member row of the new owner that the move itself removed.
    */
   transferOwner(
     orgId: string,
@@ -172,6 +173,7 @@ export interface ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
     onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]>;
   /**

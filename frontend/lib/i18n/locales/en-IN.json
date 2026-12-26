@@ -2628,6 +2628,8 @@
         "alreadyMembersSkipped_other": "{{count}} addresses already belong to members, so no invites were sent to them.",
         "noSeatsTitle": "Not everyone was invited",
         "noSeatsDescription": "There was no free seat for the addresses still listed. Once users are removed or seats are added, send again.",
+        "noSeatsForDescription": "There was no free seat for these addresses: {{emails}}. Once users are removed or seats are added, send again.",
+        "notRestoredDescription": "These people could not be brought back just now: {{emails}}. Send again in a moment.",
         "alreadyMembersTitle": "Already members — no invites sent",
         "alreadyMembersDescription_one": "This address already belongs to an active member.",
         "alreadyMembersDescription_other": "Every address already belongs to an active member.",

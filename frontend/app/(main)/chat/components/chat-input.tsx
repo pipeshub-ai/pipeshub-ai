@@ -66,7 +66,8 @@ import {
   isModelReasoningCapable,
   isModelLocal,
   getModelDefaultReasoningEffort,
-  projectCapabilitiesKey,
+  chatSwitches,
+  chatSwitchesKey,
 } from '@/chat/store';
 import { chatModelOptions, requestExtras, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
 import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
@@ -111,6 +112,7 @@ import { giveBackText, giveBackWithFiles, shouldQueueSend } from '@/chat/utils/q
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { chatHarnessField, conversationHarness, harnessSwitchLock, harnessSwitchOn } from '@/chat/assistant-harness';
 import { agentGateLocks, turnGatesField, useRunGatesStore } from '@/chat/run-gates';
 import { RunGateChips, useRunGateChipsShown } from './chat-panel/run-gate-chips';
@@ -160,7 +162,7 @@ import {
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
 } from '@/chat/types';
-import type { ChatKnowledgeFilters, ChatSlot, CollectionMeta } from '@/chat/types';
+import type { AgentCapabilities, ChatKnowledgeFilters, ChatSlot, CollectionMeta } from '@/chat/types';
 import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
@@ -665,8 +667,7 @@ export function ChatInput({
   const agentChatToolGroups = useChatStore((s) => s.agentChatToolGroups);
   const universalAgentStreamTools = useChatStore((s) => s.universalAgentStreamTools);
   const universalAgentToolsLoading = useChatStore((s) => s.universalAgentToolsLoading);
-  // "+" menu capability toggles — universal agent uses settings.agentCapabilities;
-  // scoped custom agents use their own per-agent capabilities map.
+  // "+" menu capability toggles: an agent's chat and a project's save their own, any other the general ones.
   const setAgentCapabilities = useChatStore((s) => s.setAgentCapabilities);
   const harnessOffered = useFeatureFlagsStore(selectAgentHarnessEnabled);
   const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
@@ -677,15 +678,10 @@ export function ChatInput({
     conversationHarness(s.activeSlotId ? s.slots[s.activeSlotId] : undefined),
   );
   const agentHasWebSearch = useChatStore((s) => s.agentHasWebSearch);
-  const scopedAgentCapabilities = useChatStore((s) =>
-    agentId ? s.scopedAgentCapabilities[agentId] : undefined
-  );
   const setScopedAgentCapabilities = useChatStore((s) => s.setScopedAgentCapabilities);
   const restoreScopedAgentCapabilities = useChatStore((s) => s.restoreScopedAgentCapabilities);
   // Whole sources and the nodes a source is limited to both count as knowledge.
   const agentHasInternalSearch = hasAnyFilter(agentKnowledgeDefaults);
-  const scopedInternalSearch = scopedAgentCapabilities?.internalSearch ?? true;
-  const scopedWebSearch = scopedAgentCapabilities?.webSearch ?? true;
   const universalAgentToolGroups = useChatStore((s) => s.universalAgentToolGroups);
   const actionsFlagOn = useFeatureFlagsStore(selectActionsEnabled);
   const mcpFlagOn = useFeatureFlagsStore(selectMcpEnabled);
@@ -699,12 +695,16 @@ export function ChatInput({
   const setProjectKnowledgeScope = useChatStore((s) => s.setProjectKnowledgeScope);
   const projectStreamToolsSel = useChatStore((s) => s.projectStreamTools);
   const isProjectChat = !isAgentChat && projectScope !== null;
-  const projectCapsKey = isProjectChat && projectScope ? projectCapabilitiesKey(projectScope.projectId) : null;
-  const projectCaps = useChatStore((s) =>
-    projectCapsKey ? s.scopedAgentCapabilities[projectCapsKey] : undefined
+  // The switches the next question is sent with, from the same `chatSwitches` that fills the request.
+  const switchesSlotId = useChatStore((s) => (variant === 'widget' ? null : s.activeSlotId));
+  const switchesAgentId = isAgentChat ? agentId : null;
+  const scopedCapsKey = useChatStore((s) =>
+    chatSwitchesKey(s, switchesSlotId ? s.slots[switchesSlotId] : undefined, switchesAgentId)
+  );
+  const switches = useChatStore(
+    useShallow((s) => chatSwitches(s, switchesSlotId ? s.slots[switchesSlotId] : undefined, switchesAgentId))
   );
   // A reload starts with no scoped choices in the store: read the saved ones before the menu or a send uses them.
-  const scopedCapsKey = isAgentChat && agentId ? agentId : projectCapsKey;
   useEffect(() => {
     if (scopedCapsKey) restoreScopedAgentCapabilities(scopedCapsKey);
   }, [scopedCapsKey, restoreScopedAgentCapabilities]);
@@ -732,37 +732,29 @@ export function ChatInput({
       chosen: newHarness,
       needsHarness: isAgentChat && agentNeedsHarness,
     };
-    // A project chat keeps its own choice (on by default) instead of the global one.
-    const ownCaps = projectCapsKey
-      ? { internalSearch: projectCaps?.internalSearch ?? true, webSearch: projectCaps?.webSearch ?? true }
-      : settings.agentCapabilities;
+    // An agent's chat and a project's each keep their own choice (on by default) instead of the global one.
+    const setSwitches = (caps: Partial<AgentCapabilities>) => {
+      if (isAgentChat && !canPersistScoped) return;
+      if (scopedCapsKey) setScopedAgentCapabilities(scopedCapsKey, caps);
+      else setAgentCapabilities(caps);
+    };
     // Actions (the agent's toolsets and MCP servers): only where the turn can use them (an agent, or agent mode)
     // and the org has either kind on. The server drops both when it is off (`agentCapabilities.actions`).
-    const toolCaps = isAgentChat ? scopedAgentCapabilities : projectCapsKey ? projectCaps : settings.agentCapabilities;
-    const setActions = (on: boolean) => {
-      if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { actions: on });
-      else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { actions: on });
-      else if (!isAgentChat) setAgentCapabilities({ actions: on });
-    };
     const hasAttached = isAgentChat
       ? canPersistScoped && ((actionsFlagOn && agentHasActions) || (mcpFlagOn && agentHasMcpServers))
-      : projectCapsKey
+      : isProjectChat
         ? (actionsFlagOn && (projectScope?.toolGroups ?? []).length > 0) ||
           (mcpFlagOn && (projectScope?.mcpGroups ?? []).length > 0)
         : true; // The assistant's catalog loads when its panel opens; its switch is there either way.
     const actions =
       (isAgentChat || settings.queryMode === 'agent') && (actionsFlagOn || mcpFlagOn)
-        ? { on: toolCaps?.actions ?? true, available: hasAttached, onToggle: setActions }
+        ? { on: switches.actions ?? true, available: hasAttached, onToggle: (on: boolean) => setSwitches({ actions: on }) }
         : undefined;
     return {
       actions,
-      internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
-      webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
-      onToggleInternalSearch: (enabled: boolean) => {
-        if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { internalSearch: enabled });
-        else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { internalSearch: enabled });
-        else if (!isAgentChat) setAgentCapabilities({ internalSearch: enabled });
-      },
+      internalSearch: switches.internalSearch,
+      webSearch: switches.webSearch && !(isAgentChat ? agentChatWebSearchOff : webSearchNotSetUp),
+      onToggleInternalSearch: (enabled: boolean) => setSwitches({ internalSearch: enabled }),
       onToggleWebSearch: (enabled: boolean) => {
         if (enabled && (webSearchNotSetUp || agentChatWebSearchOff)) {
           setIsPlusMenuOpen(false);
@@ -770,9 +762,7 @@ export function ChatInput({
           setIsWebSearchSetupOpen(true);
           return;
         }
-        if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { webSearch: enabled });
-        else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { webSearch: enabled });
-        else if (!isAgentChat) setAgentCapabilities({ webSearch: enabled });
+        setSwitches({ webSearch: enabled });
       },
       agentHasInternalSearch: isAgentChat
         ? (agentHasInternalSearch && canPersistScoped ? undefined : false)
@@ -806,18 +796,14 @@ export function ChatInput({
     setNewHarness,
     isAgentChat,
     agentId,
-    scopedInternalSearch,
-    scopedWebSearch,
-    projectCapsKey,
-    projectCaps,
-    settings.agentCapabilities,
+    scopedCapsKey,
+    switches,
     setScopedAgentCapabilities,
     setAgentCapabilities,
     agentHasInternalSearch,
     agentHasWebSearch,
     webSearchNotSetUp,
     agentChatWebSearchOff,
-    scopedAgentCapabilities,
     projectScope,
     actionsFlagOn,
     mcpFlagOn,
@@ -1793,7 +1779,7 @@ export function ChatInput({
   }, [handleShowRegenBar, handleShowEditQuery, handleShowQuoteBar, handleFillComposer]);
 
   // An edit whose sources are asked about again. `words` and `files`: as they are now, since they can still be changed
-  // meanwhile. `open`: not closed yet; `left`: closed by a switch to another chat, not by the person.
+  // meanwhile. `open`: not closed yet; `left`: closed by a switch to another chat or with the box itself, not by the person.
   const askingSourcesRef = useRef<{
     action: NonNullable<ActiveMessageAction>;
     words: string;
@@ -1802,6 +1788,14 @@ export function ChatInput({
     open: boolean;
     left: boolean;
   } | null>(null);
+
+  // The box goes while an edit's sources are asked about: the edit is given back as after a switch, to the box that comes.
+  useEffect(
+    () => () => {
+      if (askingSourcesRef.current?.open) askingSourcesRef.current.left = true;
+    },
+    [],
+  );
 
   // Dismiss message action on slot switch
   useEffect(() => {
@@ -1857,7 +1851,7 @@ export function ChatInput({
     if (edit && regenSlotId && !sourcesAsked) {
       const state = useChatStore.getState();
       const asked = originalFilters ?? state.settings.filters;
-      if (isPlainChat(state, regenSlotId) && !looksInNoSource(state.settings) && nothingOpenIn(asked, state.collectionMetaCache)) {
+      if (isPlainChat(state, regenSlotId) && !looksInNoSource(state, regenSlotId) && nothingOpenIn(asked, state.collectionMetaCache)) {
         // Access can be given back: asked once more while the edit is still open, and refused only if it still can't.
         const asking = { action: activeMessageAction, words: nextQuery, files: editedFiles, mentionIds: editMentionIds(), open: true, left: false };
         // As chosen in the chat it was written in, whatever is open once the check ends.
@@ -3463,6 +3457,7 @@ export function ChatInput({
           }}
         >
           <UniversalAgentResourcesPanel
+            switches={switches}
             viewMode="inline"
             onToggleView={handleToggleView}
             selection={composerFilters}
@@ -4325,6 +4320,7 @@ export function ChatInput({
       isAgentChat={isAgentChat}
       isProjectChat={isProjectChat}
       agentId={agentId}
+      switches={switches}
       selection={composerFilters}
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
       showFilters={showComposerFilters && !isRegenerateMode}
@@ -4360,6 +4356,7 @@ export function ChatInput({
         />
       ) : settings.queryMode === 'agent' ? (
         <UniversalAgentResourcesPanel
+          switches={switches}
           viewMode="overlay"
           onToggleView={handleToggleView}
           selection={composerFilters}

@@ -85,6 +85,33 @@ export function describePrincipalErasureJobsContract<Tx>(
       expect(await jobs.findOrg(orgId)).to.equal(null);
     });
 
+    it('PJ-2b: a job for the moved conversations alone stays so until a removal asks for every step, and never narrows one', async () => {
+      const { jobs, transact } = await create();
+      const orgId = hex();
+      const request = (userId: string, sessionId: string, chatsOnly?: boolean, requestedAt = 2_000) =>
+        transact(orgId, (tx) =>
+          jobs.requestUser({ orgId, userId, by: 'p_admin', requestedAt, transfers: [{ sessionId, to: 'u-a' }], ...(chatsOnly ? { chatsOnly } : {}) }, tx),
+        );
+      const mine = async (userId: string) =>
+        (await jobs.due(Number.MAX_SAFE_INTEGER, 1_000)).find((job) => job.orgId === orgId && job.userId === userId);
+      const [later, first] = [hex(), hex()];
+      await request(later, 's1', true);
+      await request(later, 's2', true);
+      expect(await mine(later)).to.deep.include({ chatsOnly: true, transfers: [{ sessionId: 's1', to: 'u-a' }, { sessionId: 's2', to: 'u-a' }] });
+      await request(later, 's3');
+      expect(await mine(later)).to.not.have.property('chatsOnly');
+      await request(first, 's4');
+      await request(first, 's5', true, 9_000);
+      expect(await mine(first)).to.not.have.property('chatsOnly');
+      // Moved chats do not make a waiting removal wait longer; a new removal does.
+      expect((await mine(first))?.requestedAt).to.equal(2_000);
+      await request(first, 's6', false, 9_500);
+      expect((await mine(first))?.requestedAt).to.equal(9_500);
+      const alone = hex();
+      await request(alone, 's7', true, 3_000);
+      expect((await mine(alone))?.requestedAt).to.equal(3_000);
+    });
+
     it('PJ-3: due answers what is due, soonest first, at most the limit', async () => {
       const { jobs, transact } = await create();
       const [a, b, c] = [hex(), hex(), hex()];
