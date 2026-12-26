@@ -685,7 +685,7 @@ async def get_llm_for_chat(
         # Already says what to do; the "Failed to initialize" prefix would only bury it.
         raise
     except Exception as e:
-        raise ValueError(f"Failed to initialize LLM: {str(e)}")
+        raise ValueError(f"Failed to initialize LLM: {str(e)}") from e
 
 
 # Shown when the chat model fails to start for a reason the classifier doesn't recognise.

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,9 +31,15 @@ from app.utils.aimodels import (
 from app.utils.cloud_identity import CloudIdentityError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
 ENDPOINT = "https://res.openai.azure.com/"
+
+
+@pytest.fixture(autouse=True)
+def _no_metadata_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed Google lookup asks the metadata server: here there is none, whatever machine the tests run on."""
+    monkeypatch.setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 
 
 class FakeCredential:
@@ -460,6 +468,71 @@ def test_the_google_identity_is_looked_up_once_per_process(monkeypatch: pytest.M
     cloud_identity.reset_for_tests()
 
 
+@pytest.fixture
+def metadata_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
+    """A metadata server on this machine, answering ``answer["status"]``, or nothing while that is None."""
+    answer: dict = {"status": 503, "header": True}
+    release = threading.Event()
+
+    class _Answer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if answer["status"] is None:
+                release.wait(10)
+                return
+            self.send_response(answer["status"])
+            if answer["header"]:
+                self.send_header("Metadata-Flavor", "Google")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("NO_GCE_CHECK", "GOOGLE_APPLICATION_CREDENTIALS", "GCE_METADATA_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GCE_METADATA_HOST", f"127.0.0.1:{server.server_port}")
+    monkeypatch.setattr("google.auth.default", MagicMock(side_effect=DefaultCredentialsError("none")))
+    cloud_identity.reset_for_tests()
+    yield answer
+    release.set()
+    server.shutdown()
+    server.server_close()
+    cloud_identity.reset_for_tests()
+
+
+@pytest.mark.parametrize(
+    ("status", "header", "busy"),
+    [(503, True, True), (429, False, True), (None, True, True), (200, False, False), (404, False, False)],
+    ids=["503", "429", "no-answer", "not-a-metadata-server", "other-host"],
+)
+def test_a_busy_metadata_server_is_not_a_server_without_an_identity(
+    metadata_server: dict, status: int | None, header: bool, busy: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata_server.update(status=status, header=header)
+    monkeypatch.setattr(cloud_identity, "_METADATA_PROBE_TIMEOUT_S", 0.2, raising=False)
+
+    with pytest.raises(Exception) as failed:  # the type is what is asserted
+        cloud_identity.google_application_default_credentials()
+
+    assert isinstance(failed.value, cloud_identity.CloudIdentityError) is not busy
+    assert getattr(failed.value, "status", None) == (503 if busy else None)
+
+
+def test_no_metadata_server_at_all_is_a_server_without_an_identity(
+    metadata_server: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    monkeypatch.setenv("GCE_METADATA_HOST", f"127.0.0.1:{port}")
+
+    with pytest.raises(CloudIdentityError) as refused:
+        cloud_identity.google_application_default_credentials()
+
+    assert str(refused.value) == cloud_identity.NO_GOOGLE_IDENTITY
+
+
 def test_looking_for_a_google_identity_is_given_up_after_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     cloud_identity.reset_for_tests()
     release = threading.Event()
@@ -508,3 +581,20 @@ def test_an_expired_google_token_is_fetched_again_by_the_vertex_client(monkeypat
     second = llm.client._api_client._access_token()
 
     assert (first, second) == ("google-token-1", "google-token-2")
+
+
+def test_an_earlier_identity_failure_is_not_the_reason_for_an_unrelated_one() -> None:
+    from app.agents.agent_loop.error_classification import classify_exception
+    from app.api.routes import health
+
+    for suppress in (False, True):
+        try:
+            try:
+                raise CloudIdentityError(cloud_identity.NO_AZURE_IDENTITY)
+            except CloudIdentityError:
+                if suppress:
+                    raise KeyError("unrelated") from None
+                raise KeyError("unrelated")  # noqa: B904 - the implicit context is the case tested
+        except KeyError as e:
+            assert classify_exception(e)[1] != classify_exception(CloudIdentityError("x"))[1]
+            assert health._cloud_identity_problem(e) is None

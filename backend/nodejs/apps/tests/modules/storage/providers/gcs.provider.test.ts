@@ -9,10 +9,10 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import nock from 'nock'
 import axios from 'axios'
-import { File, Storage } from '@google-cloud/storage'
+import { Bucket, File, Storage } from '@google-cloud/storage'
 import { gcpMetadata, GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
-import { endRequestsAtDeadline, gcsClient, gcsRequestDeadline, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
+import { temporarySigningStatus, endRequestsAtDeadline, gcsClient, gcsRequestDeadline, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
 import { checkGcsAccess } from '../../../../src/modules/storage/utils/gcs-health-check.util'
 import {
   MultipartUploadError,
@@ -900,12 +900,12 @@ describe('Google Cloud Storage calls that are not answered', () => {
       })
     }
     const { port } = server.address() as AddressInfo
-    const file = new Storage({
+    const file = endRequestsAtDeadline(new Storage({
       apiEndpoint: `http://127.0.0.1:${port}`,
       projectId: 'p',
       authClient: new PassThroughClient(),
       retryOptions: { maxRetryDelay: 1 },
-    }).bucket('bucket').file('k')
+    })).bucket('bucket').file('k')
     return { file, body, sessions, stored: () => stored }
   }
 
@@ -925,6 +925,87 @@ describe('Google Cloud Storage calls that are not answered', () => {
       expect(new Set(sessions)).to.deep.equal(new Set(['0']))
     })
   }
+
+  /** Runs `work` with no identity of this machine's in reach, and `host` as the metadata server. */
+  const withMetadataHost = async (host: string, work: () => Promise<void>) => {
+    const names = ['HOME', 'GCE_METADATA_HOST', 'GOOGLE_APPLICATION_CREDENTIALS', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT']
+    const found = names.map((name) => [name, process.env[name]] as const)
+    for (const name of names) delete process.env[name]
+    process.env.HOME = tmpdir()
+    process.env.GCE_METADATA_HOST = host
+    gcpMetadata.resetIsAvailableCache()
+    try {
+      await work()
+    } finally {
+      for (const [name, value] of found) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      gcpMetadata.resetIsAvailableCache()
+    }
+  }
+  const here = () => `127.0.0.1:${(server.address() as AddressInfo).port}`
+  const check = () => checkGcsAccess({ bucketName: 'bucket', authMethod: 'applicationDefault' })
+
+  for (const [name, answer, outcome] of [
+    ['answers 503', 503, 'unavailable'],
+    ['answers 429', 429, 'unavailable'],
+    ['does not answer', undefined, 'unavailable'],
+    ['is a host that is not a metadata server', 200, 'noIdentity'],
+  ] as const) {
+    it(`reports ${outcome} when the metadata server ${name}`, async () => {
+      handle = (_request, response) => {
+        if (answer === undefined) return
+        response.writeHead(answer)
+        response.end('')
+      }
+
+      await withMetadataHost(here(), async () => {
+        expect(await check()).to.equal(outcome)
+      })
+    })
+  }
+
+  it('reports noIdentity when there is no metadata server at all', async () => {
+    const closed = createServer()
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+    const { port } = closed.address() as AddressInfo
+    await new Promise((resolve) => closed.close(resolve))
+
+    await withMetadataHost(`127.0.0.1:${port}`, async () => {
+      expect(await check()).to.equal('noIdentity')
+    })
+  })
+
+  it('does not call a busy metadata server a missing permission to sign', async () => {
+    sinon.stub(GoogleAuth.prototype, 'getCredentials').rejects(Object.assign(new Error('unavailable'), { status: 503 }))
+    handle = (_request, response) => { response.writeHead(503); response.end() }
+
+    await withMetadataHost(here(), async () => {
+      const file = gcsClient({ authMethod: 'applicationDefault' }).bucket('bucket').file('k')
+
+      const error = await rejection(file.getSignedUrl({ version: 'v4', action: 'read', expires: Date.now() + 60_000 }))
+
+      expect(temporarySigningStatus(error)).to.equal(503)
+    })
+  })
+
+  it('asks the metadata server once for callers that fail together', async () => {
+    let asked = 0
+    handle = (_request, response) => {
+      asked += 1
+      response.writeHead(503)
+      response.end()
+    }
+
+    await withMetadataHost(here(), async () => {
+      const client = gcsClient({ authMethod: 'applicationDefault' })
+      await Promise.all(Array.from({ length: 20 }, () =>
+        rejection(client.bucket('bucket').file('k').getMetadata())))
+    })
+
+    expect(asked).to.be.lessThan(10)
+  })
 
   it('looks for its identity again after finding none', async () => {
     const found = { HOME: process.env.HOME, host: process.env.GCE_METADATA_HOST, key: process.env.GOOGLE_APPLICATION_CREDENTIALS }
@@ -955,6 +1036,71 @@ describe('Google Cloud Storage calls that are not answered', () => {
       gcpMetadata.resetIsAvailableCache()
     }
   })
+
+  // The library's own promise, with nothing of ours giving up on it: its retries have to end by themselves.
+  const retrying = () => {
+    const { port } = server.address() as AddressInfo
+    const client = endRequestsAtDeadline(new Storage({
+      apiEndpoint: `http://127.0.0.1:${port}`,
+      projectId: 'p',
+      authClient: new PassThroughClient(),
+    }))
+    return client.bucket('bucket')
+  }
+  for (const [name, call] of [
+    ['metadata read', (bucket: Bucket) => bucket.file('k').getMetadata()],
+    ['listing', (bucket: Bucket) => bucket.getFiles({ autoPaginate: false })],
+  ] as const) {
+    for (const [answer, status, expected] of [['is never answered', undefined, 1], ['is answered 503', 503, 4]] as const) {
+      it(`ends a ${name} that ${answer}, and sends nothing after that`, async () => {
+        sinon.stub(gcsRequestDeadline, 'ms').value(status === undefined ? 200 : 30_000)
+        let requests = 0
+        handle = (_request, response) => {
+          requests += 1
+          if (status === undefined) return
+          response.writeHead(status, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ error: { code: status, message: 'busy' } }))
+        }
+
+        await rejection(call(retrying()))
+        const sent = requests
+        await later(300)
+
+        expect([sent, requests]).to.deep.equal([expected, expected])
+      })
+    }
+  }
+
+  for (const [name, failures, outcome, expected] of [
+    ['once', 1, 'written', 2],
+    ['every time', Infinity, 'failed', 16],
+  ] as const) {
+    it(`sends a one-request upload answered 503 ${name} a bounded number of times`, async () => {
+      sinon.stub(gcsUploadRetry, 'baseDelayMs').value(1)
+      let uploads = 0
+      handle = (request, response) => {
+        const json = (status: number, value: object) => {
+          response.writeHead(status, { 'content-type': 'application/json' })
+          response.end(JSON.stringify(value))
+        }
+        if (request.method === 'GET') {
+          json(404, { error: { code: 404, message: 'No such object: bucket/k' } })
+          return
+        }
+        request.resume()
+        request.on('end', () => {
+          uploads += 1
+          if (uploads <= failures) json(503, { error: { code: 503, message: 'busy' } })
+          else json(200, { name: 'k', bucket: 'bucket' })
+        })
+      }
+
+      const result = await writeGcsObject(retrying().file('k'), Buffer.from('x'), { resumable: false, validation: false })
+        .then(() => 'written', () => 'failed')
+
+      expect([result, uploads]).to.deep.equal([outcome, expected])
+    })
+  }
 
   const DATA = Buffer.alloc(24 * 1024 * 1024, 'u')
   /** A resumable upload whose bytes are taken `perPause` at a time; with `stall` none are taken after the first. */

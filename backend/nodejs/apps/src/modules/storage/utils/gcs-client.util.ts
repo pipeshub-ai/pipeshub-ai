@@ -123,29 +123,36 @@ const isTransient = (error: unknown): boolean => {
 
 /**
  * The library turns a failed signature into a `SigningError` that keeps only the message, so a temporary failure
- * (IAM unavailable, a lost connection) is written into the message to be told apart from a refusal.
+ * (IAM or the metadata server unavailable, a lost connection) is written into the message to be told apart from a
+ * refusal.
  */
+const markIfTemporary = (error: unknown): never => {
+  const { status: http, response } = (error ?? {}) as {
+    status?: unknown;
+    response?: { status?: unknown };
+  };
+  const answered = http ?? response?.status;
+  const status = typeof answered === 'number' ? answered : gcsStatusOf(error);
+  const temporary =
+    status !== undefined ? isTemporaryStatus(status) : isTransient(error);
+  if (!temporary) throw error;
+  throw new Error(
+    `${TEMPORARY_SIGNING} (${status ?? 0}): ${(error as Error).message}`,
+    { cause: error },
+  );
+};
+
+/** Signing asks who the identity is and then for a signature; either can find Google busy. */
 const keepSigningStatus = (client: Storage): Storage => {
   // The signer is given the transport's client; the library has no public name for it.
   const auth = (
     client as unknown as { storageTransport: { authClient: GoogleAuth } }
   ).storageTransport.authClient;
   const sign = auth.sign.bind(auth);
-  auth.sign = async (data: string, endpoint?: string): Promise<string> => {
-    try {
-      return await sign(data, endpoint);
-    } catch (error) {
-      const http = (error as { status?: unknown } | null)?.status;
-      const status = typeof http === 'number' ? http : gcsStatusOf(error);
-      const temporary =
-        status !== undefined ? isTemporaryStatus(status) : isTransient(error);
-      if (!temporary) throw error;
-      throw new Error(
-        `${TEMPORARY_SIGNING} (${status ?? 0}): ${(error as Error).message}`,
-        { cause: error },
-      );
-    }
-  };
+  auth.sign = (data: string, endpoint?: string): Promise<string> =>
+    sign(data, endpoint).catch(markIfTemporary);
+  const getCredentials = auth.getCredentials.bind(auth);
+  auth.getCredentials = () => getCredentials().catch(markIfTemporary);
   return client;
 };
 
@@ -164,15 +171,47 @@ const timeLeftMs = (): number => {
     : Math.max(0, Math.min(gcsRequestDeadline.ms, endsAt - Date.now()));
 };
 
+interface TransportRetry {
+  maxRetries?: number;
+  totalTimeout?: number;
+  maxRetryDelay?: number;
+  retryableErrorFn: (error: GaxiosLikeError) => boolean;
+}
+
+interface GaxiosLikeError {
+  config?: {
+    signal?: AbortSignal;
+    retryConfig?: { currentRetryAttempt?: number };
+  };
+}
+
+/*
+ * The library hands gaxios its own test of what to retry, which drops gaxios's limit on attempts and calls an aborted
+ * request temporary, and its limits in seconds where gaxios reads milliseconds, which leaves no wait between attempts.
+ * A request that failed would be sent again for as long as the process lives.
+ */
+const endRetries = (retry: TransportRetry): void => {
+  const temporary = retry.retryableErrorFn;
+  retry.retryableErrorFn = (error) =>
+    error.config?.signal?.aborted !== true &&
+    (error.config?.retryConfig?.currentRetryAttempt ?? 0) <
+      (retry.maxRetries ?? 3) &&
+    temporary(error);
+  if (retry.totalTimeout !== undefined) retry.totalTimeout *= 1000;
+  if (retry.maxRetryDelay !== undefined) retry.maxRetryDelay *= 1000;
+};
+
 /**
  * Gives every request that moves no file content a signal that aborts it at the deadline, its retries included, so a
- * call we stopped waiting for does not run on. Uploads and downloads are ended when their bytes stop instead.
+ * call we stopped waiting for does not run on. Uploads and downloads are ended when their bytes stop instead. Every
+ * request is also limited to the library's own number of retries.
  */
 export const endRequestsAtDeadline = (client: Storage): Storage => {
   // The library takes no signal per call; its transport passes one on to the request.
   const transport = (
     client as unknown as {
       storageTransport: {
+        retryOptions: TransportRetry;
         makeRequest: (
           request: {
             responseType?: unknown;
@@ -184,6 +223,7 @@ export const endRequestsAtDeadline = (client: Storage): Storage => {
       };
     }
   ).storageTransport;
+  endRetries(transport.retryOptions);
   const make = transport.makeRequest.bind(transport);
   transport.makeRequest = (request, callback) =>
     make(
@@ -379,10 +419,61 @@ export async function writeGcsObject(
   }
 }
 
+const METADATA_PROBE_TIMEOUT_MS = 2000;
+
+/** A connection that was made and then lost, unlike one that was never made. */
+const isLostConnection = (cause: unknown): boolean =>
+  /ECONNRESET|UND_ERR_SOCKET/.test(
+    String((cause as { code?: unknown } | null | undefined)?.code),
+  );
+
+/**
+ * Whether a metadata server may be there, asked directly. Google's libraries read one that is busy (429, 503) or
+ * slow like none at all. Nothing is there when its name does not resolve, nothing listens, or what answers is not a
+ * metadata server, as outside Google Cloud.
+ */
+async function metadataServerMayBeThere(): Promise<boolean> {
+  const host =
+    process.env.GCE_METADATA_IP ??
+    process.env.GCE_METADATA_HOST ??
+    'metadata.google.internal.';
+  const base = /^https?:\/\//.test(host) ? host : `http://${host}`;
+  try {
+    const answer = await fetch(`${base}/computeMetadata/v1/instance`, {
+      headers: { 'Metadata-Flavor': 'Google' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(METADATA_PROBE_TIMEOUT_MS),
+    });
+    await answer.body?.cancel();
+    return (
+      isTemporaryStatus(answer.status) ||
+      answer.headers.get('metadata-flavor') === 'Google'
+    );
+  } catch (error) {
+    const { name, cause } = error as { name?: string; cause?: unknown };
+    return name === 'TimeoutError' || isLostConnection(cause);
+  }
+}
+
+let probing: Promise<boolean> | undefined;
+
+/** One probe for every caller that failed together. */
+const probeMetadataServer = (): Promise<boolean> => {
+  probing ??= metadataServerMayBeThere().finally(() => {
+    probing = undefined;
+  });
+  return probing;
+};
+
+/** What the libraries say when they found no identity, whatever the reason. */
+const NO_IDENTITY_FOUND =
+  /could not load the default credentials|unable to detect a project id/i;
+
 /**
  * Google's libraries remember that a lookup of the server's identity found nothing, for the life of the client and of
  * the process: a metadata service that was busy or not yet reachable would need a restart. So a client that could not
- * sign in is dropped, and the next one looks again.
+ * sign in is dropped, and the next one looks again. When a metadata server may be there, the failure is reported as
+ * a 503, so that it is not read as a server without an identity.
  */
 const forgetWhenSignInFails = (client: Storage): Storage => {
   const auth = (
@@ -395,10 +486,22 @@ const forgetWhenSignInFails = (client: Storage): Storage => {
       };
     }
   ).storageTransport.authClient;
-  const forget = (error: unknown): never => {
+  const forget = async (error: unknown): Promise<never> => {
     if (clients.get(GCS_APPLICATION_DEFAULT) === client) {
       clients.delete(GCS_APPLICATION_DEFAULT);
       gcpMetadata.resetIsAvailableCache();
+    }
+    const { message } = (error ?? {}) as { message?: string };
+    if (
+      NO_IDENTITY_FOUND.test(message ?? '') &&
+      (await probeMetadataServer())
+    ) {
+      throw Object.assign(
+        new Error('The Google Cloud metadata server did not answer', {
+          cause: error,
+        }),
+        { code: 503 },
+      );
     }
     throw error;
   };

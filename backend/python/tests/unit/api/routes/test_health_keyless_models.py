@@ -8,6 +8,7 @@ The configurations are the ones Node posts and stores (its tests read the same f
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +21,11 @@ import httpx
 import jwt
 import pytest
 from azure.core.credentials import AccessToken
-from azure.identity import ChainedTokenCredential, ManagedIdentityCredential
+from azure.identity import (
+    ChainedTokenCredential,
+    ManagedIdentityCredential,
+    WorkloadIdentityCredential,
+)
 from fastapi.testclient import TestClient
 from google.auth.credentials import Credentials
 from google.auth.exceptions import RefreshError
@@ -44,6 +49,12 @@ _SECRET = "session-secret-for-tests"
 _AZURE_TOKEN = "the-servers-entra-token"
 _GOOGLE_TOKEN = "the-servers-google-token"
 _VECTOR = [0.1] * 8
+
+
+@pytest.fixture(autouse=True)
+def _no_metadata_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed Google lookup asks the metadata server: here there is none, whatever machine the tests run on."""
+    monkeypatch.setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 
 
 class _AzureIdentity:
@@ -359,3 +370,52 @@ def test_a_definite_answer_after_a_busy_one_is_the_result(
         token()
 
     assert str(refused.value) == cloud_identity.NO_AZURE_IDENTITY
+
+
+@pytest.mark.parametrize(
+    ("said", "status"),
+    [
+        ("Compute Engine Metadata server unavailable. Response status: 503", 503),
+        ("Status: 404 Response: no service account", 400),
+    ],
+    ids=["busy", "no-account"],
+)
+def test_a_busy_token_endpoint_is_not_a_server_without_an_identity(said: str, status: int) -> None:
+    from google.auth.exceptions import TransportError
+
+    cause = TransportError(f"Failed to retrieve the token from the Google Compute Engine metadata service. {said}")
+    failed = RefreshError(cause)
+    failed.__cause__ = cause
+    configuration = {"authMethod": "applicationDefault"}
+
+    identity = health._identity_without_a_token(failed, "vertexAI", configuration)
+    unavailable = health._identity_unavailable(failed)
+
+    assert (identity is None, unavailable is None) == ((True, False) if status == 503 else (False, True))
+
+
+def test_a_sign_in_service_that_cannot_be_reached_is_not_a_server_without_an_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("assertion")
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        "azure.identity.DefaultAzureCredential",
+        lambda **kwargs: ChainedTokenCredential(
+            WorkloadIdentityCredential(
+                tenant_id="tenant", client_id="client", token_file_path=str(token_file),
+                authority=f"https://127.0.0.1:{port}", disable_instance_discovery=True, retry_total=0, **kwargs,
+            )
+        ),
+    )
+    cloud_identity.reset_for_tests()
+    try:
+        with pytest.raises(cloud_identity.CloudIdentityUnavailableError):
+            cloud_identity.azure_token_provider("https://res.openai.azure.com/")()
+    finally:
+        cloud_identity.reset_for_tests()

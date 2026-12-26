@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
+from http import HTTPStatus
 from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
@@ -15,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request  #type: ignore
 from fastapi.responses import JSONResponse  #type: ignore
-from google.auth.exceptions import RefreshError
+from google.auth.exceptions import RefreshError, TransportError
 from langchain_core.embeddings import Embeddings  #type: ignore
 from langchain_core.language_models.chat_models import BaseChatModel  #type: ignore
 from langchain_core.messages import BaseMessage, HumanMessage  #type: ignore
@@ -54,6 +55,7 @@ from app.utils.aimodels import (
 )
 from app.utils.cloud_identity import (
     APPLICATION_DEFAULT_AUTH,
+    GOOGLE_METADATA_BUSY,
     NO_GOOGLE_IDENTITY,
     CloudIdentityError,
     CloudIdentityUnavailableError,
@@ -863,7 +865,7 @@ def _cloud_identity_problem(e: BaseException) -> CloudIdentityError | None:
         if isinstance(current, CloudIdentityError):
             return current
         seen.add(id(current))
-        current = current.__cause__ or current.__context__
+        current = current.__cause__
     return None
 
 
@@ -873,8 +875,11 @@ def _identity_unavailable(e: BaseException) -> CloudIdentityUnavailableError | N
     while current is not None and id(current) not in seen:
         if isinstance(current, CloudIdentityUnavailableError):
             return current
+        # google-auth says this once its retries of a busy or silent metadata server are used up.
+        if isinstance(current, TransportError) and "Compute Engine Metadata server unavailable" in str(current):
+            return CloudIdentityUnavailableError(GOOGLE_METADATA_BUSY, HTTPStatus.SERVICE_UNAVAILABLE)
         seen.add(id(current))
-        current = current.__cause__ or current.__context__
+        current = current.__cause__
     return None
 
 
@@ -882,6 +887,8 @@ def _identity_without_a_token(e: BaseException, provider: str | None, configurat
     """A Google server with no service account attached finds credentials and then gets no token for them. Read so only
     for a keyless model: the same error from a service account key means the key was refused."""
     if provider != LLMProvider.VERTEX_AI.value or configuration.get("authMethod") != APPLICATION_DEFAULT_AUTH:
+        return None
+    if _identity_unavailable(e) is not None:
         return None
     seen: set[int] = set()
     current: BaseException | None = e

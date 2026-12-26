@@ -436,7 +436,8 @@ def _sign_in_problem(exc: BaseException) -> CloudIdentityError | CloudIdentityUn
         if isinstance(current, (CloudIdentityError, CloudIdentityUnavailableError)):
             return current
         seen.add(id(current))
-        current = current.__cause__ or current.__context__
+        # Causes only: an error raised while an earlier one was being handled is a failure of its own.
+        current = current.__cause__
     return None
 
 

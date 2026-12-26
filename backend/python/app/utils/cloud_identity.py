@@ -6,6 +6,8 @@ A model uses it only when its saved ``authMethod`` says so. A key that is missin
 from __future__ import annotations
 
 import asyncio
+import http.client
+import os
 import threading
 import time
 from concurrent.futures import Future
@@ -53,6 +55,9 @@ AZURE_IDENTITY_BUSY = (
 )
 GOOGLE_LOOKUP_UNFINISHED = (
     "Looking up this server's Google Cloud credentials did not finish in time. The settings may be fine: try again."
+)
+GOOGLE_METADATA_BUSY = (
+    "The Google Cloud metadata server did not answer. The settings may be fine: try again."
 )
 AZURE_ENDPOINT_NOT_ALLOWED = (
     "Signing in with Microsoft Entra ID needs an https Azure OpenAI endpoint, such as "
@@ -107,6 +112,7 @@ _azure_providers: dict[str, Callable[[], str]] = {}
 _azure_async_providers: dict[str, Callable[[], Awaitable[str]]] = {}
 # Without an identity google-auth retries the metadata server for a long time; a model build does not wait that long.
 _GOOGLE_LOOKUP_TIMEOUT_S = 10.0
+_METADATA_PROBE_TIMEOUT_S = 2.0
 
 
 class _Identity:
@@ -138,12 +144,20 @@ def _replayed_for(response: Any) -> float:  # noqa: ANN401
 
 
 def _new_azure_credential() -> Any:  # noqa: ANN401
+    from azure.core.exceptions import ServiceRequestError, ServiceResponseError
     from azure.core.pipeline.transport import RequestsTransport
     from azure.identity import DefaultAzureCredential
 
     class _NotingTransport(RequestsTransport):
         def send(self, request: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            response = super().send(request, **kwargs)
+            try:
+                response = super().send(request, **kwargs)
+            except (ServiceRequestError, ServiceResponseError):
+                # The sign-in service (https) not answering says nothing about the identity. A managed identity
+                # endpoint (http, on the machine) that is not there is how a server without one looks.
+                if request.url.startswith("https://"):
+                    _token_request.busy = True
+                raise
             busy = response.status_code in (408, 429) or response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
             _token_request.busy = busy
             _identity.azure_busy_until = time.monotonic() + _replayed_for(response) if busy else 0.0
@@ -199,11 +213,43 @@ def azure_async_token_provider(endpoint: object) -> Callable[[], Awaitable[str]]
     return get
 
 
+def _metadata_server_may_be_there() -> bool:
+    """Whether a metadata server may be there, asked directly: google-auth reads one that is busy (429, 503) or slow
+    like none at all. Nothing is there when its name does not resolve, nothing listens, or what answers is not a
+    metadata server, as outside Google Cloud."""
+    if os.environ.get("NO_GCE_CHECK") == "true":
+        return False
+    host = os.environ.get("GCE_METADATA_HOST") or os.environ.get("GCE_METADATA_ROOT") or "metadata.google.internal"
+    # http.client, not an HTTP library: no proxy may answer for this host.
+    connection = http.client.HTTPConnection(host, timeout=_METADATA_PROBE_TIMEOUT_S)
+    try:
+        connection.request("GET", "/computeMetadata/v1/instance", headers={"Metadata-Flavor": "Google"})
+        answer = connection.getresponse()
+        return (
+            answer.status in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+            or answer.status >= HTTPStatus.INTERNAL_SERVER_ERROR
+            or answer.getheader("Metadata-Flavor") == "Google"
+        )
+    except (TimeoutError, ConnectionResetError, http.client.RemoteDisconnected):
+        return True
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        connection.close()
+
+
 def _look_up_google_credentials(found: Future) -> None:
     try:
         import google.auth
+        from google.auth.exceptions import DefaultCredentialsError
 
-        credentials, _project = google.auth.default(scopes=[_GOOGLE_CLOUD_SCOPE])
+        try:
+            credentials, _project = google.auth.default(scopes=[_GOOGLE_CLOUD_SCOPE])
+        except DefaultCredentialsError as e:
+            # A key file named in the environment that cannot be used is a setting to fix, not a busy server.
+            if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") and _metadata_server_may_be_there():
+                raise CloudIdentityUnavailableError(GOOGLE_METADATA_BUSY, HTTPStatus.SERVICE_UNAVAILABLE) from e
+            raise
     except BaseException as e:  # handed to every caller waiting on the lookup
         found.set_exception(e)
     else:
