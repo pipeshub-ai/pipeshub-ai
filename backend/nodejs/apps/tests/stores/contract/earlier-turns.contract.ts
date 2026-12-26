@@ -52,12 +52,10 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
   const handedOver = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
     const [first, ...rest] = [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false))];
-    const chat = (
-      await repo.openSession(
-        { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
-        first!,
-      )
-    ).session;
+    const chat = await repo.openSession(
+      { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+      first!,
+    );
     await repo.appendMessages(chat._id, org, rest);
     expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
     await repo.appendMessages(chat._id, org, [...(await turn(org, 'plover', OWN, true)), ...(await turn(org, 'curlew', OWN, false))]);
