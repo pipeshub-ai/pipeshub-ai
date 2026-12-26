@@ -166,6 +166,7 @@ import { importConversationDocs } from './pg-import';
 import * as answerShares from './answer-shares/pg';
 import { unusedCitationIds } from './citations';
 import {
+  NOTE_KEYS,
   REDACT_PAGE,
   namesGraphRecord,
   readRecordIds,
@@ -4832,6 +4833,8 @@ export class PgConversationRepository
             sources_read: unknown;
             has_sources_read: boolean;
             source_removed: unknown;
+            not_found: unknown;
+            limits: unknown;
             label_ver: string | null;
             provenance: unknown;
             run_id: string | null;
@@ -4841,7 +4844,7 @@ export class PgConversationRepository
             `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.session_id, m.message_type, m.content, m.parts,
                 m.reasoning, m.follow_up_questions, m.reference_data, m.citations,
                 m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
-                m.harness->'sourceRemoved' AS source_removed, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
+                m.harness->'sourceRemoved' AS source_removed, m.harness->'notFound' AS not_found, m.harness->'limits' AS limits, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
               WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
@@ -4880,6 +4883,8 @@ export class PgConversationRepository
                   sourcesRead: { recordIds: r.sources_read },
                 }),
                 sourceRemoved: r.source_removed ?? undefined,
+                notFound: r.not_found ?? undefined,
+                limits: r.limits ?? undefined,
                 labelVer: r.label_ver ?? undefined,
                 provenance: r.provenance ?? undefined,
               },
@@ -4900,8 +4905,8 @@ export class PgConversationRepository
                   reasoning = coalesce($5::jsonb, reasoning), follow_up_questions = coalesce($6::jsonb, follow_up_questions),
                   reference_data = coalesce($7::jsonb, reference_data), provenance = coalesce($8::jsonb, provenance),
                   citations = coalesce($11::jsonb, citations),
-                  harness = CASE WHEN $9::jsonb IS NULL THEN harness
-                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END,
+                  harness = (CASE WHEN $9::jsonb IS NULL THEN harness
+                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END) - $12::text[],
                   updated_at = $10,
                   content_rev = CASE WHEN $3::text IS NOT NULL OR $4::jsonb IS NOT NULL
                     THEN COALESCE(content_rev, 0) + 1 ELSE content_rev END
@@ -4918,6 +4923,7 @@ export class PgConversationRepository
                 json('sourceRemoved'),
                 now,
                 json('citations'),
+                NOTE_KEYS.filter((key) => change[key] === null),
               ],
             );
             await this.rewritten(k, [

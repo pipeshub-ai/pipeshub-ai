@@ -3951,6 +3951,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
               ],
               reasoning: [{ content: 'Carol is paid most' }],
               followUpQuestions: [{ question: "What is Carol's bonus?", confidence: 'High' }],
+              notFound: { subject: 'gone.pdf', hits: 0, line: 'I found nothing on gone.pdf.', near: [] },
+              limits: { items: [], line: 'I could not open gone.pdf.' },
               referenceData: [
                 { name: 'gone.pdf', webUrl: 'https://x.test/gone', type: 'file', app: 'kb' },
                 { name: 'Q3 deck', id: 'kept', type: 'file', app: 'kb' },
@@ -4015,6 +4017,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect(row.reasoning ?? []).to.deep.equal([]);
           expect(row.followUpQuestions ?? []).to.deep.equal([]);
           expect(row.referenceData ?? []).to.deep.equal([]);
+          expect(row).to.not.have.any.keys('notFound', 'limits');
           // Only the link to the deleted record's own citation stays (marked deleted, no text): later passes find the row by it.
           expect(linkedIds(row)).to.deep.equal([w.goneCitation]);
           expect(row.sourceRemoved).to.equal(true);
@@ -4258,16 +4261,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const given = {
           recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], mayLack: ['rec-2'], readCut: true, allNamed: true, complete: true,
         };
+        const older = { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true };
         await repo.appendMessages(session._id, org, [
           botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),
           botMsg('not known'),
           botMsg('given some', { sourcesRead: code, sourcesGiven: given } as Partial<NewMessage>),
+          botMsg('given older text', { sourcesRead: none, sourcesGiven: older } as Partial<NewMessage>),
         ]);
         const rows = await repo.listMessages(session._id, { orgId: org });
         const kept = rows
           .filter(({ dto }) => dto.messageType === 'bot_response')
           .map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
-        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [code, given]]);
+        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [code, given], [none, older]]);
       });
 
       it('every plain answer after one that ran code is told that all is named, until one read what no list names', async () => {
@@ -4293,6 +4298,134 @@ export function describeConversationContract(fx: ConversationFixture): void {
           // One that asked a connector says nothing; the word of a later one doesn't make up for it.
           expect(await next(false, [{ ...code, toolName: 'jira__search' }]), who).to.equal(true);
           for (const turn of [1, 2]) expect(await next(true), `${who}, after it, ${turn}`).to.equal(false);
+        }
+      });
+
+      it('an answer whose run was given its chat’s turns keeps an unknown label; what the next one is given is named by its lists', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const none = { recordIds: [], complete: true };
+        const next = async (sourcesRead: object): Promise<boolean> => {
+          const session = await open(org, user);
+          await repo.appendMessages(session._id, org, [
+            userMsg('6 times 7'),
+            botMsg('42', { label: { complete: false, sources: [] }, parts: [], sourcesRead, sourcesGiven: none } as unknown as Partial<NewMessage>),
+          ]);
+          const rows = (await repo.listMessages(session._id, { orgId: org, withLabels: true })).map(({ dto }) => dto);
+          return (await sourcesGivenBy(viewerOf(user, org), rows, rows, { ownerId: user })).readCut !== true;
+        };
+        // The check may ask the store for the lists apart from the rows.
+        setConversationRepository(repo);
+        try {
+          expect(await next({ ...none, callsCounted: true })).to.equal(true);
+          expect(await next(none), 'its calls were not counted').to.equal(false);
+          expect(await next({ ...none, callsCounted: true, complete: false }), 'not all it read is named').to.equal(false);
+        } finally {
+          setConversationRepository();
+        }
+      });
+
+      describe('a follow-up in a chat stored by release 1.3.0', () => {
+        /** An answer as 1.3.0 stored it: no list of its sources, no label, no run. */
+        const search = { type: 'tool_call', toolCallId: 't1', toolName: 'knowledgegraph__search', args: '{"query":"launches"}', status: 'completed', resultPreview: 'found 3' };
+        const text = (content: string) => ({ type: 'text', content, isFinal: true });
+        const kinds: Array<[string, () => Partial<NewSession>, boolean]> = [
+          ['a shared chat', () => ({}), false],
+          ['a project chat', () => ({ projectId: fx.newId(), projectVisibility: 'project' }), false],
+          ["an agent's chat", () => ({ sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' }), true],
+        ];
+        /** What `rows` show to a reader who can open `opens`. */
+        const seenBy = async (org: string, reader: string, owner: string, rows: MessageDto[], opens: string[], agentChat: boolean) => {
+          const known = newReadable();
+          for (const id of ['rec-1', 'rec-2', 'rec-3']) known.asked.add(`i:${id}`);
+          for (const id of opens) known.ids.add(id);
+          const seen = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows as unknown as ViewerMessage[], () => owner, { known, agentChat });
+          return seen
+            .filter((m) => m.messageType !== 'user_query')
+            .map((m) => ((m as { answerHidden?: unknown }).answerHidden === undefined ? 'shown' : 'hidden'));
+        };
+        /** A chat with an old answer from rec-1, `between`, an old answer from rec-2, and two follow-ups after the update. */
+        const chat = async (over: Partial<NewSession>, between: Partial<NewMessage>[], agentChat: boolean) => {
+          const org = fx.newId(), user = fx.newId();
+          const session = await open(org, user, over);
+          const cites = await repo.createCitations(['rec-1', 'rec-2'].map((recordId) => ({
+            content: 'Tuesdays', chunkIndex: 1, citationType: 'vectordb', metadata: { orgId: org, recordId, recordName: recordId, mimeType: 'text/plain', origin: 'o' },
+          })) as never);
+          const cited = (i: number) => [{ citationId: cites[i]!._id }] as NewMessage['citations'];
+          const old = (i: number) => botMsg('On Tuesdays [1].', { citations: cited(i), parts: [search, text('On Tuesdays [1].')] } as unknown as Partial<NewMessage>);
+          const rows = async () => (await repo.listMessages(session._id, { orgId: org, withLabels: true })).map(({ dto }) => dto);
+          await repo.appendMessages(session._id, org, [
+            old(0),
+            ...between.flatMap((row) => [userMsg('and now?'), botMsg('', row)]),
+            userMsg('and then?'), old(1),
+          ]);
+          for (const said of ['Tuesdays.', 'Yes.']) {
+            const before = await rows();
+            const sourcesGiven = await sourcesGivenBy(viewerOf(user, org), before, before, { ownerId: user, agentChat });
+            await repo.appendMessages(session._id, org, [
+              userMsg('In one line.'),
+              botMsg(said, { parts: [text(said)], sourcesRead: { recordIds: [], complete: true }, sourcesGiven } as unknown as Partial<NewMessage>),
+            ]);
+          }
+          return { org, user, rows: await rows() };
+        };
+        /** Shown to a reader who can open both sources; hidden where one was closed since, on a page of its own too. */
+        const holds = async (what: string, over: Partial<NewSession>, between: Partial<NewMessage>[], agentChat: boolean) => {
+          const { org, user, rows } = await chat(over, between, agentChat);
+          const reader = fx.newId();
+          const both = ['rec-1', 'rec-2'];
+          const see = (opens: string[], some = rows) => seenBy(org, reader, user, some, opens, agentChat);
+          expect((await see(both)).slice(-3), what).to.deep.equal(['shown', 'shown', 'shown']);
+          expect(await see(both, rows.slice(-1)), `${what}, the last page`).to.deep.equal(['shown']);
+          for (const closed of both) {
+            const opens = both.filter((id) => id !== closed);
+            expect((await see(opens)).slice(-2), `${what}, ${closed} closed`).to.deep.equal(['hidden', 'hidden']);
+            expect(await see(opens, rows.slice(-1)), `${what}, ${closed} closed, the last page`).to.deep.equal(['hidden']);
+          }
+          expect(await seenBy(org, user, user, rows, both, agentChat), `${what}, its asker`).to.not.include('hidden');
+        };
+        beforeEach(() => setConversationRepository(repo));
+        afterEach(() => setConversationRepository());
+
+        for (const [kind, over, agentChat] of kinds) {
+          it(`${kind}: shows to a reader who can open its sources, and to nobody else`, () => holds(kind, over(), [], agentChat));
+
+          it(`${kind}: a failure or an answer that was stopped changes nothing of it`, async () => {
+            for (const [what, row] of Object.entries<unknown>({
+              'a failure': { messageType: 'error', content: 'Please try again' },
+              'stopped while thinking': { status: 'stopped', parts: [{ type: 'reasoning', content: 'Hm' }, text('')] },
+              'stopped, from public pages': { content: 'Six', status: 'stopped', parts: [{ ...search, toolName: 'web_search' }, text('Six')] },
+            }))
+              await holds(`${kind}, ${what}`, over(), [row as Partial<NewMessage>], agentChat);
+          });
+
+          it(`${kind}: a failure or a stopped answer from after the update is judged by the lists it kept`, async () => {
+            const lists = (recordIds: string[], complete = true) => ({
+              runId: 'run-1', sourcesRead: { recordIds, complete, callsCounted: true }, sourcesGiven: { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true },
+            });
+            const all = ['rec-1', 'rec-2', 'rec-3'];
+            for (const [what, cut] of Object.entries<object>({
+              'a failure': { messageType: 'error', content: 'Please try again' },
+              'a stopped answer': { content: 'It is', status: 'stopped', parts: [search, text('It is')] },
+            })) {
+              await holds(`${kind}, ${what} with whole lists`, over(), [{ ...cut, ...lists([]) } as Partial<NewMessage>], agentChat);
+              const last = async (row: object, opens: string[]) => {
+                const { org, user, rows } = await chat(over(), [row as Partial<NewMessage>], agentChat);
+                expect(await seenBy(org, user, user, rows, all, agentChat), `${what}, its asker`).to.not.include('hidden');
+                return (await seenBy(org, fx.newId(), user, rows, opens, agentChat)).slice(-2);
+              };
+              expect(await last({ ...cut, ...lists(['rec-3']) }, all), what).to.deep.equal(['shown', 'shown']);
+              expect(await last({ ...cut, ...lists(['rec-3']) }, all.slice(0, 2)), `${what}, a source closed`).to.deep.equal(['hidden', 'hidden']);
+              expect(await last({ ...cut, ...lists([], false) }, all), `${what}, a cut list`).to.deep.equal(['hidden', 'hidden']);
+              expect(await last({ ...cut, runId: 'run-1' }, all), `${what}, no list`).to.deep.equal(['hidden', 'hidden']);
+            }
+          });
+
+          it(`${kind}: stays with its asker after a stopped answer that names nothing of what it read`, async () => {
+            const row = { content: 'It is', status: 'stopped', parts: [search, text('It is')] } as unknown as Partial<NewMessage>;
+            const { org, user, rows } = await chat(over(), [row], agentChat);
+            expect((await seenBy(org, fx.newId(), user, rows, ['rec-1', 'rec-2'], agentChat)).slice(-2)).to.deep.equal(['hidden', 'hidden']);
+            expect(await seenBy(org, user, user, rows, ['rec-1', 'rec-2'], agentChat)).to.not.include('hidden');
+          });
         }
       });
 

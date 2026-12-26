@@ -143,11 +143,13 @@ export interface RedactableFields {
   citations?: unknown;
   sourcesRead?: unknown;
   sourceRemoved?: unknown;
+  notFound?: unknown;
+  limits?: unknown;
   labelVer?: unknown;
   provenance?: unknown;
 }
 
-/** The fields a row's redaction rewrites, only those that change. */
+/** The fields a row's redaction rewrites, only those that change; a note (`NOTE_KEYS`) that is null is removed. */
 export type RowRedaction = Partial<
   Record<
     | 'content'
@@ -157,10 +159,40 @@ export type RowRedaction = Partial<
     | 'referenceData'
     | 'citations'
     | 'sourceRemoved'
+    | 'notFound'
+    | 'limits'
     | 'provenance',
     unknown
   >
 >;
+
+/** An answer's notes on what it did not find or could not do: they name files. On its row and on its final text part. */
+export const NOTE_KEYS = ['notFound', 'limits'] as const;
+
+/** `holder` without an answer's notes; itself when it has none. */
+export const withoutNotes = <T extends object>(holder: T): T =>
+  NOTE_KEYS.some((k) => k in holder)
+    ? (Object.fromEntries(
+        Object.entries(holder).filter(
+          ([k]) => !(NOTE_KEYS as readonly string[]).includes(k),
+        ),
+      ) as T)
+    : holder;
+
+/** A row as a read gives it: a removed answer (`sourceRemoved`) without its notes, those emptied before the notes went too. */
+export const withoutRemovedNotes = <T extends object>(row: T): T => {
+  const { sourceRemoved, parts } = row as RedactableFields;
+  if (sourceRemoved !== true) return row;
+  const kept = withoutNotes(row);
+  return Array.isArray(parts)
+    ? {
+        ...kept,
+        parts: (parts as unknown[]).map((p) =>
+          isObj(p) ? withoutNotes(p) : p,
+        ),
+      }
+    : kept;
+};
 
 const TOOL_RESULT_KEYS = ['resultPreview', 'resultSummary', 'resultView'];
 /** What a step holds of what it read or was asked: the call's arguments and what it says it did. */
@@ -178,8 +210,8 @@ const pendingApproval = (part: Obj): boolean =>
 
 /**
  * The parts without their tool results; when `reads`, without what each step was asked and said too; when `clearText`,
- * with every `text` part (a sub-agent's included) emptied, or, for `earlier`, every one but the final. Null when
- * nothing changes.
+ * with every `text` part (a sub-agent's included) emptied and without its notes, or, for `earlier`, every one but the
+ * final. Null when nothing changes.
  */
 function partsWithout(
   parts: unknown,
@@ -193,11 +225,15 @@ function partsWithout(
     // A step of an answer that read a deleted record loses what it was asked, an approval card's included. A card
     // still asking is settled as expired, as the expiry settles it: its arguments may quote the record without naming
     // it, so nothing may approve the call as it stood (the caller refuses it in the approval's own store too).
-    const dropped = new Set(
-      reads
-        ? [...TOOL_RESULT_KEYS, ...STEP_KEYS, ...APPROVAL_ARG_KEYS]
-        : TOOL_RESULT_KEYS,
-    );
+    const clearsText =
+      part.type === 'text' &&
+      (clearText === true ||
+        (clearText === 'earlier' && part.isFinal !== true));
+    const dropped = new Set<string>([
+      ...TOOL_RESULT_KEYS,
+      ...(reads ? [...STEP_KEYS, ...APPROVAL_ARG_KEYS] : []),
+      ...(clearsText ? NOTE_KEYS : []),
+    ]);
     const next: Obj = Object.fromEntries(
       Object.entries(part).filter(([k]) => !dropped.has(k)),
     );
@@ -223,10 +259,7 @@ function partsWithout(
       touched = true;
     }
     if (
-      (part.type === 'text'
-        ? clearText === true ||
-          (clearText === 'earlier' && part.isFinal !== true)
-        : reads && WORDED_STEPS.has(String(part.type))) &&
+      (clearsText || (reads && WORDED_STEPS.has(String(part.type)))) &&
       typeof part.content === 'string' &&
       part.content !== ''
     ) {
@@ -258,8 +291,8 @@ const nonEmpty = (list: unknown): boolean =>
  * - An answer that used a deleted record (cites it, or `reads`) is removed whole: a kept fragment can change what the
  *   rest means, and text the model wrote from the record without citing it cannot be told apart. Its text (`content`
  *   and every `text` part, a sub-agent's included), reasoning, follow-up questions, references and citations (but the
- *   links to the deleted records' own, which hold no text) go, its steps lose what they were asked and returned, and
- *   `sourceRemoved: true` marks it.
+ *   links to the deleted records' own, which hold no text) and its notes (`NOTE_KEYS`) go, its steps lose what they were
+ *   asked and returned, and `sourceRemoved: true` marks it.
  * - A failure that used one keeps its own words and loses every other `text` part: the answers its run gave before it.
  * - Any other row loses its tool results; one that `reads` loses its steps' arguments and words, its reasoning and
  *   follow-up questions, and every reference not shown to be a record it still read.
@@ -301,6 +334,7 @@ export function rowWithoutRecords(
     if (linked.length < row.citations.length) out.citations = linked;
   }
   if (removed) {
+    for (const k of NOTE_KEYS) if (row[k] != null) out[k] = null;
     if (nonEmpty(row.referenceData)) out.referenceData = [];
   } else if (Array.isArray(row.referenceData)) {
     // An entry names what a tool returned by the tool's own id, name and address, rarely by the record's: in a row that

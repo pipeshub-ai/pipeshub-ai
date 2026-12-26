@@ -6,7 +6,11 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
-import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
+import {
+  allBehind,
+  sourcesGivenToOthers,
+  type SourcesGiven,
+} from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -202,15 +206,17 @@ const earlierOfAnswer = (index: string): string => `${EARLIER}${index}`;
 export const answerOfChecked = (id: string): string =>
   id.startsWith(EARLIER) ? id.slice(EARLIER.length) : id;
 
-/** Every record an answer's earlier replies may repeat; undefined when that is not known in full. */
-function behindEarlier(message: ForkSourceMessage): string[] | undefined {
-  const read = allItRead(message.fields.sourcesRead);
+/** `known` with the files the answer's earlier replies came after; undefined when either is not known in full. */
+function withEarlierFiles(
+  message: ForkSourceMessage,
+  known: string[] | undefined,
+): string[] | undefined {
   const files = filesBehindEarlier(
     (message.earlier ?? []).filter((part) => part.type === 'user_input'),
   );
-  return read === undefined || files === undefined
+  return known === undefined || files === undefined
     ? undefined
-    : [...new Set([...read, ...files])];
+    : [...new Set([...known, ...files])];
 }
 
 /**
@@ -222,7 +228,9 @@ function withFilesBehind(
   message: ForkSourceMessage,
   withEarlier: boolean,
 ): ForkedMessageFields {
-  const recordIds = withEarlier ? behindEarlier(message) : undefined;
+  const recordIds = withEarlier
+    ? withEarlierFiles(message, allItRead(message.fields.sourcesRead))
+    : undefined;
   return recordIds === undefined || message.earlier === undefined
     ? fields
     : {
@@ -232,9 +240,9 @@ function withFilesBehind(
 }
 
 /**
- * Other participants' answers whose run replied before its last reply, each with what that run read, and the files of
- * the messages it replied to, as a label to check. An answer whose list does not name all of it has none, and is copied
- * with its last reply.
+ * Other participants' answers whose run replied before its last reply, each with what that run read and was given, and
+ * the files of the messages it replied to, as a label to check. An answer whose lists do not name all of it has none, and
+ * is copied with its last reply.
  */
 export function foreignEarlier(
   messages: readonly ForkSourceMessage[],
@@ -246,7 +254,7 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? behindEarlier(message)
+        ? withEarlierFiles(message, allBehind(message.fields))
         : undefined;
     return ids === undefined
       ? []
