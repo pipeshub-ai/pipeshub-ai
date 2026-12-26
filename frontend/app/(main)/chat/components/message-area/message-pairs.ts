@@ -349,12 +349,17 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  * The user message that asks a failed turn again, with its attachments and knowledge scope: the scope it was sent with
  * (`resendFilters`, folders, records and groups included), not what the composer has selected since.
  */
-/** A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts). */
+/**
+ * A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts),
+ * unless it says that nobody narrowed them (an API caller's, limited by dates or people alone).
+ */
 export function allProjectSourcesOff(
   slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
   appliedFilters: MessagePair['appliedFilters'],
 ): boolean {
-  return Boolean(slot?.projectId && !slot.threadAgentId && appliedFilters && !hasAnyFilter(appliedFilters));
+  return Boolean(
+    slot?.projectId && !slot.threadAgentId && appliedFilters && appliedFilters.narrowed !== false && !hasAnyFilter(appliedFilters)
+  );
 }
 
 export function retryTurnMessage(turn: RetryTurn) {

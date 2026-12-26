@@ -423,7 +423,7 @@ export function buildStreamChatRequestForSlot(
     Boolean(projectScope || projectPick) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
-    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
+    (resent ? resent.narrowed !== false && !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
   const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
     (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
