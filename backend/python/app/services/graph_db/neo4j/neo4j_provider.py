@@ -25455,9 +25455,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
         self._kh_seen(key, query, parameters)
-        # A caller's own limit (the access check's) bounds its wait for a plan and the read it runs: that check answers,
-        # or fails closed, within its limit. The planning is not the caller's alone, so it keeps the planner's limit:
-        # ended at the caller's, a statement slower to plan than that would never be planned, and every check would fail.
+        # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
+        # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
+        # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
+        # never be planned, and every check would fail.
         limit = self._KH_QUERY_TIMEOUT_S if timeout is None else timeout
         # One wait budget per request, even when a failed planner hands the planning on.
         deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
