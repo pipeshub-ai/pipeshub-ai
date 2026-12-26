@@ -130,11 +130,16 @@ def _listed_hosts(env: MutableMapping[str, str], machine: frozenset[str]) -> lis
 
 
 def _as_ascii(entry: str) -> str:
-    """A non-ASCII domain in the form clients send and compare."""
+    """A non-ASCII domain in the form clients send and compare (IDNA 2008; Python's codec is 2003, to which
+    ``straße`` is ``strasse``). One that has no such form is returned as it is, and then left out."""
     if entry.isascii():
         return entry
+    import idna
+
     try:
-        return ".".join(label.encode("idna").decode() if label else "" for label in entry.split("."))
+        return ".".join(
+            label if label.isascii() else idna.encode(label, uts46=True).decode() for label in entry.split(".")
+        )
     except UnicodeError:
         return entry
 
@@ -506,8 +511,9 @@ def configure_outbound() -> None:
         _log_unused_proxy(os.environ)
 
 
+# What process_monitor.sh and the native launcher pass on to the services; their lists are tested against this one.
 _EXPORTED = (
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", *_CA_ALIASES,
 )
 
