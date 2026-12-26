@@ -2130,7 +2130,8 @@ export class UserController {
         async () => {
           // None moves without the others: with one left, a repeated delete could take them back from an heir who has
           // their chats by then.
-          if (!allPlanned) throw new Error('The projects left are not known');
+          if (!allPlanned)
+            throw new InternalServerError('The projects left are not known');
           await activeHeir();
           await handOverProjects(account, this.config.rsAvailable === 'true');
           await passOnWithProjects(user, this.principalDeletion);
