@@ -115,6 +115,10 @@ class ArtifactStorageError(RuntimeError):
 # a run's input (`limits.input_max_bytes`, J-26), so any artifact it holds fits as an input.
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 
+# A file that isn't there for the caller. Any other failure means it couldn't be checked, which is raised, never answered
+# as "no such file".
+_NOT_THEIRS = (AccessDeniedError, ArtifactNotFoundError)
+
 # `list_for_conversation` filters visibility in Python, so a page can be
 # mostly non-matching rows (a code-heavy conversation registers one STAGING
 # `code_*.py` per `run_code` turn). Read a few pages' worth so the caller
@@ -651,7 +655,7 @@ class ArtifactRegistryService:
         withheld = frozenset() if writing else None
         try:
             record, served = await self._access.authorize_version(actor, ref, withheld=withheld)
-        except Exception:
+        except _NOT_THEIRS:
             if conversation_id is None:
                 raise
             found = await self.resolve_by_logical_name(
@@ -699,7 +703,7 @@ class ArtifactRegistryService:
                 record, served = await self._access.authorize_version(
                     actor, artifact_id, withheld=frozenset() if writing else None,
                 )
-            except Exception:
+            except _NOT_THEIRS:
                 continue
             if record.get("isDeleted"):
                 continue
@@ -882,7 +886,7 @@ class ArtifactRegistryService:
                 record, served = await self._access.authorize_version_for_every_member(actor, artifact_id, withheld=closed)
             else:
                 record, served = await self._access.authorize_version(actor, artifact_id, withheld=closed)
-        except Exception:
+        except _NOT_THEIRS:
             return None
         # A listing names it; the reminder puts that name in front of a model.
         _note_read(artifact_id, artifact_doc, served, record)

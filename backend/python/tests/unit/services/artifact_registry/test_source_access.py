@@ -23,6 +23,7 @@ from app.config.constants.arangodb import (
     Connectors,
     OriginTypes,
 )
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.citations import CitationJournal
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.modules.agents.privacy.sources_read import (
@@ -998,6 +999,54 @@ async def test_sources_of_a_file_taken_in_that_cannot_be_read_are_not_known(worl
     assert not await world.opens(report, READER)
 
 
+@pytest.mark.parametrize("parent", ["sources not known", "no entry for the version", "no such file", "another org's"])
+async def test_a_file_made_from_one_whose_sources_are_not_known_has_unknown_sources(world: World, parent: str) -> None:
+    known = await world.make(["src"], name="known.md")
+    first = await world.make(None, name="first.md", recorded=parent != "no entry for the version")
+    if parent == "another org's":
+        await world.record(first, 1, [])
+        world.graph.nodes[ARTIFACTS][first]["orgId"] = "org-2"
+    pins = [
+        ArtifactVersionPin(artifact_id=known, version=1),
+        ArtifactVersionPin(artifact_id="gone" if parent == "no such file" else first, version=1),
+    ]
+    report = await world.make(["other"], input_artifacts=pins)
+    await world.give(report)
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert (entry.source_record_ids, entry.named_record_ids) == (None, ["other", "src"])
+    assert await world.opens(report, MAKER)
+    assert not await world.opens(report, READER)
+
+
+@pytest.mark.parametrize("ask", ["list", "name", "resolve"])
+async def test_a_file_whose_access_cannot_be_read_is_not_left_out(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: str,
+) -> None:
+    """One that is denied or gone is."""
+    report = await world.make(["src"])
+    registry = world.registry
+
+    async def found() -> bool:
+        if ask == "list":
+            return bool(await registry.list_for_conversation(actor=MAKER, conversation_id=CHAT))
+        if ask == "name":
+            return await registry.resolve_by_logical_name(MAKER, "report.md", conversation_id=CHAT) is not None
+        try:
+            return bool(await registry.resolve(actor=MAKER, ref=report, conversation_id=CHAT))
+        except ArtifactNotFoundError:
+            return False
+
+    assert await found()
+
+    down = AsyncMock(side_effect=PermissionVerificationUnavailableError())
+    with monkeypatch.context() as patched:
+        patched.setattr(registry.access, "authorize_version", down)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            _ = await found()
+    world.lose()
+    assert not await found()
+
+
 @pytest.mark.parametrize("read", ["get_document", "get_nodes_by_field_in", "get_edges_to_node"])
 async def test_one_read_that_fails_while_the_sources_are_stored_is_made_again(
     world: World, monkeypatch: pytest.MonkeyPatch, read: str,
@@ -1367,4 +1416,4 @@ async def test_another_org_s_input_artifact_names_no_source(world: World) -> Non
     world.graph.nodes[ARTIFACTS][foreign]["orgId"] = "org-2"
     report = await world.make([], input_artifacts=[ArtifactVersionPin(artifact_id=foreign, version=1)])
     [entry] = await world.registry.lineage.provenance_of(report)
-    assert entry.named_record_ids is None and entry.source_record_ids == []
+    assert entry.named_record_ids is None and entry.source_record_ids is None
