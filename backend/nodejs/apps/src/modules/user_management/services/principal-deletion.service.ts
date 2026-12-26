@@ -15,7 +15,6 @@ import { createErasureJobStore } from '../../../libs/repositories/agent-harness/
 import {
   getUserRepository,
   type UserDto,
-  type UserPurgeState,
   type UserRepository,
 } from '../../../libs/repositories/user';
 import { createWorkspaceRepository } from '../../../libs/repositories/agent-harness/workspace';
@@ -76,27 +75,22 @@ interface ProjectOfOthers {
   ownerOnly: boolean;
 }
 
-/** The person's projects in `handedOverProjects` go to an heir once the account is removed. */
-type Plan = Pick<UserPurgeState, 'handedOverProjects'>;
-
 /**
- * Whether others than `userId` can open the project (`null`: nobody can; `'alone'`: only the person, and it is planned
- * for their heir), and whose it is: a deactivated owner's too, as the account may come back. The person's own is nobody's
- * until it moves, also one the `plan` names: its heir may be an admin no longer by then, and someone else gets it.
+ * Whether others than `userId` can open the project (`null`: nobody can; `'alone'`: only the person, whose project it
+ * is, whether or not the removal planned to hand it over: one made since goes to the heir too), and whose it is: a
+ * deactivated owner's too, as the account may come back. The person's own is nobody's until it moves: its heir may be an
+ * admin no longer by then, and someone else gets it.
  */
 async function projectOfOthers(
   orgId: string,
   userId: string,
   projectId: string,
-  plan?: Plan,
 ): Promise<ProjectOfOthers | 'alone' | null> {
   const project = await getProjectRepository().getLive(projectId);
   if (!project || project.orgId !== orgId) return null;
   const ownerOnly = !isSharedProject(project);
-  if (project.userId === userId) {
-    if (!ownerOnly) return { owner: null, ownerOnly };
-    return plan?.handedOverProjects?.includes(projectId) ? 'alone' : null;
-  }
+  if (project.userId === userId)
+    return ownerOnly ? 'alone' : { owner: null, ownerOnly };
   const owner = await getUserRepository().getAny(orgId, project.userId);
   return {
     owner: owner && !owner.isDeleted ? project.userId : null,
@@ -108,7 +102,6 @@ async function projectOfOthers(
 async function withProjects(
   orgId: string,
   userId: string,
-  plan?: Plan,
   tx?: StoreSession,
 ): Promise<{
   owned: Array<OwnedForHandover & { project: ProjectOfOthers | null }>;
@@ -118,10 +111,7 @@ async function withProjects(
   const projects = new Map<string, ProjectOfOthers | 'alone' | null>();
   for (const { projectId } of owned) {
     if (projectId && !projects.has(projectId))
-      projects.set(
-        projectId,
-        await projectOfOthers(orgId, userId, projectId, plan),
-      );
+      projects.set(projectId, await projectOfOthers(orgId, userId, projectId));
   }
   return {
     owned: owned.map((session) => {
@@ -140,8 +130,8 @@ async function withProjects(
  * One shared only with named people goes to the org's earliest active admin. The rest nobody else can open.
  * `later`: long after the removal. A project only its owner can open may have been the person's alone, handed over before
  * `transferProjects` made its chats private, so its chats are left too, but for the projects in `wasShared`. In `tx`, the
- * removal's, with its `plan`: the conversations and the admins who get some are held until it ends. `alone`: the projects
- * whose chats are to be private.
+ * removal's: the conversations and the admins who get some are held until it ends. `alone`: the projects whose chats are
+ * to be private before any of them moves.
  */
 async function receiversOf(
   orgId: string,
@@ -149,12 +139,10 @@ async function receiversOf(
   {
     later = false,
     wasShared,
-    plan,
     tx,
   }: {
     later?: boolean;
     wasShared?: ReadonlySet<string>;
-    plan?: Plan;
     tx?: StoreSession;
   } = {},
 ): Promise<{
@@ -163,7 +151,7 @@ async function receiversOf(
   left: Set<string>;
   alone: string[];
 }> {
-  const { owned, alone } = await withProjects(orgId, userId, plan, tx);
+  const { owned, alone } = await withProjects(orgId, userId, tx);
   const toAdmin = owned.filter((s) => s.project === null && s.shared);
   const choose = tx ? heldAdmin : earliestActiveAdmin;
   const admin = toAdmin.length > 0 ? await choose(orgId, userId, tx) : null;
@@ -240,7 +228,6 @@ export class PrincipalDeletionService {
       await onRemoved?.(tx);
       // Who is in each chat is read here: one shared a moment ago is handed over, not erased.
       const { owned, to, left, alone } = await receiversOf(orgId, userId, {
-        plan: removal,
         tx,
       });
       if (left.size > 0)
@@ -251,14 +238,7 @@ export class PrincipalDeletionService {
       const erased = owned
         .filter(({ sessionId }) => !to.has(sessionId) && !left.has(sessionId))
         .map((session) => session.sessionId);
-      // Private before they move: the project becomes the heir's, and with it would every chat still open to it.
-      if (alone.length > 0)
-        await getConversationRepository().closeToProjects(
-          orgId,
-          userId,
-          alone,
-          tx,
-        );
+      await closeChats(orgId, userId, alone, tx);
       const moves = await this.changeOwners(orgId, userId, to, now, tx);
       if (erased.length > 0) {
         await markConversationsErased(orgId, erased, now, tx);
@@ -283,13 +263,14 @@ export class PrincipalDeletionService {
   /**
    * A removed person's conversations by receiver (`to`), a part at a time, each part in a transaction with the job that
    * opens the moved ones' workspaces: a repeat finds the rest. With `removedSince` each part moves only while the account
-   * is still removed at that time (`holdRemoved`).
+   * is still removed at that time (`holdRemoved`). `alone` as in `receiversOf`.
    */
   async passOn(
     orgId: string,
     userId: string,
     to: ReadonlyMap<string, string>,
     removedSince?: Date | null,
+    alone: readonly string[] = [],
   ): Promise<void> {
     const all = [...to];
     for (let at = 0; at < all.length; at += HAND_OVER_CHUNK) {
@@ -297,6 +278,7 @@ export class PrincipalDeletionService {
       const now = await this.jobs.now();
       await this.transaction(async (tx) => {
         if (!(await stillRemoved(orgId, userId, removedSince, tx))) return;
+        await closeChats(orgId, userId, alone, tx);
         const transfers = await this.changeOwners(orgId, userId, part, now, tx);
         if (transfers.length === 0) return;
         await this.jobs.requestUser(
@@ -369,6 +351,17 @@ export class PrincipalDeletionService {
 
 const HAND_OVER_CHUNK = 1_000;
 
+/** Before any of them moves: a project that was the person's `alone` goes to someone else, and with it would every chat still open to it. */
+const closeChats = async (
+  orgId: string,
+  userId: string,
+  alone: readonly string[],
+  tx?: StoreSession,
+): Promise<void> => {
+  if (alone.length > 0)
+    await getConversationRepository().closeToProjects(orgId, userId, alone, tx);
+};
+
 /** Whether the account is removed at `since`, held until `tx` ends; not asked when `since` is undefined. */
 const stillRemoved = async (
   orgId: string,
@@ -396,16 +389,17 @@ export async function passOnConversations(
   const stored = await getUserRepository().getAny(orgId, userId);
   const roles = stored?.purge?.heirProjectRoles ?? [];
   const wasShared = new Set(roles.map((role) => role.projectId));
-  const { to, left } = await receiversOf(orgId, userId, {
+  const { to, left, alone } = await receiversOf(orgId, userId, {
     later: true,
     wasShared,
   });
   if (to.size === 0) return [...left];
   if (transactionsAvailable()) {
-    await deletion().passOn(orgId, userId, to, removedSince);
+    await deletion().passOn(orgId, userId, to, removedSince, alone);
     return [...left];
   }
   if (!(await stillRemoved(orgId, userId, removedSince))) return [...left];
+  await closeChats(orgId, userId, alone);
   // A store without transactions runs no harness, so no conversation there has a workspace to retire.
   for (const receiver of new Set(to.values())) {
     const ids = [...to.keys()].filter((id) => to.get(id) === receiver);

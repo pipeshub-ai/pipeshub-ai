@@ -38,7 +38,7 @@ import { ProjectService } from '../../../src/modules/projects/services/project.s
 import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
 import { PgWorkspaceRepository } from '../../../src/libs/repositories/agent-harness/workspace/pg';
-import { expectChatsFollowTheirProject, expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, removeWithPlan, type HandOverWorld } from './support/project-chats-hand-over';
+import { expectChatsFollowTheirProject, expectErasureStartsFromWhatIsStored, expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectSharedChatStaysWithItsPeople, expectUnknownProjectChatsStay, purgeAccount, removeWithPlan, type HandOverWorld } from './support/project-chats-hand-over';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import { usePgIdentityRepositories } from './support/harness-pg-identity';
 import { PgStack, boundStore, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg, transactAs } from './support/harness-pg';
@@ -209,6 +209,14 @@ for (const bin of pgBins()) {
 
       it('a conversation in a shared project of a removed person goes where the project goes, when its first heir is an admin no longer', async () => {
         await expectChatsFollowTheirProject(await projectWorld(), service());
+      });
+
+      it('a conversation shared by name in a project of the person alone stays with those it was shared with, when the project was not planned for', async () => {
+        await expectSharedChatStaysWithItsPeople(await projectWorld(), service());
+      });
+
+      it('the erasure of an account starts from what is stored: projects a repeated delete added since its page was read stay', async () => {
+        await expectErasureStartsFromWhatIsStored(await projectWorld());
       });
 
       it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {

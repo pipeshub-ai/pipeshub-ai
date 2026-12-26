@@ -302,7 +302,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       });
 
       it('one shared by name in a project of theirs alone is private before it moves, in the same transaction', async () => {
-        const calls: unknown[][] = [];
+        let calls: unknown[][] = [];
         setConversationRepository({
           listOwnedForHandover: async () => [{ sessionId: 's1', shared: true, projectId: PROJECT }],
           closeToProjects: async (...args: unknown[]) => void calls.push(['close', ...args]),
@@ -310,9 +310,32 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
         } as never);
         sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
         setProjectRepository({ getLive: async () => ({ _id: PROJECT, orgId: ORG, userId: USER, visibility: 'private', members: [] }) } as never);
-        await service(jobsStub()).svc.handOverUser(ORG, USER, BY, { ...REMOVAL, heirUserId: HEIR, handedOverProjects: [PROJECT] });
-        expect(calls[0]).to.deep.equal(['close', ORG, USER, [PROJECT], TX]);
-        expect(calls[1]!.slice(0, 5)).to.deep.equal(['move', ORG, ['s1'], USER, ADMIN]);
+        // Empty: the project was made after the removal was planned, and goes to the heir all the same.
+        for (const handedOverProjects of [[PROJECT], []]) {
+          calls = [];
+          await service(jobsStub()).svc.handOverUser(ORG, USER, BY, { ...REMOVAL, heirUserId: HEIR, handedOverProjects });
+          expect(calls[0]).to.deep.equal(['close', ORG, USER, [PROJECT], TX]);
+          expect(calls[1]!.slice(0, 5)).to.deep.equal(['move', ORG, ['s1'], USER, ADMIN]);
+        }
+      });
+
+      it('long after the removal too, one shared by name in a project of theirs alone is private before it moves', async () => {
+        for (const transactions of [true, false]) {
+          const calls: unknown[][] = [];
+          sinon.stub(process, 'env').value({ ...process.env, REPLICA_SET_AVAILABLE: String(transactions), DOC_STORE: 'mongo' });
+          setConversationRepository({
+            listOwnedForHandover: async () => [{ sessionId: 's1', shared: true, projectId: PROJECT }],
+            closeToProjects: async (...args: unknown[]) => void calls.push(['close', ...args]),
+            transferOwners: async (...args: unknown[]) => { calls.push(['move', ...args]); return ['s1']; },
+          } as never);
+          sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
+          setUserRepository({ getAny: async () => null } as never);
+          setProjectRepository({ getLive: async () => ({ _id: PROJECT, orgId: ORG, userId: USER, visibility: 'private', members: [] }) } as never);
+          await passOnConversations(ORG, USER, () => service(jobsStub()).svc);
+          expect(calls[0]).to.deep.equal(['close', ORG, USER, [PROJECT], transactions ? TX : undefined]);
+          expect(calls[1]!.slice(0, 5)).to.deep.equal(['move', ORG, ['s1'], USER, ADMIN]);
+          sinon.restore();
+        }
       });
 
       it('is erased as a private one when nobody else can open the project', async () => {

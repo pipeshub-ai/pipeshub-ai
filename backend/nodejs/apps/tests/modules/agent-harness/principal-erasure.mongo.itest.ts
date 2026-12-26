@@ -18,7 +18,7 @@ import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { composedWorker, drain, expectErasedByCensus, Rig, seeded } from './support/erasure-census-rig';
 import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
-import { expectChatsFollowTheirProject, expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, removeWithPlan, type HandOverWorld } from './support/project-chats-hand-over';
+import { expectChatsFollowTheirProject, expectErasureStartsFromWhatIsStored, expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectSharedChatStaysWithItsPeople, expectUnknownProjectChatsStay, purgeAccount, removeWithPlan, type HandOverWorld } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
 import { forEnumeratedOrg } from '../../../src/libs/context/orgContext';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
@@ -239,6 +239,14 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
 
   it('a conversation in a shared project of a removed person goes where the project goes, when its first heir is an admin no longer', async () => {
     await expectChatsFollowTheirProject(projectWorld(), new PrincipalDeletionService());
+  });
+
+  it('a conversation shared by name in a project of the person alone stays with those it was shared with, when the project was not planned for', async () => {
+    await expectSharedChatStaysWithItsPeople(projectWorld(), new PrincipalDeletionService());
+  });
+
+  it('the erasure of an account starts from what is stored: projects a repeated delete added since its page was read stay', async () => {
+    await expectErasureStartsFromWhatIsStored(projectWorld());
   });
 
   it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {

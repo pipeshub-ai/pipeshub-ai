@@ -493,7 +493,7 @@ describe('ServiceAccountsService', () => {
     it(`a conversation in a shared project of its own goes to the owner of the project, once the project moved${fails ? '; the next delete does it when the chats failed' : ''}`, async () => {
       sinon.stub(process, 'env').value({ ...process.env, PIPESHUB_HARDENED: 'true', REPLICA_SET_AVAILABLE: 'false', DOC_STORE: 'mongo' });
       const { events } = makeService();
-      const account: any = { _id: id, orgId, email: `svc-y-${orgId}@service.pipeshub.internal`, isDeleted: false };
+      const account: any = { _id: id, orgId, email: `svc-y-${orgId}@service.pipeshub.internal`, kind: 'service', isDeleted: false };
       storesHold(account, ['admin-1']);
       const live = getUserRepository().getAny;
       Object.assign(getUserRepository(), { getAny: async (org: string, who: string) => (who === id ? live(org, who) : { _id: who, isDeleted: false }) });
@@ -515,7 +515,8 @@ describe('ServiceAccountsService', () => {
         const error = await service.remove(orgId, id, 'admin-1').then(() => undefined, (e: Error) => e);
         expect(error?.message).to.equal(REMOVAL_NOT_FINISHED);
         expect([project.userId, transferOwners.callCount]).to.deep.equal(['admin-1', 1]);
-        transferOwners.resetHistory();
+        transferOwners.reset();
+        transferOwners.resolves(['s1']);
       }
       await service.remove(orgId, id, 'admin-1');
 

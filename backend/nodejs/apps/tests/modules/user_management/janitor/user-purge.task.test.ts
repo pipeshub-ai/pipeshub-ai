@@ -3,7 +3,7 @@ import sinon from 'sinon';
 import { resolveDataRetention } from '../../../../src/libs/janitor/data-retention';
 import { AttemptLedger } from '../../../../src/libs/services/janitor';
 import type { JanitorContext } from '../../../../src/libs/services/janitor/types';
-import type { UserDto, UserPurgeState } from '../../../../src/libs/repositories/user';
+import { setUserRepository, type UserDto, type UserPurgeState } from '../../../../src/libs/repositories/user';
 import {
   createUserPurgeTask,
   eraseUserDocs,
@@ -79,7 +79,10 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       return row && row.orgId === org && row._id === id ? row : null;
     },
     async listPurgeDue(_org: string, cutoff: Date) {
-      return row && row.deletedAt && row.deletedAt <= cutoff ? [row] : [];
+      return row && row.deletedAt && row.deletedAt <= cutoff ? [{ ...row }] : [];
+    },
+    async holdRemoved(org: string, id: string, at: Date | null) {
+      return row?.isDeleted && row.orgId === org && row._id === id && row.deletedAt?.getTime() === at?.getTime() ? (row.purge ?? {}) : null;
     },
     async setPurgeState(
       _o: string,
@@ -319,6 +322,33 @@ describe('userPurge janitor task', () => {
     expect(w.published).to.have.length(1);
   });
 
+  it('starts from what is stored: projects a repeated delete added since the page was read stay, and with another heir the next run asks', async () => {
+    const added = { handedOverProjects: ['p1', 'p2'], heirProjectRoles: [{ projectId: 'p2', role: 'editor' as const }] };
+    const w = world({ purge: { heirUserId: HEIR, handedOverProjects: ['p1'] } });
+    setProjectRepository({ listWithLinkedKb: async () => [] } as never);
+    w.on.heirOf = () => void Object.assign(w.row!, { purge: { heirUserId: HEIR, ...added } });
+    await w.task.runBatch(ctx());
+    expect(w.row?.purge).to.deep.include({ ...added, heirUserId: HEIR, requestedAt: NOW.getTime(), attempts: 1 });
+    expect(w.txOf.start, 'read and written in one unit of work').to.equal(TX);
+
+    const other = world();
+    const purge = { heirUserId: '65a0000000000000000000b2', ...added };
+    other.on.heirOf = () => void Object.assign(other.row!, { purge });
+    expect((await other.task.runBatch(ctx())).skipped).to.equal(1);
+    expect(other.row?.purge).to.deep.equal(purge);
+    expect(other.published).to.deep.equal([]);
+    await other.task.runBatch(ctx());
+    expect(other.heirs.stored).to.equal(purge.heirUserId);
+    expect(other.published).to.have.length(1);
+  });
+
+  it('a retry whose request is not stored, as the person was restored just before it, counts as skipped', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
+    w.on.settle = () => void Object.assign(w.row!, { isDeleted: false, deletedAt: undefined });
+    const r = await w.task.runBatch(ctx());
+    expect([r.skipped, r.failed, w.published.length]).to.deep.equal([1, 0, 0]);
+  });
+
   it('someone restored before that keeps their chats: nothing is written', async () => {
     const w = world();
     w.on.heirOf = () => void Object.assign(w.row!, { isDeleted: false, deletedAt: undefined });
@@ -414,6 +444,7 @@ describe('userPurge janitor task', () => {
             { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
           ],
           getAny: async () => ({ _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED }),
+          holdRemoved: async () => ({}),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -553,6 +584,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
         users: () => ({
           stampDeletedAt: async () => 0,
           getAny: async (_o: string, id: string) => people.find((p) => p._id === id) ?? null,
+          holdRemoved: async (_o: string, id: string) => people.find((p) => p._id === id)?.purge ?? {},
           async listPurgeDue(_o: string, _c: Date, limit: number, after?: { deletedAt: Date; id: string }) {
             pages.push(after?.id);
             return people
@@ -608,6 +640,7 @@ describe('userPurge: an eligibility hook that fails', () => {
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [person(U1, 0), person(U2, 1)],
           getAny: async (_o: string, id: string) => person(id, id === U1 ? 0 : 1),
+          holdRemoved: async () => ({ heirUserId: HEIR }),
           setPurgeState: async (_o: string, id: string) => {
             writes.push(id);
             return true;
@@ -690,6 +723,7 @@ describe('userPurge: an eligibility hook that fails', () => {
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [{ ...person(U1, 0), purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000 } }],
           getAny: async () => person(U1, 0),
+          holdRemoved: async () => ({ heirUserId: HEIR }),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => {
             steps.push('hardDelete');
@@ -768,15 +802,17 @@ describe('userPurge: a batch the runner gives up on', () => {
   });
 
   it('a unit of work that starts only after the runner gave up writes and publishes nothing', async () => {
-    for (const purge of [undefined, retrying]) {
+    // A first request has a unit of its own before it, the one that marks the start.
+    for (const [purge, last, left] of [[undefined, 1, undefined], [undefined, 2, STARTED], [retrying, 1, retrying.requestedAt]] as const) {
       const controller = new AbortController();
       const w = world({ purge });
+      let units = 0;
       // The store waited for a session, or replays the unit, past the deadline.
-      w.on.unit = () => controller.abort(stopped());
+      w.on.unit = () => { if (++units === last) controller.abort(stopped()); };
       await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
       expect(w.calls).to.not.include('request');
       expect(w.published).to.have.length(0);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
+      expect(w.row?.purge?.requestedAt).to.equal(left);
     }
   });
 
@@ -817,6 +853,7 @@ describe('userPurge: a batch the runner gives up on', () => {
           },
           listPurgeDue: async () => [],
           getAny: async () => null,
+          holdRemoved: async () => null,
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -843,6 +880,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
             { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
           ],
           getAny: async () => ({ _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED }),
+          holdRemoved: async () => ({}),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -1091,7 +1129,9 @@ describe('userPurge: an erase that outruns the batch', () => {
 });
 
 describe('userPurge: erasing the documents of a batch the runner gave up on', () => {
+  beforeEach(() => setUserRepository({ getAny: async () => null } as never));
   afterEach(() => {
+    setUserRepository();
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();
@@ -1173,6 +1213,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [w.row!],
           getAny: async () => w.row,
+          holdRemoved: async () => w.row?.purge ?? null,
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -1188,7 +1229,9 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
 });
 
 describe("userPurge: the person's own documents", () => {
+  beforeEach(() => setUserRepository({ getAny: async () => null } as never));
   afterEach(() => {
+    setUserRepository();
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();

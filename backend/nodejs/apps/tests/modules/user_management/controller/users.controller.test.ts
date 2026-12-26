@@ -3178,7 +3178,8 @@ describe('UserController', () => {
       await deleting.deleteUser(req, res, next);
       expect(next.firstCall.args[0].message).to.equal(REMOVAL_NOT_FINISHED);
       expect([project.userId, transferOwners.callCount]).to.deep.equal(stops === 'project' ? [id, 0] : [heir, 1]);
-      transferOwners.resetHistory();
+      transferOwners.reset();
+      transferOwners.resolves(['s1']);
 
       await deleting.deleteUser(req, res, next);
       expect(next.calledOnce, 'the second delete finishes it').to.be.true;

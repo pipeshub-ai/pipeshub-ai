@@ -4314,6 +4314,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findById(mine._id))!.projectId, 'still in it').to.equal(project);
       for (const untouched of [theirs, otherProject]) expect(await visibility(untouched._id)).to.equal('project');
       expect(await repo.closeToProjects(org, user, [project]), 'again').to.equal(0);
+      // With the unit of work it is in: undone when that is.
+      const failed = await uow.run(async (tx) => {
+        expect(await repo.closeToProjects(org, user, [elsewhere], tx)).to.equal(1);
+        throw new Error('boom');
+      }, { org }).catch((error: Error) => error.message);
+      expect(failed).to.equal('boom');
+      if (fx.transactional) expect(await visibility(otherProject._id)).to.equal('project');
     });
 
     it("a person's deletion: their own sessions with whether they are shared; a shared one moves to an admin, who no longer holds a share", async () => {

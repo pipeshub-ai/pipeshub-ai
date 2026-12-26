@@ -122,6 +122,7 @@ export interface UserPurgeDeps {
     | 'stampDeletedAt'
     | 'listPurgeDue'
     | 'getAny'
+    | 'holdRemoved'
     | 'setPurgeState'
     | 'hardDeleteIfStillDeleted'
   >;
@@ -428,6 +429,32 @@ export function createUserPurgeTask(
     });
   };
 
+  /**
+   * Marks the erasure as started on the state as it is stored now, not on the page's: a delete that was repeated since
+   * the page was read may have added projects to it. Returns that state; null, with nothing written, when the account is
+   * no longer removed at `deletedAt`, was asked for meanwhile, or has another heir by now: the next run reads it anew.
+   */
+  const start = (
+    ctx: JanitorContext,
+    { orgId, _id: userId, purge }: UserDto,
+    deletedAt: Date,
+  ): Promise<UserPurgeState | null> =>
+    deps.unitOfWork().run(async (tx) => {
+      ctx.signal?.throwIfAborted();
+      const users = deps.users();
+      const stored = await users.holdRemoved(orgId, userId, deletedAt, tx);
+      if (
+        !stored ||
+        stored.requestedAt !== undefined ||
+        stored.heirUserId !== purge?.heirUserId
+      )
+        return null;
+      const next = { ...stored, ...NOT_SENT };
+      return (await users.setPurgeState(orgId, userId, deletedAt, next, tx))
+        ? stored
+        : null;
+    });
+
   /** One person's next step; returns what it counts as. */
   const advance = async (
     ctx: JanitorContext,
@@ -463,14 +490,11 @@ export function createUserPurgeTask(
       stillOurs();
       // Stored before a chat of theirs changes hands: from here on a restore is refused, as one that found their chats
       // with someone else could not give them back. When this stops before the request, the next run goes on from here.
-      const started = { ...user, purge: { ...purge, ...NOT_SENT } };
-      if (
-        !ctx.task.dryRun &&
-        !(await deps
-          .users()
-          .setPurgeState(orgId, userId, deletedAt, started.purge))
-      )
-        return 'skipped';
+      const stored = ctx.task.dryRun
+        ? purge
+        : await start(ctx, user, deletedAt);
+      if (!stored) return 'skipped';
+      const started = { ...user, purge: { ...stored, ...NOT_SENT } };
       const event = await purgeEvent(
         started,
         deletedAt,
@@ -488,10 +512,10 @@ export function createUserPurgeTask(
         started,
         deletedAt,
         {
-          ...purge,
+          ...stored,
           heirUserId: heir,
           requestedAt: now,
-          attempts: (purge.attempts ?? 0) + 1,
+          attempts: (stored.attempts ?? 0) + 1,
         },
         event,
       );
@@ -581,7 +605,7 @@ export function createUserPurgeTask(
       Array.isArray(result?.deleting) ? result.deleting.map(String) : undefined,
     );
     if (!event) return 'skipped';
-    await request(
+    const requested = await request(
       ctx,
       user,
       deletedAt,
@@ -595,7 +619,7 @@ export function createUserPurgeTask(
       },
       event,
     );
-    return 'waiting';
+    return requested ? 'waiting' : 'skipped';
   };
 
   return {
