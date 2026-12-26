@@ -449,7 +449,8 @@ describe('an answer that rests on what a service agent read, wherever it is judg
       const w = await world('its own run read it')
       const ver = String(oid())
       const { provenance, content, parts } = w.answer as unknown as { provenance: object; content: string; parts: object[] }
-      const other = store.addMessage(w.chat as never, {
+      const session = store.sessions.find((s) => String(s._id) === String(w.chat._id))!
+      const other = store.addMessage(session, {
         messageType: 'bot_response', requestedBy: dana, content, parts, citations: [], labelVer: ver, provenance: { ...provenance, ver },
         sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], readCut: true, tooMany: true, complete: false },
       } as never)
@@ -527,11 +528,11 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     }
     const chatOf = (over: object) => {
       const chat = store.addSession({ orgId, userId: dana, initiator: dana, title: 'Budget', isShared: true, sharedWith: [{ userId: carol, accessLevel: 'write' }], ...over } as never)
-      const add = (content: string, recordIds: string[]) => {
+      const add = (content: string, recordIds: string[], given: string[] = []) => {
         store.addMessage(chat, { messageType: 'user_query', content: 'budget?', authorUserId: dana } as never)
         return store.addMessage(chat, {
           messageType: 'bot_response', requestedBy: dana, content, parts: [{ type: 'text', content }], citations: [],
-          sourcesRead: { recordIds, complete: true }, sourcesGiven: { recordIds: [], complete: true },
+          sourcesRead: { recordIds, complete: true }, sourcesGiven: { recordIds: given, complete: true },
         } as never)
       }
       return { chat: chat as never as { _id: unknown; toObject(): object }, add }
@@ -563,7 +564,8 @@ describe('an answer that rests on what a service agent read, wherever it is judg
       it(`quotes it in ${whose} chat only while its page shows it, after an answer that read a source`, async () => {
         const { chat, add } = chatOf(over())
         add(FACT, [closed])
-        const answer = add(NEXT, [])
+        // Its run was given the answer before it.
+        const answer = add(NEXT, [], [closed])
         const onPage = async () => JSON.stringify(await pageFor(carol, chat)).includes(NEXT)
         mine = [closed]
         expect(await onPage()).to.equal(true)
@@ -571,6 +573,16 @@ describe('an answer that rests on what a service agent read, wherever it is judg
         mine = []
         expect(await onPage()).to.equal(false)
         expect(await quotedTo(chat, answer)).to.include({ excerpt: '', withheld: true })
+      })
+
+      it(`quotes it in ${whose} chat as its page shows it, after a closed answer its run was not given`, async () => {
+        const { chat, add } = chatOf(over())
+        add(FACT, [closed])
+        const answer = add(NEXT, [])
+        mine = []
+        const page = JSON.stringify(await pageFor(carol, chat))
+        expect(page).to.include(NEXT).and.not.include(FACT)
+        expect(await quotedTo(chat, answer)).to.include({ excerpt: NEXT })
       })
     }
   })
