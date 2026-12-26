@@ -2250,9 +2250,9 @@ export interface ChatSlot {
   agentStreamTools: string[] | null;
   /**
    * Project this thread is linked to (`/chat?projectId=…`), or null.
-   * Only used to seed `StreamChatRequest.projectId` on the first message of
-   * a brand-new chat — once `convId` is assigned, the session row is the
-   * source of truth and this field is not sent on follow-ups.
+   * Seeds `StreamChatRequest.projectId` on the first message of a brand-new
+   * chat; once `convId` is assigned the session row is the source of truth and
+   * this field is not sent. It follows the chat when it is moved.
    */
   projectId: string | null;
   /**
@@ -2479,6 +2479,8 @@ export interface ChatSlot {
   queue?: QueuedSend[];
   /** Text to give back to the composer (an edited queued question, a refused send); the composer takes it and clears it. */
   composerRestore?: string | null;
+  /** The texts `composerRestore` was joined from, oldest first, so that each is compared with the box on its own. */
+  composerRestoreTexts?: string[];
   /** The composer holds text: a queued question is edited only into an empty box. */
   composerHasText?: boolean;
 }

@@ -15,7 +15,7 @@ import { runFailureWords } from './run-failure-words';
 import { i18n } from '@/lib/i18n';
 import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, chatSwitches, projectOfChat } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
@@ -229,6 +229,7 @@ export function resolveAssistantFiltersForChatSubmit(
 
 type ComposerPicks = Pick<
   ReturnType<typeof useChatStore.getState>,
+  | 'addressProjectId'
   | 'projectScope'
   | 'projectKnowledgeScope'
   | 'projectKnowledgeScopeRestoredFor'
@@ -244,7 +245,8 @@ type ComposerPicks = Pick<
 
 /**
  * What the composer had picked when a question was sent, if its chat, agent or project was left before it could go
- * out: leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open.
+ * out: leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open. The
+ * project the address named goes with them: while a chat's own is not known, its switches are that project's.
  */
 function picksLeftBehind(
   slotId: string,
@@ -256,8 +258,11 @@ function picksLeftBehind(
   const project = projectOf(asked);
   const slot = now.slots[slotId];
   const sameAgent = !slot || (effectiveAgentIdForSlot(slot) ?? null) === agentId;
-  if (now.activeSlotId === slotId && sameAgent && (!project || projectOf(now) === project)) return undefined;
+  const { addressProjectId } = asked;
+  const samePlace = now.addressProjectId === addressProjectId && (!project || projectOf(now) === project);
+  if (now.activeSlotId === slotId && sameAgent && samePlace) return undefined;
   return {
+    addressProjectId,
     projectScope: asked.projectScope,
     projectKnowledgeScope: asked.projectKnowledgeScope,
     projectKnowledgeScopeRestoredFor: asked.projectKnowledgeScopeRestoredFor,
@@ -340,7 +345,10 @@ export function buildStreamChatRequestForSlot(
     (currentState.settings.queryMode === 'agent' || Boolean(toolApproval) || Boolean(options?.agentMode));
   // Project context is hydrated from the URL/workspace (`useProjectScopeHydration`), the same
   // way `agentId` is read from the URL above. The server re-applies the allow-list regardless.
-  const projectScope = effectiveAgentId ? null : currentState.projectScope;
+  const chatProjectId = effectiveAgentId ? null : projectOfChat(currentState, currentSlot);
+  // Not the one of a project the chat was just moved out of.
+  const projectScope =
+    chatProjectId && currentState.projectScope?.projectId === chatProjectId ? currentState.projectScope : null;
   // What was narrowed for the slot's project before this page read that project (handed over by the project page, or
   // restored from the chat's last question): it holds for a question asked meanwhile.
   const pickAhead =
@@ -349,14 +357,11 @@ export function buildStreamChatRequestForSlot(
     Boolean(currentSlot.projectId) &&
     currentState.projectKnowledgeScopeRestoredFor === currentSlot.projectId;
   const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
-  const projectIdForCaps = effectiveAgentId
-    ? null
-    : currentSlot.projectId ?? projectScope?.projectId ?? null;
 
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? assistantStreamTools(currentState, projectIdForCaps)
+      ? assistantStreamTools(currentState, chatProjectId)
       : null;
 
   const toolCatalog = effectiveAgentId
@@ -442,7 +447,7 @@ export function buildStreamChatRequestForSlot(
   // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
   // nothing else picked or named the question is not sent, since without a source it would ask everything.
   const plain = isPlainChat(currentState, slotId, effectiveAgentId);
-  const noSource = isWebSearch || (isUniversalAgentMode && !currentState.settings.agentCapabilities.internalSearch);
+  const noSource = isWebSearch || (isUniversalAgentMode && !chatSwitches(currentState, currentSlot).internalSearch);
   const resent = plain && stored ? openTurnScope(stored, noSource) : stored;
   if (resent === null) return null;
   const allClosed =
@@ -591,15 +596,12 @@ export function buildStreamChatRequestForSlot(
           // that "no filter" meaning and needlessly re-approach the
           // request-size cap on agents with many multi-action toolsets.
           ...(toolsSel !== null ? { agentStreamTools: streamTools } : {}),
-          agentCapabilities: currentState.scopedAgentCapabilities[effectiveAgentId]
-            ?? { internalSearch: true, webSearch: true },
+          agentCapabilities: chatSwitches(currentState, currentSlot, effectiveAgentId),
         }
       : isUniversalAgentMode
         ? {
             ...(toolsSel !== null ? { agentStreamTools: streamTools } : {}),
-            agentCapabilities: projectIdForCaps
-              ? projectAgentCapabilities(currentState.scopedAgentCapabilities, projectIdForCaps)
-              : currentState.settings.agentCapabilities,
+            agentCapabilities: chatSwitches(currentState, currentSlot),
           }
         : {}),
     ...(toolApproval ? { toolApproval } : {}),

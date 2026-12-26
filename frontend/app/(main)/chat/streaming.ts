@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, chatSwitches, projectOfChat } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -2525,9 +2525,11 @@ export async function streamRegenerateForSlot(
     if (edit?.attachments?.length) giveBackWithFiles(editBoxSlotId, edit, i18n.t('chat.editNotSaved'));
     else if (edit) giveBackText(editBoxSlotId, edit.query);
   };
+  // Read once: the check below and the request go by the same switches, though the wait for the models may change them.
+  const chatCaps = chatSwitches(store, slot);
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
-  if (isPlainChat(store, slotId) && !looksInNoSource(store.settings)) {
+  if (isPlainChat(store, slotId) && !looksInNoSource(store, slotId)) {
     const asked = originalFilters ?? store.settings.filters;
     if (nothingOpenIn(asked, store.collectionMetaCache)) {
       const here = await askedAgainHere(asked, slotId);
@@ -2617,8 +2619,8 @@ export async function streamRegenerateForSlot(
   const regenCtxKey = ctxKeyFromAgent(threadAgentId ?? null);
   // The tools picked when the regenerate was asked: leaving the chat while the models load clears the pick, and none
   // picked means all of them.
-  const { agentStreamTools: agentToolsSel, projectScope } = store;
-  const regenProjectId = slot.projectId ?? projectScope?.projectId ?? null;
+  const agentToolsSel = store.agentStreamTools;
+  const regenProjectId = projectOfChat(store, slot);
   const toolsSel = assistantStreamTools(store, regenProjectId);
   let resolvedModel: ModelOverride | null =
     modelOverride ?? getEffectiveModel(regenCtxKey);
@@ -3063,8 +3065,7 @@ export async function streamRegenerateForSlot(
       const regenTools = agentToolsSel === null
         ? undefined
         : [...new Set(agentToolsSel.map(stripInstancePrefix))];
-      const scopedCaps = useChatStore.getState().scopedAgentCapabilities[threadAgentId]
-        ?? { internalSearch: true, webSearch: true };
+      const scopedCaps = chatSwitches(useChatStore.getState(), slot, threadAgentId);
       const agentRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamAgentRegenerate(
         threadAgentId,
@@ -3102,9 +3103,6 @@ export async function streamRegenerateForSlot(
       const askedNarrowed = (
         slot.messages[questionIndexOf(slot.messages, messageId)]?.metadata?.custom as { appliedFilters?: AppliedFilters } | undefined
       )?.appliedFilters?.narrowed;
-      const regenCaps = regenProjectId
-        ? projectAgentCapabilities(useChatStore.getState().scopedAgentCapabilities, regenProjectId)
-        : store.settings.agentCapabilities;
       const assistantRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamRegenerate(slot.convId, messageId, regenerateCallbacks, {
         modelKey: resolvedModel.modelKey,
@@ -3116,7 +3114,7 @@ export async function streamRegenerateForSlot(
         // unless it says that nobody narrowed them.
         ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) && askedNarrowed !== false ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
-        ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
+        ...(isUniversalAgent ? { agentCapabilities: chatCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),
         // A regenerate is never a new conversation: the field says which executor it keeps.
         ...chatHarnessField(turnHarnessChoice(useChatStore.getState().slots[slotId], store.settings.queryMode, false)),
