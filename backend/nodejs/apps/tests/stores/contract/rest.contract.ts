@@ -296,6 +296,26 @@ export function describeRemainingContract(
       expect(none.total).to.equal(0);
     });
 
+    it('upsertMembers with ownerUserId writes nothing once the project is someone else\'s', async () => {
+      const [org, owner, next, u] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Passed on' });
+      const add = () => projects.upsertMembers(p._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner, { ownerUserId: owner });
+      await projects.transferOwner(org, owner, next, [p._id]);
+      expect(await add()).to.equal(null);
+      expect((await projects.getLive(p._id))?.members).to.deep.equal([]);
+      await projects.transferOwner(org, next, owner, [p._id]);
+      expect((await add())?.members.map((m) => m.principalId)).to.deep.equal([u]);
+    });
+
+    it('upsertMembers with onlyNew adds who is missing and leaves the role of who is there', async () => {
+      const [org, owner, there, missing] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Onlynew' });
+      const row = (principalId: string, role: 'viewer' | 'editor') => ({ principalId, principalType: 'user' as const, role });
+      await projects.upsertMembers(p._id, [row(there, 'editor')], owner);
+      const after = await projects.upsertMembers(p._id, [row(there, 'viewer'), row(missing, 'viewer')], owner, { onlyNew: true });
+      expect(after!.members.map((m) => [m.principalId, m.role])).to.deep.equal([[there, 'editor'], [missing, 'viewer']]);
+    });
+
     it('updates only the given fields; a key set to undefined clears the stored value', async () => {
       const owner = fx.newId();
       const p = await projects.create(fx.newId(), owner, { ...base, name: 'U', description: 'd' });
@@ -494,6 +514,20 @@ export function describeRemainingContract(
       await projects.claimLinkedKb(linked._id, null, 'kb-1');
       const found = await projects.listWithLinkedKbForMember(org, u);
       expect(found.map((p) => p._id)).to.deep.equal([linked._id]);
+      const gone = await projects.create(org, owner, { ...base, name: 'G' });
+      await projects.claimLinkedKb(gone._id, null, 'kb-2');
+      const ids = async (o: string, only?: string[]) => (await projects.listWithLinkedKb(o, only)).map((p) => p._id);
+      expect(await ids(org)).to.deep.equal([linked._id, gone._id].sort());
+      expect(await ids(org, [gone._id, plain._id])).to.deep.equal([gone._id]);
+      expect(await ids(org, [])).to.deep.equal([]);
+      await projects.markDeleted(gone._id, owner);
+      const [only] = await projects.listWithLinkedKb(org);
+      expect([only?._id, only?.userId, only?.linkedKnowledgeBaseId]).to.deep.equal([linked._id, owner, 'kb-1']);
+      expect(only?.members.map((m) => [m.principalId, m.role])).to.deep.equal([[u, 'viewer']]);
+      // Another organisation finds none of them, by listing or by id.
+      const other = fx.newId();
+      expect(await ids(other)).to.deep.equal([]);
+      expect(await ids(other, [linked._id])).to.deep.equal([]);
       expect((await projects.listAccessibleIds(org, u, [])).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect(await projects.listAccessibleIds(org, fx.newId(), [])).to.deep.equal([]);
       expect((await projects.removeUserFromAll(org, u)).sort()).to.deep.equal([linked._id, plain._id].sort());

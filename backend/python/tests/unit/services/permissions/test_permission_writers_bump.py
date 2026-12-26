@@ -188,11 +188,10 @@ NO_BUMP = {
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
-    "services/principal_lifecycle/user_handover.py::write": "the write of `_give_back_team`, which bumps after the commit",
-    "services/principal_lifecycle/user_handover.py::drop_membership": (
-        "a former owner's edge to a collection: the restore's process_event bumps after it; in the one-off startup repair a "
-        "cached scope expires with its entry TTL"
-    ),
+    "services/principal_lifecycle/user_transfer.py::drop_membership": "a membership, of a removed person during the hand-over; `give_back_handover` bumps for them and for the heir",
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
+    "scripts/leftover_memberships.py::write": "an operator's removal of a leftover membership: `remove` bumps after the commit, and when it failed",
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -303,7 +302,8 @@ CREATE_NO_BUMP = {
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
-    "services/principal_lifecycle/user_handover.py::write": "the write of `_give_back_team`, which bumps after the commit",
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
     "services/principal_lifecycle/user_transfer.py::_give_team": "a deleted user's team going to an heir: `transfer_user_ownership` bumps after the commit",
     "services/principal_lifecycle/user_transfer.py::write": "the write of `_give_team`: `transfer_user_ownership` bumps after the commit",
     "api/routes/agent.py::clone_agent_template": AGENT,

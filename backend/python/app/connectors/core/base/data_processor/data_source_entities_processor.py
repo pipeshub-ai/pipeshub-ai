@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import logging
 import uuid
 from collections.abc import (
     AsyncIterator,
@@ -140,6 +141,8 @@ from app.exceptions.graph_db_exceptions import (
     GraphMemoryLimitError,
     RecordSchemaNarrowError,
 )
+from app.models import content_state
+from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import (
     AppMetadata,
     AppRole,
@@ -193,6 +196,7 @@ from app.services.graph_db.common.utils import (
     positive_min,
     record_created_at_insert_only,
 )
+from app.services.graph_db.conditions import EQ, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     FolderChangedDuringDelete,
@@ -481,6 +485,9 @@ _MAX_ANCESTOR_HOPS = 32
 # Records written per transaction by on_new_records: one commit per slice rather
 # than per statement, bounded so a slice stays inside the transaction timeout.
 _RECORDS_PER_TRANSACTION = 100
+# Records one content-state read or write covers: a large space is stated in bounded statements, and since only
+# changed states are written, a run stopped part way picks up where it stopped.
+CONTENT_STATE_BATCH = 1_000
 # A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
@@ -6317,6 +6324,38 @@ class DataSourceEntitiesProcessor:
         except Exception as e:
             self._log_failure(f"Failed to publish reindex events: {str(e)}", e)
             raise e
+
+    async def set_content_states(self, connector_id: str, states: Mapping[str, ContentState]) -> int:
+        """Store each record's content state (record id -> state) where it holds another one, and only on this
+        connector's records: per ``CONTENT_STATE_BATCH`` records, one read of what is stored, then one batched write,
+        which moves each written record's change marker so the record index sees it. Returns how many changed; a failed
+        read or write raises, so the caller can hold its checkpoint, and the batches before it stay written. Nothing is
+        written while ``CONTENT_STATE_WRITE`` is off."""
+        if not content_state.CONTENT_STATE_WRITE or not states:
+            return 0
+        graph = self.data_store_provider.graph_provider
+        records = CollectionNames.RECORDS.value
+        ids = sorted(states)
+        changed_total = written_total = 0
+        for start in range(0, len(ids), CONTENT_STATE_BATCH):
+            batch = ids[start:start + CONTENT_STATE_BATCH]
+            stored = await graph.get_nodes_by_field_in(
+                records, "_key", batch, return_fields=["_key", CONTENT_STATE_PROPERTY], raise_on_error=True,
+            )
+            held = {str(node.get("_key")): node.get(CONTENT_STATE_PROPERTY) for node in stored}
+            changed = {
+                record_id: {CONTENT_STATE_PROPERTY: states[record_id].value}
+                for record_id in batch if record_id in held and held[record_id] != states[record_id].value
+            }
+            if not changed:
+                continue
+            written = await graph.update_nodes_if(records, changed, [Cond("connectorId", EQ, connector_id)])
+            changed_total += len(changed)
+            written_total += len(written)
+        if changed_total:
+            log_event(self.logger, "content_state.written", level=logging.DEBUG, connector_id=connector_id,
+                      asked=len(states), changed=changed_total, written=written_total)
+        return written_total
 
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
         """Note records a connector keeps as stored without writing them as seen by the full

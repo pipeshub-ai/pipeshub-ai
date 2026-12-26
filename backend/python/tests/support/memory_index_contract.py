@@ -1254,6 +1254,22 @@ class MemorySearchContract:
         answer = await self._search(world, "topic", limit=2, said=empty)
         assert answer.outcome is SearchOutcome.RESULTS and len(answer.items) == 2 and all(f.outside_period for f in answer.items)
 
+    async def test_b2_recall_s_search_keeps_to_the_person_s_words_inside_and_outside_the_period(self, world: World) -> None:
+        """``recall_memories`` asks for 50 candidates of the person's own words in a period: an answer never takes a place,
+        not inside the period nor among the nearest parts outside it that fill a short result."""
+        for n, (day, speaker) in enumerate([(0, "user"), (10, "assistant"), (11, "user"), (30, "assistant"), (31, "user")], 1):
+            world.authority.put(world.org, world.item(PERSON, n, canonical_line=f"the offsite venue, note {n}",
+                                                      said_at_ms=SAID_AT_MS + day * DAY_MS, speaker=speaker, spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        period = SaidRange(SAID_AT_MS + 9 * DAY_MS, SAID_AT_MS + 21 * DAY_MS)
+        answer = await self._search(world, "the offsite venue", limit=50, said=period, speakers=("user",))
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ()
+        assert [(f.hit.part_id, f.outside_period) for f in answer.items][:1] == [("item-3", False)]
+        assert sorted(f.hit.part_id for f in answer.items if f.outside_period) == ["item-1", "item-5"]
+        assert {f.hit.speaker for f in answer.items} == {"user"}
+
     async def test_v14_none_only_once_the_index_has_caught_up(self, world: World) -> None:
         answer = await self._search(world, "anything", seq=0)
         assert (answer.outcome, answer.reasons, answer.items) == (SearchOutcome.NONE, (), ())
