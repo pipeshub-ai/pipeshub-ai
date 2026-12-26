@@ -3979,6 +3979,29 @@ class TestContentState:
         assert connector.connector_declaration() is None
 
 
+    async def test_with_the_switch_off_a_page_brought_back_adds_no_read_that_could_hold_the_checkpoint(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(content_state, "CONTENT_STATE_WRITE", False)
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))
+        await connector._sync_spaces_content([ENG])
+        assert "11" not in db.records
+
+        search.indexed = {"10": v1_page("10"), "11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        connector._sync_problems = []
+        # Every batch lookup fails; the listing's own lookup falls back to one read per item.
+        monkeypatch.setattr(db, "get_records_by_external_ids", AsyncMock(side_effect=RuntimeError("database unavailable")))
+
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" in db.records
+        assert not any("couldn't check or remove" in p for p in connector._sync_problems), (
+            "a step that writes nothing while the switch is off fails no sync and holds no checkpoint"
+        )
+
+
 def test_the_declaration_names_content_state_from_the_version_that_first_writes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

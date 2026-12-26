@@ -364,7 +364,10 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   (`engine.split_archived`), whatever the connector, applied on every path
   that lists records: the count, the recall check (an archived hit is never
   a possible match) and text alone (archived hits leave the ranking after it
-  is made, with a line that has no number). Search ranking does not read it,
+  is made, with a line that has no number; a phrase counted over the whole
+  scope counts only texts a live, readable, not archived record holds, so
+  its "at least" stays a lower bound; when those rows cannot be read nothing
+  is listed and the call says it failed). Search ranking does not read it,
   and `content_state` is never a recall search word. Confluence Cloud writes
   the state from the space listing its removal check reads on every sync,
   after it has synced back

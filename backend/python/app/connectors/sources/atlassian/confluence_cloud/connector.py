@@ -167,6 +167,7 @@ from app.ee.permission_sync.confluence_cloud import (
     ID_SEARCH_CHUNK,
     ConfluenceCloudPermissionsMixin,
 )
+from app.models import content_state
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -3342,6 +3343,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         looked up in the store. Batched writes per space and type, of only the states that changed.
         False when it failed, so the caller holds the checkpoint and the next sync writes them.
         """
+        # Checked before the lookup of recovered records too: a step that writes nothing must not fail the sync.
+        if not content_state.CONTENT_STATE_WRITE:
+            return True
         try:
             if recovered - {r.external_record_id for r in stored}:
                 found = await self.data_entities_processor.get_records_by_external_ids(

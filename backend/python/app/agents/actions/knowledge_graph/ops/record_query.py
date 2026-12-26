@@ -68,6 +68,8 @@ from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
+    is_archived,
+    leaves_out_archived,
     row_view,
     run_record_query,
     split_archived,
@@ -139,7 +141,7 @@ from app.utils.logging_fields import log_event
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -637,8 +639,14 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     except RuntimeError:
         outcome = TextOutcome(TextStep.DID_NOT_RUN, reason="failed")
     else:
-        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid)
-    records = await _records_by_id(state, context, outcome.ranked)
+        keep = _phrase_holders_shown(state, context) if leaves_out_archived(query) else None
+        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid,
+                                      keep_holders=keep)
+    try:
+        records = await _records_by_id(state, context, outcome.ranked)
+    except Exception:  # without the rows the archived ones cannot be told apart, so nothing is listed
+        logger.warning("find_records text rows: read failed", exc_info=True)
+        return False, LOOKUP_FAILED_MSG
     # The policy the main query applies: a request without people and companies shows neither, whichever path ran.
     people = knowledge_graph_policy_in(state).people_and_companies
     # Left out as the counted route leaves them out, after ranking so the order is search's.
@@ -659,20 +667,31 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
 
 async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
     """The rows of records search returned, read as the record query reads rows. The search checked them, and they
-    pass the access check again here: a record fact is read only with its proof. A failed check raises."""
+    pass the access check again here: a record fact is read only with its proof. A failed check or read raises: a
+    record listed without its row could be one the answer leaves out."""
     if not ids:
         return {}
     proof = await admit(state["graph_provider"], context, ids)
     if not proof.ids:
         return {}
-    try:
-        rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
-    except Exception:  # the ranking stands without rows; they are listed by id
-        logger.warning("find_records text rows: read failed", exc_info=True)
-        # Only the records the check admitted now: one whose grant left since the search is never listed.
-        admitted = set(proof.ids)
-        return {i: {"_key": i} for i in ids if i in admitted}
+    rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
     return {str(r["_key"]): r for r in rows}
+
+
+def _phrase_holders_shown(state: ChatState, context: EntityAccessContext) -> Callable[[set[str]], Awaitable[set[str]]]:
+    """For a phrase counted over the user's scope: of the virtual records holding it, those held by a live record the user
+    can open that the answer does not leave out as archived. A text whose only readable holders are archived is not counted,
+    as the ranking does not list them."""
+    graph = state["graph_provider"]
+
+    async def keep(virtual_record_ids: set[str]) -> set[str]:
+        holders = await graph.get_virtual_record_holders(sorted(virtual_record_ids), context.org_id)
+        ids = sorted({str(h["id"]) for held in holders.values() for h in held if not h.get("isDeleted")})
+        rows = await _records_by_id(state, context, ids)
+        shown = {i for i, row in rows.items() if not is_archived(row)}
+        return {v for v, held in holders.items() if any(str(h["id"]) in shown for h in held)}
+
+    return keep
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
