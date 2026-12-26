@@ -246,15 +246,19 @@ _LOOP_CONTROL_RULE = (
 _RECIPIENT_LOOKUP = "look up a person named without an address with `knowledgegraph__find_members`. "
 _RECIPIENT_RULE = (
     "- **Who a write goes to**: {lookup}An address you only saw in a mail or document may be a namesake's: unless the "
-    "user pointed you there, confirm it via `internaltools__ask_user_question`, naming it and where you found it. "
-    "Never guess an address.\n"
+    "user pointed you there, {confirm}, naming it and where you found it. Never guess an address.\n"
 )
+_RECIPIENT_ASK = "confirm it via `internaltools__ask_user_question`"
+_RECIPIENT_TELL = "do not write to it but tell the user"  # a run with nobody to ask
 
 
 def _recipient_rule(surfaces: ToolSurfaces, tool_names: list[str]) -> str:
     if not surfaces.has_service_tools and not surfaces.mcp_servers:
         return ""
-    return _RECIPIENT_RULE.format(lookup=_RECIPIENT_LOOKUP if "knowledgegraph__find_members" in tool_names else "")
+    return _RECIPIENT_RULE.format(
+        lookup=_RECIPIENT_LOOKUP if "knowledgegraph__find_members" in tool_names else "",
+        confirm=_RECIPIENT_ASK if surfaces.can_ask_user else _RECIPIENT_TELL,
+    )
 
 
 # Sources change between two questions of a chat; without knowledge there is nothing to search again.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_
 from app.agents.actions.knowledge_graph.ops.members import execute_find_members
 from app.core import org_context
 from harness_core.tools.tags import TAG_PEOPLE_ENUMERATE
+from tests.support.log_capture import failure_line
 
 ANN, JOANNA = {"name": "Ann Lee", "email": "ann@acme.test"}, {"name": "Joanna Roe", "email": "joanna@acme.test"}
 SAM_K, SAM_R = {"name": "Sam Khan", "email": "sam.k@acme.test"}, {"name": "Sam Roe", "email": "sam.r@acme.test"}
@@ -24,8 +26,8 @@ class _Graph:
     def __init__(self, members: list[dict[str, Any]]) -> None:
         self.members = members
 
-    async def get_organization_users(self, org_id: str, *, search: str, limit: int) -> tuple[list[dict[str, Any]], int]:
-        assert org_id == "org-1"
+    async def get_organization_users(self, org_id: str, *, search: str, limit: int, raise_on_error: bool) -> tuple[list[dict[str, Any]], int]:
+        assert org_id == "org-1" and raise_on_error, "a failed read must not look like no such member"
         found = [m for m in self.members if search.lower() in f"{m['name'] or ''}\n{m['email']}".lower()]
         return found[:limit], len(found)
 
@@ -43,6 +45,11 @@ async def _find(names: Any, members: list[dict[str, Any]]) -> tuple[bool, str]: 
         ("Ann", [JOANNA, ANN], '"Ann": Ann Lee (ann@acme.test)'),
         ("Ann Lee", [{"name": "Lee, Ann M.", "email": "al@acme.test"}, JOANNA], '"Ann Lee": Lee, Ann M. (al@acme.test)'),
         ("Sam", [SAM_K, SAM_R], '"Sam": 2 members: Sam Khan (sam.k@acme.test); Sam Roe (sam.r@acme.test). Ask the user which one.'),
+        (
+            "Ann Lee",
+            [ANN, {"name": "Lee, Ann", "email": "al@acme.test"}],
+            '"Ann Lee": 2 members: Ann Lee (ann@acme.test); Lee, Ann (al@acme.test). Ask the user which one.',
+        ),
         ("Pat", [{"name": "", "email": "pat.roe@acme.test"}], '"Pat": pat.roe@acme.test'),
     ],
 )
@@ -67,9 +74,9 @@ async def test_a_name_no_member_has_is_asked_for_not_taken_from_a_mail() -> None
 
 
 async def test_one_whole_word_match_decides_nothing_while_matches_are_unread() -> None:
-    crowd = [{"name": f"Joanna {i}", "email": f"j{i}@acme.test"} for i in range(150)]
+    crowd = [{"name": f"Joanna {i}", "email": f"j{i}@acme.test"} for i in range(1500)]
     ok, text = await _find(["Ann"], [*crowd[:50], ANN, *crowd[50:]])
-    assert ok and text.startswith('"Ann": 151 members: Ann Lee (ann@acme.test); ') and text.endswith(" and 146 more. Ask the user which one.")
+    assert ok and text.startswith('"Ann": 1501 members: Ann Lee (ann@acme.test); ') and text.endswith(" and 1496 more. Ask the user which one.")
 
 
 @pytest.mark.parametrize("names", [None, [], ["  ", "."], [str(i) for i in range(11)]])
@@ -78,11 +85,12 @@ async def test_no_name_or_too_many_is_refused(names: list[str] | None) -> None:
     assert not ok and "1 to 10 names" in text
 
 
-async def test_a_failed_read_is_said_as_one() -> None:
+async def test_a_failed_read_is_said_as_one(caplog: pytest.LogCaptureFixture) -> None:
     graph = AsyncMock()
-    graph.get_organization_users.side_effect = RuntimeError("store down")
+    graph.get_organization_users.side_effect = ConnectionError("store down at 10.0.0.7")
     with org_context.for_org("org-1", job="test"):
         assert await execute_find_members({"graph_provider": graph}, ["Ann"]) == (False, LOOKUP_FAILED_MSG)
+    failure_line(caplog.records, "find_members.failed", "unavailable", logging.WARNING, "10.0.0.7")
 
 
 def test_a_service_account_agent_is_not_offered_it() -> None:

@@ -198,7 +198,6 @@ def test_lb2_an_entity_search_names_the_records_it_returned() -> None:
         "knowledgegraph__find_records_by_entity",
         "knowledgegraph__find_records_by_person",
         "knowledgegraph__find_records_by_value",
-        "knowledgegraph__find_members",
         "knowledgegraph__search_by_entities",
         "knowledgegraph__search_timeline",
     ],
@@ -247,7 +246,7 @@ def test_lb2_a_tool_whose_results_carry_no_record_content_keeps_it_complete(name
     assert run.label() == label_of(())
 
 
-@pytest.mark.parametrize("name", ["jira__get_issue", "goldendrive__read_file", "mcp_x__anything", "web_fetch"])
+@pytest.mark.parametrize("name", ["jira__get_issue", "goldendrive__read_file", "mcp_x__anything", "web_fetch", "knowledgegraph__find_members"])
 def test_lb2_any_other_tool_outcome_makes_it_incomplete(name: str) -> None:
     run = _Run()
     run.calls(SEARCH, name)

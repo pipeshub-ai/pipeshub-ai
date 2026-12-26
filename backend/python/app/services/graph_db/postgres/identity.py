@@ -357,9 +357,10 @@ class IdentityMixin(PgBase):
               AND (NOT $2 OR coalesce((u.doc->>'isActive')::boolean, false))""", [current_org_id(), active], tid)
         return [_arango(_doc(r["doc"]), "users") for r in rows]
 
-    @_soft(lambda: ([], 0))
+    @_soft(lambda: ([], 0), flag=True)
     async def get_organization_users(self, org_id: str, search: str | None = None, page: int = 1, limit: int = 100,
-                                     transaction: str | None = None, *, include_service_accounts: bool = False) -> tuple[list[dict], int]:
+                                     transaction: str | None = None, *, include_service_accounts: bool = False,
+                                     raise_on_error: bool = False) -> tuple[list[dict], int]:
         if not self._mine(org_id):
             return [], 0
         org = current_org_id()
