@@ -635,3 +635,22 @@ class TestAReadJoinsTheShownRecords:
 
         a, b, c, d = (_text_record(r, r) for r in ("a", "b", "c", "d"))
         assert records_shown([a, b, c, d], unread={"b"}, kept_text={"c": "", "d": "part of d"}) == [a, d]
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_only_read_a_record_has_a_grounding_hit_for_it(self) -> None:
+        from app.harness.grounding import hits_from_state
+        from app.utils.chat_helpers import CitationRefMapper
+
+        record = _text_record("rec-1", "Quarterly Plan")
+        ctx = _make_context(tool_state={"tool_records": []})
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool",
+            return_value=_fake_tool_returning([record]),
+        ):
+            await execute_fetch_record(
+                context=ctx, virtual_records={"vr-rec-1": record},
+                citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        hits = hits_from_state(ctx.tool_state)
+        assert [(h.name, h.record_id) for h in hits] == [("Quarterly Plan", "rec-1")]

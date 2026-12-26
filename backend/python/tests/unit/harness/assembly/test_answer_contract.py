@@ -97,6 +97,15 @@ def test_ac1_recorded_hits_do_not_hold_the_subject_and_near_matches_are_named() 
     assert (found.status, found.relevant, found.near, found.sources) == ("found", 1, (), ("saas-launch-plan",))
 
 
+def test_ac1_a_shown_record_is_a_hit_in_either_shape_the_run_holds_it_in() -> None:
+    # A listing holds the graph's record (recordName); a read, a timeline and a live file hold the stored one (record_name).
+    listed = {"_key": "rec-1", "recordName": "SaaS Launch Plan"}
+    read = {"id": "rec-2", "virtual_record_id": "vr-2", "record_name": "SaaS Launch Retro"}
+    hits = hits_from_state({"tool_records": [listed, read]})
+    assert [(h.name, h.record_id) for h in hits] == [("SaaS Launch Plan", "rec-1"), ("SaaS Launch Retro", "rec-2")]
+    assert assess("SaaS launch retro", hits, searches=1).status == "found"
+
+
 def test_ac1_nothing_searched_or_a_failed_search_says_nothing_is_missing() -> None:
     assert assess(None, [Hit("a", "a")], searches=3).status == "unchecked"
     assert assess("SAAS launch", [], searches=0).status == "unchecked"

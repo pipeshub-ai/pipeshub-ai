@@ -209,6 +209,8 @@ def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
                 record_id=str(meta.get("recordId") or meta.get("virtualRecordId") or ""),
             )
         )
+    from app.utils.chat_helpers import as_blob_record
+
     shown = {h.record_id for h in hits if h.record_id}
     for record in cast("list[Any]", tool_state.get("tool_records") or []):
         if not isinstance(record, dict):
@@ -216,7 +218,9 @@ def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
         record_id = str(record.get("_id") or record.get("_key") or record.get("id") or "")
         if record_id and record_id in shown:
             continue
-        name = str(record.get("recordName") or record.get("name") or "")
+        # A listing holds the graph's record and a read, a timeline or a live file the stored one; read both in the
+        # stored shape, as the citations built from these records do.
+        name = str(as_blob_record(record).get("record_name") or record.get("name") or "")
         if name:
             hits.append(Hit(name=name, text=name, record_id=record_id))
     return hits
