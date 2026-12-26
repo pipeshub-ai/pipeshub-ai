@@ -56,16 +56,22 @@ from app.utils.logger import create_logger
 logger = create_logger("json_parser")
 
 # A string literal (kept whole, so `//` inside one stays) or a `//` / `/* */` comment.
-_JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# One that is never closed runs to the end of the text: tried again from every later opener, a file of openers would
+# cost the square of its size.
+_STRING = r'"(?:\\.|[^"\\])*(?:"|\\?\Z)'
+_JSONC_TOKEN = re.compile(_STRING + r'|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
 # A string literal, or a comma that only precedes a closing bracket.
-_TRAILING_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', re.S)
+_TRAILING_COMMA = re.compile(_STRING + r'|,(?=\s*[}\]])', re.S)
 # What servers put before a JSON body so a script tag cannot read it: `)]}'` (Google), `for(;;);`, `while(1);`.
 _XSSI_PREFIX = re.compile(r"\A\s*(?:\)\]\}'|for\s*\(\s*;\s*;\s*\)\s*;?|while\s*\(\s*1\s*\)\s*;?)[ \t]*\r?\n?")
 
 
 def _keep_strings(match: re.Match[str]) -> str:
     # A space for what is taken out, so the tokens either side stay apart: ``[1/* c */2]`` is not ``[12]``.
-    return match.group(0) if match.group(0).startswith('"') else " "
+    token = match.group(0)
+    # A comment that is never closed stays, so the text is still refused as not JSON.
+    unclosed = token.startswith("/*") and (len(token) < len("/**/") or not token.endswith("*/"))
+    return token if token.startswith('"') or unclosed else " "
 
 
 def _loads_allowing_comments(text: str) -> object:

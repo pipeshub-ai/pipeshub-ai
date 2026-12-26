@@ -18,9 +18,9 @@ class PipeshubArtifactDecision(BaseModel):
     )
     artifact_id: Annotated[StrictStr, Field(alias='artifactId', min_length=1)]
     status: Literal['readable', 'denied', 'unresolved']
-    open_versions: Annotated[
-        list[common.PosInt] | None, Field(alias='openVersions')
-    ] = None
+    open_versions: Annotated[list[common.PosInt] | None, Field(alias='openVersions')] = (
+        None
+    )
 
 
 class PipeshubSourceDecision(BaseModel):

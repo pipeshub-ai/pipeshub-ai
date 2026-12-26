@@ -155,6 +155,7 @@ const OLD_VER = nextId()
 ;(regenerated.labelHistory as unknown[]).push({
   ver: OLD_VER,
   runId: 'run-1',
+  steps: [{ type: 'text' }],
   provenance: { ...(regenerated.provenance as Record<string, unknown>), ver: OLD_VER, direct: { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] } },
   retiredAt: T1,
 })

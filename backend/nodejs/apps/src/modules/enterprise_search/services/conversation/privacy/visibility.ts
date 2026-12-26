@@ -4020,7 +4020,7 @@ const epochDigestFor = async (
 
 /**
  * The parts of one stored row a stored verdict depends on beside the check's digest: its text, its share, whom a
- * share with people names, and who asked for it.
+ * share with people names, and who asked for it. A label verdict that comes to read `sourcesGiven` must add it here.
  */
 const rowDigest = (row: ReaderRow, asker: string | undefined): string =>
   epochDigestOf([
