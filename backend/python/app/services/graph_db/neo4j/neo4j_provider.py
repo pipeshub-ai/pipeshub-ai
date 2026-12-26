@@ -17014,13 +17014,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
                 "__KB_EDGE_OK__", _kb_edge_role_ok("kbPerm"))
 
+            # Seconds to plan. The app list travels in a map, as in `_kh_query`, so that one cached plan serves users
+            # with any number of apps. The share types stay a plain list: their number never changes.
             access_results = await self.client.execute_query(
-                access_query,
+                self._kh_lists_in_map(access_query, ("user_apps_ids",)),
                 parameters={
                     "user_key": user_key,
                     "record_id": record_id,
                     "org_id": org_id,
-                    "user_apps_ids": user_apps_ids,
+                    self._KH_LISTS: {"user_apps_ids": user_apps_ids},
                     "kb_connector_name": Connectors.KNOWLEDGE_BASE.value,
                     "org_share_types": list(ORG_SHARE_PERMISSION_TYPES),
                 },

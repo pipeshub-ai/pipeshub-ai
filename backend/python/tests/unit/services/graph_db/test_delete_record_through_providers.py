@@ -227,7 +227,7 @@ class _Neo4jDriver(_Driver):
                 "indexingStatus": record.get("indexingStatus"), "isInternal": False,
             }]}]
         if "RETURN allAccess" in query:
-            paths = graph.paths(params["user_apps_ids"])
+            paths = graph.paths(params["kh_lists"]["user_apps_ids"])
             return [{"allAccess": paths}] if paths else []
         if "AS metadata" in query:
             return [{"metadata": {"departments": [], "categories": [], "topics": [], "languages": []}}]
@@ -428,6 +428,26 @@ async def test_access_result_carries_the_stored_origin_and_connector_name(backen
     assert returned.get("connectorName") == record.get("connectorName")
     assert returned.get("orgId") == ORG_A
     assert returned.get("id") == RECORD_ID
+
+
+@pytest.mark.asyncio
+async def test_neo4j_access_paths_statement_has_one_plan_for_any_number_of_apps() -> None:
+    """Neo4j keys a cached plan on the text and on the size class of each top-level string and list. The statement
+    takes seconds to plan, so users with one app and with several must share its plan."""
+    plan_keys, apps = [], []
+    for access in (DIRECT_ACCESS, DIRECT_ACCESS + KB_ACCESS):
+        provider, driver = _neo4j(DRIVE_FILE, access, None, None)
+        result = await provider.check_record_access_with_details("user-a", ORG_A, RECORD_ID)
+        assert result is not None
+        assert result["permissions"][0]["accessType"] == "DIRECT"
+        [(query, params)] = [(q, p) for q, p in driver.statements if "RETURN allAccess" in q]
+        assert query.count("$kh_lists.user_apps_ids") == 2, "both tests of the record's connector read the user's apps"
+        assert "$user_apps_ids" not in query
+        plan_keys.append((query, {name: Neo4jProvider._kh_size_class(value) for name, value in params.items()}))
+        apps.append(sorted(params["kh_lists"]["user_apps_ids"]))
+
+    assert apps == [["conn-1"], ["conn-1", "kb-1"]]
+    assert plan_keys[0] == plan_keys[1]
 
 
 @pytest.mark.asyncio
