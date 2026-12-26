@@ -242,6 +242,7 @@ class TokenRefreshService:
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: dict[str, asyncio.Task] = {}
         self._background_tasks: list[asyncio.Task] = []
+        self._cancelled_timers: set[asyncio.Task] = set()  # until each has ended: one may still be saving its token
         self._scheduled_at: dict[str, datetime] = {}  # last logged refresh time, so a re-arm of the same one is DEBUG
         self._stops = 0  # bumped by stop(), so a schedule waiting on the graph when it ran arms nothing
         self._running = False
@@ -283,13 +284,26 @@ class TokenRefreshService:
         self.logger.info("Starting token refresh service")
 
         # Start refresh tasks for all active connectors
-        if wait_for_initial_refresh:
-            await self._refresh_all_tokens()
-        else:
-            self._background_tasks.append(spawn_detached(self._refresh_all_tokens()))
+        first_scan = spawn_detached(self._refresh_all_tokens())
+        self._background_tasks.append(first_scan)
+        if wait_for_initial_refresh and not await self._first_scan_ended(first_scan):
+            return
 
         # Start periodic refresh check
         self._background_tasks.append(spawn_detached(self._periodic_refresh_check()))
+
+    async def _first_scan_ended(self, scan: asyncio.Task) -> bool:
+        """Wait for the scan start() began. False when stop() ran meanwhile, so start() arms no loop after it."""
+        try:
+            await asyncio.wait({scan})
+        except asyncio.CancelledError:
+            scan.cancel()
+            raise
+        if scan not in self._background_tasks:  # stop() forgets every task it cancels
+            return False
+        self._background_tasks.remove(scan)
+        scan.result()
+        return True
 
     async def stop(self) -> None:
         """Stop the token refresh service"""
@@ -301,7 +315,7 @@ class TokenRefreshService:
         tasks = [*self._background_tasks, *self._refresh_tasks.values()]
         self._background_tasks.clear()
         self._refresh_tasks.clear()
-        await cancel_and_wait(tasks, self.logger)
+        await cancel_and_wait(tasks, self.logger, already_cancelled=tuple(self._cancelled_timers))
         self._scheduled_at.clear()
         self.logger.info("Token refresh service stopped")
 
@@ -1125,9 +1139,13 @@ class TokenRefreshService:
             marked_at = self._marks_to_take_back.get(connector_id)
             if marked_at is None:
                 continue
-            self._marks_to_take_back.pop(connector_id, None)
-            if await self._unmark_credentials_revoked(connector_id, marked_at):
-                await notify_connector_permissions_changed(connector_id, org_of(connector))
+            # To its end even when stop() cancels the scan: this memory is the only record that the mark is stale.
+            await finish_before_cancel(self._take_back_mark(connector_id, marked_at, org_of(connector)))
+
+    async def _take_back_mark(self, connector_id: str, marked_at: int, org_id: str | None) -> None:
+        self._marks_to_take_back.pop(connector_id, None)
+        if await self._unmark_credentials_revoked(connector_id, marked_at):
+            await notify_connector_permissions_changed(connector_id, org_id)
 
     async def _still_stored(self, connector_id: str, rejected: RejectedCredential) -> bool:
         """Whether the credential that was rejected is still the stored one. A failed read answers True: the strikes were
@@ -1308,14 +1326,12 @@ class TokenRefreshService:
         )
 
         try:
-            new_token, stored = await finish_before_cancel(
-                self._exchange_and_save(connector_id, config_key, oauth_provider, refresh_token, config.get('credentials'), lock)
+            return await finish_before_cancel(
+                self._exchange_and_save(
+                    connector_id, config_key, oauth_provider, refresh_token, config.get('credentials'), attempt, lock
+                ),
+                attempt,
             )
-            if stored is not new_token:
-                attempt.reason = "superseded"
-
-            self._invalid_refresh_failures.pop(connector_id, None)
-            return stored
         finally:
             await oauth_provider.close()
 
@@ -1326,15 +1342,20 @@ class TokenRefreshService:
         oauth_provider: "OAuthProvider",
         refresh_token: str,
         read_credentials: dict | None,
+        attempt: Attempt,
         lock: HeldLock,
-    ) -> tuple[OAuthToken, OAuthToken]:
-        """The token the provider issued, and the one in force once it was saved."""
+    ) -> OAuthToken:
+        """Spend the refresh token and save what the provider answered; returns the token now in force."""
         # The only write is the guarded one below: the provider's own would recreate a deleted config.
         new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
         if _TEST_DELAY_SECONDS > 0:
             await asyncio.sleep(_TEST_DELAY_SECONDS)
         await lock.ensure_held()
-        return new_token, await self._persist_refreshed_credentials(connector_id, config_key, new_token, read_credentials)
+        stored = await self._persist_refreshed_credentials(connector_id, config_key, new_token, read_credentials)
+        if stored is not new_token:
+            attempt.reason = "superseded"
+        self._invalid_refresh_failures.pop(connector_id, None)
+        return stored
 
     async def _connector_writable(self, connector_id: str) -> bool:
         """The connector exists and is not being deleted. A graph that cannot answer raises."""
@@ -1625,6 +1646,8 @@ class TokenRefreshService:
         else:
             try:
                 old_task.cancel()
+                self._cancelled_timers.add(old_task)
+                old_task.add_done_callback(self._cancelled_timers.discard)
                 self.logger.debug(f"Cancelled existing refresh task for connector {connector_id} to reschedule")
             except Exception as e:
                 self.logger.warning(f"Error cancelling existing task for connector {connector_id}: {e}")

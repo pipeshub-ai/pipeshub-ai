@@ -120,6 +120,7 @@ class ToolsetTokenRefreshService:
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
         self._background_tasks: list[asyncio.Task] = []
+        self._cancelled_timers: set[asyncio.Task] = set()  # until each has ended: one may still be saving its token
         self._running = False
         self._refresh_lock = asyncio.Lock()  # Prevent concurrent refresh operations
         self._processing_toolsets: set = set()  # Track toolsets currently being processed to prevent recursion
@@ -173,16 +174,29 @@ class ToolsetTokenRefreshService:
         self.logger.info("Starting toolset token refresh service")
 
         # Start refresh tasks for all authenticated toolsets
-        if wait_for_initial_refresh:
-            await self._refresh_all_tokens()
-        else:
-            self._background_tasks.append(spawn_detached(self._refresh_all_tokens()))
+        first_scan = spawn_detached(self._refresh_all_tokens())
+        self._background_tasks.append(first_scan)
+        if wait_for_initial_refresh and not await self._first_scan_ended(first_scan):
+            return
 
         # Start periodic refresh check
         self._background_tasks.append(spawn_detached(self._periodic_refresh_check()))
 
         # Start periodic lock cleanup
         self._background_tasks.append(spawn_detached(self._cleanup_old_locks()))
+
+    async def _first_scan_ended(self, scan: asyncio.Task) -> bool:
+        """Wait for the scan start() began. False when stop() ran meanwhile, so start() arms no loop after it."""
+        try:
+            await asyncio.wait({scan})
+        except asyncio.CancelledError:
+            scan.cancel()
+            raise
+        if scan not in self._background_tasks:  # stop() forgets every task it cancels
+            return False
+        self._background_tasks.remove(scan)
+        scan.result()
+        return True
 
     async def stop(self) -> None:
         """Stop the toolset token refresh service"""
@@ -193,7 +207,7 @@ class ToolsetTokenRefreshService:
         tasks = [*self._background_tasks, *self._refresh_tasks.values()]
         self._background_tasks.clear()
         self._refresh_tasks.clear()
-        await cancel_and_wait(tasks, self.logger)
+        await cancel_and_wait(tasks, self.logger, already_cancelled=tuple(self._cancelled_timers))
         self.logger.info("Toolset token refresh service stopped")
 
     async def _cleanup_old_locks(self) -> None:
@@ -906,7 +920,8 @@ class ToolsetTokenRefreshService:
 
         try:
             return await finish_before_cancel(
-                self._exchange_and_save(config_path, oauth_provider, refresh_token, read_credentials, refresh, lock)
+                self._exchange_and_save(config_path, oauth_provider, refresh_token, read_credentials, refresh, lock),
+                refresh,
             )
         finally:
             # Always clean up OAuth provider
@@ -1298,6 +1313,8 @@ class ToolsetTokenRefreshService:
 
         # Cancel the task
         old_task.cancel()
+        self._cancelled_timers.add(old_task)
+        old_task.add_done_callback(self._cancelled_timers.discard)
         self.logger.info(f"Cancelled existing refresh task for toolset {config_path}")
 
         # Remove from tracking IMMEDIATELY (don't wait for task to finish)
