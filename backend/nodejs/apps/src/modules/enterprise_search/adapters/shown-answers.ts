@@ -4,8 +4,8 @@ import type { ShownAnswers } from '../../agent-harness/ports/session-forks';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
   ANSWER_UNCONFIRMED,
-  labelMayLack,
   redactConversationFor,
+  turnLabelMayLack,
   viewerOf,
 } from '../utils/viewer-redaction';
 
@@ -51,42 +51,40 @@ export const answersShownTo =
     return { shown, unconfirmed };
   };
 
+/** How many runs' answers are read at once. */
+const ANSWERS_READ_MAX = 100;
+
 /**
- * The runs whose answer's steps and list allow it to a reader who did not ask (`labelMayLack`). Every asked answer after
- * one that is left out is left out too: it was made with that one. A removed answer says nothing of itself any more, so
- * it is left out, with every one whose run began before its removal.
+ * The runs whose answer's steps and list allow it to a reader who did not ask (`turnLabelMayLack`). Every asked one after
+ * one that is left out is left out too: it was made with that one. A removed answer, or one deleted for its question to
+ * be asked again, says nothing of itself any more, and what its run left (the state a coding engine goes on from, its
+ * files) is still there for the turns after it, whenever they were asked.
  */
 export const countedAnswers: CountedAnswers = async ({
   orgId,
   sessionId,
   runIds,
+  signal,
 }) => {
-  const asked = new Set(runIds);
-  const rows = await getConversationRepository().listMessagesOfRuns(
-    orgId,
-    [sessionId],
-    [...asked],
-  );
   const out = new Set<string>();
-  const inOrder = [...rows].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-  const timeOf = (at: unknown): number => new Date(at as string).getTime();
-  /** When a run's first row was written. */
-  const begun = new Map<string, number>();
-  for (const { runId, createdAt } of inOrder)
-    if (runId !== undefined && !begun.has(runId))
-      begun.set(runId, timeOf(createdAt));
-  let removed: number | undefined;
-  for (const row of inOrder) {
-    if (row.runId === undefined || !asked.has(row.runId)) continue;
-    if (row.removedAt != null) {
-      removed = Math.max(removed ?? 0, timeOf(row.removedAt));
-      continue;
+  const inOrder = [...new Set(runIds)].reverse();
+  for (let at = 0; at < inOrder.length; at += ANSWERS_READ_MAX) {
+    signal?.throwIfAborted();
+    const asked = inOrder.slice(at, at + ANSWERS_READ_MAX);
+    const rows = await getConversationRepository().listStepsOfRuns(
+      orgId,
+      sessionId,
+      asked,
+    );
+    for (const id of asked) {
+      const answers = rows.filter((row) => row.runId === id);
+      if (
+        answers.length === 0 ||
+        answers.some((row) => row.removed || turnLabelMayLack(row))
+      )
+        return out;
+      out.add(id);
     }
-    if (removed !== undefined && !((begun.get(row.runId) ?? 0) > removed))
-      break;
-    // A harness run's label says nothing of an agent's own sign-in.
-    if (labelMayLack(row, { tagset: 0, direct: { agents: [] } })) break;
-    out.add(row.runId);
   }
   return out;
 };

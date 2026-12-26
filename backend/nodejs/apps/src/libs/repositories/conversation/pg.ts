@@ -11,6 +11,7 @@
  * parameters. Author-only message columns (tools, reasoning, parts, reference data) are projected per row inside
  * SQL, so another viewer's copy is never read from the table.
  */
+import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
 import {
@@ -121,6 +122,7 @@ import type {
   RecordRedactionDto,
   UserSessionDto,
   MessageLabelRow,
+  RunStepsRow,
   AnswerConsentDto,
   EndedAnswerShare,
   AnswerClosureDoc,
@@ -226,6 +228,15 @@ const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.co
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
   m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read,
   m.consent, m.consent_to, m.sender_id, ${HANDED_CHAT}`;
+/** A list of steps with only what `STEP_KEYS` names of each; `below` is what is read of its sub-steps. */
+const stepsOf = (list: string, step: string, below: string): string =>
+  `CASE WHEN jsonb_typeof(${list}) = 'array' THEN (SELECT jsonb_agg(CASE WHEN jsonb_typeof(${step}) = 'object'
+      THEN jsonb_strip_nulls(jsonb_build_object(${STEP_KEYS.map((key) => `'${key}', ${step}->'${key}'`).join(', ')})) ||
+        CASE WHEN ${step}->'parts' IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('parts', ${below}) END
+      ELSE ${step} END ORDER BY ${step}_at) FROM jsonb_array_elements(${list}) WITH ORDINALITY AS ${step}_list(${step}, ${step}_at))
+    ELSE ${list} END`;
+/** The steps `listStepsOfRuns` reads: two levels cut to what is needed, the rest as stored. */
+const STEPS_OF_ROW = stepsOf('m.parts', 's', stepsOf("s->'parts'", 'u', "u->'parts'"));
 interface LabelSqlRow {
   id: string;
   session_id: string;
@@ -3743,6 +3754,37 @@ export class PgConversationRepository
         [k.orgId, sessions, runs],
       );
       return rows.map((r) => labelRow(r, k.orgId));
+    });
+  }
+
+  async listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]> {
+    const session = oidOf(sessionId);
+    if (!session || runIds.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        run_id: string;
+        removed: boolean;
+        parts: unknown[] | null;
+        sources_read: unknown;
+      }>(
+        `/* pipeshub:conversation.list_steps_of_runs */ SELECT m.harness->>'runId' AS run_id, m.removed_at IS NOT NULL AS removed,
+            ${STEPS_OF_ROW} AS parts, m.harness->'sourcesRead' AS sources_read
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
+            AND m.harness->>'runId' = ANY($3::text[])`,
+        [k.orgId, session, runIds],
+      );
+      return rows.map((r) => ({
+        runId: r.run_id,
+        removed: r.removed,
+        ...(r.parts !== null && { parts: r.parts }),
+        ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+      }));
     });
   }
 

@@ -210,14 +210,15 @@ describe("the runs whose answer another person's model may be given", () => {
   const text = { type: 'text', content: 'ok' };
   let rows: Row[];
   let asked: unknown[];
-  const counted = async (...runIds: string[]) => [...(await countedAnswers({ orgId: ORG, sessionId: CHAT, runIds }))];
+  /** Of these runs, oldest first. */
+  const counted = async (...runIds: string[]) => [...(await countedAnswers({ orgId: ORG, sessionId: CHAT, runIds: [...runIds].reverse() }))];
 
   beforeEach(() => {
     asked = [];
     setConversationRepository({
-      listMessagesOfRuns: async (...args: unknown[]) => {
+      listStepsOfRuns: async (...args: unknown[]) => {
         asked.push(args);
-        return rows;
+        return rows.map(({ runId, removedAt, parts, sourcesRead }) => ({ runId, removed: removedAt != null, parts, sourcesRead }));
       },
     } as never);
   });
@@ -237,7 +238,7 @@ describe("the runs whose answer another person's model may be given", () => {
       ];
       expect(await counted('run-1', 'run-2', 'run-3'), JSON.stringify(over)).to.deep.equal(['run-1']);
     }
-    expect(asked[0]).to.deep.equal([ORG, [CHAT], ['run-1', 'run-2', 'run-3']]);
+    expect(asked[0]).to.deep.equal([ORG, CHAT, ['run-1', 'run-2', 'run-3']]);
     rows = [row(2, 'bot_response', { runId: 'run-1', ...whole }), row(4, 'bot_response', { runId: 'run-2', ...whole })];
     expect(await counted('run-1', 'run-2')).to.deep.equal(['run-1', 'run-2']);
   });
@@ -247,18 +248,31 @@ describe("the runs whose answer another person's model may be given", () => {
     expect(await counted('run-1', 'run-2')).to.deep.equal([]);
   });
 
-  it('leaves out one made before an earlier answer was removed, and keeps one asked after that', async () => {
+  it('leaves out every one after a removed answer, or one that is not there, whenever it was asked', async () => {
     const whole = { parts: [step('knowledgegraph__search'), text], sourcesRead: read('rec-open') };
-    const gone = (at: number) => row(2, 'bot_response', { runId: 'run-1', removedAt: new Date(at), parts: [] });
-    const next = [row(3, 'user_query', { runId: 'run-2' }), row(4, 'bot_response', { runId: 'run-2', ...whole })];
-    rows = [gone(9), ...next];
-    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
-    // Removed while the run went: it may have been given it.
-    rows = [gone(3), ...next];
-    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
-    rows = [gone(2), ...next];
-    expect(await counted('run-1', 'run-2')).to.deep.equal(['run-2']);
-    rows = [gone(2), { ...next[1]!, createdAt: undefined }];
-    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
+    const first = row(2, 'bot_response', { runId: 'run-1', ...whole });
+    const third = row(6, 'bot_response', { runId: 'run-3', ...whole });
+    rows = [first, row(4, 'bot_response', { runId: 'run-2', removedAt: new Date(5), parts: [] }), third];
+    expect(await counted('run-1', 'run-2', 'run-3')).to.deep.equal(['run-1']);
+    rows = [first, third];
+    expect(await counted('run-1', 'run-2', 'run-3')).to.deep.equal(['run-1']);
+  });
+
+  it('asks of the oldest first, some at a time, and stops at the first that is left out', async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => `run-${i}`);
+    const whole = { parts: [text], sourcesRead: read('rec-open') };
+    rows = ids.map((runId, i) => row(i, 'bot_response', { runId, ...whole }));
+    expect(await counted(...ids)).to.deep.equal(ids);
+    expect(asked.map((args) => (args as string[][])[2]!.length)).to.deep.equal([100, 100, 50]);
+    asked = [];
+    rows = rows.filter((r) => r['runId'] !== 'run-3');
+    expect(await counted(...ids)).to.deep.equal(['run-0', 'run-1', 'run-2']);
+    expect(asked).to.have.length(1);
+    const stopped = new AbortController();
+    stopped.abort();
+    asked = [];
+    const work = countedAnswers({ orgId: ORG, sessionId: CHAT, runIds: ids, signal: stopped.signal });
+    expect(await work.then(() => 'answered', () => 'stopped')).to.equal('stopped');
+    expect(asked, 'nobody waits for it').to.have.length(0);
   });
 });

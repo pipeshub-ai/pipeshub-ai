@@ -110,8 +110,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       const whole = reasonOf((await read(CAROL)).at(-1));
       expect(reasonOf((await read(CAROL, rows.slice(-2))).at(-1)), 'on a page of its own').to.equal(whole);
       // A copy takes what the page shows.
-      const copied = await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL });
-      expect(copied.has(rows.at(-1)?._id ?? ''), 'in a copy').to.equal(whole === 'open');
+      const { shown } = await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL });
+      expect(shown.has(rows.at(-1)?._id ?? ''), 'in a copy').to.equal(whole === 'open');
       return whole;
     };
 
