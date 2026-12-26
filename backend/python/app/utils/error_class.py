@@ -119,11 +119,14 @@ def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int
 
 
 # A gRPC status (Qdrant's default transport), as the HTTP status it stands for: read by the same table, so one store's
-# outage is classed the same whichever wire it came over. CANCELLED is a cancellation, classed before this.
+# outage is classed the same whichever wire it came over. CANCELLED is the other side's (grpc.aio raises our own
+# cancellation as asyncio.CancelledError), so it is a store that stopped answering, not a cancellation of ours. A refused
+# key or permission (UNAUTHENTICATED, PERMISSION_DENIED) is left out: from our own store it is our configuration, which
+# stays internal, as a refused Redis password does.
 _GRPC_HTTP_STATUS = {
-    "INVALID_ARGUMENT": 400, "FAILED_PRECONDITION": 400, "OUT_OF_RANGE": 400, "UNAUTHENTICATED": 401,
-    "PERMISSION_DENIED": 403, "NOT_FOUND": 404, "ALREADY_EXISTS": 409, "ABORTED": 409, "RESOURCE_EXHAUSTED": 429,
-    "INTERNAL": 500, "DATA_LOSS": 500, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504,
+    "INVALID_ARGUMENT": 400, "FAILED_PRECONDITION": 400, "OUT_OF_RANGE": 400, "NOT_FOUND": 404,
+    "ALREADY_EXISTS": 409, "ABORTED": 409, "RESOURCE_EXHAUSTED": 429, "INTERNAL": 500, "DATA_LOSS": 500,
+    "CANCELLED": 503, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504,
 }
 
 
@@ -238,7 +241,7 @@ def _classify_link(link: BaseException) -> str | None:
     if stamped in ERROR_CLASSES:
         return stamped
     grpc_status = _grpc_status_name(link)
-    if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)) or grpc_status == "CANCELLED":
+    if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
     # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
     # an upstream fault, whatever status this SDK reports it with.
