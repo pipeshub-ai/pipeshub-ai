@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 @pytest.fixture(autouse=True)
 def _nothing_known() -> Iterator[None]:
     kept = (
-        field_discovery._discovery_cache, field_discovery._confirmed_at, field_lists._reads, field_lists._next_try,
-        field_lists._first_wait, field_lists._sign_ins, field_lists._replaced, site_fields._site_fields, service._data_sources, service._is_cloud,
+        field_discovery._discovery_cache, field_discovery._confirmed_at, field_discovery._sign_ins, field_lists._reads, field_lists._next_try,
+        field_lists._first_wait, field_lists._replaced, site_fields._site_fields, service._data_sources, service._is_cloud,
     )
     for state in kept:
         state.clear()

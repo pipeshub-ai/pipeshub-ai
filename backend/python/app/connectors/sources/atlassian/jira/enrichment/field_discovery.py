@@ -36,8 +36,23 @@ READ_LIMIT_S = 30.0
 ACCOUNT_REMEMBERED_S = 600.0
 # The time stored with a list whose account was not confirmed: older than any.
 _UNCONFIRMED = float("-inf")
-# connector_id -> when Jira last confirmed its account
+# connector_id -> when Jira last confirmed its account, with the credentials now in use
 _confirmed_at: dict[str, float] = {}
+# connector_id -> how many times its credentials have changed.
+_sign_ins: dict[str, int] = {}
+
+
+def sign_in_of(connector_id: str) -> int:
+    """Which credentials the connector now uses. Two answers judge one another only when this is the same before the
+    first call and after the last: Cloud answers an expired token as an anonymous visitor, and a new token may arrive
+    between them."""
+    return _sign_ins.get(connector_id, 0)
+
+
+def note_new_credentials(connector_id: str) -> None:
+    """Called with the client's token already replaced and nothing awaited in between."""
+    _sign_ins[connector_id] = sign_in_of(connector_id) + 1
+    _confirmed_at.pop(connector_id, None)
 
 
 def _field_schema_custom(field_def: dict[str, Any]) -> str | None:
@@ -91,7 +106,8 @@ def _account_of(response: HTTPResponse) -> Account:
 
 async def check_account(data_source: JiraDataSource, *, is_cloud: bool, connector_id: str) -> Account:
     """Ask Jira whose account the connector uses. Only a 401 says it is signed out: a site can refuse this read to an
-    account that is not, or leave it unanswered."""
+    account that is not, or leave it unanswered. An answer to credentials since replaced says nothing."""
+    signed_in = sign_in_of(connector_id)
     try:
         async with asyncio.timeout(READ_LIMIT_S):
             response = await (data_source.get_current_user() if is_cloud else data_source.get_current_user_v2())
@@ -105,6 +121,8 @@ async def check_account(data_source: JiraDataSource, *, is_cloud: bool, connecto
                 account = Account.CONFIRMED
     except Exception as exc:
         logger.warning("Could not ask Jira which account the connector uses: %s", exc or type(exc).__name__)
+        return Account.UNKNOWN
+    if sign_in_of(connector_id) != signed_in:
         return Account.UNKNOWN
     _note_account(connector_id, account)
     return account
@@ -124,7 +142,9 @@ def account_confirmed_lately(connector_id: str) -> bool:
 async def _read_field_list(
     data_source: JiraDataSource, *, is_cloud: bool, connector_id: str,
 ) -> tuple[list[dict[str, Any]], Account]:
-    """The site's fields and whose answer they are, asked of ``GET /myself`` when the answer does not say."""
+    """The site's fields and whose answer they are, asked of ``GET /myself`` when the answer does not say. Raises when the
+    credentials were replaced meanwhile: the list is then the old ones', and nothing of it is kept."""
+    signed_in = sign_in_of(connector_id)
     deadline = asyncio.get_running_loop().time() + READ_LIMIT_S
     async with asyncio.timeout_at(deadline):
         response = await (data_source.get_fields() if is_cloud else data_source.get_fields_v2())
@@ -134,11 +154,13 @@ async def _read_field_list(
     if not fields_list:
         raise FieldListNotRead("no fields in the answer")
     account = _account_of(response)
-    _note_account(connector_id, account)
-    if account is Account.UNKNOWN:
+    if account is Account.UNKNOWN and sign_in_of(connector_id) == signed_in:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout_at(deadline):
                 account = await check_account(data_source, is_cloud=is_cloud, connector_id=connector_id)
+    if sign_in_of(connector_id) != signed_in:
+        raise FieldListNotRead("the connector signed in again meanwhile")
+    _note_account(connector_id, account)
     if account is Account.SIGNED_OUT:
         if list_is_unconfirmed(connector_id):  # then it was read signed out as well
             _discovery_cache.pop(connector_id, None)

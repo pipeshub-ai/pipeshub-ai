@@ -15,6 +15,8 @@ from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     account_confirmed_lately,
     known_field_ids,
     list_is_fresh,
+    note_new_credentials,
+    sign_in_of,
 )
 from app.core.org_context import spawn_detached
 
@@ -37,8 +39,6 @@ _reads: dict[tuple[str, str], asyncio.Task[Any]] = {}
 _next_try: dict[str, float] = {}
 # connector_id -> how long the next failure of a first list waits.
 _first_wait: dict[str, float] = {}
-# connector_id -> how many times its credentials have changed.
-_sign_ins: dict[str, int] = {}
 # Reads started with credentials since replaced: held here until they end, and no open joins them.
 _replaced: set[asyncio.Task[Any]] = set()
 
@@ -59,7 +59,7 @@ async def _read_list(
         result: FieldIds | Exception = await discover()
     except Exception as exc:
         result = exc
-    if _sign_ins.get(connector_id, 0) != signed_in:
+    if sign_in_of(connector_id) != signed_in:
         return result  # read with credentials since replaced: says nothing about when to read again
     if known_field_ids(connector_id) is None:
         wait = _first_wait.get(connector_id, READ_AGAIN_AFTER_S)
@@ -81,7 +81,7 @@ async def field_ids_for_open(connector_id: str, discover: Callable[[], Awaitable
         return known or {}
     tried = connector_id in _next_try
     if time.monotonic() >= _next_try.get(connector_id, float("-inf")):
-        _shared("field-list", connector_id, lambda: _read_list(connector_id, discover, _sign_ins.get(connector_id, 0)))
+        _shared("field-list", connector_id, lambda: _read_list(connector_id, discover, sign_in_of(connector_id)))
     if known is not None or tried:
         return known or {}
     result = await asyncio.shield(_reads["field-list", connector_id])
@@ -92,7 +92,7 @@ async def field_ids_for_open(connector_id: str, discover: Callable[[], Awaitable
 
 def signed_in_again(connector_id: str) -> None:
     """The connector has new credentials: what failed with the old ones says nothing about them."""
-    _sign_ins[connector_id] = _sign_ins.get(connector_id, 0) + 1
+    note_new_credentials(connector_id)
     for what in ("field-list", "account"):
         task = _reads.pop((what, connector_id), None)
         if task is not None and not task.done():

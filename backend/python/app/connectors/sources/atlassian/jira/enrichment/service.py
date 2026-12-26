@@ -13,6 +13,7 @@ from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     discover_custom_field_ids,
     filled_field_ids,
     list_is_unconfirmed,
+    sign_in_of,
 )
 from app.connectors.sources.atlassian.jira.enrichment.field_lists import (
     account_is_confirmed,
@@ -151,6 +152,9 @@ async def _get_data_source(
         config = await config_service.get_config(
             _CONNECTOR_CONFIG_PATH.format(connector_id=connector_id),
         )
+        if connector_id in _data_sources:
+            # Another open built one meanwhile: with one client, a connector's answers come from one token at a time.
+            return await _get_data_source(config_service, connector_id, connector_name, public_only_for)
         auth_config = (config or {}).get("auth") or {}
         _auth_types[connector_id] = auth_config.get("authType", "OAUTH")
         _data_sources[connector_id] = ds
@@ -240,6 +244,7 @@ async def enrich_ticket_llm_context(
                 config_service, connector_id, ticket.connector_name, ds=ds, public_only_for=public_only_for,
             )
             own_fields, unconfirmed = site_fields(connector_id), list_is_unconfirmed(connector_id)
+            signed_in = sign_in_of(connector_id)
             issues_map = await batch_fetch_issues(
                 ds,
                 is_cloud=is_cloud,
@@ -250,12 +255,13 @@ async def enrich_ticket_llm_context(
             )
             issue = issues_map.get(str(ticket.external_record_id))
             if not issue:
-                # An expired token sees no private issue either, so the issue is called gone only for a confirmed account.
+                # An expired token sees no private issue either, so the issue is called gone only for a confirmed account,
+                # and only when the token confirmed is the one the search used.
                 async def confirmed() -> bool:
                     account = await check_account(ds, is_cloud=is_cloud, connector_id=connector_id)
                     return account is Account.CONFIRMED
 
-                gone = await account_is_confirmed(connector_id, confirmed)
+                gone = await account_is_confirmed(connector_id, confirmed) and sign_in_of(connector_id) == signed_in
                 return _with_notice(base_context, NOT_RETURNED_LINE if gone else NOT_READ_LINE)
         custom_ids = filled_field_ids(issue, field_ids)
 
