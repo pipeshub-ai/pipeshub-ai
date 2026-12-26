@@ -61,7 +61,7 @@ class ArtifactViewerAccess:
         wanted = list(dict.fromkeys(aid for aid in artifact_ids if aid))
         if not wanted:
             return {}
-        records = await self._graph.get_typed_records_batch(wanted)
+        records = await self._graph.get_typed_records_batch(wanted, raise_on_error=True)
         in_org = [aid for aid in wanted if _is_artifact_of(records.get(aid), actor.org_id)]
         withheld = await withheld_versions(self._graph, actor, in_org) if in_org else {}
         decided = dict.fromkeys(wanted, ArtifactDecision("unresolved"))

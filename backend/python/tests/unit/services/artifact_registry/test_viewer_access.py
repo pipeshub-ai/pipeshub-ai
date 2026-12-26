@@ -66,7 +66,10 @@ class Graph:
 
     async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, Any]:
         if self.fail:
-            raise ConnectionError("graph down")
+            # As on the stores: a failed read answers with nothing unless it is asked to raise.
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return {}
         return {rid: self.records[rid] for rid in record_ids if rid in self.records}
 
     async def get_user_by_user_id(self, user_id: str, *, org_id: str | None = None) -> dict[str, str] | None:
