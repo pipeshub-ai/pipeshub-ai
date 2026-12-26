@@ -456,6 +456,21 @@ def _kept_part(rendered: str, kept: str) -> str:
     return rendered[:length]
 
 
+def records_shown(
+    records: list[dict[str, Any]], unread: set[str], kept_text: dict[str, str],
+    imaged: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """The records of a read that reached the model: not one named as unread for room, nor one the final cut took
+    whole (``kept_text`` holds what the cut left of each record it shortened) unless an image of it was returned
+    (``imaged``), since the images go back after the text cut."""
+    shown = []
+    for record in records:
+        key = str(record.get("id") or record.get("virtual_record_id") or "")
+        if key not in unread and (kept_text.get(key) != "" or key in imaged):
+            shown.append(record)
+    return shown
+
+
 def _blocks_in(record: dict[str, Any], shown: set[int], kept: str) -> set[int]:
     """The blocks of ``shown`` whose text the kept render still holds (a block with no text of its own stays)."""
     by_index = {
@@ -587,6 +602,9 @@ async def _execute_fetch_record(
     """
     from app.agent_loop_lib.tools.base import ToolOutput
     from app.agents.actions.knowledge_graph.ops.id_recovery import unresolved_id_hint
+    from app.agents.actions.knowledge_graph.ops.results import (
+        dedupe_append_tool_records,
+    )
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
     from app.agents.agent_loop.private_turn import (
         PARTIAL_READ_STATE_KEY,
@@ -831,6 +849,7 @@ async def _execute_fetch_record(
         image_budget: ImageBudget = context.tool_state.setdefault("image_budget", ImageBudget())
         admission = admission_from_state(context.tool_state)
         collected_images: list[dict[str, Any]] = []
+        images_of: dict[str, list[dict[str, Any]]] = {}
         # The model's query names the part it needs; the question would pull
         # the ranking back toward the passages search already showed.
         selection_query = focus or build_selection_query(context.query, reason)
@@ -943,6 +962,7 @@ async def _execute_fetch_record(
             # on a worker thread first so the render only reads the cache.
             if context.is_multimodal_llm:
                 await admission.warm(record_image_uris(record))
+            images_before = len(collected_images)
             content_list, ref_mapper = record_to_message_content(
                 record,
                 ref_mapper=ref_mapper,
@@ -958,6 +978,7 @@ async def _execute_fetch_record(
             rendered = "".join(
                 item["text"] for item in content_list if item.get("type") == "text"
             )
+            images_of[record_key] = collected_images[images_before:]
             outcome = budget.outcome(record_key)
             if include_blocks is not None and outcome.stop_reason == "selection":
                 selected_before.add(record_key)
@@ -1024,6 +1045,15 @@ async def _execute_fetch_record(
             for record in result["records"] if record.get("id")
         }
         remember_record_ids(context.tool_state, read_now, names=read_now)
+        # A read shows the record's own text, so it joins the run's shown records as a search's records do. A record
+        # reached by id (from a listing, a lookup or a navigation) was otherwise held there only as a listing's row.
+        imaged = {
+            key for key, images in images_of.items()
+            if context.is_multimodal_llm and any(image_dict_to_part(image) is not None for image in images)
+        }
+        context.tool_state["tool_records"] = dedupe_append_tool_records(
+            context.tool_state.get("tool_records"), records_shown(result["records"], unread, kept_text, imaged),
+        )
         for record in result["records"]:
             rid = record.get("id")
             if not rid:

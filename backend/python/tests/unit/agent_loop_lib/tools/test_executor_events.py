@@ -7,6 +7,8 @@ import pytest
 
 from app.agent_loop_lib.hooks.events import HookEvent
 from app.agent_loop_lib.tools.base import ToolOutput
+from app.agent_loop_lib.tools.executor import ToolExecutor
+from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.core import org_context
 from app.platform_events import catalog
 from tests.support.platform_event_capture import captured_events, facts
@@ -55,6 +57,17 @@ async def test_a_name_the_model_made_up_is_not_kept() -> None:
     (call,) = facts(events, "tool.call.completed")
     assert (call["tool"], call["kind"], call["outcome"]) == ("unregistered", None, "failure")
     assert SECRET not in repr(call)
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_a_retired_tool_called_by_its_exact_name_keeps_its_name_and_kind(success: bool) -> None:
+    registry = ToolRegistry()
+    registry.register_hidden_tool(_Tool(_returns(ToolOutput(success=success, data="ok", error="no")), name="probe__old"))
+    with captured_events("tool.call.completed") as events:
+        await ToolExecutor(registry).call_tool(_call(name="probe__old"))
+
+    (call,) = facts(events, "tool.call.completed")
+    assert (call["tool"], call["kind"], call["outcome"]) == ("probe__old", "builtin", "success" if success else "failure")
 
 
 async def test_a_denied_call_is_skipped() -> None:

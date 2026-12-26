@@ -347,6 +347,11 @@ async def notes(connector: object) -> list[dict[str, Any]]:
     return connector._notification_service.sent
 
 
+def end_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The run's closing lines, successful or not."""
+    return [m for r in caplog.records if " sync completed" in (m := r.getMessage()) or " sync finished" in m]
+
+
 class TestAuthErrorsAndNotifications:
     async def test_a_wrong_client_secret_fails_the_connection_test_with_what_to_fix(self, connector, api) -> None:
         api.token_failure = json_response(
@@ -399,6 +404,23 @@ class TestAuthErrorsAndNotifications:
         (note,) = await notes(connector)
         assert note["message"].startswith("Skipped after errors: mailboxes 1, folders 1.")
         assert "b1" in db.records
+
+    async def test_only_a_run_that_read_everything_is_logged_as_successful(self, connector, api, db, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1")), "D1": page([], delta_link=delta_url("D2"))})
+        await connector.run_sync()
+        assert end_lines(caplog) == ["Outlook sync completed successfully"]
+
+        caplog.clear()
+        api.on("GET", "/v1.0/groups", graph_error(403, "Authorization_RequestDenied"))
+        await connector.run_sync()
+        assert end_lines(caplog) == ["Outlook sync finished in part: groups skipped 1"]
+
+        caplog.clear()
+        api.on("GET", "/v1.0/users/u-ana/mailFolders", graph_error(403, "ErrorAccessDenied"))
+        with pytest.raises(Exception, match="All 1 mailboxes failed"):
+            await connector.run_sync()
+        assert end_lines(caplog) == []
 
     async def test_a_failed_groups_read_is_a_skip_not_a_failed_run(self, connector, api, db) -> None:
         """A failed full sync is owed again, which clears every saved delta link first."""
@@ -1809,6 +1831,46 @@ class TestOutlookPersonal:
 
         assert await self.personal_link(personal) == me_delta_url("D1")
         assert personal.full_sync_coverage().complete is False
+
+    async def test_a_throttled_folder_is_logged_as_a_partial_run_and_read_on_the_next(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("sent", "Private name")]))
+        serve_me_delta(personal_api, {
+            None: page([message("m1", "Plan")], delta_link=me_delta_url("D1")), "D1": page([], delta_link=me_delta_url("D2")),
+        })
+        personal_api.on("GET", me_delta_path("sent"), graph_error(429, "ApplicationThrottled", "over its MailboxConcurrency limit"))
+
+        await personal.run_sync()
+
+        assert end_lines(caplog) == ["Outlook Personal sync finished in part: folders skipped 1"]
+        assert "s1" not in self.db.records
+
+        caplog.clear()
+        serve_me_delta(personal_api, {None: page([message("s1", "Sent")], delta_link=me_delta_url("S1", "sent"))}, "sent")
+        await personal.run_sync()
+
+        assert "s1" in self.db.records, "the failed folder saved no link, so its mail is read in full"
+        assert end_lines(caplog) == ["Outlook Personal sync completed successfully"]
+
+    async def test_a_mail_that_failed_is_counted_in_the_runs_last_line(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
+        attachments = f"/v1.0/users/{OID}/messages/m1/attachments"
+        personal_api.on("GET", attachments, graph_error(500, "ErrorInternalServerError"))
+        await personal.run_sync()
+        assert end_lines(caplog) == ["Outlook Personal sync finished in part: mail changes to retry 1"]
+
+        caplog.clear()
+        personal_api.on("GET", attachments, page([file_attachment("a1")]))
+        await personal.run_sync()
+        assert end_lines(caplog) == ["Outlook Personal sync completed successfully"], "the count starts over each run"
+
+    async def test_a_run_where_every_folder_failed_is_not_logged_as_ended_well(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        personal_api.on("GET", me_delta_path(), graph_error(500, "ErrorInternalServerError"))
+        with pytest.raises(Exception, match="All 1 folders failed"):
+            await personal.run_sync()
+        assert end_lines(caplog) == []
 
     async def test_an_expired_delta_link_reads_the_folder_again_in_full(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {
