@@ -1820,7 +1820,7 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
     })
 
     it('hidden when the row keeps no whole list of what its run was given', async () => {
-      const { sourcesGiven: _given, ...unlisted } = READ
+      const unlisted = { sourcesRead: READ.sourcesRead }
       const given = [{}, { sourcesGiven: null }, { sourcesGiven: { recordIds: [], complete: false } }, { sourcesGiven: { recordIds: [], readCut: true, complete: true } }]
       for (const over of given)
         expect((await answerFor(redone(PICK, { ...unlisted, ...over }))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)

@@ -215,4 +215,8 @@ export const harnessLedgerAfter = (
 ): HistoryLedger | null =>
   // As stored: an answer whose results are not to be given again then differs from what the next admission reads, which
   // replaces the journal's history once.
-  accountedLedger(ledger, nextSeq, rows.map((row) => asStored(row)));
+  accountedLedger(
+    ledger,
+    nextSeq,
+    rows.map((row) => asStored(row)),
+  );
