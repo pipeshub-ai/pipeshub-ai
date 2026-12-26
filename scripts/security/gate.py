@@ -7,7 +7,9 @@
 
 Parts (each reports pass, fail or skip with the reason; the gate fails when any part fails):
 
-  gitleaks   secrets in the commits the pull request adds (--redact; scripts/security/gitleaks.toml).
+  gitleaks   secrets in the commits the pull request adds (--redact; scripts/security/gitleaks.toml; reviewed fingerprints
+             in gitleaksignore, plus those in an optional overlay/gitleaksignore. The charts part reads the same overlay/
+             directory and fails without its required-profiles.txt, so an overlay with no chart profile needs an empty one).
   semgrep    the repository's own rules in scripts/security/semgrep/ (never a registry pack), on findings the
              change adds (--baseline-commit). A missing rule fails it, and so does a source file replaced by a symlink,
              which semgrep does not follow. Skipped when no source file and none of its own files (SEMGREP_RE) changed.
@@ -246,6 +248,37 @@ def run(cmd: list[str], ctx: Ctx, env: dict[str, str] | None = None, cwd: Path |
 
 # ---------------------------------------------------------------- parts
 
+# A gitleaks fingerprint: commit:file:rule:line. The optional ignore overlay may hold only these. The commit is required:
+# without it a line would silence every later secret at that file, rule and line.
+FINGERPRINT_RE = re.compile(r"[0-9a-f]{40}:[^:\s][^:]*:[A-Za-z0-9_.-]+:[0-9]+")
+
+
+def gitleaks_ignores(config_dir: Path, workdir: Path) -> Path:
+    """The ignore list gitleaks reads: ``gitleaksignore``, plus the fingerprints in ``overlay/gitleaksignore`` when that
+    optional file is present. The overlay only adds reviewed fingerprints (and comments, which are not passed on); any
+    other line fails the gate."""
+    shared = gate_file(config_dir / "gitleaksignore")
+    overlay = config_dir / "overlay" / "gitleaksignore"
+    if overlay.parent.is_symlink():
+        raise GateError(f"gate input is a symlink: {overlay.parent}")
+    if not overlay.exists() and not overlay.is_symlink():
+        return shared
+    fingerprints = []
+    # Only "\n" or "\r\n" ends a line, as in gitleaks: a lone CR, form feed or other separator inside a comment starts
+    # nothing. Read the bytes, since text mode would turn a lone CR into a line break.
+    for line in re.split(r"\r?\n", gate_file(overlay).read_bytes().decode("utf-8")):
+        entry = line.strip(" \t")
+        if not entry or entry.startswith("#"):
+            continue
+        if not FINGERPRINT_RE.fullmatch(entry):
+            raise GateError(f"{overlay.name} in overlay/ holds only fingerprints (commit:file:rule:line): {entry[:120]!r}")
+        fingerprints.append(entry)
+    merged = workdir / "gitleaksignore"
+    # The shared list goes through as the bytes it is, for the same reason.
+    merged.write_bytes(shared.read_bytes().rstrip(b"\n") + b"\n" + "".join(f"{f}\n" for f in fingerprints).encode("utf-8"))
+    return merged
+
+
 def part_gitleaks(ctx: Ctx) -> Result:
     binary = ensure_pinned_binary(ctx, "gitleaks")
     config = gate_file(ctx.config_dir / "gitleaks.toml")
@@ -258,14 +291,14 @@ def part_gitleaks(ctx: Ctx) -> Result:
     if stray:
         raise GateError(f"a .gitleaksignore in the tree is not allowed ({', '.join(stray[:5])}); reviewed false "
                         f"positives go in scripts/security/gitleaksignore")
-    ignore = gate_file(ctx.config_dir / "gitleaksignore")
-    common = [binary, "--no-banner", "--redact", "-c", str(config), "--gitleaks-ignore-path", str(ignore),
-              "--report-path", str(report)]
-    if ctx.full or ctx.base is None:
-        res = run([*common[:1], "dir", *common[1:], "."], ctx)
-    else:
-        res = run([*common[:1], "git", *common[1:], f"--log-opts={ctx.base}..HEAD", "."], ctx)
     try:
+        ignore = gitleaks_ignores(ctx.config_dir, report.parent)
+        common = [binary, "--no-banner", "--redact", "-c", str(config), "--gitleaks-ignore-path", str(ignore),
+                  "--report-path", str(report)]
+        if ctx.full or ctx.base is None:
+            res = run([*common[:1], "dir", *common[1:], "."], ctx)
+        else:
+            res = run([*common[:1], "git", *common[1:], f"--log-opts={ctx.base}..HEAD", "."], ctx)
         if res.returncode not in (0, 1):
             raise GateError(f"gitleaks failed to run (exit {res.returncode}): {res.stderr.strip()[-300:]}")
         # Exit 1 means "leaks found" and also "could not run" (a bad config): only a report proves it scanned.
