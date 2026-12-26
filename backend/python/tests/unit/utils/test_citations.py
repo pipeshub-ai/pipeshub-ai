@@ -2144,6 +2144,12 @@ class TestNormalizeMalformedCitations:
         assert "[source](ref3)" in result
         assert "[source](ref4)" in result       # bare ref wrapped
 
+    def test_a_link_with_one_source_keeps_its_number_and_a_group_does_not(self) -> None:
+        for text in ("See [7](ref7).", "See [124](ref124).", "See [7](https://ref7.xyz)."):
+            assert normalize_malformed_citations(text) == text
+        assert normalize_malformed_citations("See [7]([ref7]).") == "See [7](ref7)."
+        assert normalize_malformed_citations("See [7](ref7, ref8).") == "See [source](ref7) [source](ref8)."
+
     def test_bracket_ref_normalized_then_wrapping_pipeline(self):
         """Bracket refs participate in the full normalize_malformed_citations chain."""
         text = "[ref2] plus ref3"
