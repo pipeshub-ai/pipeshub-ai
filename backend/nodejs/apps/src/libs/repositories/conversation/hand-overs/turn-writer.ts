@@ -24,6 +24,14 @@ export function asksItsTurn(row: object): boolean {
   );
 }
 
+/** A failed run that names no one, as a condition on MongoDB. */
+export const UNNAMED_FAILURE = {
+  messageType: 'error',
+  requestedBy: null,
+  authorUserId: null,
+  senderId: null,
+};
+
 /** `row`, which names no one, as `writer`'s; `withSender` as in `asOfItsOwner`. As it is when there is no writer. */
 export const asItsWriters = <T extends object>(
   row: T,

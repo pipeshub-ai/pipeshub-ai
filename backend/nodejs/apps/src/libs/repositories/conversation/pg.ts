@@ -214,6 +214,9 @@ const IN_OWNERS_TIME = `NOT EXISTS (SELECT 1 FROM conversation.chat_sessions h,
     AND m.sender_id IS DISTINCT FROM h.user_id)`;
 /** The row `m` names who asked, or is its chat's present owner's: one that names no one is the owner's of its time. */
 const NAMED_OR_OWNERS = `(COALESCE(m.requested_by, m.author_user_id) IS NOT NULL OR ${IN_OWNERS_TIME})`;
+/** The row `m` is not someone else's, or nobody's, by its turn's question (`TURN_WRITER`), read by its chat's owner. */
+const NOT_OTHERS_TURN = `(SELECT s.user_id = COALESCE(${TURN_WRITER}, s.user_id)
+  FROM conversation.chat_sessions s WHERE s.org_id = m.org_id AND s.id = m.session_id)`;
 
 // The label columns (provenance, label_history) are left out on purpose: no statement that returns rows names them.
 const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.content_format, m.status, m.confidence,
@@ -300,6 +303,7 @@ const MACROS = {
   L: LABEL_COLS,
   LIVE: LIVE_ROW,
   NAMED: NAMED_OR_OWNERS,
+  NOT_OTHERS_TURN,
   OWNERS_TIME: IN_OWNERS_TIME,
   C: CITATION_COLS,
   OW: OWNER,
@@ -1784,7 +1788,7 @@ export class PgConversationRepository
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND (m.sender_id IS NULL OR m.sender_id = $3::text)
             AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
-            AND @{NAMED}
+            AND @{NAMED} AND @{NOT_OTHERS_TURN}
           ORDER BY m.id DESC LIMIT $5`),
         [
           k.orgId,
@@ -1900,7 +1904,7 @@ export class PgConversationRepository
           WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
             AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
             AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
-            AND @{NAMED}
+            AND @{NAMED} AND @{NOT_OTHERS_TURN}
           GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`),
         [k.orgId, owner, `%${likeEscape(text)}%`, cap + 1],
       );

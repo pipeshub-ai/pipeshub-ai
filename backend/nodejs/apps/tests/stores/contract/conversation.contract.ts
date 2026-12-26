@@ -3359,6 +3359,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
           }
         });
 
+        it("a search of the owner's own words finds it only while it is theirs", async () => {
+          const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+          const parts: ConversationListPart[] = [{ scope: { access: { kind: 'any', owned: true, shareRows: false, projectIds: [] } }, archived: 'no' }];
+          const failed = (word: string) => failedRun({ content: `${word} is not reachable` });
+          const finds = async (word: string) => {
+            const { sessionIds, answers } = await repo.findContentCandidates({ orgId: org, userId: bob, parts }, word, { sessions: 10, answers: 10 });
+            expect(sessionIds).to.deep.equal([]);
+            return [answers.map((a) => a.sessionId), (await repo.findIdsByContent(org, bob, word)).ids];
+          };
+          const chat = await open(org, bob);
+          await repo.appendMessages(chat._id, org, [failed('heron')]);
+          expect(await finds('heron')).to.deep.equal([[chat._id], [chat._id]]);
+          await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: carl } as NewMessage, failed('osprey')]);
+          expect(await finds('osprey')).to.deep.equal([[], []]);
+          // Someone else wrote here, so nobody can say whose the first one is; one after the owner's named question is theirs.
+          expect(await finds('heron')).to.deep.equal([[], []]);
+          await repo.appendMessages(chat._id, org, [{ ...userMsg('q'), senderId: bob } as NewMessage, failed('crane')]);
+          expect(await finds('crane')).to.deep.equal([[chat._id], [chat._id]]);
+        });
+
         it('with no question before it, the same', async () => {
           const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
           const chat = await open(org, bob, {}, failedRun());
