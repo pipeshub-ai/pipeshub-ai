@@ -126,7 +126,7 @@ image:
   digest: ""
   # What the app image can run: the image's `ai.pipeshub.capabilities` label
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
-  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file when the image tag names a release after 1.3
+  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file and external-store-tls when the image tag names a release after 1.3
   # (releases up to 1.3, moving tags such as `slim` and `latest`, custom tags, and any image pinned by `digest`, where
   # the tag does not say what runs, get SECRET_KEY as a variable, which every image reads; for a pinned image that reads
   # the file, set "auto,secret-key-file"). For any other image, list its label here; "none" for one older than the
@@ -134,7 +134,8 @@ image:
   # execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route) is not in "auto": the
   # liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the app's /api/v1/health/ready
   # route): the readiness probe stays on /api/v1/health until you add it.
-  # `external-store-tls` (the external Qdrant and Neo4j TLS switches) is in no release up to 1.3.
+  # `external-store-tls` (the external Qdrant and Neo4j TLS switches) is in no release up to 1.3; with a custom tag or
+  # a digest of a newer build, add it here.
   capabilities: "auto"
 
 # More pull secrets for the pods this chart templates; the bundled Bitnami MongoDB and Redis read only

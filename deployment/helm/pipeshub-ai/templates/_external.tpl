@@ -58,9 +58,10 @@ With several, the last one the cluster shows to hold it wins; where the cluster 
 */}}
 {{- define "pipeshub-ai.brokerRedisLocation" -}}
 {{- $root := . -}}
+{{- $extraEnv := (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries -}}
 {{- range $name := list "REDIS_DB" "REDIS_KV_PREFIX" -}}
   {{- $entry := dict -}}
-  {{- range $root.Values.extraEnv -}}
+  {{- range $extraEnv -}}
     {{- if eq (toString .name) $name -}}{{- $entry = . -}}{{- end -}}
   {{- end -}}
   {{- if not $entry -}}
@@ -147,7 +148,7 @@ that does not match the direction is refused, and going back to the chart's own 
 {{- end -}}
 {{- /* The app keeps the broker list it first stored, so it would go on using the Kafka it left. */ -}}
 {{- if and (has "kafka" $recorded) (not (include "pipeshub-ai.external.kafka" .)) -}}
-  {{- fail "This release uses an external Kafka, and these values turn kafka.external off: the app keeps the broker list it stored, and events still queued there would be left behind. That move is not supported: keep kafka.external, or install anew. Nothing was changed." -}}
+  {{- fail "This release uses an external Kafka, and these values turn kafka.external off: the app keeps the broker list it stored, and events still queued there would be left behind. That move is not supported: keep kafka.external, or install anew on empty stores. Nothing was changed." -}}
 {{- end -}}
 {{- range $store := list "mongodb" "redis" "neo4j" "qdrant" -}}
   {{- $external := (index $.Values $store).external | default dict -}}
@@ -253,12 +254,20 @@ not start, and the store they used is removed by the same upgrade. .keys lists t
 {{- end -}}
 
 {{/*
+extraEnv as the app's container gets it, as {"entries": [...]}: deployment renders the list with tpl, names and values.
+extraEnvFrom is not rendered that way, so it is read as written.
+*/}}
+{{- define "pipeshub-ai.external.renderedExtraEnv" -}}
+{{- dict "entries" (fromYamlArray (tpl (toYaml (.Values.extraEnv | default list)) .)) | toJson -}}
+{{- end -}}
+
+{{/*
 The extraEnv entries with a plain value, as a JSON map. Read with field access: a quoted variable name in a template
 reads as the chart setting it (tests/test_compose_env_parity.py).
 */}}
 {{- define "pipeshub-ai.external.extraEnvMap" -}}
 {{- $map := dict -}}
-{{- range .Values.extraEnv -}}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries -}}
 {{- if kindIs "map" . -}}{{- $_ := set $map (toString .name) (.value | default "" | toString) -}}{{- end -}}
 {{- end -}}
 {{- toJson $map -}}
@@ -361,16 +370,20 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- end -}}
   {{- /* The app keeps the broker list it first stored (only the login follows the environment), so it would stay on the deleted Kafka. */ -}}
   {{- if and .Release.IsUpgrade (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) -}}
-    {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: the app keeps the broker list it stored, and queued events would be left behind. Keep the chart's Kafka, or install anew." -}}
+    {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: the app keeps the broker list it stored, and queued events would be left behind. Keep the chart's Kafka, or install anew on empty stores." -}}
   {{- end -}}
   {{- /* On Redis Streams the app has stored a Kafka record with no brokers, which wins over these. */ -}}
   {{- if .Release.IsUpgrade -}}
     {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
     {{- range dig "spec" "template" "spec" "containers" list $app -}}
+      {{- /* Kubernetes takes the last entry of a name: extraEnv puts its own after the chart's. */ -}}
+      {{- $broker := dict -}}
       {{- range .env | default list -}}
-        {{- if and (eq .name "MESSAGE_BROKER") (ne (toString .value) "kafka") -}}
-          {{- fail (printf "kafka.external.enabled=true on a release that runs on %q is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew." (toString .value)) -}}
-        {{- end -}}
+        {{- if eq .name "MESSAGE_BROKER" -}}{{- $broker = . -}}{{- end -}}
+      {{- end -}}
+      {{- if and $broker (ne (toString (get $broker "value")) "kafka") -}}
+        {{- $runs := ternary "a broker named by valueFrom, which cannot be read" (printf "%q" (toString (get $broker "value"))) (hasKey $broker "valueFrom") -}}
+        {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores." $runs) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

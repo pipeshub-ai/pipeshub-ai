@@ -189,8 +189,8 @@ class ExternalStoreTest(unittest.TestCase):
             # Images that cannot do it: a release up to 1.3.0 whatever it claims, or a build that does not claim it.
             (QDRANT + ["--set", "image.tag=v1.2.0"], "external-store-tls"),
             (NEO4J + ["--set", "neo4j.external.uri=neo4j://g.example.com:7687", "--set", "image.tag=1.3.0"], "external-store-tls"),
-            (QDRANT + ["--set", "image.capabilities=auto"], "external-store-tls"),
-                        (REDIS + ["--set", "redis.auth.enabled=false"], "redis.auth.enabled"),
+            (QDRANT + ["--set", "image.capabilities=auto", "--set", "image.tag=slim"], "external-store-tls"),
+            (REDIS + ["--set", "redis.auth.enabled=false"], "redis.auth.enabled"),
             (REDIS + ["--set", "redis.auth.password=x"], "redis.auth.password"),
             (["--set", "redis.mode=cluster", "--set", "celery.brokerUrl=redis://c:6379/0",
               "--set", "extraEnv[0].name=REDIS_DB", "--set-string", "extraEnv[0].value=2"], "REDIS_DB"),
@@ -500,7 +500,21 @@ class RefusalConditionsTest(SwitchingBase):
                 {"env": [{"name": "MESSAGE_BROKER", "value": broker}]}]}}}})
         refused = self.upgrade(*KAFKA, "--set-json", running("redis"))
         self.assertIn("on a release that runs on", refused.stderr)
+        self.assertIn("install anew on empty stores", refused.stderr)
         self.assertEqual(self.upgrade(*KAFKA, "--set-json", running("kafka")).returncode, 0)
+        self.assertIn("install anew on empty stores", self.upgrade(*KAFKA, "--set", "probeKafka=true").stderr)
+
+        def entries(*env: dict) -> str:
+            return "probeApp=" + json.dumps({"spec": {"template": {"spec": {"containers": [
+                {"env": [{"name": "MESSAGE_BROKER", **e} for e in env]}]}}}})
+        # Kubernetes takes the last entry of a name: an earlier one (the chart's, under an extraEnv entry) is not read.
+        stale = self.upgrade(*KAFKA, "--set-json", entries({"value": "redis"}, {"value": "kafka"}))
+        self.assertEqual(stale.returncode, 0, stale.stderr)
+        for last in ({"value": "redis"}, {"valueFrom": {"configMapKeyRef": {"name": "c", "key": "k"}}}):
+            with self.subTest(last=last):
+                refused = self.upgrade(*KAFKA, "--set-json", entries({"value": "kafka"}, last))
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertNotIn("<nil>", refused.stderr)
         app = next(d for d in render(*KAFKA) if d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
         self.assertIn("kafka", app["metadata"]["annotations"]["pipeshub.ai/external-stores"].split(","))
         recorded = 'probeApp={"metadata":{"annotations":{"pipeshub.ai/external-stores":"kafka"}}}'
@@ -509,6 +523,7 @@ class RefusalConditionsTest(SwitchingBase):
                 off = self.upgrade("--set", f"messageBroker.type={broker}", "--set-json", recorded)
                 self.assertNotEqual(off.returncode, 0)
                 self.assertIn("turn kafka.external off", off.stderr)
+                self.assertIn("install anew on empty stores", off.stderr)
 
     def test_the_broker_reads_the_redis_keys_the_app_does_and_nothing_else(self) -> None:
         def broker(*args: str) -> dict:
@@ -537,6 +552,32 @@ class RefusalConditionsTest(SwitchingBase):
         got = env(broker("--set-json", two, *held))
         self.assertEqual(got["REDIS_DB"]["valueFrom"], ref("secretKeyRef", "b", "REDIS_DB"))
         self.assertNotIn("REDIS_KV_PREFIX", got)
+
+    def test_a_release_after_1_3_gets_external_store_tls_from_auto(self) -> None:
+        stores = [*QDRANT[:-len(NEWER)], *NEO4J, "--set", "neo4j.external.uri=bolt://graph.example.com:7687"]
+        got = env(pods(render(*stores, "--set", "image.tag=1.4.0"))["ci-pipeshub-ai"])  # default image.capabilities
+        self.assertEqual((got["QDRANT_TLS_ENABLED"]["value"], got["NEO4J_TLS_ENABLED"]["value"]), ("true", "true"))
+        for image in (["image.tag=1.3.1"], ["image.tag=latest"], ["image.tag=1.4.0", "image.digest=sha256:" + "a" * 64]):
+            with self.subTest(image=image):
+                refused = helm(*stores, *[a for value in image for a in ("--set", value)])
+                self.assertIn("external-store-tls", refused.stderr)
+        labelled = re.search(r'LABEL ai\.pipeshub\.capabilities="([^"]+)"', (CHART.parents[2] / "Dockerfile").read_text(encoding="utf-8"))
+        self.assertIn("external-store-tls", labelled[1].split(","))
+
+    def test_extra_env_is_read_as_the_app_renders_it(self) -> None:
+        entries = [{"name": "REDIS_KV_PREFIX", "value": "{{ .Release.Name }}:"}, {"name": "{{ .Values.probeName }}", "value": "3"}]
+        docs = render("--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true",
+                      "--set", "probeName=REDIS_DB", "--set-json", "extraEnv=" + json.dumps(entries))
+        app, broker = (pods(docs)[name]["containers"][0]["env"] for name in ("ci-pipeshub-ai", "ci-pipeshub-ai-sandbox-broker"))
+        for name, value in (("REDIS_KV_PREFIX", "ci:"), ("REDIS_DB", "3")):
+            with self.subTest(name=name):
+                for env_list in (app, broker):
+                    self.assertEqual([e["value"] for e in env_list if e["name"] == name][-1], value)
+        # The same list decides the chart's own checks on it.
+        refused = helm("--set", "redis.mode=cluster", "--set", "celery.brokerUrl=redis://c:6379/0",
+                       "--set", "probeName=REDIS_DB", "--set-json", "extraEnv=" + json.dumps(entries[1:]))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("extraEnv sets REDIS_DB", refused.stderr)
 
     def test_tls_to_an_external_store_is_on_unless_turned_off(self) -> None:
         plain = ["--set", "neo4j.external.uri=bolt://graph.example.com:7687"]
