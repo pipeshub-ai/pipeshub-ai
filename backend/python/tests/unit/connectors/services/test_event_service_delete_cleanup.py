@@ -6,6 +6,11 @@ import fakeredis.aioredis
 import pytest
 
 from app.connectors.services.event_service import EventService
+from app.connectors.services.storage_release import _connector_finisher
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    FINISHER_OWNER,
+    lease_key,
+)
 from app.modules.indexing import replay_set
 
 MODULE = "app.connectors.services.event_service"
@@ -94,6 +99,70 @@ class TestConnectorDeletedHook:
         hook.assert_not_awaited()
 
 
+class Leases:
+    """The two lease calls of a settings store, on one dict."""
+
+    def __init__(self, config: AsyncMock) -> None:
+        self.kv: dict[str, dict] = {}
+        config.create_config_if_absent, config.set_config = self.create, self.put
+        config.get_config, config.delete_config = self.read, self.drop
+
+    async def create(self, key: str, value: dict, **_k: object) -> bool:
+        return self.kv.setdefault(key, value) is value
+
+    async def put(self, key: str, value: dict, **_k: object) -> bool:
+        self.kv[key] = value
+        return True
+
+    async def read(self, key: str, default: object = None, **_k: object) -> object:
+        return self.kv.get(key, default)
+
+    async def drop(self, key: str) -> bool:
+        return self.kv.pop(key, None) is not None
+
+
+class TestAFailedDeleteAndTheFinisher:
+    """A delete that fails before it removed anything puts the connector back. The storage-release loop's finisher must not
+    delete the connector in that moment: its records and grants would be gone from a connector shown as active."""
+
+    @staticmethod
+    def _finisher(svc: EventService) -> object:
+        return _connector_finisher(MagicMock(), svc.graph_provider, AsyncMock(), None, svc.app_container.config_service.return_value)
+
+    @pytest.mark.asyncio
+    async def test_the_finisher_deletes_nothing_while_the_connector_is_put_back(self) -> None:
+        svc = _service({"success": False, "error": "refused"})
+        Leases(svc.app_container.config_service.return_value)
+        finish, answers = self._finisher(svc), []
+
+        async def put_back(*_a: object, **_k: object) -> None:
+            answers.append(await finish("o1", "c1"))  # the loop's turn comes here: the graph still says DELETING
+
+        svc.graph_provider.batch_upsert_nodes = put_back
+        assert await _delete(svc, MagicMock()) is False
+        assert answers == [{"success": False}]
+        svc.graph_provider.delete_connector_instance.assert_awaited_once()  # the event's own, no second one
+
+    @pytest.mark.asyncio
+    async def test_the_event_neither_deletes_nor_puts_back_under_the_finisher(self) -> None:
+        svc = _service({"success": False, "error": "refused"})
+        leases = Leases(svc.app_container.config_service.return_value)
+        leases.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+
+        assert await _delete(svc, MagicMock()) is False
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+        assert lease_key("c1") in leases.kv
+
+    @pytest.mark.asyncio
+    async def test_the_lease_goes_once_the_connector_is_back(self) -> None:
+        svc = _service({"success": False, "error": "refused"})
+        leases = Leases(svc.app_container.config_service.return_value)
+        assert await _delete(svc, MagicMock()) is False
+        svc.graph_provider.batch_upsert_nodes.assert_awaited_once()
+        assert lease_key("c1") not in leases.kv
+
+
 class TestDeletedConnectorLeavesNoCacheEntries:
     @pytest.mark.asyncio
     async def test_cache_entries_and_epoch_are_dropped_after_success(self) -> None:
@@ -108,6 +177,41 @@ class TestDeletedConnectorLeavesNoCacheEntries:
         with patch(f"{MODULE}.notify_connector_deleted", notify):
             assert await _delete(_service({"success": False, "partial": True, "error": "x"}), MagicMock()) is False
         notify.assert_not_awaited()
+
+
+class TestDeleteLease:
+    """While the delete runs, the storage-release loop must see it and neither start a second copy nor finish one that is
+    about to be put back."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("result", [{"success": True}, {"success": False, "partial": True, "error": "x"}])
+    async def test_the_lease_is_held_from_the_intent_until_the_graph_delete_ends(self, result: dict) -> None:
+        svc = _service(result)
+        held: list[bool] = []
+        leases: set[str] = set()
+        config = svc.app_container.config_service.return_value
+
+        async def take(key: str, *_a: object, **_k: object) -> bool:
+            leases.add(key)
+            return True
+
+        async def drop(key: str) -> bool:
+            leases.discard(key)
+            return True
+
+        async def delete(**_k: object) -> dict:
+            held.append(lease_key("c1") in leases)
+            return result
+
+        async def record(*_a: object, **_k: object) -> None:
+            held.append(lease_key("c1") in leases)
+
+        config.create_config_if_absent, config.delete_config = take, drop
+        svc.graph_provider.delete_connector_instance = delete
+
+        with patch(f"{MODULE}.record_pending_storage_release", record):
+            assert await _delete(svc, MagicMock()) is result["success"]
+        assert held == [True, True] and lease_key("c1") not in leases
 
 
 class TestPartialDelete:

@@ -9,6 +9,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Coroutine
 from typing import Any, Protocol, cast
+from uuid import uuid4
 
 from dependency_injector import providers
 
@@ -92,6 +93,7 @@ from app.connectors.services.vector_cleanup_events import (
 )
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
+from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.containers.connector import ConnectorAppContainer
 from app.core.org_context import spawn_detached
 from app.edition_services import (
@@ -2102,6 +2104,16 @@ class EventService:
         graph_deleted = False
         owner_id: str | None = None
         current: dict | None = None
+        # Held until a failed delete has put the connector back, not only until the graph delete ends: the storage-release loop
+        # leaves a delete that holds it alone, so it never deletes a connector this handler is about to restore. And while that
+        # loop's finisher is at work, this handler, which might restore the connector under it, does not start.
+        lease = contextlib.AsyncExitStack()
+        if not await lease.enter_async_context(hold_delete_lease(
+            self.app_container.config_service(), connector_id, f"connector-delete:{uuid4().hex}", self.logger,
+        )):
+            await lease.aclose()
+            self.logger.info("Connector delete left to the finisher that is resuming it | org=%s connector=%s", org_id, connector_id)
+            return False
         try:
             # Stop any sync before deleting the data underneath it.
             #
@@ -2167,14 +2179,14 @@ class EventService:
                 if not await remove_mirror(self.app_container.config_service(), self.logger, org_id, owner_id, connector_id):
                     raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
 
+            # The service-wide store, not the org's: the reconcilers read these
+            # back without knowing which org a key belongs to.
+            config_service = self.app_container.config_service()
             # Recorded before the graph rows go: a lost deleteConnectorEntities
             # is then still reconciled by the indexing service, and an unfinished
             # storage release and what indexing writes after the delete by this
             # service. Raises, which aborts the delete,
             # when an intent cannot be recorded.
-            # The service-wide store, not the org's: the reconcilers read these
-            # back without knowing which org a key belongs to.
-            config_service = self.app_container.config_service()
             await record_pending_entity_cleanup(
                 config_service,
                 org_id=org_id, connector_id=connector_id, connector_name=connector_name,
@@ -2331,3 +2343,5 @@ class EventService:
                     f"Connector may be stuck in DELETING state."
                 )
             return False
+        finally:
+            await lease.aclose()

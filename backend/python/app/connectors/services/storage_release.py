@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -49,7 +50,11 @@ from app.connectors.services.vector_cleanup_events import (
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
 )
-from app.connectors.sources.localKB.handlers.delete_lease import lease_is_held
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    FINISHER_OWNER,
+    hold_delete_lease,
+    lease_is_held,
+)
 from app.core.org_context import for_org, spawn_in_request
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
@@ -374,10 +379,16 @@ class StorageReleaseReconciler:
 
     async def _finish_kb_delete(self, finisher: Callable[[str, str], Awaitable[dict[str, Any]]], intent: dict[str, Any], org_id: str, kb_id: str) -> str | None:
         """Complete the delete of a KB or connector stuck DELETING, after the grace period. None: a delete is under way."""
-        # A hint only: correctness never depends on it (the cascade is idempotent).
-        if self.lease_held is not None and await self.lease_held(kb_id):
-            return None
-        self.logger.info("KB delete resumed | org=%s kb=%s attempts=%d", org_id, kb_id, int(intent.get("attempts") or 0))
+        # A hint only: correctness never depends on it (the cascade is idempotent). Read in the intent's org, as the delete
+        # wrote it: a store that keys settings by org refuses the read without one, and a failed read counts as held.
+        if self.lease_held is not None:
+            with for_org(org_id, job="storage_release"):
+                held = await self.lease_held(kb_id)
+            if held:
+                self.logger.info("Interrupted delete not resumed yet: its lease is held | org=%s connector=%s", org_id, kb_id)
+                return None
+        attempts = int(intent.get("attempts") or 0)
+        self.logger.info("Interrupted delete resumed | org=%s connector=%s attempts=%d", org_id, kb_id, attempts)
 
         async def keep_leadership() -> None:
             while True:
@@ -393,7 +404,7 @@ class StorageReleaseReconciler:
             with for_org(org_id, job="storage_release"):
                 result = await finisher(org_id, kb_id)
         except Exception:
-            self.logger.exception("KB delete could not be resumed | org=%s kb=%s", org_id, kb_id)
+            self.logger.exception("Interrupted delete could not be resumed | org=%s connector=%s", org_id, kb_id)
             result = {"success": False}
         finally:
             heartbeat.cancel()
@@ -402,6 +413,10 @@ class StorageReleaseReconciler:
         if result.get("success"):
             # The storage release is owed still; the next pass finds the KB gone and runs it.
             return "deleted"
+        self.logger.warning(
+            "Interrupted delete still unfinished; kept for retry | org=%s connector=%s attempts=%d retry_in_s=%d",
+            org_id, kb_id, attempts + 1, retry_delay_ms(attempts) // 1000,
+        )
         await self._reschedule(intent, self.now_ms())
         return "retrying"
 
@@ -438,12 +453,28 @@ def _connector_finisher(
     """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
     and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
     async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
+        # Taken only when nobody holds it, and held to the end: a delete event that fails puts the connector back, which must
+        # not happen while the rows go here.
+        async with hold_delete_lease(
+            config_service, connector_id, f"{FINISHER_OWNER}{uuid4().hex}", logger, exclusive=True,
+        ) as ours:
+            if not ours:
+                logger.info("Interrupted delete not resumed yet: another delete holds its lease | org=%s connector=%s", org_id, connector_id)
+                return {"success": False}
+            return await finish_held(org_id, connector_id)
+
+    async def finish_held(org_id: str, connector_id: str) -> dict[str, Any]:
         try:
             # As the delete event does, before the graph rows go: nothing can list the records after.
             record_ids = (
                 await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id, raise_on_error=True)
                 if config_service is not None else []
             )
+            # Read under the lease, right before the rows go: a delete event that failed before it has put the connector back.
+            app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+            if app is not None and app.get("status") != APP_STATUS_DELETING:
+                logger.warning("Interrupted delete left alone; the connector was put back | org=%s connector=%s", org_id, connector_id)
+                return {"success": False}
             # Before the graph rows go: nothing can list the records after. Raises, which leaves the delete unfinished.
             redaction_keys = (
                 await record_redaction_intent(config_service, org_id=org_id, connector_id=connector_id, record_ids=record_ids)
