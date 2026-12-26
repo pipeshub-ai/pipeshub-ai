@@ -9,6 +9,7 @@ Gone from Notion and removed: really gone.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -656,6 +657,26 @@ class TestNewPageNotionWillNotShowInFull:
             assert _page_checkpoint(conn) == T3
 
     @pytest.mark.asyncio
+    async def test_it_is_read_once_in_a_sync_though_the_walk_and_the_listing_both_meet_it(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        notion.failures["blocks", "toggle"] = 404
+        reads: list[str] = []
+        listed = notion.retrieve_block_children
+
+        async def counted(block_id: str, **kw: object) -> _Response:
+            reads.append(block_id)
+            return await listed(block_id, **kw)
+
+        with patch.object(notion, "retrieve_block_children", counted):
+            for _ in range(2):
+                reads.clear()
+                await _next_sync(conn, store)
+                assert reads.count("toggle") == 1
+                assert conn.full_sync_coverage().complete is False
+
+    @pytest.mark.asyncio
     async def test_the_sync_that_can_read_it_completes_it_once(self) -> None:
         notion = _workspace()
         conn, store = await _synced_past_t1(notion)
@@ -769,6 +790,60 @@ class TestMovedWithoutAnEdit:
         notion.pages["row-1"]["parent"] = {"type": "page_id", "page_id": "notes"}
         await _next_sync(conn, store)
         assert store.records["row-1"].parent_external_record_id == "notes"
+        assert store.indexed == ["ds-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_row_saved_unread_then_moved_refreshes_both_tables(self) -> None:
+        notion = _workspace()
+        notion.database("db-2", "ds-2", "home")
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion, edited=T1)
+        notion.pages["new"]["parent"] = {"type": "data_source_id", "data_source_id": "ds-1"}
+        notion.failures["blocks", "toggle"] = 404
+        await _next_sync(conn, store)
+
+        notion.pages["new"]["parent"] = {"type": "data_source_id", "data_source_id": "ds-2"}
+        await _next_sync(conn, store)
+        assert store.records["new"].parent_external_record_id == "ds-1"
+        assert store.indexed == []  # not read, so not moved: neither table changed
+
+        notion.failures.clear()
+        await _next_sync(conn, store)
+        assert store.records["new"].parent_external_record_id == "ds-2"
+        assert {"ds-1", "ds-2"} <= set(store.indexed)
+
+    @pytest.mark.asyncio
+    async def test_the_table_is_refreshed_though_the_tables_could_not_be_listed(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["row-1"]["parent"] = {"type": "page_id", "page_id": "notes"}
+        listing = conn._list_visible_objects
+
+        async def pages_only(object_type: str) -> dict | None:
+            return None if object_type == "data_source" else await listing(object_type)
+
+        with patch.object(conn, "_list_visible_objects", pages_only):
+            await _next_sync(conn, store)
+        assert store.records["row-1"].parent_external_record_id == "notes"
+        assert store.indexed == ["ds-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_right_after_the_move_is_saved_still_refreshes_the_table(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["row-1"]["parent"] = {"type": "page_id", "page_id": "notes"}
+        save = conn._save_content_records
+
+        async def save_then_stop(rows: list) -> None:
+            await save(rows)
+            raise asyncio.CancelledError
+
+        with patch.object(conn, "_save_content_records", save_then_stop), pytest.raises(asyncio.CancelledError):
+            await _next_sync(conn, store)
+        assert store.records["row-1"].parent_external_record_id == "notes"
+        conn._touched_data_sources, conn._persisted_touched = set(), []  # a new process knows only what was stored
+
+        await _next_sync(conn, store)
         assert store.indexed == ["ds-1"]
 
     @pytest.mark.asyncio

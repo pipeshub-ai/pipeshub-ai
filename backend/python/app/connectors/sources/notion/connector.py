@@ -583,6 +583,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Data sources whose rows changed (their table record is re-indexed after the walks), and
         # the ones the data source walk saved anew this sync, which need no second save.
         self._touched_data_sources: set[str] = set()
+        # Pages one pass (of one user, in per-user mode) failed to read: the reconcile step does not try them again.
+        self._failed_this_pass: set[str] = set()
         self._persisted_touched: list[str] = []
         self._fresh_data_sources: set[str] = set()
         # Pages whose blocks and comments this sync already read: the comment recheck skips them.
@@ -894,6 +896,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self.logger.info(f"🚀 Starting Notion sync for org: {org_id}")
         self._sync_incomplete = False
         self._failed_pages = set()
+        self._failed_this_pass = set()
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
 
@@ -1428,6 +1431,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """One pass; None when Notion refused the token."""
         outer_incomplete = self._sync_incomplete
         self._sync_incomplete = False
+        self._failed_this_pass = set()  # what one user cannot read, another may
         complete: bool | None = False
         with acting_as(connection):
             try:
@@ -1503,6 +1507,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # A stored page is granted below all the same: only one that is not leaves the view undecided.
                     complete = complete and (bool(records) or obj["id"] in stored)
             if batch:
+                await self._persist_touched_data_sources()
                 await self._save_content_records(batch)
             if object_type == "page":
                 await self._recheck_page_comments(live, self._read_page_ids(stored))
@@ -1649,6 +1654,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if not _read_in_full(records):
                         self._sync_incomplete = True
                 if batch:
+                    await self._persist_touched_data_sources()
                     await self._save_content_records(batch)
 
             if object_type == "page":
@@ -1707,7 +1713,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if record is None or obj.get("object") != "page":
                 continue
             if _is_unread(record.external_revision_id):
-                again.append(obj)
+                if obj_id in self._failed_this_pass:
+                    self._sync_incomplete = True
+                else:
+                    again.append(obj)
                 continue
             parent = obj.get("parent") or {}
             kind = parent.get("type")
@@ -1724,9 +1733,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 continue  # a database or block id is not the id stored as the parent: resolving it takes a call
             if parent_id != record.parent_external_record_id:
                 again.append(obj)
-                # The tables that lost and gained the row.
-                self._touched_data_sources.update({parent_id, record.parent_external_record_id} & data_source_ids)
         return again
+
+    def _touch_tables_of(self, page: Record, stored: Record | None) -> None:
+        """Have the tables this page is, or was, a row of indexed again: each renders its rows."""
+        for record in (page, stored):
+            if record is not None and record.parent_external_record_id and record.parent_record_type == RecordType.DATASOURCE:
+                self._touched_data_sources.add(record.parent_external_record_id)
 
     async def _recheck_page_comments(self, live: dict[str, dict[str, Any]], stored_ids: set) -> None:
         """Re-read the comments of a rotating slice of stored pages.
@@ -3519,15 +3532,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._fresh_data_sources.add(obj_id)
             return out
 
+        # A move may leave last_edited_time as it was.
+        moved = same_edit and existing.parent_external_record_id != record.parent_external_record_id
         if not same_edit:
-            # A row is part of its data source's table record: that is indexed again too.
-            parent = obj_data.get("parent") or {}
-            if parent.get("type") == "data_source_id" and parent.get("data_source_id"):
-                self._touched_data_sources.add(parent["data_source_id"])
-            old_parent = getattr(existing, "parent_external_record_id", None) if known else None
-            if old_parent and getattr(existing, "parent_record_type", None) == RecordType.DATASOURCE:
-                self._touched_data_sources.add(old_parent)
+            self._touch_tables_of(record, existing if known else None)
         elif not recheck_comments and not _is_unread(existing.external_revision_id):
+            if moved:
+                self._touch_tables_of(record, existing)
             # Unchanged since the last sync (the watermark overlap re-reads it): its attachments
             # and comments were read then, so skip the block walk.
             self.progress.note_unchanged(await self._note_stored_files_kept(obj_id))
@@ -3553,11 +3564,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             cause = error.__cause__ if isinstance(error, HTTPException) and error.__cause__ is not None else error
             error_class.log_skipped_failure(self.logger, "notion.page_files_failed", cause, page_id=obj_id)
             self._failed_pages.add(obj_id)
+            self._failed_this_pass.add(obj_id)
             if known or not _is_lasting_refusal(cause, obj_id):
                 return []
             record.external_revision_id = _as_unread(record.external_revision_id)
             return out
 
+        if moved:
+            self._touch_tables_of(record, existing)  # not before the read: one that fails is not saved, so moves nothing
         # Comments do not move last_edited_time, so their state is part of the revision: a
         # rechecked page whose comments changed is indexed again, an unchanged one is not.
         record.external_revision_id = _with_comment_digest(
