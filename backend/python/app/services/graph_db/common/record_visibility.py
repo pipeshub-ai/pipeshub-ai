@@ -28,7 +28,12 @@ def cypher_live_record(var: str) -> str:
     # `<> true` alone is null for a node without the property, and WHERE drops null. A stored value that is not a
     # boolean is live, as in AQL and SQL. Spelled as equalities: with `coalesce(...) <> true` the planner stops seeking
     # the (externalParentId, connectorId) index for a parent's children (tests/integration/test_parent_lookup_index_e2e.py).
-    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false OR NOT {var}.isDeleted IN [true, false])"
+    return cypher_live_value(f"{var}.isDeleted")
+
+
+def cypher_live_value(deleted: str) -> str:
+    """``cypher_live_record`` over a value of ``isDeleted`` a statement already read (a projected name)."""
+    return f"({deleted} IS NULL OR {deleted} = false OR NOT {deleted} IN [true, false])"
 
 
 def sql_live_record(alias: str) -> str:

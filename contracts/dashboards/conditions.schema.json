@@ -1,0 +1,689 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.pipeshub.com/dashboards/v1/conditions.schema.json",
+  "title": "Conditions",
+  "description": "What a query may ask of a record. Not an instance schema.",
+  "$defs": {
+    "Text": {
+      "description": "One line of plain text as it is stored: composed (NFC), no outer spaces, no control characters, and none of U+202A to U+202E, U+2066 to U+2069, U+2028 and U+2029 (they turn the direction of what follows, or break the line). Length is in characters, not bytes. The writer composes a text once and refuses a character its Unicode version does not know, so no later version composes it another way. The reader also checks that it shows something: at least one character is not a space, a line feed, U+00AD, U+034F, U+061C, U+115F, U+1160, U+17B4, U+17B5, U+180B to U+180F, U+200B to U+200F, U+2060 to U+2064, U+206A to U+206F, U+3164, U+FE00 to U+FE0F, U+FEFF or U+FFA0.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:(?:[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]|[\\x20\\u1680\\u2000-\\u200a\\u202f\\u205f]|\\xa0|\\u3000|\\ufeff)*[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff])?$"
+    },
+    "Paragraphs": {
+      "description": "Plain text of several lines as it is stored: as Text, and a line feed may stand between two lines or, twice, between two paragraphs. No other control character; none of either at the start or the end. Shown as plain text with its line breaks, never as markup.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "^[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:(?:\\n{0,2}(?:[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]|[\\x20\\u1680\\u2000-\\u200a\\u202f\\u205f]|\\xa0|\\u3000|\\ufeff))*\\n{0,2}[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff])?$"
+    },
+    "Key": {
+      "description": "The key of a person, a container or a record, exactly as the platform gave it: a key that Text would spell another way is refused, never trimmed or composed. It need not show anything. Found only under `ids`.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:(?:[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]|[\\x20\\u1680\\u2000-\\u200a\\u202f\\u205f]|\\xa0|\\u3000|\\ufeff)*[^\\x00-\\x08\\x0e-\\x1b\\x7f-\\x84\\x86-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff])?$"
+    },
+    "FixedDay": {
+      "description": "A day of the calendar; the reader also checks that the day exists.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "RelativeDay": {
+      "description": "Days or weeks from the person's own day, on the request's clock. One spelling: no zero before the count, and no count of zero.",
+      "type": "string",
+      "pattern": "^today([+-][1-9][0-9]{0,4}[dw])?$"
+    },
+    "RelativeMoment": {
+      "description": "Counted from the request's own clock. One spelling, as for RelativeDay.",
+      "type": "string",
+      "pattern": "^now([+-][1-9][0-9]{0,4}[hdw])?$"
+    },
+    "DayBound": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FixedDay"
+        },
+        {
+          "$ref": "#/$defs/RelativeDay"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/CalendarWord"
+        }
+      ]
+    },
+    "MomentBound": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FixedDay"
+        },
+        {
+          "$ref": "#/$defs/RelativeDay"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/CalendarWord"
+        },
+        {
+          "$ref": "#/$defs/RelativeMoment"
+        }
+      ]
+    },
+    "NumberBound": {
+      "type": "number",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "RecordTypeIn": {
+      "description": "Records whose record_type is one of the values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "in"
+      ],
+      "properties": {
+        "field": {
+          "const": "record_type"
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "vocabulary.schema.json#/$defs/RecordType"
+          }
+        }
+      }
+    },
+    "StatusIn": {
+      "description": "Records whose status is one of the values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "in"
+      ],
+      "properties": {
+        "field": {
+          "const": "status"
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "vocabulary.schema.json#/$defs/Status"
+          }
+        }
+      }
+    },
+    "PriorityIn": {
+      "description": "Records whose priority is one of the values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "in"
+      ],
+      "properties": {
+        "field": {
+          "const": "priority"
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "vocabulary.schema.json#/$defs/Priority"
+          }
+        }
+      }
+    },
+    "StateCategoryIn": {
+      "description": "Records whose state_category is one of the values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "in"
+      ],
+      "properties": {
+        "field": {
+          "const": "state_category"
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "vocabulary.schema.json#/$defs/StateCategory"
+          }
+        }
+      }
+    },
+    "DealOutcomeIn": {
+      "description": "Records whose deal_outcome is one of the values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "in"
+      ],
+      "properties": {
+        "field": {
+          "const": "deal_outcome"
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "vocabulary.schema.json#/$defs/DealOutcome"
+          }
+        }
+      }
+    },
+    "FreeValueIn": {
+      "description": "Records whose field is one of the author's words.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "in"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/FreeField"
+        },
+        "in": {
+          "description": "The words as the author wrote them; never keys.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      }
+    },
+    "MomentFrom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "from"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/MomentField"
+        },
+        "from": {
+          "$ref": "#/$defs/MomentBound"
+        }
+      }
+    },
+    "MomentTo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "to"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/MomentField"
+        },
+        "to": {
+          "$ref": "#/$defs/MomentBound"
+        }
+      }
+    },
+    "MomentBetween": {
+      "description": "The reader also checks that of two written days `from` is not after `to`; a relative bound is compared with nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/MomentField"
+        },
+        "from": {
+          "$ref": "#/$defs/MomentBound"
+        },
+        "to": {
+          "$ref": "#/$defs/MomentBound"
+        }
+      }
+    },
+    "DayFrom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "from"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/CalendarDateField"
+        },
+        "from": {
+          "$ref": "#/$defs/DayBound"
+        }
+      }
+    },
+    "DayTo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "to"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/CalendarDateField"
+        },
+        "to": {
+          "$ref": "#/$defs/DayBound"
+        }
+      }
+    },
+    "DayBetween": {
+      "description": "The reader also checks that of two written days `from` is not after `to`; a relative bound is compared with nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/CalendarDateField"
+        },
+        "from": {
+          "$ref": "#/$defs/DayBound"
+        },
+        "to": {
+          "$ref": "#/$defs/DayBound"
+        }
+      }
+    },
+    "NumberFrom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "from"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/NumberField"
+        },
+        "from": {
+          "$ref": "#/$defs/NumberBound"
+        }
+      }
+    },
+    "NumberTo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "to"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/NumberField"
+        },
+        "to": {
+          "$ref": "#/$defs/NumberBound"
+        }
+      }
+    },
+    "NumberBetween": {
+      "description": "The reader also checks that `from` is not above `to`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/NumberField"
+        },
+        "from": {
+          "$ref": "#/$defs/NumberBound"
+        },
+        "to": {
+          "$ref": "#/$defs/NumberBound"
+        }
+      }
+    },
+    "FieldMissing": {
+      "description": "Records that hold no value for the field (true), or one (false).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "missing"
+      ],
+      "properties": {
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "vocabulary.schema.json#/$defs/FixedField"
+            },
+            {
+              "$ref": "vocabulary.schema.json#/$defs/FreeField"
+            },
+            {
+              "$ref": "vocabulary.schema.json#/$defs/DateField"
+            },
+            {
+              "$ref": "vocabulary.schema.json#/$defs/NumberField"
+            }
+          ]
+        },
+        "missing": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PersonIs": {
+      "description": "The person looking, in one role.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "person"
+      ],
+      "properties": {
+        "person": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "is"
+          ],
+          "properties": {
+            "role": {
+              "$ref": "vocabulary.schema.json#/$defs/PersonRole"
+            },
+            "is": {
+              "const": "me"
+            }
+          }
+        }
+      }
+    },
+    "PersonIds": {
+      "description": "Named people, in one role.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "person"
+      ],
+      "properties": {
+        "person": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "ids"
+          ],
+          "properties": {
+            "role": {
+              "$ref": "vocabulary.schema.json#/$defs/PersonRole"
+            },
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Key"
+              },
+              "description": "Keys; the word `me` is not one."
+            }
+          }
+        }
+      }
+    },
+    "PersonMissing": {
+      "description": "Nobody holds the role (true), or somebody does (false).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "person"
+      ],
+      "properties": {
+        "person": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "missing"
+          ],
+          "properties": {
+            "role": {
+              "$ref": "vocabulary.schema.json#/$defs/PersonRole"
+            },
+            "missing": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "ContainerIds": {
+      "description": "Records inside one of the containers, nested ones included.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "container"
+      ],
+      "properties": {
+        "container": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ids"
+          ],
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Key"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ParentIds": {
+      "description": "Records directly under one of the records.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent"
+      ],
+      "properties": {
+        "parent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ids"
+          ],
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Key"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ParentMissing": {
+      "description": "Records with no parent the person can open (true), or with one (false).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent"
+      ],
+      "properties": {
+        "parent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "missing"
+          ],
+          "properties": {
+            "missing": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "Condition": {
+      "description": "One condition. What a group holds are conditions too, left open here: the reader takes each apart, holds it to this same schema, and holds the whole to three levels with a container or a parent only at the first.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordTypeIn"
+        },
+        {
+          "$ref": "#/$defs/StatusIn"
+        },
+        {
+          "$ref": "#/$defs/PriorityIn"
+        },
+        {
+          "$ref": "#/$defs/StateCategoryIn"
+        },
+        {
+          "$ref": "#/$defs/DealOutcomeIn"
+        },
+        {
+          "$ref": "#/$defs/FreeValueIn"
+        },
+        {
+          "$ref": "#/$defs/MomentFrom"
+        },
+        {
+          "$ref": "#/$defs/MomentTo"
+        },
+        {
+          "$ref": "#/$defs/MomentBetween"
+        },
+        {
+          "$ref": "#/$defs/DayFrom"
+        },
+        {
+          "$ref": "#/$defs/DayTo"
+        },
+        {
+          "$ref": "#/$defs/DayBetween"
+        },
+        {
+          "$ref": "#/$defs/NumberFrom"
+        },
+        {
+          "$ref": "#/$defs/NumberTo"
+        },
+        {
+          "$ref": "#/$defs/NumberBetween"
+        },
+        {
+          "$ref": "#/$defs/FieldMissing"
+        },
+        {
+          "$ref": "#/$defs/PersonIs"
+        },
+        {
+          "$ref": "#/$defs/PersonIds"
+        },
+        {
+          "$ref": "#/$defs/PersonMissing"
+        },
+        {
+          "$ref": "#/$defs/ContainerIds"
+        },
+        {
+          "$ref": "#/$defs/ParentIds"
+        },
+        {
+          "$ref": "#/$defs/ParentMissing"
+        },
+        {
+          "description": "Every one holds.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "all_of"
+          ],
+          "properties": {
+            "all_of": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "description": "At least one holds.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "any_of"
+          ],
+          "properties": {
+            "any_of": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "description": "It does not hold.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "not"
+          ],
+          "properties": {
+            "not": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

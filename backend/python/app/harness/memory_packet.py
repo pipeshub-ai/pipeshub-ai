@@ -8,8 +8,9 @@ boundary the index itself would have written. Content never reaches a log line.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
+from app.modules.memory_index.index import SaidRange
 from app.modules.memory_index.items import PartitionKey
 from app.modules.memory_index.passages import passages
 from app.modules.memory_index.search import SearchOutcome
@@ -20,6 +21,7 @@ from harness_core.memories.packet import (
     PacketOff,
     PacketUnavailable,
     Passage,
+    SaidPeriod,
     SearchFound,
 )
 
@@ -29,8 +31,10 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
+    from app.config.configuration_service import ConfigurationService
     from app.harness.journal_node.client import AttemptRoute
     from app.modules.memory_index.search import MemorySearch
+    from app.modules.reranker.interface import IReranker
 
 LOGGER = "app.harness.memory_packet"
 _PATH = "/memories/packet"
@@ -47,12 +51,16 @@ class NodePacketHost:
     """The run's packet gate through Node, with the attempt's token: the run, its person and its conversation are the
     token's, never named by the worker."""
 
-    def __init__(self, route: AttemptRoute) -> None:
+    def __init__(self, route: AttemptRoute, *, via: Literal["push", "tool"] = "push") -> None:
         self._route = route
         self._log = route.log(LOGGER)
+        self._via = via
 
     async def _ask(self, keys: Sequence[str]) -> dict[str, JsonValue] | None:
         body: dict[str, JsonValue] = {"contentKeys": list(keys)}
+        # Only the tool names itself: the pre-run packet's body stays what a B1 Node takes.
+        if self._via == "tool":
+            body["via"] = "tool"
         try:
             response = await self._route.post(_PATH, body=body, operation="memory.packet")
         except JournalUnavailable as exc:
@@ -123,11 +131,12 @@ class IndexPacketSearch:
         self._partition = PartitionKey("person", actor_id)
         self._logger = logger
 
-    async def search(self, query: str, seq: int, limit: int) -> SearchFound:
+    async def search(self, query: str, seq: int, limit: int, *, said: SaidPeriod | None = None) -> SearchFound:
+        period = SaidRange(*said) if said is not None else None
         try:
             # Only the person's own words: assistant answers are not served (deferred), so they must not take the places.
             answer = await (await self._search()).search(
-                self._org_id, self._partition, query, authority_seq=seq, limit=limit, speakers=("user",),
+                self._org_id, self._partition, query, authority_seq=seq, limit=limit, said=period, speakers=("user",),
             )
         except Exception as e:
             # The store's or the embedder's text can echo the query: never logged.
@@ -135,9 +144,42 @@ class IndexPacketSearch:
             raise PacketUnavailable("the memory index could not be searched") from e
         outcome = {SearchOutcome.RESULTS: "results", SearchOutcome.NONE: "none"}.get(answer.outcome, "incomplete")
         candidates = tuple(PacketCandidate(f.hit.part_id, *f.hit.span) for f in answer.items)
+        outside = frozenset(c for c, f in zip(candidates, answer.items, strict=True) if f.outside_period)
         # Results the index could not vouch for (lagging, rebuilding, a leg down): what it found is given, but it never
         # stands for "nothing else".
-        return SearchFound(outcome, candidates, complete=not answer.reasons)  # type: ignore[arg-type]
+        return SearchFound(outcome, candidates, complete=not answer.reasons, outside=outside)  # type: ignore[arg-type]
 
 
-__all__ = ["IndexPacketSearch", "NodePacketHost"]
+
+
+class SearchRanker:
+    """The reranker search would use for the org now (its AI mode), and only that choice: none of search's floors or
+    cuts, which are tuned for documents and could turn a real match into "none". A Private mode's local cross-encoder
+    for an English query; otherwise the deployment's hosted service while the admin's ``ENABLE_SEARCH_RERANK`` is on;
+    otherwise none. A mode that cannot be read is no rerank, never the hosted service."""
+
+    def __init__(self, config_service: ConfigurationService, org_id: str) -> None:
+        self._config = config_service
+        self._org_id = org_id
+
+    async def order(self, query: str, texts: Sequence[str]) -> Sequence[int]:
+        reranker = await self._reranker(query)
+        if reranker is None:
+            return range(len(texts))
+        return [hit.index for hit in await reranker.rerank(query, texts)]
+
+    async def _reranker(self, query: str) -> IReranker | None:
+        from app.ai_mode.runtime import shared_resolver
+        from app.modules.reranker.factory import reranker_for_class
+        from app.modules.retrieval.evidence_plan import hosted_reranker, query_language
+
+        try:
+            resolved = await shared_resolver(self._config).resolve_for_chat(self._org_id)
+        except Exception:  # the mode unread: nothing is sent anywhere, the fused order stands
+            return None
+        if resolved.private:
+            return reranker_for_class(resolved.policy.reranker_class, self._config) if query_language(query) == "en" else None
+        return await hosted_reranker(self._config)
+
+
+__all__ = ["IndexPacketSearch", "NodePacketHost", "SearchRanker"]
