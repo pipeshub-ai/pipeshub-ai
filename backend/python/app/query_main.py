@@ -20,6 +20,7 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.turn_gate import TurnGate
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
 from app.api.routes.data_explorer import router as data_explorer_router
@@ -70,6 +71,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils import error_class
 from app.utils.env_flags import (
     AGENT_HARNESS_WORKER_ENABLED,
     env_flag,
@@ -433,6 +435,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         app.state.lexical_reconcile_task = spawn_detached(_reconcile_lexical_scoring())
 
+        # An entry that lost its model is named again only when its vectors prove the configured model built them. A task
+        # of its own: its scan (bounded per collection) and the embedding of the sample must not hold up the reconciles.
+        async def _heal_unnamed_collections() -> None:
+            from app.services.vector_db.manifest_repair import heal_at_startup
+
+            # After the k-NN warm-up and the reconciles, whose listings can adopt a collection into an entry that names
+            # no model. asyncio.wait, not await: cancelling this task must not cancel them.
+            earlier = [t for t in (app.state.knn_warmup_task, app.state.lexical_reconcile_task) if t is not None]
+            if earlier:
+                await asyncio.wait(earlier)
+            try:
+                async with call_scope(
+                    service_principal("manifest_heal"), Workload.SYSTEM, config_service=container.config_service(), container=container,
+                ):
+                    await heal_at_startup(
+                        retrieval_service.collection_registry, container.config_service(), retrieval_service.graph_provider, logger,
+                    )
+            except Exception as heal_error:
+                logger.warning(f"Collection model heal failed (non-fatal): {error_text(heal_error)}")
+
+        app.state.manifest_heal_task = spawn_detached(_heal_unnamed_collections())
+
     # Prepare the coding sandbox backend before a user needs it. On Docker
     # that means pulling the sandbox image and creating the egress network —
     # otherwise the first `run_code` of a deployment pays for both inside a
@@ -607,7 +631,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Cancel background warmup tasks if still running.
     for _warmup_attr in (
         "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task", "rows_warmup_task",
-        "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
+        "lexical_reconcile_task", "manifest_heal_task", "entity_store_warmup_task", "skills_seed_task",
         "sandbox_alert_task", "orphan_view_sweep_task",
     ):
         warmup_task: asyncio.Task | None = getattr(app.state, _warmup_attr, None)
@@ -657,6 +681,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("All message consumers stopped")
     except Exception as e:
         logger.error(f"Error stopping message consumers: {error_text(e)}")
+
+    try:
+        from app.services.permissions.wiring import stop_scope_generation_follower
+
+        await stop_scope_generation_follower()
+    except Exception as e:
+        error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
@@ -855,6 +886,8 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
+    # Node's citation checks (MEM-V2-CIT-3b) run only for harness orgs: switched off, the route does not exist.
+    app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(record_access_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")

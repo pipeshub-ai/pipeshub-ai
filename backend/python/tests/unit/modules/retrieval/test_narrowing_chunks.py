@@ -15,6 +15,7 @@ from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
     join_flags,
+    lost_to_storage,
     merge_chunk_responses,
 )
 from app.modules.retrieval.selection_scope import VectorNarrowing
@@ -108,6 +109,99 @@ class TestMergeChunkResponses:
         assert repr(a) == before
 
 
+def _outage() -> dict:
+    """A chunk whose every match storage could not read: the search's own 503."""
+    return {
+        "searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
+        "message": mod.SEARCH_STORAGE_OUTAGE_MESSAGE, "searchIncomplete": mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+        "searchDegraded": True, "storageIncomplete": True,
+    }
+
+
+class TestAStorageOutageInOneChunk:
+    """A narrowed search merges per chunk: one chunk storage could read nothing of never throws away the readable ones.
+    The answer is a 503 only when storage could read nothing in every chunk; otherwise a 200 marked incomplete."""
+
+    def test_the_readable_chunks_are_kept_and_the_answer_says_it_is_incomplete(self) -> None:
+        out = merge_chunk_responses([_outage(), _answer([_hit("p2", 0.8, "r2")])], 10)
+        assert (out["status"], out["status_code"]) == (OK, 200)
+        assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["p2"]
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["searchDegraded"] is True
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+    def test_an_outage_beside_chunks_that_found_nothing_is_a_503_never_an_empty_200(self) -> None:
+        """No readable record remains and a part was unavailable: a 200 with nothing would read as "no documents match"."""
+        out = merge_chunk_responses([_nothing(), _outage()], 10)
+        assert (out["status"], out["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
+        assert out["searchResults"] == [] and out["records"] == []
+        assert out["message"] == mod.SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert out["storageIncomplete"] is True
+
+    def test_storage_loss_is_read_from_its_flag_never_from_the_wording(self) -> None:
+        """Only one ``searchIncomplete`` survives a merge, and a message can be rewritten: storage loss is a flag."""
+        index_part = "1 of 3 parts of the search index could not be searched, so this search may have missed documents."
+        lost = _answer([_hit("p1", 0.4, "r1")], searchIncomplete=index_part, storageIncomplete=True, message="anything")
+        worded = _answer([_hit("p2", 0.8, "r2")], message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)  # the words, no flag
+        out = merge_chunk_responses([worded, lost], 10)
+        assert out["storageIncomplete"] is True and out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["searchIncomplete"] == index_part
+        assert not lost_to_storage(worded), "a message that reads like the notice is not storage loss"
+        assert lost_to_storage(lost)
+
+    def test_a_chunk_that_lost_some_matches_to_storage_makes_the_merged_message_say_so(self) -> None:
+        partial = _answer([_hit("p1", 0.4, "r1")], searchIncomplete=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+                          message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE, storageIncomplete=True)
+        full = _answer([_hit("p2", 0.8, "r2")], message="Query processed successfully. Relevant records retrieved.")
+        out = merge_chunk_responses([full, partial], 10)
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+    def test_only_an_outage_in_every_chunk_is_a_503(self) -> None:
+        out = merge_chunk_responses([_outage(), _outage()], 10)
+        assert (out["status"], out["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
+
+    @pytest.mark.asyncio
+    async def test_a_fused_answer_after_a_chunk_storage_could_read_nothing_of_says_it_is_incomplete(self, service) -> None:
+        plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
+
+        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+            if _chunk_sink is not None:
+                _chunk_sink["narrowing"] = plan
+            vals = tuple(_narrowing.values) if _narrowing else ("c1",)
+            if vals == ("c1",):
+                return _outage()
+            return _answer([_hit("p2", 0.8, "r2")], message="Query processed successfully. Relevant records retrieved.")
+
+        service._search_with_filters_once = once
+        out = await _search(service)
+        assert (out["status"], out["status_code"]) == (OK, 200)
+        assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["p2"]
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_a_final_fusing_search_storage_could_read_nothing_of_keeps_the_merged_answer(self, service) -> None:
+        plan = _narrowing(values=["x"], chunks=[["c1"], ["c2"]])
+
+        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+            if _chunk_sink is not None:
+                _chunk_sink["narrowing"] = plan
+            vals = tuple(_narrowing.values) if _narrowing else ("c1",)
+            if vals == ("c1",):
+                return _answer([_hit("p1", 0.4, "r1")])
+            if vals == ("c2",):
+                return _answer([_hit("p2", 0.8, "r2")])
+            return _outage()
+
+        service._search_with_filters_once = once
+        out = await _search(service)
+        assert (out["status"], out["status_code"]) == (OK, 200)
+        assert {h["metadata"]["point_id"] for h in out["searchResults"]} == {"p1", "p2"}
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+
 class TestCandidateVirtualIds:
     def test_best_score_first_each_record_once(self) -> None:
         a = _answer([_hit("p1", 0.5, "r1"), _hit("p2", 0.9, "r2")])
@@ -134,6 +228,22 @@ class TestJoinFlags:
         assert out["searchIncomplete"] is True and out["narrowingIncomplete"] is True
         assert out["accessNotices"] == ["n2", "n1"]
         assert out["searchResults"] == final["searchResults"]
+
+    def test_an_earlier_answer_that_lost_matches_to_storage_keeps_saying_so(self) -> None:
+        final = _answer([_hit("p1", 0.5, "r1")], message="Query processed successfully. Relevant records retrieved.")
+        earlier = _answer([], searchIncomplete=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE, message=mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+                          storageIncomplete=True)
+        out = join_flags(final, earlier)
+        assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert final["message"].startswith("Query processed")
+
+    def test_storage_loss_behind_another_incomplete_notice_keeps_saying_so(self) -> None:
+        index_part = "1 of 3 parts of the search index could not be searched, so this search may have missed documents."
+        merged = merge_chunk_responses([_answer([_hit("p1", 0.5, "r1")], searchIncomplete=index_part), _outage()], 10)
+        assert merged["searchIncomplete"] == index_part
+        final = _answer([_hit("p1", 0.5, "r1")], message="Query processed successfully. Relevant records retrieved.")
+        assert join_flags(final, merged)["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
 
     def test_its_own_flags_win_and_the_inputs_are_not_changed(self) -> None:
         final = _answer([], searchIncomplete="mine")

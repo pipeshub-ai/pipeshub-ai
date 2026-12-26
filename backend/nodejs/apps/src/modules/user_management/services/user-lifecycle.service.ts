@@ -1,7 +1,10 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
-import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
+import {
+  getOAuthTokenRepository,
+  OWNER_REMOVED,
+} from '../../../libs/repositories/oauth-token';
 import {
   getProjectRepository,
   type ProjectDto,
@@ -65,7 +68,7 @@ export async function revokeUserAccess(
   // Through the repository, not OAuthTokenService: that service is registered only once the OAuth provider is up,
   // and a removal must not go through without this.
   const tokens = getOAuthTokenRepository();
-  await tokens.revokeAllForUser(userId);
+  await tokens.revokeAllForUser(userId, OWNER_REMOVED);
   await tokens.revokeAgentRegistrationsForUser(userId);
   await tokens.deleteUnusedCodesForUser(userId);
 
@@ -254,6 +257,33 @@ export async function giveBackProjects(
     userId,
     ids,
   );
+}
+
+/**
+ * A removal that failed after the projects had moved: while the account is still there they are its own again. Kept by
+ * the heir, a second try would find nothing to hand over, and a later restore nothing to give back. Never throws: the
+ * caller is answering the failure that came first.
+ */
+export async function undoHandOver(
+  orgId: string,
+  userId: string,
+  handOver: Awaited<ReturnType<typeof deactivateUser>>,
+): Promise<void> {
+  const { heirUserId, ...moved } = handOver;
+  if (!heirUserId || moved.handedOverProjects.length === 0) return;
+  try {
+    const user = await getUserRepository().getAny(orgId, userId);
+    if (!user || user.isDeleted) return;
+    await giveBackProjects(orgId, userId, { ...moved, heirUserId });
+  } catch (error) {
+    Logger.getInstance().error('Projects of a failed removal not given back', {
+      orgId,
+      userId,
+      heirUserId,
+      projectIds: moved.handedOverProjects,
+      error,
+    });
+  }
 }
 
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */

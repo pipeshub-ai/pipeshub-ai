@@ -7,11 +7,16 @@ record alone, and on every collection it merges, so a field the source removed s
 from __future__ import annotations
 
 import json
+from collections import Counter
+from typing import TYPE_CHECKING
 
 from app.core.org_context import current_org_id, org_of
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.interface.graph_import import ImportRefusal
 from app.services.graph_db.postgres.base import _VALIDATOR, _j, _node
+
+if TYPE_CHECKING:
+    from app.core.db import Tx
 
 _NOT_JSONB = "a value PostgreSQL cannot store (NaN, Infinity, U+0000 or an unpaired surrogate)"
 
@@ -19,6 +24,10 @@ _NOT_JSONB = "a value PostgreSQL cannot store (NaN, Infinity, U+0000 or an unpai
 _IMPORT_NODES = """/* pipeshub:graph.import_nodes */ INSERT INTO graph.nodes (org_id, coll, id, doc)
     SELECT $1, $2, x.id, x.doc FROM jsonb_to_recordset($3::jsonb) AS x(id text, doc jsonb)
     ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = EXCLUDED.doc WHERE graph.nodes.doc IS DISTINCT FROM EXCLUDED.doc"""
+# Readers find a sync point by its syncPointKey (the first by id), so a second row of one key decides which point a connector resumes from.
+_HELD_POINTS = """/* pipeshub:graph.import_nodes_held_points */ SELECT id, doc->>'syncPointKey' AS point FROM graph.nodes
+    WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'syncPointKey' = ANY($2::text[])"""
+_ONE_POINT_ONE_ROW = "another row holds this syncPointKey; a sync point is one row per key"
 
 
 def _bad_text(v: object) -> bool:
@@ -41,10 +50,12 @@ class GraphImportMixin:
     async def import_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> list[ImportRefusal]:
         """See ``GraphImportTarget.import_nodes``. Each document is checked on its own: a refused one is returned and the rest are written in
         one statement. A key given twice raises, as a copy reads each key once. Nothing is derived: a field another collection keeps in step
-        with this one is copied with that collection's documents."""
+        with this one is copied with that collection's documents. A sync point whose syncPointKey another row holds (stored under another id, or
+        another document of this import) is refused: it is never written beside the point a reader would pick instead."""
         org = current_org_id()      # first: no org bound raises, whatever the nodes
         refused: list[ImportRefusal] = []
         docs: dict[str, str] = {}
+        points: dict[str, str] = {}      # syncPoints: document key -> its syncPointKey
         seen: set[str] = set()
         for n in nodes:
             if not isinstance(n, dict):
@@ -75,8 +86,19 @@ class GraphImportMixin:
                 refused.append(ImportRefusal(collection, key, _NOT_JSONB))
                 continue
             docs[key] = encoded
-        if docs:
-            # by id, as the record writer locks: two writes of overlapping keys cannot wait on each other
-            payload = "[" + ",".join(f'{{"id": {_j(k)}, "doc": {docs[k]}}}' for k in sorted(docs)) + "]"
-            await self._q(lambda tx: tx.execute(_IMPORT_NODES, org, collection, payload), transaction, write=True)
+            if collection == "syncPoints" and isinstance(point := doc.get("syncPointKey"), str):
+                points[key] = point
+        if not docs:
+            return refused
+        shared = {p for p, n in Counter(points.values()).items() if n > 1}
+
+        async def go(tx: Tx) -> list[str]:      # may run again on a retry: it changes nothing outside the transaction
+            held = await tx.fetch(_HELD_POINTS, org, sorted(set(points.values()))) if points else []
+            clash = sorted(k for k, p in points.items() if p in shared or any(r["point"] == p and r["id"] != k for r in held))
+            if kept := sorted(set(docs) - set(clash)):
+                # by id, as the record writer locks: two writes of overlapping keys cannot wait on each other
+                payload = "[" + ",".join(f'{{"id": {_j(k)}, "doc": {docs[k]}}}' for k in kept) + "]"
+                await tx.execute(_IMPORT_NODES, org, collection, payload)
+            return clash
+        refused += [ImportRefusal(collection, k, _ONE_POINT_ONE_ROW) for k in await self._q(go, transaction, write=True)]
         return refused

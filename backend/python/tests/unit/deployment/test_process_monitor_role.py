@@ -298,3 +298,46 @@ def test_the_full_application_leaves_the_preload_off() -> None:
     assert 'export LOCAL_DOCLING_RECYCLED="${LOCAL_DOCLING_RECYCLED:-true}"' in text  # the comment-free export line and its default, nowhere else
     role = text[text.index("run_parsing_role() {"):text.index("case \"$PIPESHUB_ROLE\" in")]
     assert 'export DOCLING_PRELOAD_MODELS="${DOCLING_PRELOAD_MODELS:-true}"' in role
+
+
+def _run_with_store_check(tmp_path: pathlib.Path, check_exit: int, env: dict[str, str]) -> tuple[int, list[str], str]:
+    """The monitor up to its first setting, where a store check that exits ``check_exit`` has run or stopped it."""
+    app = tmp_path / "app"
+    (app / "backend" / "dist" / "scripts").mkdir(parents=True)
+    (app / "backend" / "dist" / "scripts" / "store-record.js").write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    for name, body in (("node", f'echo "node $*" >> {calls}; exit {check_exit}'), ("timeout", 'shift; exec "$@"')):
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    preamble, first_setting, _ = SCRIPT.read_text().partition("\nCHECK_INTERVAL=")
+    assert first_setting
+    script = tmp_path / "process_monitor.sh"
+    script.write_text(preamble.replace("/app/", f"{app}/") + "\necho went-on\n")
+    done = subprocess.run(
+        ["bash", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin", **env},
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    return done.returncode, calls.read_text().splitlines() if calls.exists() else [], done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("check_exit", "code", "goes_on"), [(0, 0, True), (78, 78, False), (1, 0, True), (124, 0, True)])
+def test_only_a_refused_store_check_stops_the_start(
+    tmp_path: pathlib.Path, check_exit: int, code: int, goes_on: bool
+) -> None:
+    got, calls, out = _run_with_store_check(tmp_path, check_exit, {})
+    assert (got, "went-on" in out) == (code, goes_on), out
+    assert calls == ["node dist/scripts/store-record.js check"]
+    assert ("could not be checked" in out) == (check_exit in (1, 124)), out
+
+
+def test_the_parsing_role_does_not_check_the_stores(tmp_path: pathlib.Path) -> None:
+    code, calls, out = _run_with_store_check(tmp_path, 78, {"PIPESHUB_ROLE": "parsing"})
+    assert (code, calls) == (0, []), out
+
+
+def test_the_store_check_comes_before_any_service() -> None:
+    preamble = SCRIPT.read_text().partition("store-record.js check")[0]
+    assert "python -m" not in preamble and "node dist/index.js" not in preamble
+    assert (SCRIPT.parents[1] / "backend/nodejs/apps/src/scripts/store-record.ts").is_file()
