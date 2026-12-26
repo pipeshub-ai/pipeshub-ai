@@ -17,7 +17,11 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
-from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY, LabelLedger, bind_ledger
+from app.modules.agents.privacy.ledger import (
+    UNNAMED_STATE_KEY,
+    LabelLedger,
+    bind_ledger,
+)
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.engine import QueryNotRunnable
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
