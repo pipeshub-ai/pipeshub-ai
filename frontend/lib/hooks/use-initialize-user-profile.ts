@@ -126,12 +126,10 @@ export function useInitializeUserProfile() {
           isAdmin = true;
         } else if (roleLower === 'member') {
           isAdmin = false;
-        } else if (groups) {
-          const inAdminGroup = groups.some((g) => g.type === GroupType.ADMIN);
-          // Admins are marked by role, not by a group. If the user request failed the
-          // role is unknown, so no admin group must not turn an admin into a member.
-          if (inAdminGroup) isAdmin = true;
-          else if (userResult.status === 'fulfilled') isAdmin = false;
+        } else if (groups && userResult.status === 'fulfilled') {
+          // Admins are marked by role; a group stands in only for a record that loaded without one.
+          // When the record did not load the role stays unknown, whatever the groups say.
+          isAdmin = groups.some((g) => g.type === GroupType.ADMIN);
         }
 
         console.debug(LOG, 'isAdmin resolved:', isAdmin);
