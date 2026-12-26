@@ -52812,6 +52812,7 @@ paths:
         **Overview:**
 
         Returns knowledge bases where the user has at least READER permission. Results include the user's role for each KB.
+        A connected app with a knowledge limit gets only the knowledge bases its limit names whole, and the totals count only those.
 
         **Filtering:**
 
@@ -71666,7 +71667,8 @@ paths:
       description: |
         Get all inactive (disabled) connector instances: the team instances of
         the organization and the caller's own personal ones where
-        `isActive` is `false`. The list is not paginated
+        `isActive` is `false`. A connected app with a knowledge limit gets only
+        the instances its limit names. The list is not paginated
         and takes no query parameters; any that are sent are ignored.
       operationId: listInactiveConnectors
       security:
@@ -71734,7 +71736,8 @@ paths:
 
         The page and `totalCount` cover only the configured
         instances, newest first (by creation time, ties broken by ID), so
-        walking the pages returns each matching instance once.
+        walking the pages returns each matching instance once. For a connected
+        app with a knowledge limit they cover only the instances its limit names.
       operationId: listConfiguredConnectors
       security:
         - bearerAuth: []
@@ -71867,6 +71870,8 @@ paths:
         Returns instances where both `isAgentActive` and
         `isConfigured` are `true`.
         These are available to AI agents for querying and actions.
+        A connected app with a knowledge limit gets only the instances its limit
+        names, and the totals count only those.
       operationId: listActiveAgentConnectors
       security:
         - bearerAuth: []
@@ -72041,7 +72046,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -74863,7 +74868,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector not found, or not visible to the caller
+          description: Connector not found, or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -75442,7 +75447,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Not found, or the caller has no access
+          description: Not found, or the caller has no access, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -95167,7 +95172,8 @@ paths:
         '404':
           description: |
             Connector instance not found, or not visible to the caller: a team-scoped connector
-            for a member who cannot see it, or someone else's personal connector (for admins too).
+            for a member who cannot see it, or someone else's personal connector (for admins too),
+            or the caller is a connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -95290,7 +95296,8 @@ paths:
             Either the connector has no scheduled or paused job under the type given in
             `connector` (the controller's own `success: false` body with
             `data: null`), or the connector instance does not exist or is not visible
-            to the caller (standard error envelope).
+            to the caller, or the caller is a connected app whose knowledge limit does not name it whole
+            (standard error envelope).
           content:
             application/json:
               schema:
@@ -95397,7 +95404,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller. A connector without a job is not a 404; see the description.
+          description: Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole. A connector without a job is not a 404; see the description.
           content:
             application/json:
               schema:
@@ -95605,7 +95612,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            Connector instance not found or not visible to the caller, or the connector has no
+            Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole, or the connector has no
             schedule to pause under the type given in `connector` ("No active job found to pause").
           content:
             application/json:
@@ -95708,7 +95715,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Connector instance not found or not visible to the caller
+          description: Connector instance not found or not visible to the caller, or the caller is a connected app whose knowledge limit does not name it whole
           content:
             application/json:
               schema:
@@ -100391,7 +100398,8 @@ paths:
         G2: unread notices, asks waiting on the caller, and the badge (asks always; notices unless the caller paused
         them). The person's counts are pushed as the `inboxCount` event on the notification socket whenever they change.
         For a token with a knowledge limit this answer counts only the notices its Inbox shows, while the event always
-        carries the whole counts of the person: such a client reads its counts here, not from the event.
+        carries the counts of the person without that limit: such a client reads its counts here, not from the event. An
+        event with `recount: true` is not complete: fetch the counts here with the session's own credential.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -100416,8 +100424,8 @@ paths:
         every archived) or `conversationId` (read only: that conversation's finished-run notices, when the caller
         opens it). Asks are not notices: they leave the Inbox when decided. An id of anyone else's matches nothing.
         Answers the item ids changed (for an Undo) and the counts after, as `GET /agent-harness/inbox/count` gives them
-        to this token. When anything changed, the person's open sessions are sent the `inboxCount` event with the whole
-        counts.
+        to this token. When anything changed, the person's open sessions are sent the `inboxCount` event with the
+        person's counts (with `recount: true` they are not complete: fetch them again).
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
@@ -100465,7 +100473,8 @@ paths:
         UIP3-FU-2: deletes archived notices only, named by `ids` (item ids `n:...`, at most 100) or `all` (every
         archived notice, up to 500 a call). A notice that is not archived, or not the caller's, is left alone. Answers
         the item ids deleted and the counts after, as `GET /agent-harness/inbox/count` gives them to this token. When
-        anything went, the person's open sessions are sent the `inboxCount` event with the whole counts.
+        anything went, the person's open sessions are sent the `inboxCount` event with the person's counts
+        (with `recount: true` they are not complete: fetch them again).
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
