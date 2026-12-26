@@ -96,6 +96,7 @@ import { pickModelInfoFromConversationBundle } from './utils/apply-conversation-
 import { CONVERSATION_MESSAGES_PAGE_SIZE } from './constants';
 import {
   ANSWER_FAILED,
+  answerWasSaved,
   ChatStreamError,
   streamErrorInfo,
   type ChatStreamErrorInfo,
@@ -639,12 +640,12 @@ export function withEditedQuestion(
 
 /**
  * Whether a failure says the server did not take an edit: its own error (a run that failed) or a
- * request it refused before streaming. A connection that dropped says nothing, the run goes on there
+ * request it refused before streaming, never one that says the answer was saved. A connection that dropped says nothing, the run goes on there
  * and may save the edit, so what it did is read back from the server instead of guessed.
  */
 export function editWasNotTaken(error: unknown): boolean {
   return (
-    error instanceof ChatStreamError ||
+    (error instanceof ChatStreamError && !answerWasSaved(error)) ||
     // An ended session stops the request before it goes out.
     (error instanceof StreamError && (error.status !== undefined || error.kind === 'sessionExpired'))
   );
@@ -2966,7 +2967,7 @@ export async function streamRegenerateForSlot(
       cancelPendingStatus();
       console.error('[streaming] Regenerate error for slot', slotId, error);
       if (cannotRun(streamErrorInfo(error))) holdQueue(slotId);
-      const dropped = turnIsAskedAgain && !editWasNotTaken(error);
+      const dropped = answerWasSaved(error) || (turnIsAskedAgain && !editWasNotTaken(error));
       keepRefusedEdit(error);
       useChatStore.getState().updateSlot(slotId, {
         ...(dropped ? {} : undoEditedQuestion()),
@@ -3117,7 +3118,7 @@ export async function streamRegenerateForSlot(
       console.error('[streaming] Fatal regenerate error for slot', slotId, error);
     }
     const stopped = useChatStore.getState().slots[slotId]?.stopping;
-    const dropped = turnIsAskedAgain && !aborted && !editWasNotTaken(error);
+    const dropped = !aborted && (answerWasSaved(error) || (turnIsAskedAgain && !editWasNotTaken(error)));
     if (!aborted) keepRefusedEdit(error);
     useChatStore.getState().updateSlot(slotId, {
       ...(dropped ? {} : undoEditedQuestion()),

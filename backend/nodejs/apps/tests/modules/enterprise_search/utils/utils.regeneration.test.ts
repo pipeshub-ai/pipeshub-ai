@@ -802,7 +802,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(out).to.include('no_longer_accessible')
     })
 
-    it('an error event goes out without the conversation when its reader check fails', async () => {
+    it('an error event has no conversation when it cannot be prepared', async () => {
       const res = makeRes()
       const conversation = makeConversation()
       const messageId = new mongoose.Types.ObjectId()
@@ -810,14 +810,33 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId } as never)
       stubSessionWrite()
       sinon.stub(ChatSession, 'findOne').resolves({ _id: conversation._id, toObject: () => ({ _id: conversation._id, title: 'T' }) } as never)
-      stubMessagesQuery([{ _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'UNCHECKED-ANSWER', seq: 1, orgId: 'o' }])
-      const check = sinon.stub(chatUtils, 'conversationForViewer').rejects(new Error('the check failed'))
+      stubMessagesQuery([{ _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'EARLIER-ANSWER', seq: 1, orgId: 'o' }])
+      const check = sinon.stub(chatUtils, 'conversationForViewer').rejects(new Error('boom'))
 
       await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), new Error('socket hang up'), asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
       ))
 
       expect(check.calledOnce).to.equal(true)
+      const payload = JSON.parse(at(written(res).split('data: '), 1)) as { message: string; conversation?: unknown }
+      expect(payload.message).to.equal(CHAT_ERROR_MESSAGES.interrupted)
+      expect(payload).to.not.have.property('conversation')
+    })
+
+    it('an error event has no conversation for a caller that names no reader', async () => {
+      const res = makeRes()
+      const conversation = makeConversation()
+      const messageId = new mongoose.Types.ObjectId()
+      sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 } as never)
+      sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId } as never)
+      stubSessionWrite()
+      sinon.stub(ChatSession, 'findOne').resolves({ _id: conversation._id, toObject: () => ({ _id: conversation._id, title: 'T' }) } as never)
+      stubMessagesQuery([{ _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'EARLIER-ANSWER', seq: 1, orgId: 'o' }])
+
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
+        asRes(res), new Error('socket hang up'), asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined,
+      ))
+
       const payload = JSON.parse(at(written(res).split('data: '), 1)) as { message: string; conversation?: unknown }
       expect(payload.message).to.equal(CHAT_ERROR_MESSAGES.interrupted)
       expect(payload).to.not.have.property('conversation')

@@ -553,7 +553,7 @@ class RunStream implements StreamHandle {
     const userId = shared ? viewerId : run.actorId;
     const view = this.deps.conversationView;
     if (view === null || userId === undefined) {
-      return shared ? { _id: run.sessionId, messages: [] } : conversation;
+      return { _id: run.sessionId, messages: [] };
     }
     const owner = conversation['initiator'];
     const foreign = (

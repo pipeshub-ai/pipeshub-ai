@@ -4354,7 +4354,7 @@ export const handleRegenerationError = async (
   frame?: StreamFrame,
   /**
    * Who the error event goes to: the conversation it carries is hidden for them as in a fetch, an agent rule checked as
-   * the request's `identity`. Omitted only for a room read.
+   * the request's `identity`. Omitted: it carries none.
    */
   reader?: {
     appConfig: AppConfig;
@@ -4411,7 +4411,7 @@ export const handleRegenerationError = async (
       );
       if (reloaded && reader) {
         // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written. An answer
-        // that stayed is an earlier run's, so it is checked like any other row. Without that check it is not sent.
+        // that stayed is an earlier run's, so it is checked like any other row.
         conversationForFrame = await conversationForViewer(
           reader.appConfig,
           viewerOf(reader.userId, reader.orgId),
@@ -4424,8 +4424,6 @@ export const handleRegenerationError = async (
             session: reader.session,
           },
         );
-      } else {
-        conversationForFrame = reloaded;
       }
     } catch (reloadError: unknown) {
       logger.error('Failed to reload conversation for error event', {
