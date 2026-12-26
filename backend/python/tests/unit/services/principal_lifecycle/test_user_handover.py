@@ -412,14 +412,14 @@ async def test_what_another_removal_records_meanwhile_stays_while_projects_are_t
     g, kv = _world(), FakeKv({})
     g.docs["apps"]["kb-1"].update(isHidden=True, name="project:p")
     await _delete(g, kv)
-    update_node = g.update_node
+    update_node_fields_if_match = g.update_node_fields_if_match
 
     async def removed_meanwhile(*a: object, **k: object) -> object:
-        g.update_node = update_node
+        g.update_node_fields_if_match = update_node_fields_if_match
         kv.keys[KEY] = {**kv.keys[KEY], "items": [*kv.keys[KEY]["items"], {"c": "apps", "id": "later", "at": 9}]}  # type: ignore[index]
-        return await update_node(*a, **k)
+        return await update_node_fields_if_match(*a, **k)
 
-    g.update_node = removed_meanwhile
+    g.update_node_fields_if_match = removed_meanwhile
     await give_back_handover(g, kv, ORG, "u1", "uk", projects_to_follow=True)
     assert [i["id"] for i in kv.keys[KEY]["items"]] == ["kb-1", "later"]  # type: ignore[index]
 
