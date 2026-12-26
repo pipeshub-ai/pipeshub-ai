@@ -264,6 +264,43 @@ class TestErrors:
 
         assert raised.value.status_code == expected
 
+    @pytest.mark.parametrize("indexing", [True, False])
+    @pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectTimeout])
+    async def test_a_timeout_is_a_504_that_names_the_connector(
+        self, error: type[httpx.TimeoutException], indexing: bool, fake_time: FakeTime,
+    ) -> None:
+        """httpx's timeouts have an empty text: the answer must still say what happened, and at which source."""
+        def stalled(request: httpx.Request) -> httpx.Response:
+            raise error("", request=request)
+
+        raw = Raw(stalled)
+        c, repos = _world(raw, fake_time)
+        try:
+            with pytest.raises(HTTPException) as raised:
+                await _read(repos, indexing=indexing)
+        finally:
+            await _close(c)
+
+        assert raised.value.status_code == 504
+        assert raised.value.detail == "The request to GitLab timed out. Please try again."
+        assert SOURCE_REFUSAL_HEADER not in (raised.value.headers or {}), "a timeout is not a refusal: it is retried"
+        assert len(raw.requests) == 1
+
+    async def test_a_stall_mid_body_is_a_504(self, fake_time: FakeTime) -> None:
+        class Stalling(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                yield b"x" * _CHUNK
+                raise httpx.ReadTimeout("")
+
+        c, repos = _world(Raw(lambda _: httpx.Response(200, headers={"Content-Length": "1000000"}, stream=Stalling())), fake_time)
+        try:
+            with pytest.raises(HTTPException) as raised:
+                await _read(repos)
+        finally:
+            await _close(c)
+
+        assert raised.value.status_code == 504
+
     async def test_a_429_carries_the_wait_gitlab_asked_for(self, fake_time: FakeTime) -> None:
         c, repos = _world(Raw(lambda _: httpx.Response(
             429, headers={"Retry-After": "2452", "RateLimit-Remaining": "0"}, json={"message": "Retry later"})), fake_time)

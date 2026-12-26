@@ -7,7 +7,10 @@ engine controller and Node's admission refuse them before anything is created.
 
 A registry lookup reads the manifest only (``get_registry_data``); nothing is pulled. A present image is
 remembered; a missing one is looked at again after ``recheck_s``, so building it takes effect without a restart.
-A lookup that does not answer in time decides nothing: the engine is not listed and acquisition decides.
+Health waits ``health_wait_s`` for a lookup at most, since its callers give up after 2 to 3 s; the lookup goes on
+in the background, one per image, and a later health reports what it found. Until it answers, and when it does not
+answer in time, the last verdict stands: an engine known missing stays listed, one never decided is not listed and
+acquisition decides.
 
 Each image on the daemon is also reported by its content digest (C2.20, ``digests``): a run of its engine pins
 that digest and the broker holds the run's sandbox to it. An image the release pins a digest for (allowlist
@@ -19,6 +22,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from app.core.org_context import spawn_detached
 from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
@@ -29,6 +33,7 @@ if TYPE_CHECKING:
 
 RECHECK_S = 60.0
 REGISTRY_TIMEOUT_S = 15.0
+HEALTH_WAIT_S = 1.0
 _LOG = HarnessLog.named("app.harness.sandbox.engine_images")
 
 
@@ -41,6 +46,7 @@ class EngineImageAvailability:
         *,
         recheck_s: float = RECHECK_S,
         registry_timeout_s: float = REGISTRY_TIMEOUT_S,
+        health_wait_s: float = HEALTH_WAIT_S,
         uninstalled: Iterable[str] = (),
         untrusted: Iterable[str] = (),
         pins: Mapping[str, str] | None = None,
@@ -56,7 +62,10 @@ class EngineImageAvailability:
         self._clock = clock
         self._recheck_s = recheck_s
         self._registry_timeout_s = registry_timeout_s
+        self._health_wait_s = health_wait_s
         self._missing_since: dict[str, float] = {}
+        self._timed_out_at: dict[str, float] = {}
+        self._lookups: dict[str, asyncio.Task[None]] = {}
         self._present: set[str] = set()
         self._pins = dict(pins or {})
 
@@ -95,24 +104,43 @@ class EngineImageAvailability:
     async def _missing(self, image: str) -> bool:
         if image in self._present:
             return False
-        checked = self._missing_since.get(image)
-        if checked is not None and self._clock.monotonic() - checked < self._recheck_s:
+        if self._recent(self._missing_since.get(image)):
             return True
-        present = await self._provider.ensure_image(image)
-        if not present:
-            try:
-                present = await asyncio.wait_for(self._in_registry(image), self._registry_timeout_s)
-            except TimeoutError:
-                _LOG.warning("broker.engine_image_lookup_timeout", engine=",".join(self._engines[image]))
-                return False
-        if present:
-            self._present.add(image)
-            _ = self._missing_since.pop(image, None)
+        if await self._provider.ensure_image(image):
+            self._found(image)
             return False
-        if checked is None:
+        lookup = self._lookups.get(image)
+        if lookup is None and not self._recent(self._timed_out_at.get(image)):
+            # Detached: every health call waits on this one lookup, and none of them ends it by giving up.
+            lookup = self._lookups[image] = spawn_detached(self._look_up(image), name="engine-image-lookup")
+            lookup.add_done_callback(lambda _: self._lookups.pop(image, None))
+        if lookup is not None:
+            _ = await asyncio.wait({lookup}, timeout=self._health_wait_s)
+        return image in self._missing_since
+
+    def _recent(self, at: float | None) -> bool:
+        return at is not None and self._clock.monotonic() - at < self._recheck_s
+
+    def _found(self, image: str) -> None:
+        self._present.add(image)
+        _ = self._missing_since.pop(image, None)
+
+    async def _look_up(self, image: str) -> None:
+        """Asks the registry for ``image`` and records the verdict; no answer in time leaves the last one."""
+        try:
+            present = await asyncio.wait_for(self._in_registry(image), self._registry_timeout_s)
+        except TimeoutError:
+            self._timed_out_at[image] = self._clock.monotonic()
+            _LOG.warning("broker.engine_image_lookup_timeout", engine=",".join(self._engines[image]))
+            return
+        if present:
+            self._found(image)
+            return
+        if image in self._present:
+            return  # Built or pulled while the registry was asked.
+        if image not in self._missing_since:
             _LOG.warning("broker.engine_image_unavailable", engine=",".join(self._engines[image]), image=image)
         self._missing_since[image] = self._clock.monotonic()
-        return True
 
     async def prepull(self) -> tuple[str, ...]:
         """Pulls every pinned engine image this daemon lacks and its registry has, so no session waits for a pull
@@ -151,4 +179,4 @@ class EngineImageAvailability:
         return True
 
 
-__all__ = ["RECHECK_S", "REGISTRY_TIMEOUT_S", "EngineImageAvailability"]
+__all__ = ["HEALTH_WAIT_S", "RECHECK_S", "REGISTRY_TIMEOUT_S", "EngineImageAvailability"]
