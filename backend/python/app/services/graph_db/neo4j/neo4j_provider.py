@@ -30509,7 +30509,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,
                   version: rec.version, sourceAttributes: rec.sourceAttributes,
                   extractedAttributes: rec.extractedAttributes, valuesAsOf: rec.valuesAsOf,
-                  sourceVersion: rec.sourceVersion,
+                  sourceVersion: rec.sourceVersion, contentState: rec.contentState,
                   ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
                     RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,

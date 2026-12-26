@@ -348,6 +348,34 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   the deadline or the ceiling before any record was admitted is
   `stopped_before_any`: the answer states no number and no "exact" (it
   would otherwise tell a restricted asker "none" as a fact).
+- Archived content: a query that names `content_state` nowhere (a
+  condition, the grouping, the aggregate or `describe`) leaves records stored
+  as `archived` out of rows, totals and groups, as their source does.
+  The split runs after the access check, over admitted records, so
+  `archived_not_counted` and its fixed line (`policy.ARCHIVED_NOT_COUNTED`,
+  "2 archived pages are not counted; add describe: ["content_state"] to
+  include them") count only archived records the asker can open that matched
+  the rest of the query. The line names `describe`, not a condition: a
+  `content_state` condition leaves out every record with no stored state.
+  An approximate answer gives the line with no number. A record with no
+  stored state is not stated: counted as before, and unknown (neither a match
+  nor a miss) under a `content_state` value condition; `missing` stays a
+  fact. The rule is one predicate on the stored `contentState`
+  (`engine.split_archived`), whatever the connector, applied on every path
+  that lists records: the count, the recall check (an archived hit is never
+  a possible match) and text alone (archived hits leave the ranking after it
+  is made, with a line that has no number; a phrase counted over the whole
+  scope counts only texts a live, readable, not archived record holds, so
+  its "at least" stays a lower bound; when those rows cannot be read nothing
+  is listed and the call says it failed). Search ranking does not read it,
+  and `content_state` is never a recall search word. Confluence Cloud writes
+  the state from the space listing its removal check reads on every sync,
+  after it has synced back
+  any page the account can see again (bounded batches of the states that
+  changed, no extra source call), and declares the field, both
+  behind the release switch `content_state.CONTENT_STATE_WRITE` (off in the
+  release whose record schema first accepts the field). The conditions for
+  turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
   awaiting a re-sync).
