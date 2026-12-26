@@ -6,6 +6,7 @@ stay for ever. With writes off a new pod stores no object, no manifest and takes
 from __future__ import annotations
 
 import contextlib
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +18,9 @@ from app.services.paid_cache.cache import PaidResultCache, writes_enabled
 from app.services.paid_cache.keys import CacheKey
 from app.services.paid_cache.locks import InProcessLocks
 from app.services.paid_cache.run import begin_run, clear_run
+from app.utils.error_class import classify_error
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 from tests.support.paid_cache import MemoryResultStore, record_in_flight
 
 ORG, REC = "org-1", "rec-1"
@@ -140,9 +144,15 @@ async def test_a_parse_still_running_for_a_record_deleted_with_its_connector_sto
 
 
 async def test_the_purge_goes_on_when_the_delete_markers_cannot_be_set(caplog: pytest.LogCaptureFixture) -> None:
-    store, locks = MemoryResultStore(), MagicMock(spec=InProcessLocks, mark=AsyncMock(side_effect=ConnectionError("down")))
+    class _Down(InProcessLocks):
+        async def mark(self, name: str, ttl_ms: int, value: str = "1") -> None:
+            raise ConnectionError("down")
+
+    store = MemoryResultStore()
     with record_in_flight(ORG, REC):
         await PaidResultCache(store, InProcessLocks()).get_or_compute(_key(), AsyncMock(return_value="stored"))
-    assert await PaidResultCache(store, locks).delete_records(ORG, [REC]) == {REC: None}
+    assert await PaidResultCache(store, _Down()).delete_records(ORG, [REC]) == {REC: None}
     assert store.paths(ORG, REC) == []
-    assert [(r.message, r.levelname) for r in caplog.records] == [("paid_cache.delete_markers_not_set", "WARNING")]
+    line = logged_line(caplog.records, logging.WARNING, "paid_cache.delete_markers_not_set")
+    fields = log_record_fields(line)
+    assert (fields["outcome"], fields["error_class"], fields["records"]) == ("failure", classify_error(ConnectionError("down")), 1)
