@@ -807,6 +807,8 @@ _BY_MIME: Final = _index_mimes()
 # The types only this build reads (``edition.extra_file_types``), outside the table: they are asked for where nothing in it
 # reads the file, so no file that had a reader changes it, and never for a repository's code file.
 def _build_types(readers: dict[str, Callable[[bytes], str]]) -> dict[str, FileType]:
+    if read := sorted(ext for ext in readers if (known := _BY_EXTENSION.get(ext)) is not None and known.ext_indexable):
+        raise ValueError(f"the table already reads: {', '.join(read)}")
     return {
         ext: FileType(
             key=ext, format="md", extensions=(ext,), ext_indexable=True, tier="light", kind="text", route=Route.MD,
@@ -1308,6 +1310,15 @@ def legacy_route(
     return found
 
 
+def extra_type_of_text(dispatch: Dispatch | None, code_ext: str | None) -> FileType | None:
+    """The build's own type a file read as text is tried as first, or None.
+
+    A connector that goes by the extension stores such a file as text/plain. Its bytes then decide: a file its reader
+    refuses stays text.
+    """
+    return extra_type(code_ext) if dispatch is not None and dispatch.route is Route.TXT else None
+
+
 def read_tier(dispatch: Dispatch | None) -> Tier | None:
     """The parse tier of the in-process reader *dispatch* names (the code parser is light), or None for no reader.
 
@@ -1559,6 +1570,9 @@ def gate_decision(
         if dispatch is not None and dispatch.file_type is not None:
             decisive = dispatch.file_type
             supported = supported or decisive.to_markdown is not None
+            extra = extra_type_of_text(dispatch, code_ext)
+            if extra is not None and extra.key in disabled:
+                decisive = extra
         elif dispatch is not None and dispatch.route is Route.CODE:
             # Read as source because one of its labels is a source type (`reads_as_source`): that
             # type is the reader, not the owner of the other label.
@@ -1609,7 +1623,7 @@ def disabled_keys(config: object) -> frozenset[str]:
     values = config.get("disabled") if isinstance(config, dict) else None
     if not isinstance(values, (list, tuple)):
         return frozenset()
-    keys = {ft.key for ft in FILE_TYPES}
+    keys = {ft.key for ft in FILE_TYPES} | EXTRA_TYPES.keys()
     return frozenset(v.lower() for v in values if isinstance(v, str) and v.lower() in keys)
 
 
@@ -1684,7 +1698,8 @@ def filter_option_ids(*, repository: bool = False) -> tuple[str, ...]:
     """
     offered = (*_OFFERED, FilterRole.OFFER_REPOSITORY) if repository else _OFFERED
     own = () if repository else EXTRA_TYPES
-    return (*_extensions(ft for ft in FILE_TYPES if ft.filter in offered), *own, *EXCLUDE_ONLY_EXTENSIONS)
+    read = (*_extensions(ft for ft in FILE_TYPES if ft.filter in offered), *own)
+    return (*read, *(ext for ext in EXCLUDE_ONLY_EXTENSIONS if ext not in own))
 
 
 def offered_extensions() -> frozenset[str]:

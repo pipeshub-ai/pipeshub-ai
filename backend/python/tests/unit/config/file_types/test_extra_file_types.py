@@ -7,6 +7,7 @@ from app import edition
 from app.config import file_types
 from app.config.file_types import Route
 from app.modules.parsers.file_prep import needs_preparing, prepare_file, prepared_labels
+from app.modules.pipeline import parser_identity
 from app.modules.pipeline.parser_identity import parser_key
 from app.services.parsing.interface import UnsupportedFormatError
 
@@ -45,8 +46,8 @@ def test_a_file_nothing_read_is_read_as_markdown(mime: str | None, extension: st
     assert needs_preparing(dispatch.file_type)
     assert prepared_labels(dispatch.file_type, extension, mime) == ("md", "text/markdown")
     assert (file_types.read_tier(dispatch), file_types.read_kind(dispatch)) == ("light", "text")
-    assert parser_key(mime, extension, "a.xml", "FILE") == parser_key(None, "md", "a.md", "FILE")
-    assert parser_key(mime, extension, "a.xml", "FILE", service=True) == parser_key(None, "md", "a.md", "FILE", service=True)
+    for service in (False, True):  # not the copy of a Markdown file with the same bytes, which is not converted
+        assert parser_key(mime, extension, "a.xml", "FILE", service=service) == "md.xml@1"
 
 
 @pytest.mark.usefixtures("notes")
@@ -77,6 +78,55 @@ def test_an_admin_can_turn_it_off_and_a_sync_can_filter_by_it() -> None:
     assert _gate("application/xml", "a.xml", disabled=frozenset({"xml"})).refusal == "disabled"
     assert "xml" in file_types.filter_option_ids()
     assert "xml" not in file_types.filter_option_ids(repository=True)
+
+
+def test_an_admin_can_turn_off_a_type_the_table_has_no_name_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert file_types.disabled_keys({"disabled": ["note"]}) == frozenset()
+    monkeypatch.setattr(file_types, "EXTRA_TYPES", file_types._build_types({"note": _note}))
+    disabled = file_types.disabled_keys({"disabled": ["Note", "nonsense"]})
+    assert disabled == {"note"}
+    for mime in ("application/octet-stream", "text/plain"):
+        assert _gate(mime, "a.note", extension="note").supported
+        assert _gate(mime, "a.note", extension="note", disabled=disabled).refusal == "disabled"
+
+
+def test_turned_off_it_is_not_read_as_text_either(monkeypatch: pytest.MonkeyPatch) -> None:
+    # What a connector that goes by the extension stores.
+    stored = file_types.mime_for_extension("xml")
+    assert stored == "text/plain"
+    disabled = frozenset({"xml"})
+    assert _gate(stored, "a.xml", disabled=disabled).supported  # a build without a type of its own: text, as before
+    monkeypatch.setattr(file_types, "EXTRA_TYPES", file_types._build_types({"xml": _note}))
+    assert _gate(stored, "a.xml", disabled=disabled).refusal == "disabled"
+    assert _gate(stored, "a.txt", extension="txt", disabled=disabled).supported
+
+
+def test_a_type_the_table_reads_keeps_its_reader() -> None:
+    for extension in ("log", "txt", "pdf"):
+        with pytest.raises(ValueError, match=extension):
+            file_types._build_types({extension: _note})
+
+
+def test_a_filter_offers_each_extension_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ext = file_types.EXCLUDE_ONLY_EXTENSIONS[0]
+    monkeypatch.setattr(file_types, "EXTRA_TYPES", file_types._build_types({ext: _note}))
+    assert file_types.filter_option_ids().count(ext) == 1
+
+
+@pytest.mark.parametrize("service", [False, True])
+def test_a_file_stored_as_text_is_known_by_both_its_readers(service: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    def key(name: str = "a.xml", ext: str = "xml") -> str | None:
+        return parser_key("text/plain", ext, name, "FILE", service=service)
+
+    plain = key("a.txt", "txt")
+    before = key()
+    monkeypatch.setattr(file_types, "EXTRA_TYPES", file_types._build_types({"xml": _note}))
+    assert key("a.txt", "txt") == plain
+    seen = {before, key()}
+    for route in (Route.TXT, Route.MD):
+        monkeypatch.setitem(parser_identity.PARSER_ROUTE_REV, route.value, 2)
+        seen.add(key())
+    assert len(seen) == 4  # a new reader for the extension, or a new version of either reader, is a new identity
 
 
 @pytest.mark.usefixtures("notes")

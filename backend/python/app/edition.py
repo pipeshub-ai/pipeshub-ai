@@ -104,7 +104,7 @@ def check_runtime_settings() -> None:
 def extra_file_types() -> "dict[str, Callable[[bytes], str]]":
     """Files a build indexes besides the ones ``app/config/file_types.py`` lists: extension -> what writes such a file as
     Markdown, which is then indexed like any .md. It runs in a worker thread, and raises ``UnsupportedFormatError`` with the
-    sentence people read for a file it does not take. An extension listed there as read keeps its reader. None here.
+    sentence people read for a file it does not take. An extension that table already reads stops the start. None here.
     """
     return {}
 

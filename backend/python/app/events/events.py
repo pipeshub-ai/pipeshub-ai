@@ -3832,9 +3832,7 @@ class EventProcessor:
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
                 file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
-            elif route is Route.TXT and not lines_route and (extra := file_types.extra_type(code_ext)) is not None:
-                # Stored as text/plain, as a connector that goes by the extension stores a file: text, unless it is one the
-                # build reads.
+            elif not lines_route and (extra := file_types.extra_type_of_text(dispatch, code_ext)) is not None:
                 with contextlib.suppress(UnsupportedFormatError):
                     prepared = await prepare_file(file_content, extra, extension=extension, mime_type=mime_type)
                     file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
