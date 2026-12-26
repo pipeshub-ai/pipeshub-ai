@@ -119,8 +119,8 @@ _DAY_FIRST_WORDS = frozenset("""
     riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione fornitura emessa mittente
     destinatario firmato
     que por para como una este esta está muy pero también antes desde hasta según será más entre sus usted nuestro
-    nuestra gracias debe vence vencimiento contrato factura entrega reunión empieza importe pago plazo meses días pedido oferta
-    vous nous votre notre pour une dans avec cette est sont qui pas depuis être leur merci bonjour toute échéance
+    nuestra gracias debe vence vencimiento contrato factura entrega reunión empieza importe pago plazo días pedido oferta
+    vous nous votre notre pour une dans avec cette est sont pas depuis être leur merci bonjour toute échéance
     contrat facture réunion livraison montant durée mois jours commande paiement loyer
     und für auf mit ist wird werden nicht eine einer einen sie wir ihr ihre unser unsere bitte auch vom zum zur nach durch sind
     über vertrag rechnung lieferung beginnt erfolgt betrag zahlung monate tage bestellung angebot
@@ -189,8 +189,12 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     own = sum(word in _DAY_FIRST_WORDS for word in words) + len(_BEFORE_DATE.findall(sample.casefold()))
     if own <= sum(word in _ENGLISH_WORDS for word in words):
         return False
-    each = [language_confidences(word) for word in [w for w in dict.fromkeys(words) if len(w) > 2][:_WORDS_READ]]
-    return sum(word.get(language, 0) > word.get("en", 0) for word in each) > _WORDS_OF_LANGUAGE * len(each)
+    each = [word for word in dict.fromkeys(words) if len(word) > 2][:_WORDS_READ]
+    leaning = 0
+    for word in each:
+        alone = {} if word in _DAY_FIRST_WORDS else language_confidences(word)
+        leaning += word in _DAY_FIRST_WORDS or alone.get(language, 0) > alone.get("en", 0)
+    return leaning > _WORDS_OF_LANGUAGE * len(each)
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:

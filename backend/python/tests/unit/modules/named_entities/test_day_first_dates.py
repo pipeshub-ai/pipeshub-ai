@@ -60,6 +60,7 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     (["Il contratto decorre dal 07/03/2026."], True),  # one short sentence is enough
     (["il pagamento della fattura scade il 07/03/2026"], True),
     (["Le contrat commence le 07/03/2026."], True),
+    (["Bonjour, veuillez trouver ci-joint la facture. Cordialement. 07/03/2026"], True),  # "facture" alone looks English
     (["Veuillez répondre avant le 07/03/2026."], True),  # told by the word before the date
     (["Il treno parte il 07/03/2026 a mezzogiorno."], True),
     (["Der Zug fährt am 07/03/2026 um zwölf."], True),
@@ -116,6 +117,8 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     ("The vendor sent contratto, fattura and pagamento on 07/03/2026.", "2026-07-03"),
     ("Le contrat commence le 07/03/2026.", "2026-03-07"),
     ("Veuillez répondre avant le 07/03/2026.", "2026-03-07"),
+    ("Bonjour, veuillez trouver ci-joint la facture. Cordialement. 07/03/2026", "2026-03-07"),
+    ("Ciao, ti scrivo per confermare l'appuntamento del 07/03/2026. A presto.", "2026-03-07"),
     ("El tren sale el 07/03/2026 al mediodía.", "2026-03-07"),
     ("La data di inizio è il 07/03/2026.", "2026-03-07"),
     ("Nous vous informons que le service sera interrompu à partir du 07/03/2026 pour maintenance.", "2026-03-07"),
