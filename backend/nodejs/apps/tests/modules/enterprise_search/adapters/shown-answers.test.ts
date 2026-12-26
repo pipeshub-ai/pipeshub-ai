@@ -81,7 +81,7 @@ describe('the answers a copy of a chat may take', () => {
     }));
     shownTo = async (actorId, orgId = ORG) => {
       reader = actorId;
-      const shown = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      const { shown } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
       return rows.filter((r) => shown.has(r._id)).map((r) => r.seq);
     };
   });

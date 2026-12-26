@@ -140,6 +140,7 @@ const referenceDataItemSchema = new Schema(
     app: { type: String }, // Application name (jira, confluence, sharepoint, slack, etc.)
     webUrl: { type: String }, // Web URL to open the item in the browser
     metadata: { type: Map, of: String }, // App-specific fields (e.g. key for Jira, siteId for SharePoint)
+    redacted: { type: Boolean }, // In a copy: one its copier could not open, see IReferenceDataItem.redacted
   },
   { _id: false },
 );

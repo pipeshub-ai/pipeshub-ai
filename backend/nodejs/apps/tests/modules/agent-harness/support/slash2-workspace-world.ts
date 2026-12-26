@@ -54,8 +54,10 @@ export function workspaceWorld() {
     now: () => (now += 1),
   });
   const audience: { value: SessionStreamAccess['audience'] | null } = { value: 'owner' };
+  const takenOver = { value: false };
   const sessions = {
-    findStreamAccess: async () => (audience.value === null ? null : { audience: audience.value }),
+    findStreamAccess: async () =>
+      audience.value === null ? null : { audience: audience.value, ...(takenOver.value && { takenOver: true as const }) },
   };
   const files = new WorkspaceObjectResealer(keys, objects);
   const owner = new SessionWorkspaceService(
@@ -84,8 +86,8 @@ export function workspaceWorld() {
     return r;
   };
 
-  /** One commit as a worker's sync writes it: changed objects sealed with the session key. */
-  const write = async (r: HarnessRun, changes: Record<string, FileWrite>, reason: CommitReason = 'turn_end') => {
+  /** One commit as a worker's sync writes it, in the chat's workspace or `at`: changed objects sealed with the session key. */
+  const write = async (r: HarnessRun, changes: Record<string, FileWrite>, reason: CommitReason = 'turn_end', at = WORKSPACE) => {
     const issued = await keys.issue(ORG, SESSION);
     const key = { keyId: issued.keyId, key: issued.key };
     const upserts: WorkspaceFileEntry[] = [];
@@ -105,8 +107,8 @@ export function workspaceWorld() {
         mimeType: typeof content === 'string' ? 'text/plain' : 'application/octet-stream',
       });
     }
-    const head = await workspaces.head(claims(r), WORKSPACE);
-    return workspaces.commit(claims(r), WORKSPACE, {
+    const head = await workspaces.head(claims(r), at);
+    return workspaces.commit(claims(r), at, {
       baseRevision: head.revision,
       reason,
       changes: { upserts, deletes },
@@ -138,6 +140,7 @@ export function workspaceWorld() {
     workspaces,
     owner,
     audience,
+    takenOver,
     run,
     write,
     tree,
