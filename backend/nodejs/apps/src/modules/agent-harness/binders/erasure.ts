@@ -50,6 +50,7 @@ import {
 import type { ExecutionStore } from '../ports/execution-store';
 import { AgentDataEraser, AgentErasureQueue } from '../ports/agent-erasures';
 import { MemoryEraser, MemoryStore } from '../ports/memory-store';
+import type { OrgMemberLookup } from '../ports/org-members';
 import { PersonalInstanceEraser } from '../ports/personal-instances';
 import { SandboxFolderEraser, SandboxReaper } from '../ports/sandbox-reaper';
 import {
@@ -68,6 +69,7 @@ import {
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_MEMORY_STORE,
+  AGENT_HARNESS_ORG_MEMBERS,
   AGENT_HARNESS_RETENTION_SWEEPER,
   AGENT_HARNESS_SANDBOX_REAPER,
   AGENT_HARNESS_SESSION_ERASURES,
@@ -294,6 +296,7 @@ function principalErasureRunner(
         ? (recorder as SessionOwnerRecorder<StoreSession>)
         : null,
     unsent: erasure.unsentAttachments ?? null,
+    members: boundOrNull<OrgMemberLookup>(container, AGENT_HARNESS_ORG_MEMBERS),
     controlPlane: controlPlaneUserEraser(container),
     ownerWorkspaces: boundOrNull<WorkspaceService>(
       container,

@@ -29,6 +29,7 @@ import {
 import { SandboxReaper } from '../ports/sandbox-reaper';
 import { SessionErasureQueue } from '../ports/session-erasure';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
+import type { OrgMemberLookup } from '../ports/org-members';
 import { ExecutionService } from './execution-service';
 import { eraseUnsentPage, type UnsentUploads } from './unsent-uploads';
 import type { WorkspaceService } from './workspace-service';
@@ -89,6 +90,8 @@ export interface PrincipalErasureDependencies<Tx> {
   orgSteps: OrgErasureSteps | null;
   recorder: SessionOwnerRecorder<Tx> | null;
   unsent: UnsentUploads | null;
+  /** Whether the account is live again (restored since the deletion); absent: no user records here. */
+  members?: OrgMemberLookup | null;
   /** Absent: no control plane in this deployment, so the user owns nothing there. */
   controlPlane?: UserControlPlaneEraser | null;
   /** A deleted person's spend rows; absent: none are kept here. */
@@ -108,8 +111,19 @@ type Outcome = PrincipalErasureOutcome;
 /** Unsent-upload pages one pass reads. */
 const UNSENT_PAGES = 20;
 
-/** How long after the deletion the person's unsent uploads are looked at. */
+/**
+ * How long after the deletion the person's own data is looked at: the job is written before the account is marked
+ * deleted, and a message sent just before is written by then, so its files count as carried.
+ */
 export const UNSENT_SETTLE_MS = 5 * 60_000;
+
+/** The steps that erase what the person holds; the ones before them finish the conversations that moved. */
+const PERSONAL_STEPS: ReadonlySet<string> = new Set<UserErasureStep>([
+  'unsent_uploads',
+  'control_plane',
+  'cost_ledger',
+  'engine_choices',
+]);
 
 const errorType = (error: unknown): string =>
   error instanceof Error ? error.name : typeof error;
@@ -297,7 +311,38 @@ export class PrincipalErasureRunner<Tx> {
         `A user erasure has no step ${job.step}`,
       );
     }
-    return run(job);
+    return PERSONAL_STEPS.has(job.step)
+      ? this.ofDeletedPerson(job, now, run)
+      : run(job);
+  }
+
+  /**
+   * A step that erases what the person holds, run once the deletion has settled and only while the account is still
+   * deleted: one restored since keeps its data, so each of these steps is passed over and the job ends.
+   */
+  private async ofDeletedPerson(
+    job: PrincipalErasureJob,
+    now: number,
+    erase: (job: PrincipalErasureJob) => Promise<Outcome>,
+  ): Promise<Outcome> {
+    const { members, unsent } = this.deps;
+    const settled = job.requestedAt + UNSENT_SETTLE_MS;
+    if ((members ?? unsent) !== null && now < settled)
+      return { kind: 'wait', at: settled };
+    if (
+      job.userId !== null &&
+      (await members?.isMember(job.orgId, job.userId)) === true
+    ) {
+      this.logger.info(
+        'principal_erasure.account_live',
+        harnessLogMeta('principal_erasure.account_live', {
+          ...this.ids(job),
+          step: job.step,
+        }),
+      );
+      return { kind: 'done' };
+    }
+    return erase(job);
   }
 
   /** An org job runs its org steps; with none bound, it is left as it is and looked at again later. */
@@ -448,9 +493,6 @@ export class PrincipalErasureRunner<Tx> {
   ): Promise<Outcome> {
     const unsent = this.deps.unsent;
     if (unsent === null || job.userId === null) return { kind: 'done' };
-    // A message sent just before the account went is written by then, so its files count as carried.
-    const settled = job.requestedAt + UNSENT_SETTLE_MS;
-    if (now < settled) return { kind: 'wait', at: settled };
     let after: string | null = null;
     let erased = 0;
     for (let page = 0; page < UNSENT_PAGES; page += 1) {
