@@ -18,9 +18,12 @@ if TYPE_CHECKING:
     from docling.datamodel.pipeline_options import ThreadedPdfPipelineOptions
 
 
-# A citation or footnote attached to a word ("TION[1, p. 4]", "TION(Smith,2020)"), to the end of the token: what is in the
-# brackets says nothing about the word being a code. "FORM-" / "(123)" has no word before it and "TW(48061)" is a long number.
-_MARK = re.compile(r"(?:\[|(?<=\w)\()(?!\d{5}).*")
+# A citation or footnote ("TION[1, p. 4]", "TION(Smith,2020)"), to its closing bracket or to a line end that cuts it: what is in the
+# brackets says nothing about the word being a code. Round brackets only after something ("FORM-" / "(123)" is a code), and never a
+# long number ("TW(48061)").
+_MARK = re.compile(r"\[(?!\d{5})[^\[\]]*(?:\]|(?<!-)$)|(?<=[\w\])])\((?!\d{5})[^()]*(?:\)|(?<!-)$)")
+# A list number, or the end of a citation the line before began, right before a word ("1)INTRODUC-", "2]INTRODUC-").
+_NUMBER_BEFORE = re.compile(r"^\(?\d{1,4}[a-z]?[\])]")
 
 
 def _hyphen_belongs_to_a_code(line: str, following: str) -> bool:
@@ -29,14 +32,14 @@ def _hyphen_belongs_to_a_code(line: str, following: str) -> bool:
 
     A word in capitals with a bare footnote digit ("COMMUNI-" / "CATION5") looks like a code and keeps its hyphen, as printed:
     a stray hyphen in a word reads better than a part number that does not exist."""
-    before, after = line.split(), following.split(maxsplit=1)
+    # A placeholder, so that the word after a citation does not move up to the hyphen.
+    before, after = (_MARK.sub("*", text).split() for text in (line, following))
     if not line.endswith("-") or not before or not after or len(before[-1]) < 2:
         return False
-    head, tail = before[-1], _MARK.sub("", after[0])
-    if not head[-2].isalnum() or (head[-2].islower() and tail[:1].islower()):
+    head, tail = before[-1], after[0]
+    if not head[-2].isalnum() or (head[-2].islower() and tail[0].islower()):
         return False
-    # Of the head, what follows a mark ("[3]INTRODUC-").
-    return any(char.isdecimal() for char in re.split(r"[\])]", head)[-1] + tail)
+    return any(char.isdecimal() for char in _NUMBER_BEFORE.sub("", head) + tail)
 
 
 class CodeKeepingPageAssembleModel(PageAssembleModel):
