@@ -72,14 +72,14 @@ GROUP_WRITTEN_WITHOUT_MEMBERS = "groupWrittenWithoutMembers"
 #: and wrote, or confirmed with the source.
 ACCESS_READ = "accessRead"
 
-#: Not a collection: a record whose place this full sync wrote, or that is read through what it is filed under: what it
+#: Not a collection: a record or record group whose place this full sync wrote, or that is read through what it is filed under: what it
 #: inherits from there is confirmed, a grant of its own or a share into another record group is not.
 ACCESS_PLACED = "accessPlaced"
 
 #: Not a collection: a record whose own grants this sync settled another way than by writing the whole list.
 GRANTS_READ = "grantsRead"
 
-#: Not a collection: a record kept, or written again, with the inheritance it has stored, which was not read.
+#: Not a collection: a record or record group kept, or written again, with the inheritance it has stored, which was not read.
 INHERITANCE_KEPT = "inheritanceKept"
 
 #: In ``FullSyncSeen.memo``: collection -> how many of its nodes kept a licence access limit on, for the connector's card.
@@ -137,9 +137,9 @@ class FullSyncSeen:
             return node_id in self.permissions_rewritten
         return node_id in self.by_collection.get(collection, ())
 
-    def placed(self, record_id: str) -> bool:
-        """Whether what this record inherits where it is filed was confirmed by this sync, and not kept as stored."""
-        return record_id in self.access_placed and record_id not in self.inheritance_kept
+    def placed(self, node_id: str) -> bool:
+        """Whether what this record or record group inherits where it is filed was confirmed by this sync, and not kept as stored."""
+        return node_id in self.access_placed and node_id not in self.inheritance_kept
 
     def count(self) -> int:
         return (

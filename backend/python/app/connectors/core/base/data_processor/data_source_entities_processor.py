@@ -4400,7 +4400,8 @@ class DataSourceEntitiesProcessor:
             and self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
         )
         await self._handle_record_permissions(record, permissions, tx_store, replace=replace)
-        if permissions_fetched:
+        if permissions_fetched and not record.adds_permissions:
+            # Added grants replaced nothing: the first whole list this sync reads still has to.
             self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
         self._note_record_access(record, listed=permissions_fetched or replace_permissions)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
@@ -5376,13 +5377,14 @@ class DataSourceEntitiesProcessor:
                         # As in _process_record: only a complete, fetched list
                         # replaces the grants, and only on the record's first
                         # such write in a full sync.
-                        replace_permissions = permissions_fetched and self._first_full_sync_visit(
+                        whole_list = permissions_fetched and not new_record.adds_permissions
+                        replace_permissions = whole_list and self._first_full_sync_visit(
                             new_record.connector_id, PERMISSIONS_REWRITTEN, new_record.id
                         )
                         await self._handle_record_permissions(
                             new_record, permissions, tx_store, replace=replace_permissions
                         )
-                        if permissions_fetched:
+                        if whole_list:
                             self._note_full_sync_seen(new_record.connector_id, PERMISSIONS_REWRITTEN, new_record.id)
                         self._note_record_access(new_record, listed=permissions_fetched)
                         self._note_full_sync_seen(
@@ -6684,6 +6686,9 @@ class DataSourceEntitiesProcessor:
                         self._note_access_read(
                             record_group.connector_id, CollectionNames.RECORD_GROUPS.value, record_group.id
                         )
+                    elif id(record_group) not in gated_groups:
+                        # Its grants stay as stored; what it inherits is written below.
+                        self._note_full_sync_seen(record_group.connector_id, ACCESS_PLACED, record_group.id)
 
                     if storage_cleanup and old_group_name is not None and (
                         old_group_name != record_group.name or parent_changed
@@ -7085,9 +7090,8 @@ class DataSourceEntitiesProcessor:
         """
         if not stored_id:
             return False
-        if collection == CollectionNames.RECORDS.value:
-            for connector_id in getattr(self, "_full_sync_runs", None) or ():
-                self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
+        for connector_id in getattr(self, "_full_sync_runs", None) or ():
+            self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
         async with self.data_store_provider.transaction() as tx_store:
             edges = await tx_store.get_edges_from_node(
                 f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value

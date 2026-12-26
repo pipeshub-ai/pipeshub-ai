@@ -848,21 +848,20 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 break
         return participants
 
-    async def _get_meeting_detail(self, meeting_id: str) -> tuple[Optional[ZoomMeetingDetail], bool]:
-        """GET /v2/meetings/{meetingId}: the full meeting object, or None, and whether that is Zoom's answer: True for a
-        meeting Zoom no longer has (404), False when it could not be read."""
+    async def _get_meeting_detail(self, meeting_id: str) -> Optional[ZoomMeetingDetail]:
+        """GET /v2/meetings/{meetingId} — returns full meeting object or None."""
         try:
             datasource = await self._get_fresh_datasource()
             resp = await datasource.meeting(meeting_id)
             if resp.success and isinstance(resp.data, dict):
-                return ZoomMeetingDetail.model_validate(resp.data), True
+                return ZoomMeetingDetail.model_validate(resp.data)
             self.logger.debug(
                 "Zoom: meeting detail for %s unavailable — %s", meeting_id, resp.message
             )
-            return None, _zoom_status(resp) == HttpStatusCode.NOT_FOUND.value
+            return None
         except Exception as exc:
             self.logger.debug("Zoom: could not fetch meeting detail for %s: %s", meeting_id, exc)
-            return None, False
+            return None
 
     async def _fetch_transcript(self, meeting_uuid: str) -> Optional[str]:
         """Fetch AI Companion transcript for a past meeting.
@@ -976,8 +975,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             try:
                 encoded_uuid = self._encode_uuid(meeting_uuid)
                 meeting_id = str(meeting_obj.id) if meeting_obj.id is not None else ""
-                meeting_detail, detail_read = (
-                    await self._get_meeting_detail(meeting_id) if meeting_id else (None, False)
+                meeting_detail = (
+                    await self._get_meeting_detail(meeting_id) if meeting_id else None
                 )
 
                 # Fetch cloud recording share URL for this meeting.
@@ -1015,13 +1014,6 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     # Only some of the meeting's grants were read, so add them and
                     # keep the stored ones rather than replace them with fewer.
                     rec.adds_permissions = True
-                    if grants_read and detail_read and self.data_entities_processor.full_sync_running(self.connector_id):
-                        # Zoom no longer has the meeting: whom it invited cannot change, so what is stored is as good as read.
-                        stored = await self.data_entities_processor.get_record_by_external_id(
-                            self.connector_id, meeting_uuid, raise_on_error=True,
-                        )
-                        if stored is not None:
-                            self.data_entities_processor.note_records_grants_read(self.connector_id, [stored.id])
                 return (rec, perms)
             except Exception as exc:
                 log_skipped_part(

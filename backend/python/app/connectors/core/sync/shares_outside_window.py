@@ -7,7 +7,8 @@ unlicensed, a share withdrawn at the source was not removed (``skips_permission_
 stale, and lifting the limit would let that channel read the record again.
 
 So each such share is checked with the source where the connector can (``current_shared_groups``), and every share it
-does not confirm is dropped. A record keeps what it inherits from the group it is filed in, which the sync read.
+does not confirm is dropped. A source that did not answer decides nothing: every share and the limit stay, and the
+next full sync asks again. A record keeps what it inherits from the group it is filed in, which the sync read.
 
 The same goes for a record the sync saw without reading where it is shared (one kept as stored, or whose answer left the
 shares out). Without ``current_shared_groups`` such a record holds the limit instead (``access_kept_unread``).
@@ -58,10 +59,11 @@ async def shares_of(graph: IGraphDBProvider, record_keys: list[str]) -> dict[str
 
 
 async def _confirmed(
-    connector: BaseConnector, graph: IGraphDBProvider, shares: dict[str, set[str]], logger: logging.Logger,
+    connector: BaseConnector, graph: IGraphDBProvider, shares: dict[str, set[str]],
 ) -> dict[str, set[str]]:
-    """Of ``shares``, the ones the source still lists (``connector.current_shared_groups``). None without that hook, or
-    when it fails: every share is then dropped, which can hide a record from a channel but never shows it to one."""
+    """Of ``shares``, the ones the source still lists (``connector.current_shared_groups``). Without that hook there are
+    none: every share is then dropped, which can hide a record from a channel but never shows it to one. A hook that
+    fails raises: the source did not say."""
     hook = getattr(connector, "current_shared_groups", None)
     if not callable(hook):
         return {}
@@ -71,12 +73,8 @@ async def _confirmed(
     by_external = {
         str(ext): key for key, fields in records.items() if (ext := fields.get("externalRecordId"))
     }
-    try:
-        answer = hook(list(by_external))
-        listed: dict[str, Any] = (await answer if inspect.isawaitable(answer) else answer) or {}
-    except Exception as e:
-        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="reread_shares")
-        return {}
+    answer = hook(list(by_external))
+    listed: dict[str, Any] = (await answer if inspect.isawaitable(answer) else answer) or {}
     confirmed: dict[str, set[str]] = {}
     for external_id, external_groups in listed.items():
         key = by_external.get(str(external_id))
@@ -116,7 +114,11 @@ async def settle_shares_outside_window(
             graph, [*unread, *(k for c, _, k in (n.partition("/") for n in outside) if c == _RECORDS)])
         if not shares:
             return True
-        confirmed = await _confirmed(connector, graph, shares, logger)
+        try:
+            confirmed = await _confirmed(connector, graph, shares)
+        except Exception as e:
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="reread_shares")
+            return False  # nothing was dropped
         dropped = 0
         for key, groups in shares.items():
             for group in sorted(groups - confirmed.get(key, set())):

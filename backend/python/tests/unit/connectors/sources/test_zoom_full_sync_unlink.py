@@ -238,12 +238,6 @@ class FakeStore:
     def note_records_grants_read(self, connector_id: str, record_ids: list[str]) -> None:
         """Settles the grants only: it does not count as seen."""
 
-    async def get_record_by_external_id(
-        self, connector_id: str, external_id: str, *, raise_on_error: bool = False
-    ) -> Optional[MagicMock]:
-        node = self.nodes.get(external_id)
-        return None if node is None else MagicMock(id=node.id)
-
     async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
         node = self.nodes.get(external_group_id)
         if node is not None and self.seen is not None:

@@ -86,7 +86,7 @@ class _Graph:
         return {key for key in keys if f"{collection}/{key}" in held}
 
     async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict]:
-        assert (collection, field) == (RECORDS, "_key")
+        assert collection in (RECORDS, RECORD_GROUPS) and field == "_key"
         return [{"_key": v, "accessRule": self.rules.get(v), "recordGroupId": "home"} for v in values]
 
     async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: object) -> dict[str, list[str]]:  # noqa: ANN401
@@ -184,6 +184,23 @@ async def test_a_record_written_without_its_grants_is_confirmed_only_where_it_is
     assert await access_kept_unread(graph, seen) == {}, "its whole list was read elsewhere in this sync"
 
 
+@pytest.mark.parametrize(("marks", "rule", "holds"), [
+    ((), None, True),                                       # kept: what it inherits was not read
+    ((), AccessRule.RESTRICTED.value, False),               # closed: it needs a grant of its own
+    ((ACCESS_PLACED,), None, False),                        # this sync wrote where it inherits from
+    ((ACCESS_PLACED, INHERITANCE_KEPT), None, True),        # and wrote back what was stored
+])
+async def test_a_record_group_that_only_inherits_holds_the_limit_unless_its_place_was_read(
+    marks: tuple[str, ...], rule: str | None, holds: bool,
+) -> None:
+    seen = FullSyncSeen()
+    seen.add(RECORD_GROUPS, "lib")
+    for mark in marks:
+        seen.add(mark, "lib")
+    graph = _Graph(set(), {f"{RECORD_GROUPS}/lib"}, {"lib": rule} if rule else {})
+    assert await access_kept_unread(graph, seen) == ({RECORD_GROUPS: ["lib"]} if holds else {})
+
+
 async def test_every_batch_is_checked() -> None:
     seen = FullSyncSeen()
     for n in range(2500):
@@ -275,12 +292,44 @@ async def test_only_a_write_of_the_whole_list_confirms_a_records_access(write: A
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/f"})) is whole
 
 
-async def test_the_stored_inheritance_written_back_holds_the_limit() -> None:
+async def _new(proc: DataSourceEntitiesProcessor, record: FileRecord, grants: list[Permission]) -> None:
+    await proc.on_new_records([(record, grants)])
+
+
+async def _moved(proc: DataSourceEntitiesProcessor, record: FileRecord, grants: list[Permission]) -> None:
+    await proc.on_records_moved([("f", record, grants)], permissions_fetched=True)
+
+
+@pytest.mark.parametrize("write", [_new, _moved])
+async def test_a_whole_list_after_added_grants_still_replaces_the_stored_ones(write: Any) -> None:  # noqa: ANN401
+    """Added grants replace nothing, so the first whole list of the sync has to, before the limit may lift."""
+    proc, tx, seen = _licensed()
+    stored = _file()
+    tx.get_record_by_external_id = AsyncMock(return_value=stored)
+    tx.get_record_by_key = AsyncMock(return_value=stored)
+    replaced: list[bool] = []
+    real = proc._write_permission_edges
+
+    async def spy(*args: Any, replace: bool = False, **kwargs: Any) -> None:  # noqa: ANN401
+        replaced.append(replace)
+        await real(*args, replace=replace, **kwargs)
+
+    proc._write_permission_edges = spy
+    await write(proc, _file(adds_permissions=True), _READ)
+    assert not await _lifts(proc, seen, _Graph({f"{RECORDS}/f"}))
+    await write(proc, _file(), _READ)
+    await write(proc, _file(), _READ)
+    assert replaced == [False, True, False], "the first whole list replaces, a later one adds"
+    assert await _lifts(proc, seen, _Graph({f"{RECORDS}/f"}))
+
+
+@pytest.mark.parametrize("collection", [RECORDS, RECORD_GROUPS])
+async def test_the_stored_inheritance_written_back_holds_the_limit(collection: str) -> None:
     proc, _, seen = _licensed()
-    await proc.inheritance_when_unreadable(RECORDS, "r")
-    seen.add(RECORDS, "r")
+    await proc.inheritance_when_unreadable(collection, "r")
+    seen.add(collection, "r")
     seen.add(ACCESS_PLACED, "r")        # the write that carries it back
-    assert not await _lifts(proc, seen, _Graph(set(), {f"{RECORDS}/r"}))
+    assert not await _lifts(proc, seen, _Graph(set(), {f"{collection}/r"}))
 
 
 @pytest.mark.parametrize(("confirms", "left"), [(["C-SECOND"], {"second"}), ([], set())])
@@ -341,6 +390,9 @@ async def test_a_record_group_written_without_its_grants_holds_the_limit(permiss
     assert seen.by_collection[RECORD_GROUPS], "it was written"
     graph = _Graph({f"{RECORD_GROUPS}/{k}" for k in seen.by_collection[RECORD_GROUPS]})
     assert await _lifts(proc, seen, graph) is (permissions is not None)
+    proc.lift_access_limit.reset_mock()
+    inherits = _Graph(set(), {f"{RECORD_GROUPS}/{k}" for k in seen.by_collection[RECORD_GROUPS]})
+    assert await _lifts(proc, seen, inherits), "what it inherits is what this sync wrote"
 
 
 # ---- connectors ----
@@ -442,6 +494,8 @@ async def test_what_a_connector_keeps_after_a_read_it_could_not_make_holds_the_l
     assert await _lifts(proc, seen, _Graph(set())), "what it keeps gives nobody access"
     proc.lift_access_limit.reset_mock()
     assert not await _lifts(proc, seen, _Graph({gives}))
+    if not gives.startswith(f"{GROUPS}/"):
+        assert not await _lifts(proc, seen, _Graph(set(), {gives})), "what it inherits was not read either"
 
 
 @pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
@@ -521,7 +575,7 @@ _ACCESS_READ_AT = {
 # ``note_records_grants_read``: every stored grant was settled, though the list was not written whole.
 _GRANTS_SETTLED_AT = {
     "connectors/sources/notion/connector.py": (1, "each connected user's own pass gave and took back their grants"),
-    "connectors/sources/zoom/connector.py": (2, "whom a finished meeting, or one Zoom no longer has, invited cannot change"),
+    "connectors/sources/zoom/connector.py": (1, "who took part in a finished meeting cannot change"),
     "connectors/sources/google/drive/team/connector.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/google_drive_workspace.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/salesforce.py": (1, "it writes the whole list of grants itself"),

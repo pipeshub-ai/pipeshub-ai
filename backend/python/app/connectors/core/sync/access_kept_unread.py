@@ -9,6 +9,7 @@ anyone access, unless the processor noted that this sync confirmed it:
 * a record written without that list, or read through what it is filed under (``ACCESS_PLACED``): what it inherits there
   is confirmed, so it holds only while it has a grant of its own (unless settled another way, ``GRANTS_READ``) or a
   share into another record group;
+* a record group written without its grants: the same, for where it is placed;
 * anything else, noted kept or not, holds while it has a member or grant, or inherits from anything.
 
 So a connector that keeps something and says nothing keeps the limit. What was emptied, removed or closed gives nobody
@@ -30,7 +31,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 _RECORDS = CollectionNames.RECORDS.value
-_HOLDERS = (CollectionNames.GROUPS.value, CollectionNames.ROLES.value, CollectionNames.RECORD_GROUPS.value)
+_RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
+_HOLDERS = (CollectionNames.GROUPS.value, CollectionNames.ROLES.value, _RECORD_GROUPS)
 _GRANTED = (EdgeSpec(CollectionNames.PERMISSION.value, "in"),)
 _INHERITS = (EdgeSpec(CollectionNames.INHERIT_PERMISSIONS.value, "out"),)
 _BATCH = 1000
@@ -49,28 +51,30 @@ async def access_kept_unread(
             batch = keys[start:start + _BATCH]
             unread = [key for key in batch if collection != _RECORDS or key not in seen.grants_read]
             found = await graph.keys_with_edges(collection, unread, match=_GRANTED) if unread else set()
-            if collection == _RECORDS:
-                found = found | await _open(graph, await _inheriting(
-                    graph, [key for key in batch if key not in found], seen, settles_shares=settles_shares))
+            if collection in (_RECORDS, _RECORD_GROUPS):
+                found = found | await _open(graph, collection, await _inheriting(
+                    graph, collection, [key for key in batch if key not in found], seen, settles_shares=settles_shares))
             if found:
                 held.setdefault(collection, []).extend(sorted(found))
     return held
 
 
-async def _inheriting(graph: IGraphDBProvider, keys: list[str], seen: FullSyncSeen, *, settles_shares: bool) -> set[str]:
-    """Those of ``keys`` (records with no grant of their own) that inherit from something this sync did not confirm."""
+async def _inheriting(
+    graph: IGraphDBProvider, collection: str, keys: list[str], seen: FullSyncSeen, *, settles_shares: bool,
+) -> set[str]:
+    """Those of ``keys`` (records or record groups with no grant of their own) that inherit from something this sync did not confirm."""
     placed = {key for key in keys if seen.placed(key)}
     unread = [key for key in keys if key not in placed]
-    inherits = await graph.keys_with_edges(_RECORDS, unread, match=_INHERITS) if unread else set()
-    if placed and not settles_shares:
+    inherits = await graph.keys_with_edges(collection, unread, match=_INHERITS) if unread else set()
+    if placed and collection == _RECORDS and not settles_shares:
         inherits = inherits | set(await shares_of(graph, sorted(placed)))
     return inherits
 
 
-async def _open(graph: IGraphDBProvider, keys: set[str]) -> set[str]:
-    """Those of ``keys`` (records with no grant of their own) that others read through what they inherit from. One
+async def _open(graph: IGraphDBProvider, collection: str, keys: set[str]) -> set[str]:
+    """Those of ``keys`` (nodes with no grant of their own) that others read through what they inherit from. One
     stored ``RESTRICTED`` needs a grant of its own, so without one nobody reads it."""
     if not keys:
         return set()
-    rules = await _fields_by_key(graph, _RECORDS, sorted(keys), ("accessRule",), None)
+    rules = await _fields_by_key(graph, collection, sorted(keys), ("accessRule",), None)
     return {key for key in keys if (rules.get(key) or {}).get("accessRule") != AccessRule.RESTRICTED.value}
