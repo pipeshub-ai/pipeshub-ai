@@ -101309,7 +101309,8 @@ paths:
         those learned from sources too, which are only found here, under the same gates as recall read now: the org's policy and the person's own switch, no
         personal memory in a shared conversation, and each memory's label passing for the run's person
         with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
-        deployment cannot act as a run's person.
+        deployment cannot act as a run's person, or when the person's access to a memory's sources, or who
+        reads the conversation, cannot be checked now.
       security:
         - harnessAttemptToken: []
       parameters:
@@ -101343,7 +101344,7 @@ paths:
         '401': { description: Missing or invalid attempt token }
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
-        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+        '503': { description: "This deployment cannot act as a run's person, the memory store is unavailable, or the person's access to a memory's sources or who reads the conversation cannot be checked now" }
 
   /agent-harness/internal/runs/{runId}/memories/packet:
     post:
