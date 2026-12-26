@@ -862,6 +862,23 @@ describe('an edit whose connection drops', () => {
     expect(slot(slotId).remoteRunInProgress).toBe(false);
   });
 
+  it.each([['an edit', EDIT], ['a plain regenerate', undefined]] as const)(
+    'reads the chat again when the server saved the answer of %s and only could not show it',
+    async (_how, edit) => {
+      const shown = vi.spyOn(toast, 'error');
+      const slotId = newSlot();
+      const message = "The answer was saved, but it couldn't be shown right away.";
+      fetchMock.mockImplementationOnce(async () => sseResponse([frame('RUN_ERROR', { message, code: 'answer_saved' })]));
+
+      await streamRegenerateForSlot(slotId, 'a1', MODEL, undefined, edit);
+
+      expect(questionOf(slotId)).toBe(edit ? 'Edited question' : 'Old question');
+      expect(slot(slotId)).toMatchObject({ isStreaming: false, remoteRunInProgress: true, regenerateFailure: null });
+      expect(slot(slotId).composerRestore ?? null).toBeNull();
+      expect(shown.mock.calls.map(([title]) => title)).toEqual([message]);
+    },
+  );
+
   it('puts the old question back when the server refused the request', async () => {
     const slotId = newSlot();
     fetchMock.mockResolvedValueOnce(jsonResponse(500, {}));

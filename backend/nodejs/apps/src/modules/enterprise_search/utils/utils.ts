@@ -4140,6 +4140,8 @@ export const handleRegenerationSuccess = async (
   run?: TurnRun,
   frame?: StreamFrame,
   answer?: TurnAnswerHooks,
+  /** Told once the answer is stored: what fails after it can't undo the turn. */
+  onSaved?: () => void,
 ): Promise<{
   conversation: any;
   savedCitations: CitationDto[];
@@ -4260,6 +4262,7 @@ export const handleRegenerationSuccess = async (
     }
     return replaced;
   });
+  onSaved?.();
 
   // Populate citationData across ALL messages so the frontend can rebuild its
   // citationMaps for the entire conversation. Otherwise previous messages lose
@@ -4352,7 +4355,7 @@ export const handleRegenerationError = async (
   frame?: StreamFrame,
   /**
    * Who the error event goes to: the conversation it carries is hidden for them as in a fetch, an agent rule checked as
-   * the request's `identity`. Omitted only for a room read.
+   * the request's `identity`. Omitted: it carries none.
    */
   reader?: {
     appConfig: AppConfig;
@@ -4400,20 +4403,20 @@ export const handleRegenerationError = async (
   await beforeFrame?.();
   if (replaced && existingConversation && messageId !== null) {
     try {
-      conversationForFrame = await reloadForErrorFrame(
+      const reloaded = await reloadForErrorFrame(
         conversationId,
         messageId,
         run,
         frame,
         session,
       );
-      if (conversationForFrame && reader) {
+      if (reloaded && reader) {
         // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written. An answer
         // that stayed is an earlier run's, so it is checked like any other row.
         conversationForFrame = await conversationForViewer(
           reader.appConfig,
           viewerOf(reader.userId, reader.orgId),
-          conversationForFrame,
+          reloaded,
           {
             ...(!kept && { freshIds: [messageId] }),
             ...(reader.identity !== undefined && {

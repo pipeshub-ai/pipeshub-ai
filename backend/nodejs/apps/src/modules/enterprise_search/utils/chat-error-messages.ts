@@ -13,6 +13,8 @@ export const CHAT_ERROR_MESSAGES = {
     'The answer was interrupted before it finished. Click Regenerate or send your message again.',
   saveFailed:
     "The answer couldn't be saved to this conversation. Click Regenerate or send your message again.",
+  savedNotShown:
+    "The answer was saved, but it couldn't be shown right away. If it doesn't appear, reload the page.",
   // A refused or unresolvable connection, including the database refusing the save. The service never answered.
   unavailable:
     "A PipesHub service this answer needs couldn't be reached; it may be restarting. Try again in a minute, and if it keeps failing, tell whoever runs this server.",
@@ -194,3 +196,6 @@ export const userFacingAIResponseError = (
     aiResponseBodyMessage(response?.data),
   );
 };
+
+/** The code beside `savedNotShown`: the turn stands, and the web app reads the chat again. */
+export const ANSWER_SAVED = 'answer_saved';

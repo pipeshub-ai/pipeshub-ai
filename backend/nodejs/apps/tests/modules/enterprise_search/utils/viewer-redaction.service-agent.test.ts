@@ -4,9 +4,10 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { FakeAIBackend, InMemoryChatStore } from '../controller/chat-test-harness'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
-import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { configureVisibility, resetVisibility, rowAuthorOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import {
   historyForModel,
+  messageActor,
   newReadable,
   redactConversationFor,
   redactMessagesFor,
@@ -168,7 +169,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (citations: unknown[], opens: string[]) => {
           const known = knownFor(opens)
           const rows = [plain, read({ citations, sourcesRead: both })]
-          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known)).at(-1)?.content
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), ASKER, rows, known)).at(-1)?.content
         }
         for (const citations of [[], citing(NOT_LABELLED)]) {
           expect(await told(citations, [])).to.equal('')
@@ -252,9 +253,73 @@ describe("the per-record view of a service agent's answer, read by its asker", (
   })
 
   it('leaves the history sent to the model as it was: there the label decides (#7345)', async () => {
-    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), [question(), answer()], knownFor())
+    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), ASKER, [question(), answer()], knownFor())
 
     expect(hiddenOf(out[1])).to.deep.equal(LOST)
+  })
+})
+
+describe("the history sent to a person's model, each answer by its own asker", () => {
+  const read = { recordIds: [AGENT_READ], complete: true, asAgent: true }
+  const plain = question({ appliedFilters: undefined })
+  const given = async (over: Record<string, unknown>, opens: string[] = [], owner = ASKER) =>
+    (await historyForModel(appConfig, viewerOf(ASKER, ORG), owner, [plain, answer({ provenance: undefined, sourcesRead: read, ...over })], knownFor(opens)))[1]!
+
+  for (const [how, citations] of [['cites', citing(AGENT_READ)], ['read and does not cite', []]] as const)
+    for (const by of ['requestedBy', 'senderId'])
+      it(`leaves out another person's answer (${by}) for a record it ${how} that this person cannot open`, async () => {
+        const out = await given({ citations, requestedBy: undefined, [by]: OTHER })
+        expect(out.content).to.equal('')
+        expect(hiddenOf(out)).to.deep.equal(LOST)
+      })
+
+  it("takes a row that names nobody for the chat owner's, whoever asks now", async () => {
+    expect((await given({ requestedBy: undefined }, [], OTHER)).content).to.equal('')
+    expect((await given({}, [], OTHER)).content, 'their own answer in it').to.not.equal('')
+  })
+
+  it("leaves out what the page leaves out, and goes by a row's note of who said it too: another person's or nobody's", async () => {
+    const appearance = async (over: Record<string, unknown>, owner: string) => {
+      const row = answer({ provenance: undefined, sourcesRead: read, ...over })
+      const [, seen] = await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), [plain, row], (m) => rowAuthorOf(m as never, messageActor(m, owner)), { known: knownFor() })
+      return hiddenOf(seen) === undefined
+    }
+    const notes = [undefined, null, ASKER, OTHER]
+    for (const citations of [[], citing(AGENT_READ)])
+      for (const requestedBy of [undefined, ASKER, OTHER])
+        for (const copied of [undefined, true])
+          for (const owner of [ASKER, OTHER])
+            for (const noted of notes) {
+              const over = { citations, requestedBy, copied, ...(noted !== undefined && { metadata: { partAuthorId: noted } }) }
+              const what = JSON.stringify({ over, owner })
+              const told = (await given(over, [], owner)).content !== ''
+              const page = await appearance(over, owner)
+              // A copy that names nobody and has no note of who said it: the page takes it for the owner's, a model is not given it.
+              const nobodys = copied === true && requestedBy === undefined && noted === undefined
+              if (!nobodys && (noted === undefined || noted === ASKER)) expect(told, what).to.equal(page)
+              else expect(told, what).to.equal(false)
+            }
+  })
+
+  it("keeps another person's answer whose every record this person can open", async () => {
+    expect((await given({ requestedBy: OTHER, citations: citing(AGENT_READ) }, [AGENT_READ])).content).to.not.equal('')
+  })
+
+  it("takes a copied row with neither a name nor a note for nobody's: it stays only while this person can open all it read", async () => {
+    const copy = { copied: true, requestedBy: undefined, sourcesGiven: { recordIds: [], complete: true } }
+    for (const citations of [[], citing(AGENT_READ)]) {
+      expect((await given({ ...copy, sourcesGiven: undefined, citations }, [AGENT_READ])).content, 'one that does not say what its run was given').to.equal('')
+      expect((await given({ ...copy, citations })).content).to.equal('')
+      expect((await given({ ...copy, citations }, [AGENT_READ])).content).to.not.equal('')
+    }
+    const notAll = { sourcesRead: { recordIds: [], complete: false } }
+    expect((await given({ ...copy, ...notAll })).content, 'one that does not say all it read').to.equal('')
+    expect((await given({ requestedBy: undefined, ...notAll })).content, 'the same, not copied').to.not.equal('')
+  })
+
+  it("keeps the person's own answer for what the agent read, cited or not, and one that names nobody", async () => {
+    for (const over of [{ citations: citing(AGENT_READ) }, {}, { requestedBy: undefined }, { copied: true, requestedBy: undefined, metadata: { partAuthorId: ASKER } }])
+      expect((await given(over)).content, JSON.stringify(over)).to.not.equal('')
   })
 })
 

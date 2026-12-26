@@ -96,7 +96,7 @@ describe('an answer made from a record published to its asker', () => {
   it('their model is told their own answers, and nobody else’s', async () => {
     const theirs = { requestedBy: CAROL }
     const rows = [ask(1), answer(2, cited), ask(3, { authorUserId: CAROL }), answer(4, { ...cited, ...theirs })]
-    const told = async (known: Readable) => (await historyForModel(undefined as never, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+    const told = async (known: Readable) => (await historyForModel(undefined as never, viewerOf(DANA, ORG), DANA, rows, known)).map((m) => m.content)
     expect(await told(published())).to.deep.equal(['q', 'answer 2', 'q', ''])
     expect(await told(settled())).to.deep.equal(['q', '', 'q', ''])
     expect(await told(settled({ publishedUnread: new Set(['rec-1']) }))).to.deep.equal(['q', '', 'q', ''])

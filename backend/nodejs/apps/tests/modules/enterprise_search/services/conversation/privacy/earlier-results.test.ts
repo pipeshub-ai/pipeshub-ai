@@ -152,6 +152,28 @@ describe("someone else's later run, in a build whose answers carry no label", ()
     expect(await historyFor(CAROL, rows)).to.deep.equal(['', '', ''])
   })
 
+  it("is given Dana's answer as text, without its steps, tools, sources and files; her own next run is given it whole", async () => {
+    const steps = {
+      parts: [{ type: 'tool', toolName: 'search', input: { query: 'Alpha' }, output: SEARCH.result }],
+      tools: [SEARCH],
+      reasoning: [{ text: 'Alpha first' }],
+      referenceData: [{ name: 'Alpha plan', id: 'a1' }],
+      attachments: [{ recordId: 'a1', recordName: 'Alpha.pdf' }],
+    }
+    const rows = [question('What do our plans say?', DANA), unlabelled('Three themes.', steps)]
+    const sentTo = async (who: string): Promise<Row> =>
+      (
+        await includableRows({ userId: who, orgId: ORG, member: true }, room, rows, {
+          deps: { ...world(rows).deps, labelRule: async () => false },
+          member: true,
+        })
+      )[1] as Row
+    const others = await sentTo(CAROL)
+    expect(others).to.include({ content: 'Three themes.' })
+    for (const field of Object.keys(steps)) expect(others[field], field).to.deep.equal([])
+    expect(await sentTo(DANA)).to.deep.include({ content: 'Three themes.', ...steps })
+  })
+
   it('an answer stored before the mark was recorded goes as before, by what its own filter left of it', async () => {
     const old = chat().map(unmarked)
     expect(await historyFor(CAROL, old)).to.deep.equal([

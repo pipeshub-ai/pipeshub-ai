@@ -315,9 +315,10 @@ export function applyProjectScope(
       ]),
     ),
   );
-  const hasSelection = SELECTION_FILTER_KEYS.some(
-    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
-  );
+  // An entry that is no id still counts as a choice: it selects nothing, never everything.
+  const names = (list: unknown): boolean =>
+    Array.isArray(list) && list.length > 0;
+  const hasSelection = SELECTION_FILTER_KEYS.some((key) => names(chosen[key]));
   // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
   const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
@@ -329,10 +330,7 @@ export function applyProjectScope(
   // deselected (only a Collection, or only a connector): it stays empty.
   // Only a request naming nothing at all is the whole project.
   const namesSources =
-    noSources ||
-    hasSelection ||
-    (requestedApps?.length ?? 0) > 0 ||
-    (requestedKb?.length ?? 0) > 0;
+    noSources || hasSelection || names(requested?.apps) || names(requested?.kb);
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],

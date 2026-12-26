@@ -75,6 +75,7 @@ import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -1020,6 +1021,11 @@ export interface RedactOptions<M> {
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
   agentChat?: boolean;
+  /**
+   * Who asked for a row, where `ownerOf` takes it for the viewer's all the same: another person's answer is judged by
+   * all its run read, as theirs is.
+   */
+  askedBy?: (message: M) => string;
   /** The rows are every row of their chat up to the last of them: none before them is read back (`builtOnHidden`). */
   whole?: boolean;
   /** The chat of rows that don't name theirs. */
@@ -1308,7 +1314,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         limit,
       ));
   // Judged by all its run read, cited or not.
-  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
+  const judgedWhole = (m: M): boolean =>
+    isOthers(m) ||
+    (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId ||
+    beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
   const decided = (m: M): boolean =>
     isOthers(m) && opts.citationsDecided?.(m) === true;
@@ -1431,6 +1440,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : { ids: [], unknown: false };
 
   // A model's history is judged as if every row were its sender's own: a row that names someone else is still theirs.
+  // Not by `askedBy`: that judges a row itself, this also says whose hidden answer a later one may repeat, and there a
+  // row that is nobody's counts as the viewer's.
   const ofAnother = (m: M): boolean =>
     isOthers(m) || (actorNamedBy(m) ?? viewer.userId) !== viewer.userId;
   // What earlier answers its run was given used: it may repeat any of it, whoever asked.
@@ -1739,7 +1750,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const publishedFor = (
     m: M,
   ): Record<'isPublished' | 'mayBePublished', (id: string) => boolean> => {
-    const mine = !isOthers(m) && isAskedBy(m, viewer.userId);
+    const mine =
+      !isOthers(m) &&
+      (opts.askedBy?.(m) ?? viewer.userId) === viewer.userId &&
+      isAskedBy(m, viewer.userId);
     return {
       isPublished: (id) => mine && readable.published?.has(id) === true,
       mayBePublished: (id) =>
@@ -2797,6 +2811,8 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     /** The person's own, or one of another person their chat holds as part of it. */
     isOwn: (row: M, at: number) => boolean;
     isHidden: (row: M, at: number) => boolean;
+    /** Who asked for a row (`askerOf`), where the rows alone don't tell whose chat they are in. */
+    askedBy?: (row: M) => string;
     known: Readable;
     timeoutMs: number;
   },
@@ -2835,7 +2851,9 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   );
   /** What is closed to the person for the answer at `i`, as where the chat shows it (`isAskedBy`). */
   const shutFor = (i: number): ReadonlySet<string> =>
-    own[i] === true && isAskedBy(rows[i] as M, viewer.userId)
+    own[i] === true &&
+    (opts.askedBy?.(rows[i] as M) ?? viewer.userId) === viewer.userId &&
+    isAskedBy(rows[i] as M, viewer.userId)
       ? unpublished
       : closed;
   const lost = new Set(
@@ -2876,20 +2894,60 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
 /** The turn-start check is on the way to the first token: it gives up sooner and fails closed. */
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
+/** Whose turn the page takes a row of `ownerId`'s chat for: who wrote or asked for it, else its sender, else the owner's. */
+const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
+  rowAuthorOf(m as ReaderRow, messageActor(m, ownerId)) ?? ownerId;
+
+/**
+ * Who asked for a row, as the history sent to `viewerId`'s model takes it: whom the page takes it for, but never the
+ * viewer where its sender, or the note a row keeps of who said it (`PART_AUTHOR_FIELD`), is someone else. A note of
+ * null says that is not known, so the row is nobody's (''); so is a copied row with neither a name nor a note.
+ */
+export const askerOf = (
+  m: ViewerMessage,
+  viewerId: string,
+  ownerId: string,
+): string => {
+  const { senderId, metadata, copied } = m as {
+    senderId?: unknown;
+    metadata?: unknown;
+    copied?: unknown;
+  };
+  const noted = (
+    metadata instanceof Map
+      ? metadata.get(PART_AUTHOR_FIELD)
+      : (metadata as Record<string, unknown> | null | undefined)?.[
+          PART_AUTHOR_FIELD
+        ]
+  ) as string | null | undefined;
+  const named = idOfValue(senderId) ?? rowAuthorOf(m as ReaderRow, undefined);
+  return (
+    [
+      idOfValue(senderId),
+      noted ?? (noted === null || (copied === true && !named) ? '' : undefined),
+      askerOnPage(m, ownerId),
+    ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
+  );
+};
+
 /**
  * The stored history of a chat as the model may be told it: an answer that used
  * a record `viewer` can no longer read (or cannot be confirmed readable) goes
  * with no text, so a follow-up cannot make the model repeat it. So does one whose
  * run read a lost one, or that may repeat one left out; the rest then go as their
  * text (`leftOutOfHistory`). Results nothing says the whole source of never go.
+ * An answer another person asked for is judged by all its run read. `ownerId` has
+ * the chat: a row that names nobody is theirs.
  */
 export const historyForModel = async <M extends ViewerMessage>(
   appConfig: AppConfig,
   viewer: Viewer,
+  ownerId: string,
   messages: M[],
   known: Readable = newReadable(),
 ): Promise<M[]> => {
   const until = Date.now() + HISTORY_CHECK_TIMEOUT_MS;
+  const askedBy = (m: M): string => askerOf(m, viewer.userId, ownerId);
   const seen = await redactMessagesFor(
     appConfig,
     viewer,
@@ -2899,6 +2957,7 @@ export const historyForModel = async <M extends ViewerMessage>(
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
       agentReadsCount: true,
+      askedBy,
       whole: true,
     },
   );
@@ -2906,7 +2965,9 @@ export const historyForModel = async <M extends ViewerMessage>(
     m === undefined ||
     (m as { answerHidden?: unknown }).answerHidden !== undefined;
   const cut = await leftOutOfHistory(appConfig, viewer, messages, {
+    // A row that is nobody's, or noted as another's, may still be what their next answers repeat: lost, it counts.
     isOwn: (m) => (actorNamedBy(m) ?? viewer.userId) === viewer.userId,
+    askedBy,
     isHidden: (_m, i) => isHidden(seen[i]),
     known,
     timeoutMs: Math.max(1, until - Date.now()),
@@ -2989,7 +3050,8 @@ export const sourcesGivenBy = async (
     if (m.messageType === 'user_query') questions.push(m);
     if (!isTold.has(m)) continue;
     const mine =
-      (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
+      askerOf(m, viewer.userId, opts.ownerId ?? viewer.userId) ===
+      viewer.userId;
     const agentRead = mine ? readAsAgentBy(m, brought) : undefined;
     const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
     const inherited = mine
@@ -3441,8 +3503,7 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
           appConfig,
           viewer,
           list,
-          // Whose turn a row is: who wrote or asked for it, else its sender, else the owner's.
-          (m) => rowAuthorOf(m as ReaderRow, messageActor(m, ownerId)),
+          (m) => askerOnPage(m, ownerId),
           {
             known,
             run: conversation.messages as object[],

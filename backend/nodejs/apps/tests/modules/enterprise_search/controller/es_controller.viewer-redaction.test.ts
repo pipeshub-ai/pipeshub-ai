@@ -801,7 +801,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), OWNER, [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
     const sent = formatPreviousConversations(history as any)
 
     expect(sent.map((m) => m.role)).to.deep.equal(['user_query', 'bot_response', 'user_query'])
@@ -826,13 +826,13 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history keeps an answer whose records are all readable, as stored', async () => {
     stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), OWNER, [asked(), answer()] as any)
     expect(formatPreviousConversations(history as any)[1]!.content).to.equal('The answer [1][2]')
   })
 
   it('the history of a follow-up hides the answer when the access check fails', async () => {
     stubAccess(null)
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), OWNER, [asked(), answer()] as any)
     expect(formatPreviousConversations(history as any)[1]!.content).to.equal('')
   })
 })
@@ -962,7 +962,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     expect(shown[1].answerHidden).to.deep.equal(lost)
     expect(JSON.stringify(shown)).to.not.contain(SECRET)
 
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), rows.map((m) => ({ ...m })) as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), OWNER, rows.map((m) => ({ ...m })) as any)
     expect(JSON.stringify(formatPreviousConversations(history as any))).to.not.contain(SECRET)
   })
 
@@ -1240,7 +1240,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     const memo = newReadable()
     const viewer = viewerOf(OWNER, ORG)
     const stored: any[] = [asked_(), answer()]
-    await historyForModel(appConfig, viewer, stored, memo)
+    await historyForModel(appConfig, viewer, viewer.userId, stored, memo)
     const fresh = { messageType: 'bot_response', content: 'new', citations: [], attachments: [{ recordId: 'att-new' }] }
     await redactMessagesFor(appConfig, viewer, [...stored, fresh] as any, () => OWNER, { known: memo })
 
@@ -1367,7 +1367,7 @@ describe('a web page a search cited is judged by its address, never as a lost re
     stubAccess([KB], [PAGE, REPO_FILE])
     const viewer = viewerOf(OWNER, ORG)
     const stored: any[] = [asked_(), { ...storedAnswer(), citations: [{ citationId: webDoc(WEB_ID, PAGE) }, { citationId: kbDoc(KB_ID, KB) }] }]
-    const history = await historyForModel(appConfig, viewer, stored)
+    const history = await historyForModel(appConfig, viewer, viewer.userId, stored)
     expect(history[1].content).to.equal('Compared from the web and the FAQ [1][2][3]')
     const final: any = await redactConversationFor(appConfig, viewer, { messages: stored })
     expect(final.messages[1].answerHidden).to.equal(undefined)

@@ -17,6 +17,7 @@ import { formatPreviousConversations, getMessages } from './utils';
 import {
   ANSWER_LOST,
   givenWithPicks,
+  askerOf,
   leftOutOfHistory,
   messageActor,
   newReadable,
@@ -129,6 +130,9 @@ export const senderHistoryCheck =
 
     const known = newReadable();
     known.deadline = Date.now() + HISTORY_CHECK_MS;
+    // A copied row can be nobody's, or noted as another's: judged as with the harness off (`historyForModel`).
+    const askedBy = (message: ViewerMessage): string =>
+      askerOf(message, actorId, ownerId);
     const judged = (await redactMessagesFor(
       appConfig(),
       viewer,
@@ -138,6 +142,7 @@ export const senderHistoryCheck =
         known,
         timeoutMs: HISTORY_CHECK_MS,
         whole: true,
+        askedBy,
         ...(agentChat && { agentChat }),
       },
     )) as unknown as Row[];
@@ -152,6 +157,7 @@ export const senderHistoryCheck =
           const seen = judged[i];
           return seen === undefined || isHidden(seen);
         },
+        askedBy,
         known,
         timeoutMs: HISTORY_CHECK_MS,
       },
