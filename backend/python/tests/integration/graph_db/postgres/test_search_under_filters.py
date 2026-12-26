@@ -26,10 +26,12 @@ def store(pg_provider: PostgresGraphProvider, org_ctx: Callable[[str], AbstractC
     return PgStore(pg_provider, org_ctx)
 
 
+@pytest.mark.usefixtures("container_filter_on")
 async def test_search_with_filters_golden_parity(store: PgStore) -> None:
     await cases.check_search_with_filters_golden_parity(store)
 
 
+@pytest.mark.usefixtures("container_filter_on")
 async def test_the_engine_runs_only_under_people(store: PgStore, monkeypatch: pytest.MonkeyPatch) -> None:
     await cases.check_the_engine_runs_only_under_people(store, monkeypatch)
 
