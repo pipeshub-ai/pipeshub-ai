@@ -101,6 +101,7 @@ GOOD = [0.5, 1.5]
         ("overflowing integer", b'{"data": [{"embedding": [1.0, 1%s]}]}' % (b"0" * 400), None),
         ("-infinity literal", b'{"data": [{"embedding": [-Infinity, 1.0]}]}', None),
         ("not utf-8", b'{"data": [{"embedding": [1.0]}], "model": "\xff"}', None),
+        ("a surrogate in the bytes", b'{"data": [{"embedding": [1.0]}], "model": "\xed\xa0\x80"}', None),
         ("nested past the recursion limit", b"[" * 100_000 + b"]" * 100_000, None),
         ("string element", _body([{"embedding": [1.0, "2.0"]}]), None),
         ("null element", _body([{"embedding": [1.0, None]}]), None),

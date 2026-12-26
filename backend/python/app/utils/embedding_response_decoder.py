@@ -62,7 +62,7 @@ def decode_embedding_response(body: bytes, *, expected_count: int | None = None)
     ``expected_count``, ragged dimensions, non-numeric or non-finite values, and base64 that is not whole float32s.
     """
     try:
-        parsed: object = json.loads(body, parse_constant=_refuse_constant)
+        parsed: object = json.loads(body.decode("utf-8"), parse_constant=_refuse_constant)
     except (ValueError, RecursionError) as exc:  # also bad UTF-8 and NaN or infinity literals
         raise EmbeddingResponseError(f"embeddings response is not valid JSON: {exc}") from exc
     if not isinstance(parsed, dict):
