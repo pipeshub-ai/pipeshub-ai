@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 /** The Python services process_monitor.sh starts by default (parsing and extraction only run with USE_PARSING_SERVICE=true). */
 export const PY_SERVICES = ["query", "connectors", "indexing", "embedding", "docling"] as const;
@@ -176,6 +176,7 @@ export interface Ctx {
   ports: Ports;
   secrets: Secrets;
   host?: NodeJS.ProcessEnv; // the launcher's own environment: only a few variables are passed on
+  outbound?: Record<string, string>; // the proxy and CA settings every process gets
 }
 
 const dsn = (c: Ctx, user: string, password: string) => `postgresql://${user}:${password}@${HOST}:${c.ports.pg}/pipeshub`;
@@ -184,6 +185,36 @@ const url = (port: number) => `http://${HOST}:${port}`;
 // 127.0.0.1, not localhost: the services listen on IPv4 loopback only and "localhost" may resolve to ::1 first. The web address,
 // the public URL the API builds links from and the browser's origin must be one origin (cookies are per host).
 export const apiUrl = (c: Pick<Ctx, "ports">) => url(c.ports.api);
+
+// Proxy and private CA (backend/python/app/utils/outbound_proxy.py): the variables its helper reads, and, of what it prints,
+// the ones process_monitor.sh applies.
+const OUTBOUND_INPUT = [
+  "PIPESHUB_HTTP_PROXY", "PIPESHUB_HTTPS_PROXY", "PIPESHUB_NO_PROXY", "PIPESHUB_CA_CERT_FILE", "PIPESHUB_PROXY_ALLOWED_HOSTS",
+  "PIPESHUB_WEB_FETCH_VIA_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy",
+  "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTPLIB2_CA_CERTS",
+  "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+];
+const OUTBOUND_OUTPUT = new Set([
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE",
+  "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTPLIB2_CA_CERTS", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+]);
+
+/** The helper's input, or nothing without a PIPESHUB_* proxy or CA: standard proxy variables alone change nothing. */
+export function outboundInput(h: NodeJS.ProcessEnv, cwd: string): Record<string, string> | undefined {
+  if (!h.PIPESHUB_HTTP_PROXY && !h.PIPESHUB_HTTPS_PROXY && !h.PIPESHUB_CA_CERT_FILE) return undefined;
+  const input = Object.fromEntries(OUTBOUND_INPUT.flatMap((k) => (h[k] ? [[k, h[k]!]] : [])));
+  // The processes run in other folders than the one the path was written for.
+  if (input.PIPESHUB_CA_CERT_FILE) input.PIPESHUB_CA_CERT_FILE = resolve(cwd, input.PIPESHUB_CA_CERT_FILE.trim());
+  return input;
+}
+
+/** The helper's `NAME=value` lines; an empty value clears a variable that is being ignored. */
+export function outboundOutput(stdout: string): Record<string, string> {
+  return Object.fromEntries(stdout.split("\n").flatMap((line) => {
+    const at = line.indexOf("="), name = line.slice(0, at);
+    return at > 0 && OUTBOUND_OUTPUT.has(name) ? [[name, line.slice(at + 1)]] : [];
+  }));
+}
 
 /** What every process may see besides its own credentials. */
 function common(c: Ctx): Record<string, string> {
@@ -198,6 +229,7 @@ function common(c: Ctx): Record<string, string> {
     DATA_STORE: "postgres", DOC_STORE: "postgres", VECTOR_DB_TYPE: "pgvector", KV_STORE_TYPE: "postgres", MESSAGE_BROKER: "postgres",
     REDIS_MODE: "postgres", CRAWL_SCHEDULER: "postgres", PG_POOLER: "none", PGVECTOR_POOLER: "none",
     PIPESHUB_BIND_HOST: HOST,
+    ...c.outbound,
   };
 }
 

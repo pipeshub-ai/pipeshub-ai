@@ -1,7 +1,7 @@
 // start / stop / status / health. The launcher owns every other process: PostgreSQL, the Python services process_monitor.sh
 // starts (each its own process, with its own database login), the placement, fold and upkeep workers, and the Node API. Each runs in its
 // own process group, so a stop reaches its worker pools.
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, execFile, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync,
   statSync, writeFileSync,
@@ -9,7 +9,7 @@ import {
 import { join, resolve as resolvePath } from "node:path";
 import {
   type Ctx, HOST, type Layout, PY_SERVICES, type Ports, type ProcessName, type Secrets, apiUrl, defaultDataDir, layout,
-  isFree, loadSecrets, pickPorts, postgresConf, readJson, redact, schemaEnv, serviceEnvs, writeJson,
+  isFree, loadSecrets, outboundInput, outboundOutput, pickPorts, postgresConf, readJson, redact, schemaEnv, serviceEnvs, writeJson,
 } from "./config.ts";
 
 export type Emit = (event: Record<string, unknown>) => void;
@@ -330,6 +330,33 @@ export async function waitHealthy(url: string, timeoutS: number, stillUp: () => 
   return false;
 }
 
+/**
+ * The proxy and private CA settings of every process, worked out by the same helper process_monitor.sh runs. An unusable value
+ * throws with the helper's message, which names the variable and never its value.
+ */
+async function outboundEnv(lay: Layout, h: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
+  const input = outboundInput(h, process.cwd());
+  if (!input) {
+    const unused = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].filter((k) => h[k]);
+    if (unused.length) {
+      process.stderr.write(`${unused.join(", ")} set but not passed to PipesHub: set PIPESHUB_HTTPS_PROXY / PIPESHUB_HTTP_PROXY to use a proxy.\n`);
+    }
+    return {};
+  }
+  const env = {
+    PATH: h.PATH ?? "/usr/bin:/bin", HOME: lay.home, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1",
+    ...(h.TMPDIR ? { TMPDIR: h.TMPDIR } : {}), ...input,
+  };
+  const stdout = await new Promise<string>((done, fail) => {
+    execFile(lay.python, ["-m", "app.utils.outbound_proxy"], { cwd: lay.pythonDir, env, timeout: 30_000 }, (error, out, err) => {
+      if (!error) return done(out);
+      const last = err.trim().split("\n").pop()?.replace(/^[\w.]*(Error|Exception): /, "");
+      fail(new Error(`the proxy or CA settings cannot be applied: ${last || (error.killed ? "timed out" : `exit ${error.code}`)}`));
+    });
+  });
+  return { ...input, ...outboundOutput(stdout) };
+}
+
 /** Exit codes of `start`: 0 stopped on request, 1 start-up failed, 3 a service died. */
 export async function start(o: Options, emit: Emit): Promise<number> {
   const { bundle, dataDir, lay } = resolve(o);
@@ -417,6 +444,9 @@ export async function start(o: Options, emit: Emit): Promise<number> {
     await reapLeftovers(dataDir, lay, previous, false);
     delete state.leftover; save();
     if (stopping) throw new Cancelled();
+    // Before anything is created: a bad value stops the start here.
+    const outbound = await outboundEnv(lay);
+    if (stopping) throw new Cancelled();
     const raw = readJson<unknown>(join(dataDir, "ports.json"));
     const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<Ports>) : undefined;
     // Without the saved web port an existing database would get a new one its stored addresses do not match.
@@ -433,7 +463,7 @@ export async function start(o: Options, emit: Emit): Promise<number> {
       throw new StartError("port_in_use", `port ${saved!.api} on 127.0.0.1 is in use by another program; PipesHub's stored addresses use it. Stop that program and start again.`);
     }
     writeJson(join(dataDir, "ports.json"), ports);
-    const c: Ctx = { layout: lay, ports, secrets };
+    const c: Ctx = { layout: lay, ports, secrets, outbound };
     state.ports = ports; state.url = apiUrl(c); save();
     await startPostgres(c, emit, steps);
     state.postgresPid = postmasterPid(lay); save();
