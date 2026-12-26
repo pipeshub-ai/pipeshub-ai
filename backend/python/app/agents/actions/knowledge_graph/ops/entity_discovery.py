@@ -52,6 +52,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchHits,
     EntitySearchTimedOut,
+    admit,
     admitted_node_ids,
     search_entities_for_user,
 )
@@ -651,7 +652,10 @@ async def _kind_details(
     if not ids or not graph_provider.serves("get_record_query_rows"):
         return {}
     try:
-        rows = await graph_provider.get_record_query_rows(context.org_id, record_ids=ids, pushdown={})
+        proof = await admit(graph_provider, context, ids)
+        rows = await graph_provider.get_record_query_rows(
+            context.org_id, admitted=proof, pushdown={},
+        ) if proof.ids else []
         container_ids = sorted({str(r["recordGroupId"]) for r in rows or [] if r.get("recordGroupId")})
         admitted = await admitted_node_ids(graph_provider, context, container_ids) if container_ids else frozenset()
         groups = await graph_provider.get_nodes_by_field_in(

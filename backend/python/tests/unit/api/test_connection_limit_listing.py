@@ -62,7 +62,7 @@ CORPUS = {
 }
 
 
-# Upload order is the reverse of the files' own modification order.
+# Upload order is the reverse of the files' own modification order; a file is dated by its own date first.
 APP_DATES = {"createdAtTimestamp": 1_700_000_000_000, "updatedAtTimestamp": 1_700_000_000_000}
 DATES = {
     "zz-a": {"createdAtTimestamp": 2_000, "updatedAtTimestamp": 2_000,
@@ -306,15 +306,15 @@ class TestTheBrowseRootOfALimitBelowAppLevel:
         # The collections page gates edit and delete on the caller's role in the collection.
         assert result.items[0].permission is not None and result.items[0].permission.role == "READER"
 
-    async def test_a_collection_file_is_dated_by_its_upload(self) -> None:
+    async def test_a_collection_file_is_dated_by_its_own_date_first(self) -> None:
         graph = _graph()
 
         result = await _nodes(graph, FILES_LIMIT, sort_by="updatedAt", sort_order="asc")
-        since = await _nodes(graph, FILES_LIMIT, updated_at="gte:1500", flattened=False)
+        since = await _nodes(graph, FILES_LIMIT, updated_at="gte:500", flattened=False)
 
-        assert [item.id for item in result.items] == ["big-07", "zz-a"]
-        assert [item.updatedAt for item in result.items] == [1_000, 2_000]
-        assert [item.id for item in since.items] == ["zz-a"]
+        assert [item.id for item in result.items] == ["zz-a", "big-07"]
+        assert [item.updatedAt for item in result.items] == [100, 900]
+        assert [item.id for item in since.items] == ["big-07"]
 
     async def test_a_named_app_past_the_first_page_of_apps_is_listed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(knowledge_hub_router, "_APP_BATCH", 1)
@@ -453,7 +453,7 @@ class TestTheNavigateRoot:
 
         assert [row["id"] for row in result["rows"]] == ["zz-a", "big-07"]
         assert all(row["is_record"] for row in result["rows"])
-        assert [row["source_modified_at"] for row in result["rows"]] == [2_000, 1_000]
+        assert [row["source_modified_at"] for row in result["rows"]] == [100, 900]
 
 
 def _raw_cursor(payload: dict[str, Any]) -> str:

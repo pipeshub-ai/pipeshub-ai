@@ -1,6 +1,5 @@
 import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
 import { createMemoryIndexFeed } from '../../../libs/repositories/agent-harness/memory-index-feed';
-import { markedHolderRemoval } from '../application/memory-index/memory-index-marks';
 import { createMemoryIndexMarks } from './memory-parts';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
 import { createInboxStore } from '../../../libs/repositories/agent-harness/inbox';
@@ -184,10 +183,7 @@ export const bindSessionErasure: HarnessBinder = ({
             context.container,
             AGENT_HARNESS_MEMORY_STORE,
           ),
-          parts: markedHolderRemoval(
-            createPartRegistry(),
-            createMemoryIndexMarks(),
-          ),
+          parts: createPartRegistry(createMemoryIndexMarks()),
           extension: boundOrNull<DataEraserExtension>(
             context.container,
             DATA_ERASER_EXTENSION,
@@ -253,7 +249,7 @@ export function orgPrincipalErasers(deps: {
     },
     {
       store: 'agentMemoryParts',
-      eraseOrg: (orgId) => createPartRegistry().eraseOrg(orgId),
+      eraseOrg: (orgId) => createPartRegistry(null).eraseOrg(orgId),
     },
     {
       store: 'agentMemoryIndexFeed',
