@@ -257,12 +257,6 @@ export function etcdCopy(
     : 'never';
 }
 
-/** Whether the record already names Redis as the key-value store. */
-export function recordsRedis(env: NodeJS.ProcessEnv): boolean {
-  const record = readRecord(recordPath(env));
-  return record.state === 'ok' && record.fields.get('key-value') === 'redis';
-}
-
 /** Whether this start accepts, by the printed code, Redis as it is instead of a copy of etcd. */
 export function declinesEtcd(env: NodeJS.ProcessEnv): boolean {
   const record = readRecord(recordPath(env));
@@ -302,8 +296,11 @@ export const etcdCopiedEarlier = (
   prefix: string,
 ): StoreRecordRefused =>
   etcdRefused(env, [
-    `This install is recorded as keeping its configuration in etcd, but Redis (${prefix}) is already marked as done with it:`,
-    'an earlier start copied etcd, or accepted Redis as it is. Nothing was copied now. If it has run on Redis since then,',
+    `This install is recorded as keeping its configuration in etcd, but Redis (${prefix}) is already marked as done with it`,
+    'and does not hold exactly what etcd holds: an earlier start copied etcd, or accepted Redis as it is, or one side has',
+    'changed since. Nothing was recorded. Stop whatever still runs on etcd (old pods of a rolling upgrade) and start',
+    'again: while it writes, the two never match. To carry newer etcd settings over, see "To move from etcd a second',
+    'time" in deployment/docker-compose/postgres/README.md. If it has run on Redis since then,',
     'Redis is current: use the code below.',
     'If it went back to etcd, settings saved there since are not in Redis.',
   ]);

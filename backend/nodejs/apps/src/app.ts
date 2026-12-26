@@ -121,7 +121,6 @@ import {
   etcdNotCopied,
   recordEtcdCopy,
   recordStores,
-  recordsRedis,
   declinesEtcd,
   checkStores,
   StoreRecordRefused,
@@ -1870,8 +1869,10 @@ export class Application {
       return;
     }
 
-    if (!process.env.ETCD_URL) {
-      logger.debug('etcd not available, skipping pre-init migration check');
+    const copy = etcdCopy(process.env);
+    // Once the record names Redis nothing is copied into it: the app only says where an earlier copy may lie.
+    if (copy === 'never' || !process.env.ETCD_URL) {
+      logger.debug('No copy to make, skipping pre-init migration check');
       if (namespaced) {
         try {
           await this.startupRedisProvider();
@@ -1886,22 +1887,17 @@ export class Application {
     }
 
     logger.info('Checking KV store migration status before loading config...');
-    const copy = etcdCopy(process.env);
-    if (copy === 'never' && !(namespaced && recordsRedis(process.env))) return;
     // initialize() has not run yet, and the copy's first read already needs the provider
     await this.startupRedisProvider();
     const outside = namespaced
       ? await migration.copiedOutsideNamespace()
       : false;
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
-    // than etcd: a copy would bring back what was deleted since. Read before this start writes anything. `required`
-    // is the record saying the settings are still in etcd. A record that names Redis is copied into only to repair
-    // such a copy, while nothing has been saved there.
+    // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
     if (
-      (copy === 'never' && outside !== true) ||
-      (copy !== 'required' &&
-        outside !== false &&
-        (await migration.isRedisInUse()))
+      copy === 'allowed' &&
+      outside !== false &&
+      (await migration.isRedisInUse())
     ) {
       sayOutside(outside);
       return;
@@ -1937,17 +1933,15 @@ export class Application {
     if ((migrationResult?.migratedKeys.length ?? 0) === 0) sayOutside(outside);
 
     if (copy === 'required') {
+      // the only way the record moves off etcd by itself, whoever copied or set the flag
       if (
-        migrationResult?.success !== true ||
-        migrationResult.migratedKeys.length === 0
+        !(await migration.holdsExactlyEtcd()) &&
+        // read again: another replica may have moved the record, and saved settings since
+        etcdCopy(process.env) !== 'never'
       ) {
-        // a flag an earlier start set says nothing about what etcd holds now
-        const earlier = await migration.isMigrationCompleted();
-        // unless it is all there: a start that died between setting the flag and writing the record
-        if (!earlier || !(await migration.holdsEtcdCopy()))
-          throw earlier
-            ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
-            : etcdNotCopied(process.env);
+        throw (await migration.isMigrationCompleted())
+          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
+          : etcdNotCopied(process.env);
       }
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
