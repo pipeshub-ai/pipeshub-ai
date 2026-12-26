@@ -10,6 +10,7 @@ import aiohttp
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import ArtifactType, ArtifactVisibility
 from app.services.artifact_registry.access import (
     AccessDeniedError,
@@ -354,6 +355,36 @@ class TestDeleteForConversation:
 
         assert (result.deleted, result.kept) == (0, 0)
         assert theirs in graph.nodes[RECORDS]
+
+    @pytest.mark.parametrize("actor", [READER, OWNER], ids=["someone-elses", "the-callers-own"])
+    async def test_a_failed_look_for_the_record_stops_and_its_metadata_stays(self, actor: Actor) -> None:
+        service, graph, blob = _make_service()
+        artifact_id = await _create(service, "a.png", actor=actor)
+        metadata = dict(graph.nodes[ARTIFACTS][artifact_id])
+
+        async def unreachable(*_args: object, raise_on_error: bool = False, **_kwargs: object) -> None:
+            """As the providers answer when the graph can't be reached."""
+            if raise_on_error:
+                raise ConnectionError("graph down")
+
+        graph.get_document = unreachable
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await service.delete_for_conversation(actor=OWNER, conversation_id="conv-1")
+
+        assert graph.nodes[ARTIFACTS][artifact_id] == metadata
+        assert artifact_id in graph.nodes[RECORDS]
+        assert blob.purge_calls == []
+
+    async def test_metadata_left_without_a_record_is_cleaned_up_beside_a_file_that_is_kept(self) -> None:
+        service, graph, _ = _make_service()
+        left = await _create(service, "a.png")
+        await graph.delete_nodes_and_edges([left], RECORDS)
+        theirs = await _create(service, "b.png", actor=READER)
+
+        result = await service.delete_for_conversation(actor=OWNER, conversation_id="conv-1")
+
+        assert (result.deleted, result.kept) == (0, 1)
+        assert set(graph.nodes[ARTIFACTS]) == {theirs}
 
     async def test_large_chats_are_fully_deleted(self) -> None:
         service, graph, _ = _make_service()

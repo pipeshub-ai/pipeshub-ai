@@ -13,6 +13,7 @@ from app.connectors.api.artifacts_router import (
     get_graph_provider,
     get_sharing_service,
 )
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.services.artifact_registry import gallery
 from app.services.artifact_registry.access import (
@@ -129,6 +130,15 @@ def test_member_errors_map_to_status_codes(
 ) -> None:
     sharing.list_members.side_effect = error
     assert client.get(SHARE_URL).status_code == status
+
+
+@pytest.mark.parametrize(("method", "call"), [("GET", "list_members"), ("POST", "share"), ("DELETE", "unshare")])
+def test_an_access_check_that_could_not_be_made_says_to_try_again(
+    client: TestClient, sharing: AsyncMock, method: str, call: str,
+) -> None:
+    getattr(sharing, call).side_effect = PermissionVerificationUnavailableError()
+    response = client.request(method, SHARE_URL, json=None if method == "GET" else {"userIds": ["u1"]})
+    assert (response.status_code, response.headers["Retry-After"]) == (503, "5")
 
 
 def test_a_graph_failure_while_sharing_is_a_server_error(client: TestClient, sharing: AsyncMock) -> None:

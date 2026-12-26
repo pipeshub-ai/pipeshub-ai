@@ -28,6 +28,7 @@ import {
   HarnessNotFoundError,
   HarnessRunConfigUnavailableError,
   HarnessUnavailableError,
+  HistoryMovedError,
   HistoryUncheckedError,
 } from '../domain/errors';
 import {
@@ -516,7 +517,7 @@ export class RunAdmissionService {
     const timing: AdmissionTiming = {};
     let outcome: SubmitOutcome;
     try {
-      outcome = await oneSightingPass(() => this.decide(request, timing));
+      outcome = await oneSightingPass(() => this.decideOnRead(request, timing));
     } catch (error) {
       const refused = asRefusal(error);
       this.log.refused(fields, refused);
@@ -531,6 +532,21 @@ export class RunAdmissionService {
       // A log line must never fail an admission that succeeded.
     }
     return outcome;
+  }
+
+  /** `decide`, from the start while an answer lands between the check of the chat's history and the admission. */
+  private async decideOnRead(
+    request: SubmitDurableRun,
+    timing: AdmissionTiming,
+  ): Promise<SubmitOutcome> {
+    for (let left = HISTORY_CHECKS; ; left -= 1) {
+      try {
+        return await this.decide(request, timing);
+      } catch (error) {
+        const cause = error instanceof AdmissionRefusal ? error.error : error;
+        if (left <= 1 || !(cause instanceof HistoryMovedError)) throw error;
+      }
+    }
   }
 
   private async decide(
@@ -1289,6 +1305,9 @@ export class RunAdmissionService {
 }
 
 /** Why a steered message naming a record the caller may not read is refused. */
+/** How often a turn's history is checked while answers keep landing before its admission; then it is refused. */
+const HISTORY_CHECKS = 3;
+
 const UNREADABLE_RECORD = "A record this message names isn't available to you";
 
 function withoutPastedSecrets(request: SubmitDurableRun): SubmitDurableRun {

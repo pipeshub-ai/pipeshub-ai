@@ -201,6 +201,8 @@ async def list_artifact_members(
         members = await sharing.list_members(actor, artifact_id)
     except (ArtifactNotFoundError, AccessDeniedError) as e:
         raise _sharing_error(e) from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     return {"members": members}
 
 
@@ -219,6 +221,8 @@ async def share_artifact(
         shared = await sharing.share(actor, artifact_id, body.userIds)
     except (ArtifactNotFoundError, AccessDeniedError, InvalidShareTargetError) as e:
         raise _sharing_error(e) from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     return {"shared": shared}
 
 
@@ -237,6 +241,8 @@ async def unshare_artifact(
         unshared = await sharing.unshare(actor, artifact_id, body.userIds)
     except (ArtifactNotFoundError, AccessDeniedError, InvalidShareTargetError) as e:
         raise _sharing_error(e) from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     return {"unshared": unshared}
 
 
@@ -262,6 +268,8 @@ async def delete_conversation_artifacts(
         result = await registry.delete_for_conversation(actor=actor, conversation_id=conversation_id)
     except ArtifactNotFoundError:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found") from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     except ArtifactStorageError as e:
         raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_STORAGE_UNAVAILABLE) from e
     return {"deleted": result.deleted, "kept": result.kept}
@@ -291,6 +299,8 @@ async def delete_artifact(
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value, detail="Only the artifact's owner can delete it",
         ) from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
     except ArtifactStorageError as e:
         raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_STORAGE_UNAVAILABLE) from e
     if readers:

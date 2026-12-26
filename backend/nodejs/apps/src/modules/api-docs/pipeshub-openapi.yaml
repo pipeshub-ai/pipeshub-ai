@@ -52388,7 +52388,13 @@ paths:
         '502':
           $ref: '#/components/responses/UpstreamFailure'
         '503':
-          description: Storage could not delete the artifact's files; nothing was changed, retry
+          description: |
+            Nothing was changed, retry — one of:
+            - whether the caller may open the artifact could not be checked just now; retry after `Retry-After` seconds when it is sent
+            - storage could not delete the artifact's files
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
           content:
             application/json:
               schema:
@@ -52519,6 +52525,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Whether the caller may open the artifact could not be checked just now; nothing was changed. Retry after `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /artifacts/{artifactId}/share:
     post:
       tags:
@@ -52590,6 +52605,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Whether the caller may open the artifact could not be checked just now; nothing was changed. Retry after `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /artifacts/{artifactId}/unshare:
     post:
       tags:
@@ -52660,6 +52684,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Whether the caller may open the artifact could not be checked just now; nothing was changed. Retry after `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /knowledgeBase:
     post:
       tags:
