@@ -526,8 +526,6 @@ export function SubscriptionPanel({
   const errorText = useErrorText();
   const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  // A key signed for an order paid another way: billing has no subscription for it, now or later.
-  const [notBilled, setNotBilled] = useState(false);
   const [seats, setSeats] = useState('');
   const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -546,7 +544,7 @@ export function SubscriptionPanel({
       .catch((failure) => {
         if (!live) return;
         if (procurementReason(failure) === 'license_not_found') {
-          setNotBilled(true);
+          setAnswer({ subscription: null, revoked: false, keyUpdated: false });
           onEnded?.(true);
         } else {
           setLoadFailed(true);
@@ -558,6 +556,8 @@ export function SubscriptionPanel({
   }, []);
 
   const subscription = answer?.subscription ?? null;
+  // A key signed for an order paid another way: billing has no subscription for it, now or later.
+  const notBilled = answer !== null && !subscription && !answer.revoked;
   const count = Number(seats);
   const seatsChanged =
     !!subscription && Number.isInteger(count) && count >= 1 && count <= MAX_SEATS &&

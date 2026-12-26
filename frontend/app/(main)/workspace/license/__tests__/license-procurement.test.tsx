@@ -466,8 +466,14 @@ describe('License page: buying', () => {
   });
 
   it('says who to write to for a key not billed by card, and offers Buy only in its grace', async () => {
-    api.subscription.mockRejectedValue(refusal('license_not_found'));
-    for (const status of ['active', 'grace'] as const) {
+    for (const [status, named] of [
+      ['active', false],
+      ['active', true],
+      ['grace', true],
+    ] as const) {
+      // Billing is asked only about a key that names an install.
+      if (named) api.subscription.mockRejectedValue(refusal('license_not_found'));
+      else api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
       api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'pro' }) }));
       renderPage();
       expect(await screen.findByText(/isn't billed by card.*sales@pipeshub\.com/)).toBeTruthy();

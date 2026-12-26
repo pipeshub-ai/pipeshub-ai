@@ -778,6 +778,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       for (const over of [
         { ...read, body: { ...(read.body as object), status: 'canceled' } },
         refusal(410, 'LICENSE_REVOKED'),
+        refusal(404, 'LICENSE_NOT_FOUND'),
       ]) {
         replies['GET /v1/subscription'] = over;
         expect((await route('checkout', order)).status).to.equal(200);
@@ -1164,6 +1165,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
       ).to.equal('revokedEarlier');
       expect(calls).to.have.length(1);
       expect(await installedLicenses(store)).to.have.length(1);
+    });
+
+    it('takes a key signed for an order paid another way as having no subscription, not as a failure', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = refusal(404, 'LICENSE_NOT_FOUND');
+      expect(
+        (await refreshSubscriptionIfDue(store, install([]), new Date()))
+          .outcome,
+      ).to.equal('none');
     });
 
     it('keeps the key held when the billing service fails, and tries again an hour later', async () => {
