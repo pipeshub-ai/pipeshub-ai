@@ -418,13 +418,14 @@ export interface UserRepository {
     after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]>;
   /**
-   * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With
+   * Writes `purge` (null clears it) while the account is still removed at `deletedAt` (null as in `holdRemoved`); false
+   * when it is not. With
    * `whileRequestedAt`, only while the stored request is still the one sent at that time (null: while there is none).
    */
   setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
     tx?: Tx,
     opts?: { whileRequestedAt?: number | null },
@@ -446,14 +447,15 @@ export interface UserRepository {
    */
   holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean>;
   /**
-   * Inside `tx`, holds an account that is still removed at `deletedAt` until `tx` ends, so a restore of it, or another
+   * Inside `tx`, holds an account that is still removed at `deletedAt` (null: with no time stored, as people removed
+   * before it was kept) until `tx` ends, so a restore of it, or another
    * writer of its purge state, and the caller's write cannot both commit. Returns that state as it is stored now (empty
    * when there is none); null when the account is not removed.
    */
   holdRemoved(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     tx?: Tx,
   ): Promise<UserPurgeState | null>;
   /**

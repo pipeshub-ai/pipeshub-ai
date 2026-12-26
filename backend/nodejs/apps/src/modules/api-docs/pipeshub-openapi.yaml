@@ -96235,6 +96235,13 @@ paths:
                   description: |
                     Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
                     Sent before a restore, which another request may have made meanwhile.
+                only:
+                  type: array
+                  description: |
+                    When sent, access ends on these file collections alone; an empty list ends nothing.
+                    Sent to take again what was just given back.
+                  items:
+                    type: string
       responses:
         '200':
           description: Nothing of the user's own access is left outside `keep`

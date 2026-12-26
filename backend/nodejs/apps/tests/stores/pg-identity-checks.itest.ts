@@ -24,7 +24,7 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
-import { handOverProjects } from '../../src/modules/user_management/services/user-lifecycle.service';
+import { handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { createOrgLikeSignUp } from './contract/rest.contract';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
 import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
@@ -508,6 +508,28 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect((await del.done).status).to.equal('deleted');
           expect((await inOrg(org, () => getProjectRepository().getLive(project._id), a))?.userId).to.equal(u._id);
           expect(await inOrg(org, () => users.getAny(org, u._id))).to.include({ isDeleted: false });
+        });
+
+        it('a person removed before the time was stored leaves their groups while they are removed, and only then', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = await account(org);
+          const group = await inOrg(org, () => groups.create(org, { name: 'Left behind', type: 'custom' }), a);
+          const join = () => inOrg(org, () => groups.addMembers(org, [group._id], [u._id]), a);
+          const memberOf = () => count('SELECT count(*) AS n FROM identity.user_group_members WHERE user_id = $1', [u._id]);
+          await join();
+          await inOrg(org, () => users.markDeleted(org, u._id), a);
+          await stack.admin(async (c) => c.query('UPDATE identity.users SET deleted_at = NULL WHERE id = $1', [u._id]));
+          const removed = (await inOrg(org, () => users.getAny(org, u._id), a))!;
+          expect(removed.deletedAt).to.equal(undefined);
+          expect(await memberOf()).to.equal(1);
+          await inOrg(org, () => leaveGroups(removed, false), a);
+          expect(await memberOf()).to.equal(0);
+
+          await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+          await join();
+          const again = await inOrg(org, () => leaveGroups(removed, false), a).then(() => 'left', () => 'refused');
+          expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
         });
 
         it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {

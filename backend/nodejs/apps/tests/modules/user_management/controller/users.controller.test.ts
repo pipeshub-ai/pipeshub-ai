@@ -6,7 +6,7 @@ import bcrypt from 'bcryptjs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
-import { UserController, USER_DELETE_NOT_RECORDED, USER_DELETE_STOPPED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
+import { UserController, USERS_NOT_RESTORED, USER_DELETE_NOT_RECORDED, USER_DELETE_STOPPED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
 import { BadGatewayError, BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
@@ -3723,6 +3723,19 @@ describe('UserController', () => {
         expect(giveBack.args).to.deep.equal([[mockConfig, String(mockUser.orgId), userId, taken]]);
         expect((UserCredentials.updateOne as sinon.SinonStub).called, 'nothing more is taken').to.be.false;
       });
+
+      it('a person restored meanwhile whose access cannot be given back is named to the admin', async () => {
+        giveBack.resolves(false);
+        end.onSecondCall().callsFake(async () => {
+          mockUser.isDeleted = false;
+          removedStill.callsFake(async () => null);
+          return taken;
+        });
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.firstCall.args[0].message).to.equal(REMOVAL_RESTORED);
+      });
     });
 
     describe('of a person whose restore is not finished', () => {
@@ -5138,11 +5151,11 @@ describe('UserController', () => {
 
     for (const [what, step] of [
       ['', ''],
-      ['; when the groups fail nobody is', 'groups'],
-      ['; when the password fails nobody is', 'password'],
+      ['; when the groups fail only that person stays removed', 'groups'],
+      ['; when the password fails only that person stays removed', 'password'],
     ]) {
       it(`ends what a delete that stopped had left before the person is back${what}`, async () => {
-        req.body = { emails: ['deleted@test.com', 'off@test.com'], groupIds: [] };
+        req.body = { emails: ['deleted@test.com', 'off@test.com'], groupIds: ['g1'] };
         stubActorAsOrgAdmin();
         sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
         const row = { orgId: req.user.orgId, isDeleted: true, role: 'member' };
@@ -5154,7 +5167,8 @@ describe('UserController', () => {
         ] as any);
         sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(gone as any);
         sinon.stub(MongoUserRepository.prototype, 'holdRemoved').resolves({});
-        sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+        const recorded = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+        const added = sinon.stub(MongoGroupRepository.prototype, 'addMemberToGroups').resolves();
         const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
         const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
         if (step === 'groups') leave.rejects(new Error('mongo timeout'));
@@ -5169,10 +5183,42 @@ describe('UserController', () => {
         expect(leave.args.map((args) => args.slice(0, 2))).to.deep.equal([[req.user.orgId, 'du1']]);
         expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(step === 'groups' ? [] : ['du1']);
         expect(clear.args).to.deep.equal(step === 'groups' ? [] : [['du1', 'deleted@test.com']]);
-        expect(restore.called).to.equal(!step);
-        if (!step) expect(leave.calledBefore(restore) && clear.calledBefore(restore)).to.be.true;
+        // The other one is back, in the groups of the invite, and has the mail; the one who is not is in none of these.
+        const back = step ? ['off@test.com'] : ['deleted@test.com', 'off@test.com'];
+        expect((restore.firstCall.args[0] as any).email.$in).to.deep.equal(back);
+        expect((recorded.firstCall.args[0] as any[]).map(({ email }) => email)).to.deep.equal(back);
+        expect(added.args.map(([, , id]) => id)).to.deep.equal(step ? ['du2'] : ['du1', 'du2']);
+        expect(leave.calledBefore(restore) && (step === 'groups' || clear.calledBefore(restore))).to.be.true;
+        if (!step) expect(next.called).to.be.false;
+        else expect(next.firstCall.args[0]).to.include({ statusCode: 503, message: USERS_NOT_RESTORED });
       });
     }
+
+    it('a person removed before the time of a removal was kept comes back too', async () => {
+      req.body = { emails: ['old@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      sinon.stub(Users, 'find').resolves([old] as any);
+      sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(old as any);
+      // The real `holdRemoved`: the store has no `deletedAt` for them.
+      const hold = sinon.stub(Users, 'findOneAndUpdate').callsFake(((filter: any) => ({
+        lean: async () => (filter.isDeleted && filter.deletedAt?.$exists === false ? old : null),
+      })) as any);
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
+      sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
+      const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(next.called).to.be.false;
+      expect(hold.calledOnce && leave.calledOnce && leave.calledBefore(restore)).to.be.true;
+      expect((restore.firstCall.args[0] as any).email.$in).to.deep.equal(['old@test.com']);
+    });
 
     it('takes nothing from a person another invite has brought back meanwhile', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };

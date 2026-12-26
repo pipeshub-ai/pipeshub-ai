@@ -1173,7 +1173,7 @@ export class MongoUserRepository implements UserRepository {
   async setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
     tx?: Tx,
     opts?: { whileRequestedAt?: number | null },
@@ -1184,7 +1184,7 @@ export class MongoUserRepository implements UserRepository {
         _id: id,
         orgId,
         isDeleted: true,
-        deletedAt,
+        deletedAt: deletedAt ?? { $exists: false },
         // null matches an account without a request.
         ...(opts?.whileRequestedAt === undefined
           ? {}
@@ -1267,12 +1267,17 @@ export class MongoUserRepository implements UserRepository {
   async holdRemoved(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     tx?: Tx,
   ): Promise<UserPurgeState | null> {
     // A write in the transaction: a concurrent restore of the same document conflicts with it.
     const held = await Users.findOneAndUpdate(
-      { _id: id, orgId, isDeleted: true, deletedAt },
+      {
+        _id: id,
+        orgId,
+        isDeleted: true,
+        deletedAt: deletedAt ?? { $exists: false },
+      },
       { $inc: { approvalDecisionFence: 1 } },
       { session: sessionOf(tx), strict: false, returnDocument: 'after' },
     ).lean();

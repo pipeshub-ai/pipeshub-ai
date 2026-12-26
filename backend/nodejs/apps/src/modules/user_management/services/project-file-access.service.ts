@@ -143,27 +143,12 @@ export class ProjectFileAccessService {
         // They left a project or have another role there since it was read: that goes again, and what is given now comes.
         // Not seen: somebody being taken out of a project right now, whose access goes before the list is saved.
         const now = await this.givenNow(orgId, userId);
-        const same = (id: string): boolean => now.get(id) === given.get(id);
-        if (back.every(({ id }) => same(id))) return true;
-        again = await this.end(
-          config,
-          orgId,
-          userId,
-          { restore: false },
-          async () =>
-            (await this.projectsOf(orgId, userId)).filter(
-              ({ linkedKnowledgeBaseId: id }) =>
-                !id || !given.has(id) || same(id),
-            ),
-        );
+        const changed = back.filter(({ id }) => now.get(id) !== given.get(id));
+        if (changed.length === 0) return true;
+        again = await this.takeAgain(config, orgId, userId, changed);
       } catch (error) {
         // Not known whether it was given, or whether they still have it: it goes again, and the caller says so.
-        const others = [...given.keys()].filter(
-          (id) => !back.some((access) => access.id === id),
-        );
-        await this.end(config, orgId, userId, { restore: false }, () =>
-          Promise.resolve(others.map((id) => ({ linkedKnowledgeBaseId: id }))),
-        );
+        await this.takeAgain(config, orgId, userId, back);
         throw error;
       }
       return await this.giveBack(config, orgId, userId, again);
@@ -174,6 +159,23 @@ export class ProjectFileAccessService {
       );
       return false;
     }
+  }
+
+  /**
+   * Takes back what was just given, by name: a project they joined or created meanwhile is not touched. A connectors
+   * service from before `only` refuses the call, so the access stays as given and the caller says that it may not be right.
+   */
+  private static async takeAgain(
+    config: ServiceConfig,
+    orgId: string,
+    userId: string,
+    given: TakenAccess[],
+  ): Promise<TakenAccess[]> {
+    const only = given.map(({ id }) => id);
+    const body = { userId, keep: [], only, restore: false };
+    return (
+      await this.call<{ taken: TakenAccess[] }>(config, orgId, 'end', body)
+    ).taken;
   }
 
   /**

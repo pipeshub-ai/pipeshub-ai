@@ -26,7 +26,8 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
-import { handOverProjects } from '../../src/modules/user_management/services/user-lifecycle.service';
+import { UserGroups } from '../../src/modules/user_management/schema/userGroup.schema';
+import { handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import sinon from 'sinon';
 import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
@@ -822,6 +823,25 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect((await del.done).status).to.equal('deleted');
       expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(String(u._id));
       expect(await users.getAny(orgId, String(u._id))).to.include({ isDeleted: false });
+    });
+
+    it('a person removed before the time was stored leaves their groups while they are removed, and only then', async () => {
+      const users = new MongoUserRepository();
+      const org = await newOrg();
+      const u = await newUser(org, 'member');
+      const id = String(u._id);
+      await Users.updateOne({ _id: u._id }, { $set: { isDeleted: true, deletedBy: id }, $unset: { deletedAt: '' } });
+      const group = await UserGroups.create({ orgId: org, name: 'Left behind', type: 'custom', users: [id] });
+      const memberOf = () => UserGroups.countDocuments({ _id: group._id, users: id });
+      const removed = (await users.getAny(org, id))!;
+      expect(removed.deletedAt).to.equal(undefined);
+      await asRequestUser({ orgId: org }, () => leaveGroups(removed, rsAvailable));
+      expect(await memberOf()).to.equal(0);
+
+      await UserGroups.updateOne({ _id: group._id }, { $push: { users: id } });
+      await users.restoreByEmails(org, [u.email]);
+      const again = await asRequestUser({ orgId: org }, () => leaveGroups(removed, rsAvailable)).then(() => 'left', () => 'refused');
+      expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
     });
 
     it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {

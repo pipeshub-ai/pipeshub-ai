@@ -59,6 +59,7 @@ async def end_project_file_access(
     keep: Collection[str],
     restore: bool,
     given_before: int | None = None,
+    only: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Takes the person's own grants and memberships on the project collections not in ``keep``, whoever created them. What
     a team or the organization is given stays, and so does any other collection. With ``restore`` (the account is about
@@ -66,7 +67,7 @@ async def end_project_file_access(
     or not. A removal must not do that: which of them come back is known only when the person does. The person's own
     edges are read, not the collections' lists of people, which leave out someone removed. What was given at
     ``given_before`` (epoch ms) or later stays: ``keep`` was read before that, and says nothing of what somebody who
-    came back meanwhile has just been given.
+    came back meanwhile has just been given. With ``only`` no other collection is looked at; an empty one is none.
 
     All of it goes or, when a read or write fails, none, and that raises. Returns what was taken, a collection each, for
     ``give_back_project_file_access``; a person this organization does not have has nothing."""
@@ -80,6 +81,8 @@ async def end_project_file_access(
     for edges in _OWN_ACCESS:
         found = await graph.edge_neighbors(_USERS, [user_key], match=EdgeSpec(edges, "out", _APPS))
         held |= {other.split("/", 1)[1] for other in found.get(user_key, [])}
+    if only is not None:
+        held &= set(only)
     closing = sorted(await _project_collections(graph, org_id, held - set(keep)))
 
     async def write(tx_store: Any) -> list[dict[str, Any]]:  # noqa: ANN401

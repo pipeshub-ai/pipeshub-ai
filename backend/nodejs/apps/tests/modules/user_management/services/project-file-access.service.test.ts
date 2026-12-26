@@ -191,23 +191,41 @@ describe('ProjectFileAccessService', () => {
       expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(true);
       expect(sent()).to.deep.equal([
         ['give-back', { userId: U, taken: WRITER }],
-        ['end', { userId: U, keep: ['kb-own'], restore: false }],
+        ['end', { userId: U, keep: [], only: ['kb-x'], restore: false }],
       ]);
     });
 
     it('takes it again, and says so, when their projects cannot be read once it was given', async () => {
       store.listWithLinkedKbForMember!.onFirstCall().resolves([
         listed('editor'),
-        { _id: 'y', userId: 'owner', linkedKnowledgeBaseId: 'kb-y', members: [member(U, 'viewer')] },
       ]);
       store.listWithLinkedKbForMember!.rejects(new Error('store down'));
       expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(false);
-      // Only what was given: the rest of what their projects give them stays.
       expect(sent()).to.deep.equal([
         ['give-back', { userId: U, taken: WRITER }],
-        ['end', { userId: U, keep: ['kb-own', 'kb-y'], restore: false }],
+        ['end', { userId: U, keep: [], only: ['kb-x'], restore: false }],
       ]);
     });
+
+    for (const failing of [true, false]) {
+      it(`a project joined and one created while it is ${failing ? 'failing' : 'on its way'} stay theirs: only what was given is named`, async () => {
+        const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+        execute.onFirstCall().callsFake(function (this: AIServiceCommand<unknown>) {
+          calls.push(this as unknown as Call);
+          const role = failing ? 'editor' : 'viewer';
+          store.listWithLinkedKbForMember!.resolves([
+            listed(role),
+            { _id: 'joined', userId: 'owner', linkedKnowledgeBaseId: 'kb-joined', members: [member(U, 'viewer')] },
+          ]);
+          store.list!.resolves({ rows: [{ _id: 'new', userId: U, linkedKnowledgeBaseId: 'kb-new', members: [] }], total: 1 });
+          return failing ? Promise.reject(new Error('socket hang up')) : Promise.resolve(answer as never);
+        });
+        answer = { statusCode: 200, data: { closed: 1, taken: WRITER } };
+        expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(!failing);
+        const ends = calls.filter((call) => call.uri.endsWith('/end')).map((call) => JSON.parse(call.body) as unknown);
+        expect(ends).to.deep.equal([{ userId: U, keep: [], only: ['kb-x'], restore: false }]);
+      });
+    }
 
     it('gives the new role when it changed while the old one was on its way', async () => {
       store.listWithLinkedKbForMember!.onFirstCall().resolves([listed('editor')]);
@@ -216,7 +234,7 @@ describe('ProjectFileAccessService', () => {
       expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(true);
       expect(sent()).to.deep.equal([
         ['give-back', { userId: U, taken: WRITER }],
-        ['end', { userId: U, keep: ['kb-own'], restore: false }],
+        ['end', { userId: U, keep: [], only: ['kb-x'], restore: false }],
         ['give-back', { userId: U, taken: [{ id: 'kb-x', role: 'READER', listed: true }] }],
       ]);
     });
@@ -252,6 +270,9 @@ describe('ProjectFileAccessService', () => {
       expect(await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN)).to.equal(false);
       // It may have been given before the failure: it is asked to go again.
       expect((sent() as string[][]).map(([step]) => step)).to.deep.equal(['give-back', 'end']);
+      // A connectors service from before `only` refuses the second call too: nothing is taken, and that is told.
+      answer = { statusCode: 422, data: {} };
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN)).to.equal(false);
     });
   });
 

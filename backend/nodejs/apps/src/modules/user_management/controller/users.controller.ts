@@ -279,6 +279,8 @@ export const USER_REACTIVATE_NOT_FINISHED =
 
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
+export const USERS_NOT_RESTORED =
+  "We couldn't bring everyone back just now. Please invite the people who are still missing again.";
 export const USER_DELETE_STOPPED =
   "We couldn't delete this user just now. They are still a member, but their access to project files may have to be shared again.";
 
@@ -2165,12 +2167,15 @@ export class UserController {
             await leaveProjects(user, this.config.rsAvailable === 'true');
           } catch (error) {
             // Only for a person restored meanwhile: their memberships stay, and so does their access to the files.
-            await ProjectFileAccessService.giveBack(
+            const back = await ProjectFileAccessService.giveBack(
               config,
               orgId,
               userId,
               taken,
             );
+            // Not only a restore: the admin has to look at what they can use.
+            if (!back)
+              throw withCause(new Error('Project access not back'), error);
             throw error;
           }
         },
@@ -3052,8 +3057,10 @@ export class UserController {
       throw new ConflictError(USER_BEING_PURGED);
     }
 
+    let failed: Error | undefined;
     // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
     // nobody is restored and the invite can be sent again.
+    const stayRemoved = new Set<string>();
     for (const removed of deletedUsers) {
       await ProjectFileAccessService.endForRestore(
         this.config,
@@ -3062,16 +3069,30 @@ export class UserController {
         removed.purge,
         readAt,
       );
-      // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones.
-      await endEarlierAccess(removed, this.config.rsAvailable === 'true');
+      // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones. One
+      // for whom that fails stays removed, and keeps nobody else back.
+      try {
+        await endEarlierAccess(removed, this.config.rsAvailable === 'true');
+      } catch (error) {
+        this.logger.error('Earlier access of an invited user not ended', {
+          orgId,
+          userId: removed._id,
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+        stayRemoved.add(removed._id);
+        failed ??= markClientSafe(
+          withCause(new ServiceUnavailableError(USERS_NOT_RESTORED), error),
+        );
+      }
     }
+    const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
 
-    if (deletedUsers.length > 0) {
+    if (comingBack.length > 0) {
       // Recorded before the accounts come back, and nothing is restored without it:
       // it ends every token issued before the restore, including any minted while
       // the deletion was still running.
       await getActivityRepository().recordMany(
-        deletedUsers.map((user) => ({
+        comingBack.map((user) => ({
           orgId,
           userId: user._id,
           email: user.email,
@@ -3100,8 +3121,12 @@ export class UserController {
             )
           : [];
       const restored =
-        deletedUsers.length > 0
-          ? await users.restoreByEmails(orgId, deletedEmails, tx)
+        comingBack.length > 0
+          ? await users.restoreByEmails(
+              orgId,
+              comingBack.map((user) => user.email),
+              tx,
+            )
           : [];
       if (inviteRole === 'admin') {
         const ids = [...restored, ...created, ...pendingToPromote]
@@ -3146,7 +3171,6 @@ export class UserController {
     }
     // Nothing that can fail stands between the restore and this, and one person's failure keeps nobody else from theirs;
     // the first one is thrown once everything else is done. A restore an earlier invite could not finish is finished here.
-    let failed: Error | undefined;
     for (const user of [
       ...restoredUsers,
       ...activeUsers.filter((u) => u.purge?.restoredAt !== undefined),
@@ -3155,8 +3179,8 @@ export class UserController {
       failed ??= failure;
     }
 
-    for (let i = 0; i < existingUsers.length; ++i) {
-      const userId = existingUsers[i]?._id;
+    for (const { _id: userId } of existingUsers) {
+      if (stayRemoved.has(userId)) continue;
       if (hasGroups) {
         await groups.addMemberToGroups(orgId, groupIds, userId as string);
         auditMemberships(

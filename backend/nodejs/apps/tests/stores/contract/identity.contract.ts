@@ -1507,6 +1507,30 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await fx.uow.run((tx) => users.holdRemoved(org, removed._id, at, tx), { org })).to.deep.equal({});
     });
 
+    it('holdRemoved and setPurgeState with null: an account removed before the time was stored, and no other', async () => {
+      const org = await fx.newOrg();
+      const other = await fx.newOrg();
+      const [old, live] = [await person(org, { isDeleted: true }), await person(org)];
+      const dated = await person(org);
+      const at = (await users.markDeleted(org, dated._id))!.deletedAt!;
+      const hold = (id: string, when: Date | null, as = org) => fx.uow.run((tx) => users.holdRemoved(as, id, when, tx), { org: as });
+
+      expect(await hold(old._id, null)).to.deep.equal({});
+      expect(await hold(old._id, new Date(0)), 'a time it does not have').to.equal(null);
+      expect(await hold(live._id, null)).to.equal(null);
+      expect(await hold(dated._id, null)).to.equal(null);
+      expect(await hold(old._id, null, other)).to.equal(null);
+
+      expect(await users.setPurgeState(org, old._id, null, { heirUserId: 'h' })).to.equal(true);
+      expect(await users.setPurgeState(org, dated._id, null, { heirUserId: 'h' })).to.equal(false);
+      expect(await users.setPurgeState(other, old._id, null, null)).to.equal(false);
+      expect(await hold(old._id, null)).to.deep.include({ heirUserId: 'h' });
+
+      await users.restoreByEmails(org, [old.email]);
+      expect(await hold(old._id, null)).to.equal(null);
+      expect(await hold(dated._id, at)).to.not.equal(null);
+    });
+
     it('updateProfile inside a failing unit of work rolls back only when transactional', async () => {
       const org = await fx.newOrg();
       const u = await person(org);

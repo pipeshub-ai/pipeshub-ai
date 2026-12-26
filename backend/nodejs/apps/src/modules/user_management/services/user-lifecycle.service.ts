@@ -161,6 +161,10 @@ export async function transferProjects(
   );
 }
 
+/** For `holdRemoved`: null for a person removed before the time was kept. */
+const removedAt = (deletedAt: Date | undefined): Date | null =>
+  deletedAt ? new Date(deletedAt) : null;
+
 /** The account was restored, or its erasure began, while a removal step ran: nothing more is taken from it. */
 class RemovedNoLongerError extends Error {}
 
@@ -236,7 +240,7 @@ export async function leaveGroups(
     const removed = await getUserRepository().holdRemoved(
       orgId,
       userId,
-      new Date(deletedAt ?? 0),
+      removedAt(deletedAt),
       tx,
     );
     if (removed)
@@ -274,7 +278,7 @@ export async function leaveProjects(
       const removed = await getUserRepository().holdRemoved(
         orgId,
         userId,
-        new Date(deletedAt ?? 0),
+        removedAt(deletedAt),
         tx,
       );
       if (!removed) throw new RemovedNoLongerError();
@@ -295,7 +299,7 @@ const holdPurgeState = async (
   const stored = await getUserRepository().holdRemoved(
     orgId,
     userId,
-    new Date(deletedAt ?? 0),
+    removedAt(deletedAt),
     tx,
   );
   return stored?.requestedAt === undefined ? stored : null;
@@ -310,7 +314,7 @@ const keepPurgeState = (
   getUserRepository().setPurgeState(
     orgId,
     userId,
-    new Date(deletedAt ?? 0),
+    removedAt(deletedAt),
     purge,
     tx,
     { whileRequestedAt: null },
@@ -470,7 +474,7 @@ export async function withActiveHeir(
   const planned = async (): Promise<ProjectDto[]> =>
     (await ownedProjects(orgId, userId)).filter((p) => ids.includes(p._id));
   let left = await planned();
-  if (heirUserId && left.length > 0 && user.deletedAt) {
+  if (heirUserId && left.length > 0) {
     // As it is stored now: another delete may have moved or added some since this one read it, or chosen an admin.
     const stored = await holdPurgeState(user);
     if (!stored) throw new RemovedNoLongerError();

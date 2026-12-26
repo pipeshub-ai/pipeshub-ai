@@ -1221,7 +1221,7 @@ export class PgUserRepository implements UserRepository, Importable {
   async setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
     tx?: Tx,
     opts?: { whileRequestedAt?: number | null },
@@ -1231,7 +1231,7 @@ export class PgUserRepository implements UserRepository, Importable {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
-        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric) AND (NOT $6::boolean OR u.purge->'requestedAt' IS NULL)",
+        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at IS NOT DISTINCT FROM $3::timestamptz AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric) AND (NOT $6::boolean OR u.purge->'requestedAt' IS NULL)",
         [
           k.orgId,
           oid,
@@ -1317,7 +1317,7 @@ export class PgUserRepository implements UserRepository, Importable {
   async holdRemoved(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     tx?: Tx,
   ): Promise<UserPurgeState | null> {
     const oid = oidOf(id);
@@ -1327,7 +1327,7 @@ export class PgUserRepository implements UserRepository, Importable {
       // A restore updates the row, so it waits for the caller's commit, or comes first and nothing is found. Not FOR
       // SHARE: two callers that then write the row would wait for each other.
       const { rows } = await k.query<Pick<UserRow, 'purge'>>(
-        '/* pipeshub:identity.user_hold_removed */ SELECT u.purge FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 FOR NO KEY UPDATE',
+        '/* pipeshub:identity.user_hold_removed */ SELECT u.purge FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at IS NOT DISTINCT FROM $3::timestamptz FOR NO KEY UPDATE',
         [k.orgId, oid, deletedAt],
       );
       return rows[0] ? (rows[0].purge ?? {}) : null;
