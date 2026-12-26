@@ -39,12 +39,18 @@ const timesOut = async function (this: { timeoutMs: number }): Promise<never> {
   throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
 }
 
-/** Five reads that time out open the breaker: reads that gave the service time to answer, on a free event loop. */
+/**
+ * Five reads that time out open the breaker: reads that gave the service time to answer, on a free event loop.
+ * On a busy runner a deadline's timer can fire late, and that read counts neither way, so more are read until five
+ * have counted; the breaker must be open before the test goes on, or its next read waits out the default deadline.
+ */
 const openTheBreaker = async (): Promise<void> => {
-  const reads = await Promise.all(
-    Array.from({ length: 5 }, () => readableRecordIds(appConfig, VIEWER, ['r1'], [], undefined, 300)),
-  )
+  const timedOut = () => readableRecordIds(appConfig, VIEWER, ['r1'], [], undefined, 300)
+  const reads = await Promise.all(Array.from({ length: 5 }, timedOut))
   expect(reads.map((read) => read.failed)).to.deep.equal([true, true, true, true, true])
+  const breaker = accessCheckBreakers.for(VIEWER.orgId)
+  for (let more = 0; breaker.isClosed() && more < 10; more += 1) expect((await timedOut()).failed).to.equal(true)
+  expect(breaker.isClosed(), 'five timeouts that count open the breaker').to.equal(false)
 }
 
 describe('the viewer access check of one read', () => {

@@ -19,7 +19,7 @@ __all__ = ["RedisSignedUrlCache"]
 class RedisSignedUrlCache(ISignedUrlCache):
     def __init__(self, client: "RedisClient", key_namespace: str = "") -> None:
         self._client = client
-        # REDIS_KEY_NAMESPACE (R9), applied here the same way
+        # REDIS_KEY_NAMESPACE, applied here the same way
         # `AccessibleRecordsCache` applies it to its own keys. Without it, two
         # deployments sharing one Redis serve each other's signed URLs --
         # every key is `sigurl:<org>:<doc>`, and org ids do not differ between

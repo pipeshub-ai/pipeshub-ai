@@ -1968,3 +1968,45 @@ def test_near_duplicate_model_boxes_keep_one_table() -> None:
         assert norm(region.table_grid) == fx[0].expected
     finally:
         pdf.close()
+
+
+def test_records_split_out_of_a_ruled_band_each_cite_their_own_lines() -> None:
+    """Every record split out of one ruled row has its own citation box: the band's
+    span is not repeated, and each box holds its record's line and no other's."""
+    recs = [[[k], [v], [m]] for k, v, m in (("KELPA", "F=1", "Below"), ("KELPB", "F=0", "Not below"),
+                                           ("KELPC", "G=1", "Equal"), ("KELPD", "G=0", "Other"))]
+    pdf, page, fx = make_page(lambda c: [draw_band_table(c, recs)])
+    try:
+        (table,) = tables_with_model(page, [model_box(fx[0].bbox, 1.0)])
+        assert norm(table.table_grid) == fx[0].expected
+        spans = table.table_row_spans
+        assert spans is not None and len(spans) == len(table.table_grid)
+        band_top, band_bottom = REC_TOP + 18, fx[0].bbox[3]
+        line_tops = [REC_TOP + 18 + 3 + i * 11.0 for i in range(len(recs))]
+        body = spans[1:]
+        assert body[0][0] == pytest.approx(band_top, abs=1.0)
+        assert body[-1][1] == pytest.approx(band_bottom, abs=1.0)
+        for (top, bottom), line_top, nxt in zip(body, line_tops, [*line_tops[1:], None]):
+            assert top <= line_top + 9 and bottom >= line_top + 3  # holds its own line
+            if nxt is not None:
+                assert bottom < nxt + 3  # and stops before the next record's line
+        assert all(a[1] <= b[0] for a, b in zip(body, body[1:]))
+    finally:
+        pdf.close()
+
+
+@pytest.mark.parametrize("keys", [
+    ("POR_XY0", "POR_XY1a", "POR_XY2"),
+    ("POR_XY0a", "POR_XY1", "POR_XY2"),
+    ("POR_XY0", "POR_XY1", "POR_XY2b"),
+])
+def test_an_alias_stack_with_a_footnoted_alias_is_one_record(keys: tuple[str, str, str]) -> None:
+    """A footnote letter after a digit ("1a") does not stop an alias from being a complete code
+    under the one above, so the stack is one record exactly as without the footnote."""
+    lines = [["Enables", "the", "buffer"], ["domain", "bit", "when"], ["Selects", "one."]]
+    specs = []
+    for i, (key, words) in enumerate(zip(keys, lines)):
+        top = 10.0 + 9 * i
+        specs.append((key, 2.0, top))
+        specs += _flow(words, 62.0, top)
+    assert _groups(specs, ALIAS_COLS) == [3]
