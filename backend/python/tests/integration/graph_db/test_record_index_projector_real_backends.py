@@ -29,6 +29,7 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory
 from app.modules.record_index import projector as projector_module
+from app.modules.record_index.catalog import ScopedDefinitions
 from app.modules.record_index.document import CORE_FIELDS
 from app.modules.record_index.memory_writer import InMemoryIndexWriter
 from app.modules.record_index.projection import core_row, type_row_of
@@ -59,8 +60,8 @@ class _Writer(InMemoryIndexWriter):
 
 
 class _NoCatalog:
-    async def load(self, org_id: str) -> list[AttributeDefinition]:
-        return []
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions:
+        return ScopedDefinitions({})
 
     async def load_scopes(self, org_id: str, scopes: object) -> list[AttributeDefinition]:
         return []

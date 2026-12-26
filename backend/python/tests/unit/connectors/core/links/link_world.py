@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import random
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -54,8 +55,14 @@ from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-MAX_ENUMERATED_ORDERS = 50_000
-SAMPLED_ORDERS = 5_000
+# How many orders a world runs. Each order costs a few milliseconds (more under coverage), so at 50,000 enumerated and 5,000
+# sampled orders per world the interleaving file took 16 minutes without coverage and its shard reached the job limit. The
+# per-pull-request tier therefore runs 2,000 enumerated and 500 sampled orders: a world with at most 2,000 orders is still
+# run in full, a larger one is its first 2,000 orders depth first plus a seeded sample. The full budget runs every night in
+# .github/workflows/harness-properties-nightly.yml (job link-interleavings-full) and by hand with ``LINK_ORDERS=full``.
+FULL_BUDGET = os.environ.get("LINK_ORDERS") == "full"
+MAX_ENUMERATED_ORDERS = 50_000 if FULL_BUDGET else 2_000
+SAMPLED_ORDERS = 5_000 if FULL_BUDGET else 500
 
 ORG = "org-links-l1"
 READ_COMMITTED = "read_committed"
@@ -704,7 +711,7 @@ class LinkDouble:
 
         return await self.statement(body, None)
 
-    async def get_document(self, key: str, collection: str) -> dict | None:
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
         return self.committed_get("nodes:" + collection, key, None)
 
     async def batch_upsert_nodes(self, docs: list[dict], collection: str) -> bool:

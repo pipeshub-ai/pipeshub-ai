@@ -78,21 +78,26 @@ def test_a_rollback_is_an_unreadable_catalog() -> None:
     assert issubclass(CatalogRolledBack, CatalogUnreadable)
 
 
-async def test_a_rolled_back_scope_answers_lookup_unavailable_never_no_such_attribute(
+_NOT_READ = "Attributes of Jira could not be read; a name not found here may still be one of them."
+
+
+async def test_a_rolled_back_scope_is_named_as_not_read_never_as_no_such_attribute(
     config: ConfigurationService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(lookup, "_caches", {})
     await GenerationalCatalogStore(config).save_scope("org", SCOPE, defs("points", label="Story"))
     await v1_build(config).save_scope("org", SCOPE, frozen_defs("points"))
-    lines = await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {})
-    assert lines == [lookup.LOOKUP_UNAVAILABLE]
+    lines = await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {SCOPE: "Jira"})
+    assert lines[0] == _NOT_READ
+    assert 'No attribute named like "story points" in the sources that could be read.' in lines
+    assert not [line for line in lines if line.startswith("- ") or "sources you can open" in line]
 
 
 async def test_a_warm_describe_cache_sees_a_rollback_within_its_ttl(
     config: ConfigurationService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The bounded staleness docs/record-index.md ("Rollback") states: a catalog a process loaded before the v1 write
-    is answered from until ``CATALOG_CACHE_SECONDS`` pass, as for any catalog change; then the lookup is unavailable."""
+    is answered from until ``CATALOG_CACHE_SECONDS`` pass, as for any catalog change; then the scope is named as not read."""
     from app.modules.record_index import catalog as catalog_module
 
     now = [1_000.0]
@@ -105,7 +110,7 @@ async def test_a_warm_describe_cache_sees_a_rollback_within_its_ttl(
 
     assert await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {}) == warm
     now[0] += catalog_module.CATALOG_CACHE_SECONDS
-    assert await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {}) == [lookup.LOOKUP_UNAVAILABLE]
+    assert _NOT_READ in await lookup.describe_attributes(config, "org", [SCOPE], ["story points"], {SCOPE: "Jira"})
 
 async def test_a_pointer_with_a_leftover_closing_list_reads_and_one_with_a_foreign_seal_token_does_not(
     config: ConfigurationService,

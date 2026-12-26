@@ -109,6 +109,43 @@ stage() { # args: path below the compose directory, what needs it (for the error
 base_url="$RAW_BASE/$REPO/$REF/$INNER_SUBPATH"
 stage docker-compose.yml ""
 stage install.sh ""
+# A copy of semver_gte in deployment/docker-compose/install.sh (installer_test.sh checks that both agree): 0 if the version
+# is at least the minimum, 1 if older, 2 if it has no leading number.
+semver_gte() {
+  local a="${1#v}" b="${2#v}" i x y
+  local -a av bv
+  a="${a%%[!0-9.]*}"; b="${b%%[!0-9.]*}"
+  [[ "$a" == [0-9]* ]] || return 2
+  IFS=. read -r -a av <<<"$a"; IFS=. read -r -a bv <<<"$b"
+  for i in 0 1 2; do
+    x="${av[i]:-0}"; y="${bv[i]:-0}"
+    if ((10#$x != 10#$y)); then ((10#$x > 10#$y)); return; fi
+  done
+}
+# The installer of $REF refuses a Compose older than its MIN_COMPOSE, which cannot read its docker-compose.yml. Refuse here
+# too, before a running install's files are replaced by ones this host cannot start. No version read: the installer decides.
+_min_compose="$(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$_stage/install.sh")"
+# Where this user cannot reach the Docker socket, the installer runs itself again under sudo (the same test, at the top of
+# deployment/docker-compose/install.sh), and root may find another Compose plugin than this user's: read the one it will run.
+_docker=(docker)
+if [[ $EUID -ne 0 ]] && command -v docker >/dev/null 2>&1 && [[ -S /var/run/docker.sock ]] && ! docker info >/dev/null 2>&1 \
+   && command -v sudo >/dev/null 2>&1; then
+  _docker=(sudo docker)
+fi
+# stdin is this script under curl | bash, so the command must not read it
+_compose_version="$("${_docker[@]}" compose version --short </dev/null 2>/dev/null || true)"
+_compose_rc=0
+[[ -z "$_min_compose" ]] || semver_gte "$_compose_version" "$_min_compose" || _compose_rc=$?
+if [[ "$_compose_rc" -eq 1 ]]; then
+  _compose_old="Docker Compose ${_compose_version#v} cannot read the docker-compose.yml of $REF: $_min_compose or later is required."
+  _compose_fix="Update Docker Desktop, or upgrade the Compose plugin: https://docs.docker.com/compose/install/linux/"
+  # --stop and --uninstall start nothing, and the installer only warns for them: --uninstall must still take the one-click
+  # upgrade helper away. Every other run would start the stack from files this Compose cannot read.
+  _teardown=false
+  for _arg in "$@"; do case "$_arg" in --stop|--uninstall) _teardown=true ;; esac; done
+  $_teardown || err "$_compose_old No file in $DEST was replaced. $_compose_fix"
+  note "Warning: $_compose_old $_compose_fix"
+fi
 # Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile, Neo4j's wrapper), as the
 # compose file of $REF names them: this script runs from main, and a release before the profile names none.
 # (``compose_download_files`` is read by deployment/docker-compose/tests/published_hub_smoke.sh, which stages exactly this set.)
