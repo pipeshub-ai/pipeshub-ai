@@ -142,7 +142,8 @@ const saysPlaces = (stored: IAppliedFilters): boolean =>
 
 /**
  * Whether a question names every source an older one picked, so that they may be picked still: a row from before
- * `picked: false` does not tell a source that is also picked from one that is only named.
+ * `picked: false` does not tell a source that is also picked from one that is only named. A pick stored without its id
+ * can't be looked for, so it may be picked still.
  */
 const mayHoldPicksOf = (
   later: IAppliedFilters,
@@ -156,7 +157,7 @@ const mayHoldPicksOf = (
   const picked = nodesOf(older).filter(isPicked);
   return (
     picked.length > 0 &&
-    picked.every((node) => hasId(node) && named.has(node?.id))
+    (!picked.every(hasId) || picked.every((node) => named.has(node?.id)))
   );
 };
 
