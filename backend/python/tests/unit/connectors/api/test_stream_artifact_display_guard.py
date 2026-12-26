@@ -172,7 +172,7 @@ async def _follow(record: ArtifactRecord, graph_provider: AsyncMock) -> object:
     ({"visibility": ArtifactVisibility.STAGING}, 404), ({"is_temporary": True}, 404),
     ({"lifecycle_status": LifecycleStatus.SOURCE_REMOVED}, 410),
 ])
-async def test_a_signed_link_opens_no_artifact_the_stream_does_not_serve(route, over: dict, status: int) -> None:  # noqa: ANN001
+async def test_a_signed_link_opens_no_artifact_the_stream_does_not_serve(route, over: dict, status: int) -> None:
     record = _artifact_record(**over)
     graph = AsyncMock()
     graph.get_record_by_id = AsyncMock(return_value=record)
