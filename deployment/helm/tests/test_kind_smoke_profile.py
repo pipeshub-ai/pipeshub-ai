@@ -57,6 +57,14 @@ class KindSmokeProfileTest(unittest.TestCase):
         _, args, stderr = self._helm_install_args({"SMOKE_HARDENED": "1"})
         self.assertIn("hardened=true", args, stderr)
 
+    def test_the_eks_variant_asks_for_the_app_pod_sidecar_only_on_the_default_profile(self) -> None:
+        """The chart refuses a first install that would get that sidecar without asking (test_dind_first_install.py)."""
+        _, args, stderr = self._helm_install_args({"SMOKE_VARIANT": "eks"})
+        self.assertIn("config.sandboxMode=docker", args, stderr)
+        _, args, stderr = self._helm_install_args({"SMOKE_VARIANT": "eks", "SMOKE_HARDENED": "1"})
+        self.assertIn("hardened=true", args, stderr)
+        self.assertNotIn("config.sandboxMode=docker", args)
+
     def test_the_image_label_decides_what_the_chart_renders(self) -> None:
         _, args, stderr = self._helm_install_args({"LABEL": "sandbox-broker,secret-key-file,agent-harness"})
         self.assertIn("image.capabilities=sandbox-broker\\,secret-key-file\\,agent-harness", args, stderr)

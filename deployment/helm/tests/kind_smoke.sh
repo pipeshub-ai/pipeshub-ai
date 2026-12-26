@@ -88,6 +88,8 @@ case "$VARIANT" in
     ;;
   eks)
     VARIANT_ARGS=(-f "$CHART/../tests/values-eks-kind.yaml")
+    # The default profile runs the DinD sidecar in the app pod, which a first install must ask for.
+    if [[ "$HARDENED" == 0 ]]; then VARIANT_ARGS+=(--set config.sandboxMode=docker); fi
     VALUES_FILE="$CHART/values-eks.yaml"
     KIND_NODES=3
     ;;

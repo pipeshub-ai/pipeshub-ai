@@ -1164,6 +1164,13 @@ installs from its own default sources. `docker` needs a daemon, and the chart re
   with no privileged mode, host mounts, devices or host namespaces, acting
   only on containers it created. Only `dind` and `docker-proxy` mount
   `dind-sock`. The application container cannot reach the daemon directly.
+  On a first install the chart refuses `sandbox.dind.enabled=true` while
+  `config.sandboxMode` is empty and resolves to `docker`: the privileged daemon
+  would sit in the application pod without anyone having chosen it. Set
+  `hardened=true` or `config.sandboxMode=broker` to run it in the sandbox-broker
+  pod, or `config.sandboxMode=docker` to accept it. The check reads the cluster,
+  so it does not run under `helm template` or in Argo CD, and it never refuses an
+  upgrade. In those renders set the mode explicitly yourself.
 - `config.dockerHost` points at a daemon you run. Put the same proxy in front
   of it. Never expose a raw dockerd. The proxy has no client authentication
   and listens on 127.0.0.1 unless `DOCKER_PROXY_HOST` is set; when you set it
@@ -1580,7 +1587,9 @@ Apply it with `kubectl apply -f`. It adds to the chart's own policies and opens 
 (ADR-OPS-07). The chart never guesses whether a render is an install or an upgrade (`helm template` in GitOps cannot
 tell), so:
 
-- **New install:** pass `--set hardened=true`.
+- **New install:** pass `--set hardened=true`. Without it the profile is still compatibility, but an install into a
+  cluster the chart can read is refused when it would put the privileged DinD sidecar in the app pod by default (see
+  "Coding sandbox").
 - **Upgrade of an existing release:** leave it unset. Nothing below changes until you set it; NOTES says which
   profile the release runs on every `helm upgrade`.
 

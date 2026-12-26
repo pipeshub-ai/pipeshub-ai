@@ -765,7 +765,9 @@ config:
   # is rendered, even with sandbox.dind.enabled. For a cluster that should run
   # no privileged container or cannot pull the sandbox image.
   # Empty follows `hardened`: "broker" when hardened, else "docker", the mode
-  # the chart before the sandbox broker defaulted to.
+  # the chart before the sandbox broker defaulted to. A first install that would
+  # get the DinD sidecar in the app pod this way is refused until you set
+  # `hardened` or a mode here; upgrades and renders without a cluster are not.
   sandboxMode: ""
   # Required alongside sandboxMode "local", which the service refuses
   # otherwise: local runs generated code with this pod's identity, network
