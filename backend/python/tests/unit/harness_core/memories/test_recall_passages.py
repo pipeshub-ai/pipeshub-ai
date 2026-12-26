@@ -37,6 +37,7 @@ from harness_core.memories.recall_tool import (
     DATES_NOT_APPLIED,
     MAX_RECALL_CALLS,
     NOT_REPEATED_NOTE,
+    NOTES_UNAVAILABLE,
     NOTES_UNDATED,
     NOTHING_FOUND,
     NOTHING_FOUND_ANYWHERE,
@@ -466,3 +467,44 @@ async def test_b2_only_passages_a_request_s_notes_were_resolved_with_count_as_gi
     standing.down = False
     texts = await notes.resolve(refs)
     assert given == {VENUE.candidate.ref} and BUDGET.candidate.ref not in texts, "a withdrawn passage was not given"
+
+
+async def test_b2_two_calls_of_one_turn_never_give_the_same_passage_twice() -> None:
+    release, both_in = asyncio.Event(), asyncio.Event()
+    arrived: list[str] = []
+
+    class Slow(Index):
+        async def search(self, query: str, seq: int, limit: int, *, said: SaidPeriod | None = None) -> SearchFound:
+            # Both calls snapshot what was shown before either search answers: the race the answer must recheck.
+            arrived.append(query)
+            if len(arrived) == 2:
+                both_in.set()
+            await release.wait()
+            return await super().search(query, seq, limit, said=said)
+
+    tool, labels = _tool(Gate([VENUE]), Slow([VENUE]))
+    first = asyncio.create_task(tool.execute(query="the venue"))
+    second = asyncio.create_task(tool.execute(query="where is the offsite"))
+    await both_in.wait()
+    release.set()
+    answers = [str((await first).data), str((await second).data)]
+    assert sum(SECRET in a for a in answers) == 1
+    assert NOTHING_NEW_NOTE in answers
+    assert labels == [{"memory": VENUE.candidate.ref, "label": OWN_WORDS_LABEL}]
+
+
+async def test_b2_kept_notes_that_do_not_answer_in_time_are_unchecked_never_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core.memories import recall_tool
+
+    class Hanging(InMemoryMemorySource):
+        async def search(self, query: str) -> list[RecalledMemory]:  # type: ignore[override]
+            await asyncio.Event().wait()
+            return []
+
+    monkeypatch.setattr(recall_tool, "DEADLINE_S", 0.05)
+    tool, _ = _tool(Gate([VENUE]), Index([VENUE]), source=Hanging())
+    out = await tool.execute(query="venue")
+    text = str(out.data)
+    assert SECRET in text and NOTES_UNAVAILABLE in text, "passages that arrived in time are kept"

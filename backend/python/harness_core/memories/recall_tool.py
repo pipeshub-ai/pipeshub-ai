@@ -32,7 +32,7 @@ from harness_core.memories.packet import (
     PacketUnavailable,
     render_passage,
 )
-from harness_core.memories.passage_recall import PASSAGES_HEADER
+from harness_core.memories.passage_recall import DEADLINE_S, PASSAGES_HEADER
 from harness_core.memories.render import render_memories
 from harness_core.memories.types import MemoryUnavailable
 from harness_core.memories.unavailable import check_unavailable
@@ -234,8 +234,8 @@ class RecallMemoriesTool(Tool):
         if self._source is None:
             return []
         try:
-            return list(await self._source.search(query))
-        except MemoryUnavailable:
+            return list(await asyncio.wait_for(self._source.search(query), DEADLINE_S))
+        except (MemoryUnavailable, TimeoutError):
             return None
 
     async def _passages_for(self, query: str, period: SaidPeriod | None) -> RecalledPassages | None:
@@ -271,7 +271,10 @@ class RecallMemoriesTool(Tool):
             sections.append(rendered.text)
         elif notes is None and self._source is not None:
             sections.append(NOTES_UNAVAILABLE)
-        shown = found.packet.shown if found is not None and found.packet is not None else ()
+        found_shown = found.packet.shown if found is not None and found.packet is not None else ()
+        # Read again now: another call of the same turn may have given some of them while this one searched.
+        shown = [p for p in found_shown if not any(p.candidate.within(s) for s in self._shown_passages)]
+        repeated = repeated or len(shown) < len(found_shown)
         if shown:
             outside = found.outside if found is not None else frozenset()
             lines = [render_passage(p, self._zone, outside=p.candidate in outside) for p in shown]
