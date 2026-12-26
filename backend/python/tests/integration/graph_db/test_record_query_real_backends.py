@@ -38,6 +38,7 @@ import pytest
 
 from app import edition_config
 from app.config.constants.arangodb import (
+    RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
     OriginTypes,
@@ -431,9 +432,11 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
     ):
         await aql(f"FOR e IN {edges} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges}",
                   {"org": org})
+    # Every typed record collection, not a hand-kept list: a test that seeds a new record type would leave its
+    # typed documents behind.
+    typed = sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values()))
     for docs in (
-        C.RECORDS.value, C.TICKETS.value, C.DEALS.value, C.PROJECTS.value, C.PULLREQUESTS.value, C.USERS.value, C.PEOPLE.value, C.ORGS.value,
-        C.COMMENTS.value, C.FILES.value,
+        C.RECORDS.value, *typed, C.USERS.value, C.PEOPLE.value, C.ORGS.value,
         C.RECORD_GROUPS.value, C.APPS.value, C.TOPICS.value,
     ):
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
@@ -2059,6 +2062,21 @@ async def test_a_mails_attachment_has_the_mail_for_parent_and_a_tickets_file_non
     files = {"field": "record_type", "in": ["FILE"]}
     orphans, _ = await _inside_where(g, [files, {"field": "parent", "missing": True}])
     assert "Ma" not in orphans and "Tf" in orphans
+
+
+async def test_cleanup_leaves_no_typed_record_document_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_contained(g, {"M": ("mail", True), "Ma": ("file", True), "T": ("ticket", True)}, [])
+    await _cleanup(g.graph, g.org)
+    if isinstance(g.graph, Neo4jProvider):
+        rows = await g.graph.client.execute_query("MATCH (n) WHERE n.id STARTS WITH $org RETURN count(n) AS n",
+                                                  parameters={"org": g.org})
+        assert rows[0]["n"] == 0
+        return
+    for docs in sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values())):
+        left = await g.graph.http_client.execute_aql(
+            f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) RETURN 1", {"org": g.org})
+        assert not left, docs
 
 
 async def _inside_where(g: Graph, where: list[dict[str, Any]], **kw: Any) -> Any:  # noqa: ANN401

@@ -209,13 +209,13 @@ class CypherFragments:
     def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
         alias, param, relations, content = _checked(alias), _checked(param), _checked(relations), _checked(content)
-        # DISTINCT before the limit: a parent over both relations is one entry and never hides a second parent.
-        return (f"COLLECT {{ MATCH (par:Record)-[pr:NODE_RELATION]->({alias}) "
+        # Deduplicated before the limit: a parent over both relations is one entry and never hides a second parent.
+        return (f"reduce(acc = [], pid IN [(par:Record)-[pr:NODE_RELATION]->({alias}) "
                 f"WHERE pr.relationshipType IN ${relations} "
                 f"AND par.orgId = {alias}.orgId AND {cypher_live_record('par')} "
                 f"AND ({self.same_family(alias, 'par', param)} OR (none(fam IN ${param} WHERE par.recordType IN fam) "
-                f"AND {alias}.recordType IN ${content})) "
-                f"RETURN DISTINCT par.id LIMIT {PARENTS_PER_ROW} }}")
+                f"AND {alias}.recordType IN ${content})) | par.id] "
+                f"| CASE WHEN pid IN acc OR size(acc) >= {PARENTS_PER_ROW} THEN acc ELSE acc + pid END)")
 
 
 class AqlFragments:
