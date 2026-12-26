@@ -249,6 +249,10 @@ class TestOnlyCitationsChange:
         assert replayable_answer(f"Fact [124]({target}).") == "Fact."
         assert replayable_answer(f"They closed [527]({target}) tickets.") == "They closed 527 tickets."
 
+    @pytest.mark.parametrize("target", ["/record/abc/preview#:~:text=start,end", "/record/abc#a;b"])
+    def test_a_record_link_with_a_comma_or_semicolon_of_its_own_keeps_only_its_words(self, target: str) -> None:
+        assert replayable_answer(f"See [the plan]({target}) today.") == "See the plan today."
+
     def test_numbers_in_code_or_on_images_make_no_figure_a_badge(self) -> None:
         links = " ".join(f"[{n}](https://example.com/{n})" for n in range(1, 100))
         images = " ".join(f"![{n}](https://example.com/{n}.png)" for n in range(1, 100))

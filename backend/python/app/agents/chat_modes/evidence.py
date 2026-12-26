@@ -407,7 +407,11 @@ def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset(
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
         label = _only_cites(words, target, badges)
-        if bang or not (label or all(_RECORD_LINK_RE.search(source.strip()) for source in re.split(r"[,;]", target))):
+        # The whole target first: a record's address may hold a comma or a semicolon of its own.
+        cites = label or _RECORD_LINK_RE.search(target) or all(
+            _RECORD_LINK_RE.search(source.strip()) for source in re.split(r"[,;]", target)
+        )
+        if bang or not cites:
             continue
         found.append((m.start(2), m.end(), "" if label else words))
     links = [(m.start(), m.end()) for m in _LINK_RE.finditer(prose)]
