@@ -80,6 +80,8 @@ ALLOWED: dict[str, str] = {
     "migrate_group_to_user_by_external_id": SYNC_ONLY,
     "link_shared_records": SYNC_ONLY,
     "resume_inheriting_permissions": SYNC_ONLY,
+    # Drive: _forget_place_the_reporter_contradicts and _place_is_settled_without_the_reporter, both only below run_sync.
+    "forget_record_place": SYNC_ONLY,
     "ensure_team_app_edge": SYNC_ONLY,
     "on_record_group_deleted": SYNC_ONLY,
     "delete_unseen_record_groups": SYNC_ONLY,
