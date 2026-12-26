@@ -240,6 +240,8 @@ class ChatQuery(BaseModel):
     previousConversations: list[dict] = []
     # What the conversation so far read (FG2): its messages' labels joined by Node; absent, nobody vouches for it.
     historyLabel: dict[str, Any] | None = None
+    # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
+    sourcesGiven: dict[str, Any] | None = None
     filters: dict[str, Any] | None = None
     retrievalMode: str | None = "HYBRID"
     quickMode: bool | None = False
@@ -1926,6 +1928,9 @@ class RecordAccessRequest(BaseModel):
     # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
     # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
     answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
+    # Answer for what this agent reads its knowledge as now (``_agent_reader_id``), not for the viewer: an answer a
+    # service agent gave from its own access stays while the agent can still open what it read.
+    agentKey: str | None = Field(default=None, min_length=1, max_length=200)
     # Count a placeholder folder the viewer may browse as readable: a source picker offers those too.
     includePlaceholders: bool = False
 
@@ -1991,6 +1996,64 @@ async def readable_for_reader(
     ):
         readable.update(part)
     return readable
+
+
+async def _agent_reader_id(
+    request: Request, graph_provider: IGraphDBProvider, agent_key: str, viewer_id: str, org_id: str,
+) -> str | None:
+    """The ``userId`` this agent's knowledge is read as now, decided as a run of it decides it: a service agent's bound
+    account, else its creator; the person asking (the viewer) for any other agent. None when nothing is read as it: the
+    account or the agent is gone, switched off or of another organization. A deleted agent still names its account, so
+    its chats go by that account. A read that fails is a 503, never None."""
+    from app.agents.versions import AgentVersionStore, pinned_agent
+    from app.api.routes.agent import (
+        _assert_agent_belongs_to_caller_org,
+        _service_agent_knowledge_user_id,
+    )
+    from app.modules.agents.caller_policy import get_agent_caller_policy
+    from app.services.featureflag.platform_settings import is_agent_harness_on
+
+    try:
+        agent = await graph_provider.get_document(
+            agent_key, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True,
+        )
+        if not agent:
+            return None
+        await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_id, agent_key)
+        if not agent.get("isServiceAccount") or not get_agent_caller_policy().service_agents_keep_their_own_access():
+            return viewer_id
+        # The published binding, as a run takes it: an unpublished draft's decides nothing. Read only, so an agent with
+        # no version yet goes by its saved definition and gets none here.
+        if await is_agent_harness_on(await get_config_service(request)):
+            version = await AgentVersionStore(graph_provider).latest(org_id, agent_key)
+            if version is not None:
+                agent = pinned_agent(agent, version)
+        return await _service_agent_knowledge_user_id(agent, graph_provider, logger, org_id)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise
+        # Refused for good (the agent is not of this organization, or its identity is gone, switched off or unnamed).
+        return None
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
+
+
+async def published_to_reader(
+    graph_provider: IGraphDBProvider, record_ids: list[str], user_id: str, org_id: str, *, timeout: float,
+) -> set[str] | None:
+    """Of ``record_ids`` (asked, and not the reader's own to open), those a publication discloses to them now; None when
+    that could not be read within ``timeout``: it is said apart, so it takes nothing from what they open themselves."""
+    if not record_ids:
+        return set()
+    from app.harness.knowledge.service import KnowledgePublications
+
+    publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
+    try:
+        async with asyncio.timeout(timeout):
+            return await publications.disclosed(user_id, org_id, record_ids)
+    except Exception as exc:
+        log_failure(logger, "record_access.publications_unread", exc, include_error_text=False)
+        return None
 
 
 def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
@@ -2111,11 +2174,13 @@ async def check_viewer_record_access(
     """Which of these records the viewer named in the service token may read, by
     the same `check_access` as search and `fetch_record`. Node signs the viewer's
     own ids after authenticating them, so a shared chat is rendered for the person
-    looking at it, each readable asked node under its current name. One request
+    looking at it, each readable asked node under its current name. A record only
+    published to the viewer is said apart (`published`), never as readable. One request
     answers for every id of one read (up to `RECORD_ACCESS_MAX_IDS`), says which of
     the rest are deleted, and until when (`validUntil`, epoch ms) the answer holds.
     An access check that cannot answer is a 503, never a guess; a viewer whose
-    account was removed or switched off is refused (403)."""
+    account was removed or switched off is refused (403). With `agentKey` it answers
+    for what that agent reads as instead, and says so (`agentKey`), with no names."""
     org_id, viewer_id = _permission_grantor(claims)
     payload = await _parse_body(request, RecordAccessRequest, "Invalid request payload")
     ids = list(dict.fromkeys(r for r in payload.recordIds if r))
@@ -2138,8 +2203,11 @@ async def check_viewer_record_access(
                     raise HTTPException(status_code=503, detail="Access check unavailable") from exc
                 for row in rows:
                     by_url.setdefault(row.get("webUrl"), []).append(row["id"])
-            readable = await readable_for_reader(
-                graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, viewer_id, org_id,
+            reader_id: str | None = viewer_id
+            if payload.agentKey is not None:
+                reader_id = await _agent_reader_id(request, graph_provider, payload.agentKey, viewer_id, org_id)
+            readable = {} if reader_id is None else await readable_for_reader(
+                graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, reader_id, org_id,
                 timeout=ACCESS_CHECK_READ_TIMEOUT_SECONDS,
                 **({"include_placeholders": True} if payload.includePlaceholders else {}),
             )
@@ -2152,6 +2220,17 @@ async def check_viewer_record_access(
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
+            # A request limited to some sources reaches only what lies inside them, which a publication does not say.
+            # A service agent reads only what is its own to open, so none opens a record to it.
+            # Asked of a missing id too: when it can't be read, that is said of every id alike, and never tells one that
+            # exists from one that does not.
+            closed = [] if payload.knowledgeLimit is not None or payload.agentKey is not None else [
+                r for r in ids if r not in readable
+            ]
+            published = await published_to_reader(
+                graph_provider, closed, viewer_id, org_id,
+                timeout=min(ACCESS_CHECK_READ_TIMEOUT_SECONDS, (budget_ends - asyncio.get_running_loop().time()) / 2),
+            )
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
@@ -2171,13 +2250,19 @@ async def check_viewer_record_access(
                 None if payload.knowledgeLimit is None else ConnectionLimitBody(**payload.knowledgeLimit.model_dump())
             ),
         )}
-        if "provenance" in payload.include else {}
+        if "provenance" in payload.include and payload.agentKey is None else {}
     )
     return {
         **provenance,
+        # Whose access this answers for, when not the viewer's: the caller takes no other answer for it.
+        **({} if payload.agentKey is None else {"agentKey": payload.agentKey}),
         "accessible": accessible,
+        # Not theirs to open, but published to them: the viewer's own answer made from one stays theirs meanwhile.
+        "published": [r for r in closed if published is not None and r in published and r not in deleted],
+        # Not theirs to open, and whether one is published to them could not be read.
+        "publishedUnread": closed if published is None else [],
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
-        "names": {r: readable[r] for r in ids if r in readable},
+        "names": {} if payload.agentKey is not None else {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [
             u for u in urls
             if by_url.get(u)
@@ -3059,6 +3144,7 @@ async def _stream_chat_via_agent_loop(
         "limit": query_info.limit,
         "previous_conversations": previous_conversations,
         "historyLabel": query_info.historyLabel,
+        "sourcesGiven": query_info.sourcesGiven,
         "filters": effective_filters,
         "allowedFilters": query_info.allowedFilters,
         "connectionLimit": connection_limit(user),

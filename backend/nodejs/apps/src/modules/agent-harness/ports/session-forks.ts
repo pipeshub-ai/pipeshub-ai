@@ -63,6 +63,18 @@ export interface SessionForkStore<Tx> {
   commit(fork: ForkCommit, tx: Tx): Promise<void>;
 }
 
+/**
+ * The answers of a chat as its page has them for a person now, by row id: `shown`, and `unconfirmed`, those hidden only
+ * because their access could not be checked, which trying again may settle. A copy takes another person's turn only when
+ * they are shown it there. Throws when the chat can't be read.
+ */
+export type ShownAnswers = (
+  scope: Pick<SessionExecutionScope, 'orgId' | 'sessionId' | 'actorId'>,
+) => Promise<{
+  shown: ReadonlySet<string>;
+  unconfirmed: ReadonlySet<string>;
+}>;
+
 /** A fork record whose conversation never committed (CLEANUP-G4). */
 export interface AbandonedFork {
   orgId: string;

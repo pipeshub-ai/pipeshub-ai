@@ -124,6 +124,10 @@ def _toolset_registry_as_found() -> Iterator[None]:
     registry = module.ToolsetRegistry._instance if module is not None else None
     toolsets = dict(registry._toolsets) if registry is not None else None
     yield
+    # What labels kept from the registry of this test is asked again.
+    labels = sys.modules.get("app.harness.labels")
+    if labels is not None:
+        labels.derived_output.cache_clear()
     module = sys.modules.get("app.agents.registry.toolset_registry")
     if module is None:
         return

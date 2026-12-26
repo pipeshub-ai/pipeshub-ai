@@ -792,7 +792,7 @@ export const redactRunConversationFor = async (
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         (await redactMessagesFor(
           appConfig,
@@ -1346,11 +1346,12 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
-  // An answer to a limited token says so, or that token could not read back one that names no source.
+  // An answer to a limited token says so, or that token could not read back one that names no source. What its run
+  // read stays not known for everyone else when the service said nothing of it.
   const within = requestKnowledgeLimit();
   if (within !== undefined)
     message.sourcesRead = {
-      ...(message.sourcesRead ?? { recordIds: [], complete: true }),
+      ...(message.sourcesRead ?? { recordIds: [], complete: false }),
       within,
     };
 
@@ -3379,6 +3380,8 @@ export const savePartialConversation = async (
     replaceMessageId?: StoredId;
     parts?: IMessagePart[];
     run?: TurnRun;
+    /** What the run had read as a service agent (`StreamedTranscript.getSourcesRead`): the reader check reads it. */
+    sourcesRead?: SourcesRead;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3390,6 +3393,7 @@ export const savePartialConversation = async (
         contentFormat: 'MARKDOWN',
         status: 'stopped',
         ...(options?.parts?.length ? { parts: options.parts } : {}),
+        ...(options?.sourcesRead && { sourcesRead: options.sourcesRead }),
         createdAt: new Date(),
         updatedAt: new Date(),
       },

@@ -57,6 +57,13 @@ export interface MemoryHolderAccess {
 /** How many rounds of memories carried by other memories' labels one check follows; deeper reads as failing. */
 const MAX_HOLDER_DEPTH = 4;
 
+/** Why the memories of an answer were not read at all: trying again gives the same. */
+const HOLDERS_NEVER_READ: ReadonlySet<string> = new Set([
+  'not_configured',
+  'no_identity',
+  'too_deep',
+]);
+
 type Tally = { allowed: number; denied: number; unverifiable: number };
 
 const viewerFields = (
@@ -77,6 +84,12 @@ const DECISION_OF: Record<SourceStatus, CitationDecision> = {
   denied: 'denied',
   unresolved: 'unverifiable',
 };
+
+/** Why a check asked nobody: trying again changes nothing. */
+export const NEVER_ASKED: ReadonlySet<string> = new Set([
+  'not_configured',
+  'no_credential',
+]);
 
 /** The suffix of a per-kind count field: `liveUnverifiable`, `indexedAllowed`. */
 const KIND_FIELD: Record<keyof Tally, string> = {
@@ -115,6 +128,8 @@ export class SharedCitationService {
   async decide(
     viewer: CitationViewer,
     sources: Iterable<CheckedSource>,
+    /** Thrown instead of hiding all, where trying again may succeed: for a caller whose answer is for good. */
+    unavailable?: () => Error,
   ): Promise<CitationAccess> {
     const distinct = new Map<string, CheckedSource>();
     for (const source of sources) {
@@ -135,6 +150,7 @@ export class SharedCitationService {
           choice: 'hide_record_citations',
         }),
       );
+      if (unavailable && !NEVER_ASKED.has(statuses)) throw unavailable();
       return CitationAccess.denyRecords(true);
     }
     const decisions = new Map<string, CitationDecision>();
@@ -168,14 +184,19 @@ export class SharedCitationService {
    * source readable with the viewer's own credential, in one batch over every
    * label. Nothing is remembered between calls, so a revoked permission is
    * seen by the next one. Fails closed: when the check cannot be made no turn
-   * passes, and the failure is logged once.
+   * passes, and the failure is logged once; a caller whose answer is for good
+   * passes `unavailable`, thrown instead where trying again may succeed.
    */
   async passingTurns(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable?: () => Error,
   ): Promise<Set<string>> {
     const checked = await this.checkTurns(viewer, turns, 'stub_turns');
-    return checked instanceof Set ? checked : new Set();
+    if (checked instanceof Set) return checked;
+    if (unavailable && !NEVER_ASKED.has(checked.unavailable))
+      throw unavailable();
+    return new Set();
   }
 
   /**
@@ -241,13 +262,15 @@ export class SharedCitationService {
    * when it still exists, its own label passes (its sources, and the memories it carries, followed in turn), and the
    * viewer wrote it or may open the conversation it was learned in now; one learned in no conversation passes for its
    * author alone. Callers pass only turns the viewer did not write: an actor always sees their own answers. Fails
-   * closed: when the memories cannot be checked, no answer that names one passes, and the failure is logged once.
+   * closed: when the memories cannot be checked, no answer that names one passes, and the failure is logged once; a
+   * caller whose answer is for good passes `unavailable`, thrown instead where trying again may succeed.
    */
   async passingAnswers(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable?: () => Error,
   ): Promise<Set<string>> {
-    const passed = await this.passingTurns(viewer, turns);
+    const passed = await this.passingTurns(viewer, turns, unavailable);
     const holding = turns.filter(
       (turn) => passed.has(turn.id) && (turn.label?.memories?.length ?? 0) > 0,
     );
@@ -256,6 +279,7 @@ export class SharedCitationService {
     const failing = await this.failingHolders(
       viewer,
       new Set(holding.flatMap((turn) => turn.label?.memories ?? [])),
+      unavailable,
     );
     const fields = {
       ...viewerFields(viewer),
@@ -271,6 +295,7 @@ export class SharedCitationService {
           choice: 'stub_turns',
         }),
       );
+      if (unavailable && !HOLDERS_NEVER_READ.has(failing)) throw unavailable();
       for (const turn of holding) passed.delete(turn.id);
       return passed;
     }
@@ -300,6 +325,7 @@ export class SharedCitationService {
   private async failingHolders(
     viewer: CitationViewer,
     memoryIds: ReadonlySet<string>,
+    unavailable?: () => Error,
   ): Promise<Set<string> | string> {
     if (this.holders === null) return 'not_configured';
     const userId = viewer.userId;
@@ -328,7 +354,7 @@ export class SharedCitationService {
       return error instanceof Error ? error.name : 'unavailable';
     }
     // The memories' own sources, in one batch with the viewer's credential; a failed check passes none.
-    const sourcesPass = await this.passingTurns(viewer, labelled);
+    const sourcesPass = await this.passingTurns(viewer, labelled, unavailable);
     for (const { id } of labelled) if (!sourcesPass.has(id)) failingIds.add(id);
     // A held memory fails when it, or any memory its label carries, fails.
     const fails = (id: string, seen: Set<string>): boolean => {

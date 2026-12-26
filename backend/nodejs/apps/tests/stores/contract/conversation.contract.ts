@@ -16,6 +16,7 @@ import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configura
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
+import { sourcesGivenBy, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
@@ -1393,6 +1394,20 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const [found] = await repo.listMessagesOfRuns(org, [s._id], ['run-1']);
       expect(found).to.include({ requestedBy: dana, runId: 'run-2', labelVer: next });
       expect(await repo.listMessagesOfRuns(fx.newId(), [s._id], ['run-1']), 'another org').to.deep.equal([]);
+    });
+
+    it('the reader check reads what an answer read and was given as it was stored, and nothing for another org', async () => {
+      const org = fx.newId(), dana = fx.newId();
+      const s = await open(org, dana);
+      const sources = {
+        sourcesRead: { recordIds: ['rec-1'], complete: true, asAgent: true },
+        sourcesGiven: { recordIds: ['rec-2'], read: ['rec-3'], asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-2'], read: ['rec-3'] }], complete: true },
+      };
+      const [a, b] = (await repo.appendMessages(s._id, org, [botMsg('One.', { requestedBy: dana, ...sources } as never), botMsg('Two.', { requestedBy: dana } as never)])) as [MessageDto, MessageDto];
+      const rows = await repo.listMessageLabels(org, [a._id, b._id]);
+      expect(rows.get(a._id)).to.deep.include(sources);
+      expect(rows.get(b._id)).to.not.have.any.keys('sourcesRead', 'sourcesGiven');
+      expect((await repo.listMessageLabels(fx.newId(), [a._id])).size, 'another org').to.equal(0);
     });
 
     it('an ask is added once per person and version, never to a version that moved on', async () => {
@@ -3846,6 +3861,52 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await repo.listRedactedRecordIds(org, ['last'])).to.deep.equal(['last']);
         expect(await repo.redactRecordText(org, ['last'])).to.deep.equal({ citations: 0, messages: 1 });
         expect(await partsOf(s._id, org, late!._id)).to.deep.include.members(cleared);
+      });
+
+      it('an answer that recorded no source is told apart from one that recorded nothing, on every read', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const session = await open(org, user);
+        const none = { recordIds: [], complete: true };
+        const code = { recordIds: ['rec-1'], complete: true, allNamed: true };
+        const given = {
+          recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], mayLack: ['rec-2'], readCut: true, allNamed: true, complete: true,
+        };
+        await repo.appendMessages(session._id, org, [
+          botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),
+          botMsg('not known'),
+          botMsg('given some', { sourcesRead: code, sourcesGiven: given } as Partial<NewMessage>),
+        ]);
+        const rows = await repo.listMessages(session._id, { orgId: org });
+        const kept = rows
+          .filter(({ dto }) => dto.messageType === 'bot_response')
+          .map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
+        expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [code, given]]);
+      });
+
+      it('every plain answer after one that ran code is told that all is named, until one read what no list names', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const label = { complete: false, sources: [] };
+        for (const service of [false, true]) {
+          const session = await open(org, user);
+          const read = { recordIds: ['rec-1'], complete: true, ...(service && { asAgent: true }) };
+          const code = { type: 'tool_call', toolCallId: 't1', toolName: 'run_code', status: 'completed' };
+          /** The next answer, given what the stored rows before it say; whether all of that is named. */
+          const next = async (named: boolean, parts: unknown[] = []): Promise<boolean> => {
+            const rows = (await repo.listMessages(session._id, { orgId: org, withLabels: true })).map(({ dto }) => dto);
+            const sourcesGiven = await sourcesGivenBy(viewerOf(user, org), rows, rows, { ownerId: user, agentChat: service });
+            await repo.appendMessages(session._id, org, [
+              userMsg('6 times 7'),
+              botMsg('42', { label, parts, sourcesRead: { ...read, ...(named && { allNamed: true }) }, sourcesGiven } as unknown as Partial<NewMessage>),
+            ]);
+            return sourcesGiven.readCut !== true || sourcesGiven.allNamed === true;
+          };
+          const who = service ? 'a service agent' : 'an own agent';
+          expect(await next(true, [code]), who).to.equal(true);
+          for (const turn of [1, 2, 3]) expect(await next(true), `${who}, ${turn}`).to.equal(true);
+          // One that asked a connector says nothing; the word of a later one doesn't make up for it.
+          expect(await next(false, [{ ...code, toolName: 'jira__search' }]), who).to.equal(true);
+          for (const turn of [1, 2]) expect(await next(true), `${who}, after it, ${turn}`).to.equal(false);
+        }
       });
 
       it('a fork of a redacted citation copies it redacted', async () => {

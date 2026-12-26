@@ -20,7 +20,11 @@ from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.services.artifact_registry.access import ARTIFACT_SHARE_GRANT
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
-from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
+from tests.unit.services.artifact_registry.fakes import (
+    FakeBlobStore,
+    FakeGraphProvider,
+    stored_provenance,
+)
 
 OWNER_SESSION = {"userId": "user-1", "orgId": "org-1"}
 READER_SESSION = {"userId": "user-2", "orgId": "org-1"}
@@ -90,6 +94,7 @@ async def _create(graph, blob, name="chart.png", **kwargs) -> str:
         artifact_type=kwargs.pop("artifact_type", ArtifactType.IMAGE), mime_type="image/png",
         content=b"bytes", conversation_id=kwargs.pop("conversation_id", "conv-1"), **kwargs,
     )
+    graph.nodes[CollectionNames.ARTIFACTS.value][metadata.artifact_id]["provenance"] = stored_provenance([])
     return metadata.artifact_id
 
 
@@ -97,6 +102,7 @@ def _share(graph, artifact_id) -> None:
     graph.edges[CollectionNames.PERMISSION.value].append({
         "from_id": "ukey-2", "from_collection": CollectionNames.USERS.value,
         "to_id": artifact_id, "to_collection": RECORDS, "type": "USER", "role": "READER",
+        "grantedVia": ARTIFACT_SHARE_GRANT,
     })
 
 
@@ -120,6 +126,15 @@ class TestDeleteOne:
 
         assert response.status_code == 403
         assert artifact_id in graph.nodes[RECORDS]
+        assert blob.purge_calls == []
+
+    async def test_a_reader_who_may_open_no_version_gets_404(self, client, graph, blob, session) -> None:
+        artifact_id = await _create(graph, blob)
+        graph.nodes[CollectionNames.ARTIFACTS.value][artifact_id]["provenance"] = stored_provenance(None)
+        _share(graph, artifact_id)
+        session["user"] = dict(READER_SESSION)
+
+        assert client.delete(f"/api/v1/artifacts/{artifact_id}").status_code == 404
         assert blob.purge_calls == []
 
     async def test_user_without_access_gets_404(self, client, graph, blob, session) -> None:
@@ -266,6 +281,7 @@ def test_gallery_rows_carry_the_callers_role(client, graph) -> None:
         {"id": "a-1", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": "OWNER"}},
         {"id": "a-2", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": "READER"}},
     ], {"mine": 1, "shared": 1}))
+    graph.nodes[CollectionNames.ARTIFACTS.value]["a-2"] = {"provenance": stored_provenance([])}
     graph.edges[CollectionNames.PERMISSION.value].append({
         "from_id": "ukey-1", "from_collection": CollectionNames.USERS.value, "to_id": "a-2", "to_collection": RECORDS,
         "type": "USER", "role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT,

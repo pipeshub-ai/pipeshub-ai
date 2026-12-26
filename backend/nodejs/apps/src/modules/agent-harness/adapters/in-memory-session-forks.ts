@@ -120,19 +120,22 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         title: conversation.title,
         modelInfo: conversation.modelInfo,
         durable: conversation.durable === true,
-        messages: conversation.messages.map((message): ForkSourceMessage => ({
-          messageType: message.messageType,
-          senderId: message.senderId,
-          content: message.content,
-          citations: message.citations.flatMap((link) => {
-            const data = this.citations.get(link.citationId);
-            if (data === undefined) return [];
-            const { citationId: _id, ...use } = link;
-            return [{ ...use, data }];
+        messages: conversation.messages.map(
+          (message, at): ForkSourceMessage => ({
+            id: `${scope.sessionId}:${String(at)}`,
+            messageType: message.messageType,
+            senderId: message.senderId,
+            content: message.content,
+            citations: message.citations.flatMap((link) => {
+              const data = this.citations.get(link.citationId);
+              if (data === undefined) return [];
+              const { citationId: _id, ...use } = link;
+              return [{ ...use, data }];
+            }),
+            fields: message.fields,
+            label: message.label ?? null,
           }),
-          fields: message.fields,
-          label: message.label ?? null,
-        })),
+        ),
       }),
     );
   }

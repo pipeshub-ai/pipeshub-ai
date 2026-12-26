@@ -23,13 +23,15 @@ import {
   replaceTurnWithBranch,
   redactMarkedCitationRows,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
-import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import { FakeAIBackend, fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
 import { asRequestUser } from '../../../helpers/request-org-context'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
 const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
@@ -122,6 +124,23 @@ describe('copySessionUpToMessage', () => {
       'Q3 sales were 4M.',
     ])
     expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
+  })
+
+  it('a copy keeps what its run read and what the answers it was given used', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Sources', sessionType: 'chat' })
+    const sourcesRead = { recordIds: [], complete: true }
+    const sourcesGiven = { recordIds: ['rec-1'], read: ['rec-2'], complete: true }
+    store.addMessage(source, { messageType: 'user_query', content: 'again?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'Again.', sourcesRead, sourcesGiven })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
+    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
   })
 
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
@@ -1238,11 +1257,21 @@ describe("a fork of the forker's own answers built with an agent", () => {
 describe('who a copied row is by', () => {
   afterEach(() => {
     resetVisibility()
+    registerUpstreams({})
     sinon.restore()
   })
 
   it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {
-    configureVisibility({ labelRule: async () => true })
+    const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
+    registerAppUpstreams(appConfig)
+    // The agent both answers name can open what it read.
+    const backend = new FakeAIBackend()
+    backend.install()
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
+      status: 200,
+      body: { agentKey: body.agentKey, accessible: body.agentKey === 'agent-1' ? ['rec-1'] : [], deleted: [], published: [], publishedUnread: [], accessibleUrls: [], unmatchedUrls: [], names: {} },
+    }))
+    configureVisibility({ appConfig: () => appConfig, labelRule: async () => true, canUseAgent: async () => true, isServiceAgent: async () => true })
     const store = new InMemoryChatStore()
     store.install()
     const orgId = oid()
@@ -1252,7 +1281,7 @@ describe('who a copied row is by', () => {
     const labelled = (content: string) => {
       const ver = String(oid())
       const parts = [{ type: 'text', content }]
-      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: 'agent-1', kind: 'service' }], chat: [], projects: [], marks: [] }
       return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false } }
     }
     store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })

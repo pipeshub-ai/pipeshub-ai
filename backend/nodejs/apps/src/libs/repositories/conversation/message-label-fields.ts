@@ -19,6 +19,8 @@ export const MESSAGE_LABEL_FIELDS = [
   'labelVer',
   'provenance',
   'labelHistory',
+  'sourcesRead',
+  'sourcesGiven',
   'requestedBy',
   'authorUserId',
   'runId',

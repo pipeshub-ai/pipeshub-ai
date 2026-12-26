@@ -97,6 +97,36 @@ class LabelsContext(Protocol):
 
 
 @runtime_checkable
+class NamesRecords(Protocol):
+    """A ``SourceLedger`` facet: the records it can name although others are not known, when ``source_records`` says
+    ``None``. Only what the run's own person read, in any of their runs of the session: what someone else's run read is
+    no access of theirs."""
+
+    def named_records(self, run_id: str) -> frozenset[str] | None: ...
+
+
+def named_records(ledger: object, run_id: str) -> frozenset[str] | None:
+    """What ``ledger`` can name of the run's sources; ``None`` when it names none apart from ``source_records``."""
+    return ledger.named_records(run_id) if isinstance(ledger, NamesRecords) else None
+
+
+@runtime_checkable
+class MissesReads(Protocol):
+    """A ``SourceLedger`` facet: whether something may have reached a run's work that ``source_records`` leaves out by
+    its own rule (a child run's reads). Only a file's sources ask it: ``source_records`` stays what the flow rule
+    weighs."""
+
+    def unnamed_reads(self, run_id: str) -> bool: ...
+
+
+def file_records(ledger: SourceLedger, run_id: str) -> frozenset[str] | None:
+    """The records a file ``run_id`` makes derives from; ``None`` when they are not all known."""
+    if isinstance(ledger, MissesReads) and ledger.unnamed_reads(run_id):
+        return None
+    return ledger.source_records(run_id)
+
+
+@runtime_checkable
 class ReadsUntrusted(Protocol):
     """A ``SourceLedger`` facet: whether content an outsider could write (an email, a chat message, a web page, an
     MCP server's answer) may have reached a run's work: the ``untrusted_content_read`` taint, session-wide like the
@@ -117,9 +147,13 @@ __all__ = [
     "AskSource",
     "DescribesSources",
     "LabelsContext",
+    "MissesReads",
+    "NamesRecords",
     "ReadsUntrusted",
     "SourceLabel",
     "SourceLedger",
+    "file_records",
     "join_labels",
     "label_of",
+    "named_records",
 ]

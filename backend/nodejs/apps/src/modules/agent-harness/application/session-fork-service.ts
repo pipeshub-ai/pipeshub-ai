@@ -14,10 +14,13 @@ import {
   ForkResult,
   foreignAnswers,
   forkTranscript,
+  indexesOf,
   SESSION_FORK_ARTIFACT_PAGE,
   SESSION_FORK_MAX_MESSAGES,
 } from '../domain/session-forks';
 import { SessionRole, sessionRoleOf } from '../domain/session-roles';
+import { parseSourcesGiven } from '../domain/sources-given';
+import type { LabelledTurn } from '../domain/turn-labels';
 import { WorkspaceError } from '../domain/workspace';
 import { JournalStore } from '../ports/journal-store';
 import { SessionRunLookup } from '../ports/session-erasure';
@@ -25,6 +28,7 @@ import {
   ArtifactCopier,
   ForkAlreadyCommittedError,
   SessionForkStore,
+  ShownAnswers,
 } from '../ports/session-forks';
 import { SessionParticipantRecorder } from '../ports/session-participants';
 import {
@@ -42,6 +46,7 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { CitationViewer, SharedCitationService } from './shared-citations';
+import type { SessionWorkspaceService } from './session-workspace-service';
 import { SharedArtifactService } from './shared-artifacts';
 import { WorkspaceObjectResealer } from './workspace-object-resealer';
 import { WorkspaceService } from './workspace-service';
@@ -70,6 +75,8 @@ export interface SessionForkServiceOptions<Tx> {
   journal: Pick<JournalStore<Tx>, 'lastSeq'>;
   recorder: SessionParticipantRecorder<Tx>;
   citations: SharedCitationService;
+  /** What the chat's page shows the forker. Absent: only the label decides (a harness bound with no chat module). */
+  shown?: ShownAnswers;
   artifacts: SharedArtifactService;
   /** Absent: a fork with artifacts to copy is refused (503). */
   copier: ArtifactCopier | null;
@@ -77,6 +84,8 @@ export interface SessionForkServiceOptions<Tx> {
   workspaces: {
     service: Pick<WorkspaceService, 'forkSession'>;
     objects: WorkspaceObjectResealer;
+    /** The source's files its owner is shown: none a hidden answer's run wrote. */
+    shown: SessionWorkspaceService['shownFiles'];
   } | null;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
   newSessionId: () => string;
@@ -89,7 +98,8 @@ export interface SessionForkServiceOptions<Tx> {
  * new one of their own. Their own turns as they see them (an owner's
  * unchecked, anyone else's citations and artifacts re-checked with their
  * credential), another participant's turn whose label passes for them
- * (P2.5a, checked with their credential whoever owns the session), every
+ * (P2.5a, checked with their credential whoever owns the session) and which
+ * the chat's page shows them (a label names only its run's own work), every
  * other participant's turn a stub; citations, artifacts
  * and workspace objects copied, never shared; one transaction commits the
  * conversation and `session.forked` on both streams.
@@ -138,14 +148,38 @@ export class SessionForkService<Tx> {
         ),
       );
     }
-    const record = await store.begin(
-      key,
-      this.options.newSessionId(),
-      this.now(),
-    );
-    if (record.result) return this.replayed(request, record.result, started);
-    const forkSessionId = record.forkSessionId;
-
+    // The page's own decision, never a second one: it knows what a turn was given by the turns before it.
+    const page = await this.options.shown?.({
+      orgId: request.orgId,
+      sessionId: request.sessionId,
+      actorId: request.actorId,
+    });
+    const shown = page && indexesOf(source.messages, page.shown);
+    const unconfirmed = page && indexesOf(source.messages, page.unconfirmed);
+    const foreign =
+      request.stubOthers === true
+        ? []
+        : foreignAnswers(
+            source.messages,
+            request.actorId,
+            source.participants.ownerId,
+          );
+    // A copy is for good: neither a stub nor the answer is written for one that could not be checked. One that trying
+    // again would not settle is a stub: its label is not whole, or it was given more than it can list.
+    const notNow = (): HarnessUnavailableError =>
+      this.refused(
+        request,
+        'unavailable',
+        new HarnessUnavailableError(
+          'This conversation cannot be copied right now. Please try again in a moment.',
+        ),
+      );
+    const mayStillShow = ({ id, label }: LabelledTurn): boolean =>
+      unconfirmed?.has(id) === true &&
+      label?.complete === true &&
+      parseSourcesGiven(source.messages[Number(id)]?.fields.sourcesGiven)
+        ?.tooMany !== true;
+    if (foreign.some(mayStillShow)) throw notNow();
     const forker: CitationViewer = {
       authorization: request.authorization,
       orgId: request.orgId,
@@ -156,46 +190,45 @@ export class SessionForkService<Tx> {
         : {}),
       surface: 'conversation',
     };
-    // Another participant's turn is copied only when its label passes for the
+    // Another participant's turn is copied only when the page shows it and its label passes for the
     // forker, decided now with the forker's own credential (P2.5a).
-    const passing =
-      request.stubOthers === true
-        ? new Set<string>()
-        : await this.options.citations.passingAnswers(
-            forker,
-            foreignAnswers(
-              source.messages,
-              request.actorId,
-              source.participants.ownerId,
-            ),
-          );
+    const passing = await this.options.citations.passingAnswers(
+      forker,
+      foreign.filter(({ id }) => shown?.has(id) ?? true),
+      notNow,
+    );
     const transcript = forkTranscript(
       source.messages,
       request.actorId,
       source.participants.ownerId,
       passing,
+      shown,
+      source.agentKey,
     );
     const viewer: CitationViewer | null = role === 'owner' ? null : forker;
     const own = transcript.filter(
       (message) => !message.foreignTurn && message.passed !== true,
     );
     const passed = transcript.filter((message) => message.passed === true);
-    const shownOwn = await this.citationCheck(viewer, own);
-    const shownPassed = await this.citationCheck(forker, passed);
-    const copies = new Map([
-      ...(await this.copyArtifacts(
-        request,
-        forkSessionId,
-        viewer,
-        refsOf(own),
-      )),
-      ...(await this.copyArtifacts(
-        request,
-        forkSessionId,
-        forker,
-        refsOf(passed),
-      )),
-    ]);
+    const shownOwn = await this.citationCheck(viewer, own, notNow);
+    const shownPassed = await this.citationCheck(forker, passed, notNow);
+    const wanted = [
+      ...(await this.shownArtifacts(viewer, refsOf(own), notNow)),
+      ...(await this.shownArtifacts(forker, refsOf(passed), notNow)),
+    ];
+    // Every check is made: only now is anything written.
+    const record = await store.begin(
+      key,
+      this.options.newSessionId(),
+      this.now(),
+    );
+    if (record.result) return this.replayed(request, record.result, started);
+    const forkSessionId = record.forkSessionId;
+    const copies = await this.copyArtifacts(
+      request,
+      forkSessionId,
+      dedupe(wanted),
+    );
     const refs = dedupe([...refsOf(own), ...refsOf(passed)]);
     const files = await this.forkWorkspace(request, role, forkSessionId);
 
@@ -203,9 +236,12 @@ export class SessionForkService<Tx> {
     let citationsHidden = 0;
     const messages: ForkedMessage[] = transcript.map((message) => {
       if (message.foreignTurn) return message;
-      const kept = message.citations.filter(
-        message.passed === true ? shownPassed : shownOwn,
-      );
+      const kept =
+        message.hidden === true
+          ? message.citations
+          : message.citations.filter(
+              message.passed === true ? shownPassed : shownOwn,
+            );
       citations += kept.length;
       citationsHidden += message.citations.length - kept.length;
       return {
@@ -314,6 +350,7 @@ export class SessionForkService<Tx> {
   private async citationCheck(
     viewer: CitationViewer | null,
     own: readonly ForkedMessage[],
+    unavailable: () => Error,
   ): Promise<(citation: ForkCitationLink) => boolean> {
     if (viewer === null) return () => true;
     const data = own.flatMap((message) =>
@@ -323,26 +360,32 @@ export class SessionForkService<Tx> {
     const access = await this.options.citations.decide(
       viewer,
       checkedSources(data),
+      unavailable,
     );
     return (citation) => access.shows(citation.data);
+  }
+
+  /** The artifacts the fork copies: all of an owner's, those the viewer can open otherwise. */
+  private async shownArtifacts(
+    viewer: CitationViewer | null,
+    refs: readonly MarkerArtifactRef[],
+    unavailable: () => Error,
+  ): Promise<readonly MarkerArtifactRef[]> {
+    if (viewer === null || refs.length === 0) return refs;
+    const access = await this.options.artifacts.decide(
+      viewer,
+      refs.map((ref) => ref.artifactId),
+      unavailable,
+    );
+    return refs.filter((ref) => access.shows(ref.artifactId));
   }
 
   private async copyArtifacts(
     request: ForkRequest,
     forkSessionId: string,
-    viewer: CitationViewer | null,
-    refs: readonly MarkerArtifactRef[],
+    wanted: readonly MarkerArtifactRef[],
   ): Promise<Map<string, ArtifactCopyRef>> {
     const copies = new Map<string, ArtifactCopyRef>();
-    if (refs.length === 0) return copies;
-    let wanted = refs;
-    if (viewer !== null) {
-      const access = await this.options.artifacts.decide(
-        viewer,
-        refs.map((ref) => ref.artifactId),
-      );
-      wanted = refs.filter((ref) => access.shows(ref.artifactId));
-    }
     if (wanted.length === 0) return copies;
     const copier = this.options.copier;
     if (copier === null) {
@@ -398,6 +441,7 @@ export class SessionForkService<Tx> {
             request.sessionId,
             forkSessionId,
           ),
+        (revision) => workspaces.shown(request, revision),
       );
       return forked?.files ?? 0;
     } catch (error) {

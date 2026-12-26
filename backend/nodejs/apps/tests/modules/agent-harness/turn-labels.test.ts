@@ -7,6 +7,8 @@ import {
 } from '../../../src/modules/agent-harness/application/shared-citations';
 import {
   joinLabels,
+  AttemptMarks,
+  mayLackReads,
   labelPasses,
   MAX_LABEL_SOURCES,
   MAX_VISIBLE_RUNS,
@@ -131,6 +133,12 @@ describe('agent-harness: turn labels (P2.5a)', () => {
         expect(warned).to.have.length(1);
         expect(warned[0]![1]).to.equal('turn_labels.access_check_failed');
         expect(warned[0]![2]).to.include({ reason, choice: 'stub_turns' });
+        // A caller whose answer is for good is told, but only where trying again may succeed.
+        const told = await new SharedCitationService(authority).passingTurns(viewer, turns, () => new Error('not now')).then(
+          () => 'stubs',
+          (error: Error) => error.message,
+        );
+        expect(told, reason).to.equal(reason === 'unavailable' ? 'not now' : 'stubs');
       }
     });
 
@@ -155,6 +163,59 @@ describe('agent-harness: turn labels (P2.5a)', () => {
       expect(meta).to.include({ labels: 3, incomplete: 1, sources: 2, passed: 1, stubbed: 2, orgId: 'org-1' });
       expect(JSON.stringify(lines)).to.not.match(/r-open|r-closed|run-open/);
     });
+  });
+
+  it('reads a label may leave out: a skill or a memory that does not say no, and turns of another chat mode', () => {
+    const told = (type: string, field: string, said: object) => [
+      { type, data: { [field]: [{ label: { ...labelOf('r1'), ...said } }] } },
+    ];
+    for (const [type, field] of [
+      ['x.pipeshub.citations.recorded', 'skillLabels'],
+      ['x.pipeshub.memory.recalled', 'entries'],
+    ] as const) {
+      expect(mayLackReads(told(type, field, { unnamedReads: false }))).to.equal(false);
+      expect(mayLackReads(told(type, field, { unnamedReads: true }))).to.equal(true);
+      expect(mayLackReads(told(type, field, {}))).to.equal(true);
+      expect(mayLackReads([{ type, data: { [field]: ['?'] } }])).to.equal(true);
+    }
+    expect(mayLackReads([{ type: 'x.pipeshub.citations.recorded', data: { knownRecordIds: ['r1'] } }])).to.equal(false);
+    expect(mayLackReads([{ type: 'session.imported', data: {} }])).to.equal(true);
+  });
+
+  it('reads a label may leave out: an attempt that took something in and never said that it marks what no id names', () => {
+    const by = (attemptId: string, runId = 'run-1', writer: 'worker' | 'node' = 'worker') =>
+      (type: string, data: Record<string, unknown>) => ({ type, data, writer, runId, attemptId });
+    const mark = (attemptId: string) => ({
+      skillLabels: [{ skill: `harness/marks_unnamed/${attemptId}`, label: { ...labelOf(), unnamedReads: false } }],
+    });
+    const cited = 'x.pipeshub.citations.recorded';
+    const lacking = (...pages: Parameters<AttemptMarks['note']>[0][]) =>
+      pages.reduce((marks, page) => marks.note(page), new AttemptMarks()).lacking;
+    const a = by('att-a');
+    for (const [type, data] of [
+      ['loop.state_saved', { slots: { 'pre_run.goal': {} } }],
+      ['model.response', { provider: 'anthropic' }],
+      ['turn.started', { turn: 1, inputs: [{}] }],
+      ['tool.outcome', { status: 'error' }],
+    ] as const) {
+      expect(lacking([a(type, data)]), type).to.equal(true);
+      // Said on a later page of the journal, or before.
+      expect(lacking([a(type, data)], [a(cited, mark('att-a'))]), type).to.equal(false);
+      expect(lacking([a(cited, mark('att-a')), a(type, data)]), type).to.equal(false);
+      // Another attempt's word, the same attempt's in another run, or one repeated from another attempt.
+      expect(lacking([a(type, data), by('att-b')(cited, mark('att-b'))]), type).to.equal(true);
+      expect(lacking([a(type, data), by('att-a', 'run-2')(cited, mark('att-a'))]), type).to.equal(true);
+      expect(lacking([a(type, data), a(cited, mark('att-b'))]), type).to.equal(true);
+    }
+    expect(
+      lacking([
+        a('model.response', { provider: 'engine' }),
+        a('turn.started', { turn: 2 }),
+        a('loop.state_saved', { slots: { budget: 1 } }),
+        a('tool.outcome', { status: 'cancelled' }),
+        by('att-a', 'run-1', 'node')('tool.outcome', { status: 'error' }),
+      ]),
+    ).to.equal(false);
   });
 
   describe('where the label comes from and goes (pure)', () => {

@@ -51,6 +51,7 @@ import { WorkspaceObjectBytes } from '../../../../src/modules/agent-harness/port
 import { WorkspaceRepository } from '../../../../src/modules/agent-harness/ports/workspace-store';
 import { UNAVAILABLE_ARTIFACT_MARKER } from '../../../../src/modules/agent-harness/projection/artifact-access';
 import { recordCitation } from './citations';
+import type { ForkedMessage } from '../../../../src/modules/agent-harness/domain/session-forks';
 import { sealedHistoryTurns } from '../../../../src/modules/enterprise_search/utils/utils';
 import type { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 
@@ -255,6 +256,7 @@ export function forkWorld<Tx>(backend: ForkBackend<Tx>): ForkWorld<Tx> {
         workspaces: {
           service: backend.workspaceService,
           objects: new WorkspaceObjectResealer(backend.keys, backend.objects),
+          shown: (scope, revision) => backend.workspaceService.sessionFiles(scope, revision),
         },
         transaction: backend.transaction,
         newSessionId: backend.newId,
@@ -537,6 +539,22 @@ export function describeSessionForkContract<Tx>(
       expect(outcome.counts).to.deep.include({ artifacts: 1, artifactsHidden: 1 });
     });
 
+    it('FK-5: a check of his citations or artifacts that can\'t be made refuses the copy, nothing written; the next try has them', async () => {
+      const s = await aliceAndBob(world);
+      const whole = await world.backend.messages((await forkAs(world, s, s.bob, 'key-whole')).sessionId);
+      const kept = (messages: StoredMessage[]) => messages.map((m) => [m.citations.length, m.content.includes('::artifact[')]);
+      expect(kept(whole).some(([citations]) => citations !== 0)).to.equal(true);
+      expect(kept(whole).some(([, artifact]) => artifact)).to.equal(true);
+      for (const [key, check] of [['key-c', world.records], ['key-a', world.artifactAccess]] as const) {
+        check.failWith = 'unavailable';
+        expect(await refusalOf(forkAs(world, s, s.bob, key)), key).to.be.instanceOf(HarnessUnavailableError);
+        expect(await world.backend.store.find({ orgId: s.orgId, sourceSessionId: s.sessionId, actorId: s.bob, requestKey: key }), key).to.equal(null);
+        check.failWith = null;
+        const messages = await world.backend.messages((await forkAs(world, s, s.bob, key)).sessionId);
+        expect(kept(messages), key).to.deep.equal(kept(whole));
+      }
+    });
+
     it('FK-6: the owner\'s fork has the source head\'s files under its own key; nobody else\'s fork has a workspace', async () => {
       const s = await aliceAndBob(world);
       await seedWorkspace(world.backend, s.orgId, s.sessionId, [
@@ -737,6 +755,30 @@ export function describeSessionForkContract<Tx>(
       expect((await allEvents(world.backend, s.orgId, s.sessionId)).filter((e) => e.type === 'session.forked')).to.have.length(1);
     });
 
+    it('a file the owner is not shown in the source is not in the copy', async () => {
+      const s = await aliceAndBob(world);
+      await seedWorkspace(world.backend, s.orgId, s.sessionId, [
+        { path: 'mine.txt', text: 'mine' },
+        { path: 'facts.txt', text: 'the facts' },
+      ]);
+      const asked: Array<number | undefined> = [];
+      const forked = await forkAs(world, s, s.alice, 'key-1', {
+        workspaces: {
+          service: world.backend.workspaceService,
+          objects: new WorkspaceObjectResealer(world.backend.keys, world.backend.objects),
+          shown: async (scope, revision) => {
+            asked.push(revision);
+            const view = await world.backend.workspaceService.sessionFiles(scope, revision);
+            return { ...view, files: view.files.filter((file) => file.path !== 'facts.txt') };
+          },
+        },
+      });
+      expect(asked).to.deep.equal([1]);
+      expect(forked.counts.files).to.equal(1);
+      const copied = (await workspaceFiles(world.backend, s.orgId, forked.sessionId))!;
+      expect(copied.files.map((file) => file.path)).to.deep.equal(['mine.txt']);
+    });
+
     it('FK-14: a workspace over the fork limit is refused (WORKSPACE_TOO_LARGE), nothing written', async () => {
       const s = await aliceAndBob(world);
       await seedWorkspace(world.backend, s.orgId, s.sessionId, [{ path: 'a.txt', text: 'a' }]);
@@ -881,6 +923,156 @@ export function describeSessionForkContract<Tx>(
         expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
       });
 
+      describe('and which the chat\'s page shows them', () => {
+        const recordsOf = (message: StoredMessage) =>
+          message.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId);
+        /** Bob's fork where the page shows him the answers whose text is in `texts`. */
+        const forkShown = async (s: Scenario, texts: string[]) => {
+          const source = (await world.backend.store.source({ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }))!;
+          const asked: unknown[] = [];
+          const outcome = await forkAs(world, s, s.bob, 'key-1', {
+            shown: (scope) => {
+              asked.push(scope);
+              return Promise.resolve({ shown: new Set(source.messages.filter((m) => texts.includes(m.content)).map((m) => m.id!)), unconfirmed: new Set<string>() });
+            },
+          });
+          expect(asked).to.deep.equal([{ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }]);
+          return world.backend.messages(outcome.sessionId);
+        };
+
+        it('a turn the page hides from Bob is a stub, though its label passes', async () => {
+          const messages = await forkShown(await labelled(), ['BOB answer']);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+          expect(JSON.stringify(messages)).to.not.include('ALICE-');
+        });
+
+        it('a turn the page shows him still needs a label that passes', async () => {
+          const messages = await forkShown(await labelled(), ['ALICE-A answer', 'ALICE-B answer', 'ALICE-C answer', 'BOB answer']);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal([
+            'ALICE-A question', 'ALICE-A answer', 'stub', 'stub', 'BOB question', 'BOB answer',
+          ]);
+        });
+
+        it('his own answer the page hides keeps every citation, so that the copy hides it too', async () => {
+          const s = await labelled();
+          world.records.revoke(bearer(s.bob), 'rec-X');
+          expect(recordsOf((await forkShown(s, [])).at(-1)!)).to.deep.equal(['rec-X']);
+          const shown = await labelled();
+          world.records.revoke(bearer(shown.bob), 'rec-X');
+          expect(recordsOf((await forkShown(shown, ['BOB answer'])).at(-1)!)).to.deep.equal([]);
+        });
+
+        it('a turn whose access could not be checked refuses the copy before anything is written; the next try copies it', async () => {
+          const s = await labelled();
+          const source = (await world.backend.store.source({ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }))!;
+          const ids = new Map(source.messages.map((m) => [m.content, m.id!]));
+          const begun: string[] = [];
+          const { store } = world.backend;
+          const watched: typeof store = {
+            find: (key) => store.find(key),
+            begin: (key, newSessionId, now) => {
+              begun.push(newSessionId);
+              return store.begin(key, newSessionId, now);
+            },
+            source: (scope) => store.source(scope),
+            commit: (fork, tx) => store.commit(fork, tx),
+          };
+          const page = (unconfirmed: string[]) => () =>
+            Promise.resolve({
+              shown: new Set([...ids].flatMap(([text, id]) => (unconfirmed.includes(text) ? [] : [id]))),
+              unconfirmed: new Set(unconfirmed.map((text) => ids.get(text)!)),
+            });
+          const error = await refusalOf(forkAs(world, s, s.bob, 'key-1', { store: watched, shown: page(['ALICE-A answer']) }));
+          expect(error).to.be.instanceOf(HarnessUnavailableError);
+          expect(begun).to.deep.equal([]);
+          const messages = await world.backend.messages((await forkAs(world, s, s.bob, 'key-1', { store: watched, shown: page([]) })).sessionId);
+          expect(messages.map((m) => m.content)).to.include('ALICE-A answer');
+          // His own answer is copied as it is, and one that would be a stub in any case holds nothing up.
+          await forkAs(world, s, s.bob, 'key-2', { store: watched, shown: page(['BOB answer', 'ALICE-C answer']) });
+          expect(begun).to.have.length(2);
+        });
+
+        it('a label check that can\'t be made refuses the copy too, and the next try copies the turn', async () => {
+          const s = await labelled();
+          world.records.failWith = 'unavailable';
+          expect(await refusalOf(forkAs(world, s, s.bob))).to.be.instanceOf(HarnessUnavailableError);
+          expect(await world.backend.store.find({ orgId: s.orgId, sourceSessionId: s.sessionId, actorId: s.bob, requestKey: 'key-1' })).to.equal(null);
+          world.records.failWith = null;
+          const messages = await world.backend.messages((await forkAs(world, s, s.bob)).sessionId);
+          expect(messages.map((m) => m.content)).to.include('ALICE-A answer');
+        });
+
+        it('one given more than it can list is a stub: trying again would not settle it', async () => {
+          const s = await labelled();
+          const { store } = world.backend;
+          let id = '';
+          const reading: typeof store = {
+            find: (key) => store.find(key),
+            begin: (key, newSessionId, now) => store.begin(key, newSessionId, now),
+            source: async (scope) => {
+              const source = await store.source(scope);
+              const answer = source?.messages.find((m) => m.content === 'ALICE-A answer');
+              if (answer !== undefined) {
+                answer.fields.sourcesGiven = { recordIds: [], complete: false, tooMany: true };
+                id = answer.id!;
+              }
+              return source;
+            },
+            commit: (fork, tx) => store.commit(fork, tx),
+          };
+          const outcome = await forkAs(world, s, s.bob, 'key-1', {
+            store: reading,
+            shown: () => Promise.resolve({ shown: new Set<string>(), unconfirmed: new Set([id]) }),
+          });
+          const messages = await world.backend.messages(outcome.sessionId);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+        });
+
+        it('nothing is copied when the page can\'t say', async () => {
+          const s = await labelled();
+          const error = await refusalOf(
+            forkAs(world, s, s.bob, 'key-1', { shown: () => Promise.reject(new Error('the chat could not be read')) }),
+          );
+          expect((error as Error).message).to.equal('the chat could not be read');
+        });
+      });
+
+      it('a turn of hers read as the service agent names that agent in his copy; his own turn is copied as stored', async () => {
+        const id = (): string => new Types.ObjectId().toString();
+        const [orgId, alice, bob] = [id(), id(), id()];
+        const sessionId = await world.backend.seed({
+          orgId, ownerId: alice, shares: [[bob, 'read']], title: 'agent', agentKey: 'agent-1',
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'hers?' },
+            { messageType: 'bot_response', senderId: null, content: 'hers', label: labelOf('rec-A') },
+            { messageType: 'user_query', senderId: bob, content: 'his?' },
+            { messageType: 'bot_response', senderId: bob, content: 'his' },
+          ],
+        });
+        world.records.grant(bearer(bob), 'rec-A');
+        const sourcesRead = { recordIds: ['rec-S'], complete: true, asAgent: true };
+        const { store } = world.backend;
+        const copies: ForkedMessage[] = [];
+        const reading: typeof store = {
+          find: (key) => store.find(key),
+          begin: (key, newSessionId, now) => store.begin(key, newSessionId, now),
+          source: async (scope) => {
+            const source = await store.source(scope);
+            for (const m of source?.messages ?? []) if (m.messageType === 'bot_response') m.fields.sourcesRead = sourcesRead;
+            return source;
+          },
+          commit: (fork, tx) => {
+            copies.push(...fork.messages);
+            return store.commit(fork, tx);
+          },
+        };
+        await world.service({ store: reading }).fork({ orgId, sessionId, actorId: bob, agentKey: 'agent-1', requestKey: 'as-agent', authorization: bearer(bob) });
+        expect(copies.map((m) => m.content)).to.deep.equal(['hers?', 'hers', 'his?', 'his']);
+        expect(copies[1]!.fields.sourcesRead).to.deep.equal({ recordIds: ['rec-S'], complete: true });
+        expect(copies[1]!.fields.sourcesGiven?.asAgents).to.deep.equal([{ agentKey: 'agent-1', recordIds: ['rec-S'] }]);
+        expect(copies[3]!.fields.sourcesRead, 'his own').to.deep.equal(sourcesRead);
+      });
+
       it('S3-M: Alice\'s answer built on her memory from a conversation Bob cannot open stays a stub in his fork, with no hint why; hers keeps it', async () => {
         const s = await labelled();
         const elsewhere = id();
@@ -910,6 +1102,12 @@ export function describeSessionForkContract<Tx>(
         world.holders.opens(s.bob, elsewhere);
         const again = await world.backend.messages((await forkAs(world, scenario, s.bob, 'key-3')).sessionId);
         expect(again.map((m) => m.content)).to.deep.equal(['ALICE-M question', 'ALICE-M answer', 'ALICE-N question', 'ALICE-N answer']);
+        // A copy is for good: while the memories can't be read it is refused, and the next try is whole.
+        world.holders.failing = true;
+        expect(await refusalOf(forkAs(world, scenario, s.bob, 'key-5'))).to.be.instanceOf(HarnessUnavailableError);
+        world.holders.failing = false;
+        const whole = await world.backend.messages((await forkAs(world, scenario, s.bob, 'key-5')).sessionId);
+        expect(whole.map((m) => m.content)).to.deep.equal(['ALICE-M question', 'ALICE-M answer', 'ALICE-N question', 'ALICE-N answer']);
         await world.holders.erase(s.orgId, 'mem-private');
         const erased = await world.backend.messages((await forkAs(world, scenario, s.bob, 'key-4')).sessionId);
         expect(erased.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub']);

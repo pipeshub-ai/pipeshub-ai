@@ -383,6 +383,9 @@ export class FakeQuery<T> implements PromiseLike<T> {
     this.state.populate = true
     return this
   }
+  read(): this {
+    return this
+  }
   session(session: unknown): this {
     assertSessionUsable({ session })
     this.state.session = session
@@ -1294,6 +1297,12 @@ export const settle = async (rounds = 5): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve))
   }
+}
+
+/** Waits until the AI service got its `count`th streaming request: a turn first checks the history it sends. */
+export const streamCalled = async (ai: FakeAIBackend, count: number): Promise<void> => {
+  for (let i = 0; i < 1000 && ai.streamCalls.length < count; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  await settle()
 }
 
 export const oid = (): Types.ObjectId => new mongoose.Types.ObjectId()
