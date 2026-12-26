@@ -3373,7 +3373,7 @@ describe('UserController', () => {
         owner = to;
         return ['p1'];
       });
-      setProjectRepository({ transferOwner } as never);
+      setProjectRepository({ transferOwner, list: async () => ({ rows: [], total: 0 }) } as never);
       (UserCredentials.updateOne as sinon.SinonStub).onFirstCall().rejects(new Error('store down'));
 
       await controller.deleteUser(req, res, next);
@@ -3393,7 +3393,7 @@ describe('UserController', () => {
       const heir = '507f1f77bcf86cd7994390aa';
       req.user._id = req.user.userId = heir;
       const transferOwner = sinon.stub().resolves(['p1']);
-      setProjectRepository({ transferOwner } as never);
+      setProjectRepository({ transferOwner, list: async () => ({ rows: [], total: 0 }) } as never);
       mockEventService.publishEvent.onFirstCall().callsFake(async () => {
         expect(mockUser.isDeleted).to.be.true;
         // Restored at this moment: what goes back is then the restore's to do.

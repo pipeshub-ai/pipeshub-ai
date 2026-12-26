@@ -48,6 +48,9 @@ const ctx = (dryRun = false, over: Partial<JanitorContext> = {}): JanitorContext
 
 const TX: Tx = { store: 'mongo' };
 
+/** `requestedAt` of an erasure that started and whose first request is not stored. */
+const STARTED = 0;
+
 /** `atomic: false` is a store whose units of work cannot roll back (a standalone MongoDB). */
 function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolean } = {}) {
   const kv = new Map<string, string>();
@@ -91,7 +94,8 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       const what = purge ? (purge.requestedAt === 0 ? 'start' : 'request') : 'clear';
       calls.push(what);
       txOf[what] = tx;
-      if (what === 'request') on.request?.();
+      // Not at the mark that an erasure starts, but at one that undoes a request.
+      if (what !== 'start' || opts?.whileRequestedAt !== undefined) on.request?.();
       return true;
     },
     async hardDeleteIfStillDeleted() {
@@ -612,7 +616,8 @@ describe('userPurge: an eligibility hook that fails', () => {
     const r = await w.task.runBatch(ctx(false, { attempts }));
     expect(r).to.deep.include({ processed: 2, failed: 1, skipped: 0 });
     expect(w.published).to.deep.equal([U2]);
-    expect(w.writes).to.deep.equal([U2]);
+    // The mark that it starts, then its request.
+    expect(w.writes).to.deep.equal([U2, U2]);
     expect(r.cursor).to.deep.equal({ org: ORG });
     expect(attempts.attempts(`user:${U1}`)).to.equal(1);
     expect(attempts.attempts(`user:${U2}`)).to.equal(0);
@@ -719,7 +724,7 @@ describe('userPurge: a batch the runner gives up on', () => {
       };
       const r = await w.task.runBatch(ctx());
       expect(r.failed).to.equal(1);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
       expect(w.row?.purge?.attempts).to.equal(purge?.attempts);
     });
   }
@@ -750,7 +755,7 @@ describe('userPurge: a batch the runner gives up on', () => {
       await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
       expect(w.calls).to.not.include('request');
       expect(w.published).to.have.length(0);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
     }
   });
 
@@ -875,7 +880,7 @@ describe('userPurge: a store whose units of work cannot roll back', () => {
       };
       const r = await w.task.runBatch(ctx());
       expect(r.failed).to.equal(1);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
       expect(w.row?.purge?.attempts).to.equal(purge?.attempts);
 
       w.on.publish = undefined;
