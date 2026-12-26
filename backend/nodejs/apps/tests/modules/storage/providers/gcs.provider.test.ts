@@ -64,7 +64,7 @@ const rejection = async (promise: Promise<unknown>): Promise<unknown> =>
 describe('GoogleCloudStorageAdapter', () => {
   afterEach(() => { sinon.restore() })
 
-  it('signs a V4 download link offline with the key, capped at seven days', async () => {
+  it('signs a V4 download link offline with the key, capped at one hour', async () => {
     const adapter = new GoogleCloudStorageAdapter(SETTINGS)
 
     const { data } = await adapter.getSignedUrl(documentAt(STORED), undefined, 'report', 30 * 86400)
@@ -74,11 +74,11 @@ describe('GoogleCloudStorageAdapter', () => {
     expect(decodeURIComponent(url.pathname)).to.equal('/bucket/a b/c.pdf')
     expect(url.searchParams.get('X-Goog-Algorithm')).to.equal('GOOG4-RSA-SHA256')
     expect(url.searchParams.get('X-Goog-Credential')).to.include('sa@proj.iam.gserviceaccount.com')
-    expect(Number(url.searchParams.get('X-Goog-Expires'))).to.be.within(604000, 604800)
+    expect(Number(url.searchParams.get('X-Goog-Expires'))).to.be.within(3590, 3600)
     expect(url.searchParams.get('response-content-disposition')).to.include('attachment')
   })
 
-  it('caps a link signed with the server identity at twelve hours, the life Google guarantees its signing key', async () => {
+  it('caps a link signed with the server identity at one hour', async () => {
     const getSignedUrl = sinon.stub().resolves(['https://signed'])
     const adapter = new GoogleCloudStorageAdapter(
       { bucketName: 'bucket', authMethod: 'applicationDefault' },
@@ -88,7 +88,7 @@ describe('GoogleCloudStorageAdapter', () => {
     await adapter.getSignedUrl(documentAt(STORED), undefined, 'report', 7 * 86400)
 
     const remaining = getSignedUrl.firstCall.args[0].expires - Date.now()
-    expect(remaining).to.be.within(12 * 3600_000 - 5000, 12 * 3600_000)
+    expect(remaining).to.be.within(3600_000 - 5000, 3600_000)
   })
 
   it('signs a create-only upload with the generation condition', async () => {

@@ -366,6 +366,7 @@ from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.env_config import env_int
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
@@ -1440,6 +1441,35 @@ async def _published_record_details(record_id: str, doc: dict | None) -> dict:
     }
 
 
+def _refuse_artifact_not_served(record: Record) -> None:
+    """A staged, temporary or removed artifact is served to nobody, its owner included."""
+    if isinstance(record, ArtifactRecord):
+        from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
+        if not ArtifactDisplayPolicy.is_user_visible_record(record):
+            raise HTTPException(
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail="Record not found",
+            )
+        if record.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
+            # Its content went with the record it was made from: the tombstone has no bytes to serve.
+            raise HTTPException(
+                status_code=HttpStatusCode.GONE.value,
+                detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
+            )
+
+
+async def _authorize_link_read(graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record) -> None:
+    """The reader's check behind a file link, minting it or following it: the same as before a stream, so a link opens
+    nothing the stream refuses. 404 for a record they may not read."""
+    granted = await read_or_503(resolve_read_access(
+        graph_provider, user_id=user_id, org_id=org_id, record=record,
+    ))
+    if granted is None:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+    _refuse_artifact_not_served(record)
+    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
+
+
 async def _refuse_artifact_hidden_from_viewer(
     graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record
 ) -> None:
@@ -2346,13 +2376,7 @@ async def get_signed_url(
 
         mint_user = caller_user or path_user
         if not is_scoped:
-            if not await read_or_503(can_read_record(
-                graph_provider,
-                user_id=mint_user, org_id=caller_org, record=record,
-            )):
-                raise HTTPException(
-                    status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
-                )
+            await _authorize_link_read(graph_provider, caller_org, mint_user, record)
             await refuse_outside_connection(request, graph_provider, caller_org, mint_user, record_id)
 
         additional_claims = {
@@ -2572,13 +2596,8 @@ async def download_file(
                 status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
             )
 
-        if not is_scoped and not await read_or_503(can_read_record(
-            graph_provider,
-            user_id=user_id, org_id=record_org, record=record,
-        )):
-            raise HTTPException(
-                status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
-            )
+        if not is_scoped:
+            await _authorize_link_read(graph_provider, record_org, user_id, record)
 
         connector_id = record.connector_id
         await refuse_hidden_demo_record(
@@ -2671,19 +2690,7 @@ async def _authorize_record_read(
     version = served_version(granted, version)
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
-    if isinstance(record, ArtifactRecord):
-        from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
-        if not ArtifactDisplayPolicy.is_user_visible_record(record):
-            raise HTTPException(
-                status_code=HttpStatusCode.NOT_FOUND.value,
-                detail="Record not found",
-            )
-        if record.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
-            # Its content went with the record it was made from: the tombstone has no bytes to serve.
-            raise HTTPException(
-                status_code=HttpStatusCode.GONE.value,
-                detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
-            )
+    _refuse_artifact_not_served(record)
     await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
     return record, version, org_id, user_id
 
@@ -2858,6 +2865,10 @@ CONVERTIBLE_UPLOAD_EXTENSIONS = frozenset(
 # small while avoiding a thread hop per megabyte on large files.
 _CONVERT_CHUNK_BYTES = 16 * 1024 * 1024
 
+CONVERT_BUFFER_PATH = "/api/v1/record/buffer/convert"
+# The largest file converted for a preview; the request itself is refused a little above it, before it is stored.
+CONVERT_MAX_UPLOAD_BYTES = env_int("CONVERT_MAX_UPLOAD_MB", 200) * 1024 * 1024
+
 # Seconds to allow a single LibreOffice conversion before giving up. Env-configurable
 # because large or complex documents can legitimately take longer than the default.
 try:
@@ -2866,7 +2877,7 @@ except ValueError:
     CONVERT_PDF_TIMEOUT_SECONDS = 60.0
 
 
-@router.post("/api/v1/record/buffer/convert", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.post(CONVERT_BUFFER_PATH, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
 async def get_record_stream(request: Request, file: UploadFile = File(...)) -> StreamingResponse:
     request.query_params.get("from")
     to_format = request.query_params.get("to")
@@ -2895,8 +2906,15 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                     raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Invalid filename")
                 # Stream the upload to disk in bounded chunks so a large upload is
                 # never held in memory in full.
+                size = 0
                 with open(ppt_path, "wb") as f:
                     while chunk := await file.read(_CONVERT_CHUNK_BYTES):
+                        size += len(chunk)
+                        if size > CONVERT_MAX_UPLOAD_BYTES:
+                            raise HTTPException(
+                                status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+                                detail=f"The file is larger than {CONVERT_MAX_UPLOAD_BYTES // (1024 * 1024)} MB, the most that is converted.",
+                            )
                         await asyncio.to_thread(f.write, chunk)
 
                 # A per-request profile stops concurrent conversions from colliding on
@@ -8210,6 +8228,15 @@ def _validate_admin_only(*, is_admin: bool, action: str = "perform this action")
         )
 
 
+def _refuse_anothers_personal(instance: dict[str, Any], user_id: str, action: str) -> None:
+    """A personal connector is its creator's alone, credentials and content: an administrator, or somebody it is
+    shared with, sees it in lists but may not act on it."""
+    if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value, detail=f"Only the creator can {action} this connector"
+        )
+
+
 def _validate_connector_permissions(
     instance: dict[str, Any],
     user_id: str,
@@ -8241,15 +8268,9 @@ def _validate_connector_permissions(
             detail=f"Only administrators can {action} team connectors"
         )
 
-    # Personal connectors: creator or admin can access
-    if scope == ConnectorScope.PERSONAL.value:
-        if created_by != user_id and not is_admin:
-            raise HTTPException(
-                status_code=HttpStatusCode.FORBIDDEN.value,
-                detail=f"Only the creator can {action} this connector"
-            )
+    _refuse_anothers_personal(instance, user_id, action)
     # For any scope: non-creator non-admins cannot access
-    elif created_by != user_id and not is_admin:
+    if created_by != user_id and not is_admin:
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail=f"Only the creator or an administrator can {action} this connector"
@@ -8721,6 +8742,7 @@ async def get_oauth_authorization_url(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator or an administrator can get OAuth authorization URL for this connector"
             )
+        _refuse_anothers_personal(instance, user_id, "sign in to")
 
         # Verify OAuth support
         auth_type = (instance.get("authType") or "").upper()
@@ -8973,6 +8995,8 @@ async def handle_oauth_callback(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator or an administrator can handle OAuth callback for this connector"
             )
+        # Before the exchange: it stores the new credentials over the owner's.
+        _refuse_anothers_personal(instance, user_id, "sign in to")
         # Bound only after the checks above (as the toolset callback does): a state naming a connector the
         # caller may not use never puts its id on a line.
         bind_request_log_fields(request, connector_id=connector_id, connector_type=connector_type)

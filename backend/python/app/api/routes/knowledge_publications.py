@@ -156,7 +156,7 @@ async def list_publications(
     publications, caller = await _context(request)
     try:
         found = await publications.list_for_container(caller, container_id(container_kind, container_key))
-    except PublicationRefused as error:
+    except (PublicationRefused, PublicationStoreError) as error:
         raise _http(error) from error
     return PublicationList(publications=[view(p) for p in found])
 

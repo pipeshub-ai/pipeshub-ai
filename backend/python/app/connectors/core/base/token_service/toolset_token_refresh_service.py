@@ -12,7 +12,10 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
-    from app.connectors.core.base.token_service.oauth_service import OAuthConfig
+    from app.connectors.core.base.token_service.oauth_service import (
+        OAuthConfig,
+        OAuthProvider,
+    )
 
 from app.config.configuration_service import (
     NO_CHANGE,
@@ -24,7 +27,11 @@ from app.connectors.core.base.token_service.oauth_service import (
     RefreshConfigError,
     RefreshTokenInvalidError,
 )
-from app.connectors.core.base.token_service.refresh_store import credentials_mutator
+from app.connectors.core.base.token_service.refresh_store import (
+    cancel_and_wait,
+    credentials_mutator,
+    finish_before_cancel,
+)
 from app.connectors.core.base.token_service.token_refresh_service import (
     CredentialRemovedError,
     CredentialSaveError,
@@ -112,6 +119,8 @@ class ToolsetTokenRefreshService:
         self._graph_provider: Any = None  # unused here; a subclass may read it
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
+        self._background_tasks: list[asyncio.Task] = []
+        self._cancelled_timers: set[asyncio.Task] = set()  # until each has ended: one may still be saving its token
         self._running = False
         self._refresh_lock = asyncio.Lock()  # Prevent concurrent refresh operations
         self._processing_toolsets: set = set()  # Track toolsets currently being processed to prevent recursion
@@ -165,26 +174,40 @@ class ToolsetTokenRefreshService:
         self.logger.info("Starting toolset token refresh service")
 
         # Start refresh tasks for all authenticated toolsets
-        if wait_for_initial_refresh:
-            await self._refresh_all_tokens()
-        else:
-            spawn_detached(self._refresh_all_tokens())
+        first_scan = spawn_detached(self._refresh_all_tokens())
+        self._background_tasks.append(first_scan)
+        if wait_for_initial_refresh and not await self._first_scan_ended(first_scan):
+            return
 
         # Start periodic refresh check
-        spawn_detached(self._periodic_refresh_check())
+        self._background_tasks.append(spawn_detached(self._periodic_refresh_check()))
 
         # Start periodic lock cleanup
-        spawn_detached(self._cleanup_old_locks())
+        self._background_tasks.append(spawn_detached(self._cleanup_old_locks()))
+
+    async def _first_scan_ended(self, scan: asyncio.Task) -> bool:
+        """Wait for the scan start() began. False when stop() ran meanwhile, so start() arms no loop after it."""
+        try:
+            await asyncio.wait({scan})
+        except asyncio.CancelledError:
+            scan.cancel()
+            raise
+        if scan not in self._background_tasks:  # stop() forgets every task it cancels
+            return False
+        self._background_tasks.remove(scan)
+        scan.result()
+        return True
 
     async def stop(self) -> None:
         """Stop the toolset token refresh service"""
         self._running = False
 
-        # Cancel all refresh tasks
-        for task in self._refresh_tasks.values():
-            task.cancel()
-
+        # The first scan and the loops too, not only the per-toolset refreshes: `_running` is read
+        # only at a loop's next turn, so one asleep or mid-scan would run on after stop() returns.
+        tasks = [*self._background_tasks, *self._refresh_tasks.values()]
+        self._background_tasks.clear()
         self._refresh_tasks.clear()
+        await cancel_and_wait(tasks, self.logger, already_cancelled=tuple(self._cancelled_timers))
         self.logger.info("Toolset token refresh service stopped")
 
     async def _cleanup_old_locks(self) -> None:
@@ -896,91 +919,106 @@ class ToolsetTokenRefreshService:
         )
 
         try:
-            # 5. Perform the token refresh
-            new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
-            await lock.ensure_held()
-
-            # 6. Store it, retrying a failed write. Each try re-reads the record: it may have been removed or signed in
-            # again while the provider answered, and neither may be overwritten with this refresh's copy.
-            max_retries = TOKEN_REFRESH_MAX_RETRIES
-            retry_delay = INITIAL_RETRY_DELAY
-            last_error = None
-            superseded: dict[str, Any] = {}
-
-            def store(current: Any) -> Any:  # noqa: ANN401
-                superseded.clear()
-                if not isinstance(current, dict):
-                    raise CredentialRemovedError(f"The toolset credential at {config_path} was removed while it was being refreshed")
-                stored = current.get("credentials") or {}
-                if token_pair(stored) == (new_token.access_token, new_token.refresh_token):
-                    superseded["settled"] = True
-                    return NO_CHANGE  # an earlier write of this refresh holds them
-                if token_pair(stored) != token_pair(read_credentials):
-                    # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
-                    if not stored.get("access_token"):
-                        raise CredentialRemovedError(f"The toolset credential at {config_path} was signed out while it was being refreshed")
-                    superseded["credentials"] = stored
-                    superseded["settled"] = True
-                    return NO_CHANGE
-                return {**current, "credentials": new_token.to_dict(), "updatedAt": get_epoch_timestamp_in_ms()}
-
-            for attempt in range(max_retries):
-                # Add pre-write delay on retries to ensure previous write/verification completes
-                if attempt > 0:
-                    await asyncio.sleep(0.1)
-
-                try:
-                    # Settled without a write: this refresh's copy, or newer credentials, are stored already.
-                    success = await update_config_changed(self.configuration_service, config_path, store) or bool(
-                        superseded.get("settled")
-                    )
-                    if "credentials" in superseded:
-                        refresh.reason = "superseded"
-                        self._invalid_refresh_failures.pop(config_path, None)
-                        return OAuthToken.from_dict(superseded["credentials"])
-
-                    if success:
-                        self.logger.debug("Stored the refreshed credentials", extra={"attempt": attempt + 1})
-
-                        # Add small delay after successful write to ensure verification completes
-                        # This prevents interference if another operation starts immediately
-                        await asyncio.sleep(0.05)
-                        break  # Success!
-
-                    # set_config returned False (verification failed)
-                    last_error = "Verification failed"
-                    self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt + 1})
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(retry_delay)
-                        retry_delay *= 2  # Exponential backoff
-
-                except CredentialRemovedError:
-                    raise
-                except Exception as e:
-                    last_error = str(e)
-                    self.logger.warning(
-                        "Saving the refreshed credentials failed",
-                        extra={"attempt": attempt + 1, "error_type": type(e).__name__},
-                    )
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(retry_delay)
-                        retry_delay *= 2
-            else:
-                # All retries exhausted
-                raise CredentialSaveError(
-                    f"Failed to save refreshed credentials for {config_path} "
-                    f"after {max_retries} attempts. Last error: {last_error}"
-                )
-            # Update last refresh time to prevent duplicate refreshes
-            self._last_refresh_time[config_path] = time.time()
-            self.logger.debug(f"Updated last refresh time for {config_path}")
-
-            self._invalid_refresh_failures.pop(config_path, None)
-
-            return new_token
+            return await finish_before_cancel(
+                self._exchange_and_save(config_path, oauth_provider, refresh_token, read_credentials, refresh, lock),
+                refresh,
+            )
         finally:
             # Always clean up OAuth provider
             await oauth_provider.close()
+
+    async def _exchange_and_save(
+        self,
+        config_path: str,
+        oauth_provider: "OAuthProvider",
+        refresh_token: str,
+        read_credentials: dict,
+        refresh: Attempt,
+        lock: HeldLock,
+    ) -> OAuthToken:
+        """Spend the refresh token and save what the provider answered; returns the token now in force."""
+        # 5. Perform the token refresh
+        new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
+        await lock.ensure_held()
+
+        # 6. Store it, retrying a failed write. Each try re-reads the record: it may have been removed or signed in
+        # again while the provider answered, and neither may be overwritten with this refresh's copy.
+        max_retries = TOKEN_REFRESH_MAX_RETRIES
+        retry_delay = INITIAL_RETRY_DELAY
+        last_error = None
+        superseded: dict[str, Any] = {}
+
+        def store(current: Any) -> Any:  # noqa: ANN401
+            superseded.clear()
+            if not isinstance(current, dict):
+                raise CredentialRemovedError(f"The toolset credential at {config_path} was removed while it was being refreshed")
+            stored = current.get("credentials") or {}
+            if token_pair(stored) == (new_token.access_token, new_token.refresh_token):
+                superseded["settled"] = True
+                return NO_CHANGE  # an earlier write of this refresh holds them
+            if token_pair(stored) != token_pair(read_credentials):
+                # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
+                if not stored.get("access_token"):
+                    raise CredentialRemovedError(f"The toolset credential at {config_path} was signed out while it was being refreshed")
+                superseded["credentials"] = stored
+                superseded["settled"] = True
+                return NO_CHANGE
+            return {**current, "credentials": new_token.to_dict(), "updatedAt": get_epoch_timestamp_in_ms()}
+
+        for attempt in range(max_retries):
+            # Add pre-write delay on retries to ensure previous write/verification completes
+            if attempt > 0:
+                await asyncio.sleep(0.1)
+
+            try:
+                # Settled without a write: this refresh's copy, or newer credentials, are stored already.
+                success = await update_config_changed(self.configuration_service, config_path, store) or bool(
+                    superseded.get("settled")
+                )
+                if "credentials" in superseded:
+                    refresh.reason = "superseded"
+                    self._invalid_refresh_failures.pop(config_path, None)
+                    return OAuthToken.from_dict(superseded["credentials"])
+
+                if success:
+                    self.logger.debug("Stored the refreshed credentials", extra={"attempt": attempt + 1})
+
+                    # Add small delay after successful write to ensure verification completes
+                    # This prevents interference if another operation starts immediately
+                    await asyncio.sleep(0.05)
+                    break  # Success!
+
+                # set_config returned False (verification failed)
+                last_error = "Verification failed"
+                self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt + 1})
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2  # Exponential backoff
+
+            except CredentialRemovedError:
+                raise
+            except Exception as e:
+                last_error = str(e)
+                self.logger.warning(
+                    "Saving the refreshed credentials failed",
+                    extra={"attempt": attempt + 1, "error_type": type(e).__name__},
+                )
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2
+        else:
+            # All retries exhausted
+            raise CredentialSaveError(
+                f"Failed to save refreshed credentials for {config_path} "
+                f"after {max_retries} attempts. Last error: {last_error}"
+            )
+        # Update last refresh time to prevent duplicate refreshes
+        self._last_refresh_time[config_path] = time.time()
+        self.logger.debug(f"Updated last refresh time for {config_path}")
+
+        self._invalid_refresh_failures.pop(config_path, None)
+
+        return new_token
 
     async def _handle_refresh_token_invalid(self, config_path: str, error: Exception) -> None:
         """Deactivate the toolset after MAX_REFRESH_TOKEN_INVALID_FAILURES consecutive rejections."""
@@ -1275,6 +1313,8 @@ class ToolsetTokenRefreshService:
 
         # Cancel the task
         old_task.cancel()
+        self._cancelled_timers.add(old_task)
+        old_task.add_done_callback(self._cancelled_timers.discard)
         self.logger.info(f"Cancelled existing refresh task for toolset {config_path}")
 
         # Remove from tracking IMMEDIATELY (don't wait for task to finish)
