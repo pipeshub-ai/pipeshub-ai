@@ -146,7 +146,7 @@ async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection
     the bump alone leaves the connector not current until a full pass."""
     graph = tx_store.graph_provider
     try:
-        new = await graph.increment_node_field(connector_id, CollectionNames.APPS.value, GENERATION_KEY, tx_store.txn)
+        new = await graph.increment_node_field(connector_id, CollectionNames.APPS.value, GENERATION_KEY, transaction=tx_store.txn)
         if new is not None and roots and not tx_store.explicit:
             await _add_roots(graph, connector_id, roots, new, tx_store.txn)
         elif new is not None and roots:

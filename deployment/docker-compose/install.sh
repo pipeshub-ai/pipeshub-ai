@@ -275,7 +275,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
-              SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
+              SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST DOCKER_DEFAULT_PLATFORM MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
@@ -746,7 +746,9 @@ Options:
       --version TAG    Pin a specific image tag (e.g. 0.7.0, latest, slim)
       --build          Build image locally from source instead of pulling from Docker Hub
       --no-pull        Do not refresh the image; start from the locally cached one
-                       (air-gapped hosts, or to keep a known-good/old image)
+                       (air-gapped hosts, or to keep a known-good/old image). With every
+                       image cached it builds none either, unless the migration image was
+                       built from another checkout: that one is rebuilt from this checkout
       --offline-bundle MANIFEST
                        Air-gapped install from the release's offline bundle: checks its
                        signature offline (needs cosign on the host), then each file's
@@ -7913,9 +7915,130 @@ mark_started() {
 }
 
 # The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
-compose_up()        { mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
-                      mark_started
-                      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
+compose_up() {
+  mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
+  mark_started
+  docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
+}
+_UP_ARGS=()
+# "IMAGE PLATFORM CONTEXT DOCKERFILE PULL_POLICY" for each service Compose would start, tab-separated (a checkout's path
+# may hold spaces), "-" for a blank field: PLATFORM is the service's own, and CONTEXT and DOCKERFILE its build's. A service with
+# no image is the one Compose builds and names PROJECT-SERVICE. The canonical `config` output is read: service names
+# at two spaces under `services:`, their keys at four, the build's at six, and a long path folded at a space onto
+# lines indented deeper, which YAML joins with one space.
+compose_images_and_platforms() {
+  local config
+  config="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null)" || return 1
+  awk -v project="$PROJECT_NAME" -v OFS='\t' '
+    function value(line) { sub(/^ +[a-z_]+: */, "", line); gsub(/^["\047]|["\047]$/, "", line); return line }
+    function or_dash(v) { return v != "" ? v : "-" }
+    function flush() {
+      if (svc != "") print (img != "" ? img : project "-" svc), or_dash(plat), or_dash(ctx), or_dash(df), or_dash(pull)
+      svc = ""; img = ""; plat = ""; ctx = ""; df = ""; pull = ""; in_build = 0; fold = ""
+    }
+    /^[^ ]/ { flush(); in_services = ($0 == "services:"); next }
+    !in_services { next }
+    /^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); next }
+    /^    [^ ]/ { in_build = ($0 == "    build:"); fold = "" }
+    /^    image:/ { img = value($0) }
+    /^    platform:/ { plat = value($0) }
+    /^    pull_policy:/ { pull = value($0) }
+    in_build && /^      [^ ]/ { fold = "" }
+    in_build && /^      context:/ { ctx = value($0); fold = "ctx" }
+    in_build && /^      dockerfile:/ { df = value($0); fold = "df" }
+    in_build && fold != "" && /^        +[^ ]/ { line = $0; sub(/^ +/, "", line); if (fold == "ctx") ctx = ctx " " line; else df = df " " line }
+    END { flush() }' <<<"$config"
+}
+
+# Whether two OS/ARCH[/VARIANT] platforms name the same one. The kernel's names for an architecture are Docker's, and
+# the default variant is dropped as containerd does (amd64 v1, arm64 v8), so an image with no recorded variant is the
+# default one, never any variant: an amd64 image is not amd64/v3.
+platforms_match() { # args: wanted have
+  local p os arch var keys=()
+  for p in "$1" "$2"; do
+    IFS=/ read -r os arch var <<<"$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
+    case "$arch" in x86_64 | x86-64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+    case "$arch/$var" in amd64/v1 | arm64/8 | arm64/v8 | arm64/v8.0) var="" ;; esac
+    keys+=("$os/$arch/$var")
+  done
+  [[ "${keys[0]}" == "${keys[1]}" ]]
+}
+
+# Whether IMAGE is on this host for PLATFORM (any platform when blank). A tag inspects fine when it holds only another
+# platform's image, which Compose then refuses to start for a service that asks for its own. Docker 28.1 (API 1.49)
+# answers for one platform, and its answer stands. Only a CLI without the flag ("unknown flag") or an engine before
+# API 1.49 ("requires API version") has the image's own platform compared instead. args: image platform
+image_on_host() {
+  local have err
+  [[ -n "$2" ]] || { docker image inspect "$1" >/dev/null 2>&1; return; }
+  err="$(docker image inspect --platform "$2" "$1" 2>&1 >/dev/null)" && return 0
+  [[ "$err" == *"unknown flag"* || "$err" == *"requires API version"* ]] || return 1
+  have="$(docker image inspect --format '{{.Os}}/{{.Architecture}}/{{.Variant}}' "$1" 2>/dev/null)" || return 1
+  platforms_match "$2" "$have"
+}
+
+# PATH with its folder resolved (".", "..", "//" and links), relative to DIR unless absolute. args: dir path
+resolved_path() {
+  local p="$2" d
+  [[ "$p" == /* ]] || p="$1/$p"
+  d="$(CDPATH='' cd -- "$(dirname -- "$p")" 2>/dev/null && pwd -P)" || return 1
+  printf '%s/%s\n' "$d" "$(basename -- "$p")"
+}
+
+# Whether the migration image IMAGE was built from this checkout: the digest its build stamped (backend/db/Dockerfile)
+# is the one db/source-digest.sh gives the files the Dockerfile's source stage takes from CONTEXT. The tag alone is
+# shared by every project on the Docker host and by older checkouts. Returns 2 when this checkout's digest cannot be
+# taken (exporting the source stage needs BuildKit and a readable checkout), which reloading the image cannot fix.
+# args: image platform context dockerfile-path
+migrate_image_is_this_checkouts() {
+  local out want have cid
+  out="$(mktemp -d)" || return 2
+  want="$(docker build --quiet --file "$4" --target source --output "type=local,dest=$out" "$3" </dev/null >/dev/null 2>&1 \
+    && sh "$3/backend/db/source-digest.sh" "$out/app" 2>/dev/null)"
+  rm -rf "$out"
+  [[ -n "$want" ]] || return 2
+  # The stamp is copied out of a created, never started, container: no process from an image not yet trusted runs.
+  cid="$(docker create --pull=never --network none ${2:+--platform "$2"} "$1" </dev/null 2>/dev/null)" || return 1
+  have="$(docker cp "$cid:/app/source-sha256" - </dev/null 2>/dev/null | tar -xOf - 2>/dev/null)"
+  docker rm "$cid" </dev/null >/dev/null 2>&1 || true
+  [[ -n "$have" && "$have" == "$want" ]]
+}
+
+# args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for
+# the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), and the migration
+# image built from this checkout (each platform's, as one tag holds an image per platform), it builds none. Compose
+# rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an offline host lacks,
+# so --no-build is passed only when every such image is the checked migration image. An image that is missing, from
+# another checkout or not checked is still pulled or built, as before.
+no_build_when_images_cached() {
+  _UP_ARGS=()
+  [[ "$1" != true ]] || return 0
+  local images img platform ctx df pull key recipe rc checked="" missing="" other="" unread="" unchecked=""
+  images="$(compose_images_and_platforms)" || return 0
+  while IFS=$'\t' read -r img platform ctx df pull; do
+    [[ "$platform" != - ]] || platform=""
+    platform="${platform:-${DOCKER_DEFAULT_PLATFORM:-}}"
+    [[ -n "$img" ]] || continue
+    key="$img${platform:+ ($platform)}"
+    if ! image_on_host "$img" "$platform"; then missing+=" $key"; continue; fi
+    [[ "$df" != - ]] || df=Dockerfile
+    recipe=""; [[ "$ctx" == - ]] || recipe="$(resolved_path "$ctx" "$df")" || recipe=""
+    if [[ -n "$recipe" && "$recipe" == "$(resolved_path "$ctx" backend/db/Dockerfile)" ]]; then
+      # the migration job and its workers run one image: checked once per platform
+      [[ " $checked " != *" $img@$platform "* ]] || continue
+      checked+=" $img@$platform"
+      rc=0; migrate_image_is_this_checkouts "$img" "$platform" "$ctx" "$recipe" || rc=$?
+      case "$rc" in 0) ;; 2) unread+=" $key" ;; *) other+=" $key" ;; esac
+    elif [[ "$pull" == build ]]; then
+      unchecked+=" $key"
+    fi
+  done <<<"$images"
+  [[ -z "$missing" ]] || warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
+  [[ -z "$other" ]] || warn "Built from another checkout:${other}. Compose builds it from this one, which needs the internet; on an air-gapped host, build it from this checkout and docker load it first (air-gapped-install.md)."
+  [[ -z "$unread" ]] || warn "Could not check that${unread} was built from this checkout: exporting its source needs BuildKit (the docker buildx plugin) and a readable checkout, not the internet. Compose builds it, which needs the internet; on an air-gapped host, install the buildx plugin (and do not set DOCKER_BUILDKIT=0) and run again (air-gapped-install.md)."
+  [[ -z "$unchecked" ]] || warn "Cannot check that${unchecked} was built from this checkout: Compose rebuilds it on every up (pull_policy: build), and only the migration image records its source. Compose builds it, which needs the internet; on an air-gapped host, set its pull_policy to missing in your override so the loaded image is used (air-gapped-install.md)."
+  [[ -n "$missing$other$unread$unchecked" ]] || _UP_ARGS=(--no-build)
+}
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -8496,6 +8619,7 @@ else
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   prefetch_private_models
   info "Starting containers..."
+  no_build_when_images_cached "$_DO_PULL"
   prepare_local_model_server
   remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up"; then

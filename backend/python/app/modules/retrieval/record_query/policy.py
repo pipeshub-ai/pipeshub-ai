@@ -6,6 +6,8 @@ record; ``number_class`` holds the labels of the numbers themselves.
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 # Distinct group keys one query holds in memory; past it new keys go to the other group and the groups are labelled.
 MAX_GROUP_KEYS = 10_000
 # Records named in linked_to that the zero guard counts sub-items for; the rest get no pointer line.
@@ -101,6 +103,24 @@ STOPPED_BEFORE_ANY_MSG = (
 )
 
 
+# --- the text step ---------------------------------------------------------------------------------------------------
+
+
+class TextStep(StrEnum):
+    """What a record query's text step did. ``WORDS_ONLY``: the search by meaning did not answer in time, so the same search ranked
+    by its sparse (word) leg alone; such a ranking is never scored or shown as one by meaning."""
+
+    RAN = "ran"
+    WORDS_ONLY = "words_only"
+    DID_NOT_RUN = "did_not_run"
+    NARROW_TO_RANK = "narrow_to_rank"
+
+
+# Said before a ``WORDS_ONLY`` ranking, ahead of the line that says what it ranks over.
+WORDS_ONLY_RANKING = ("Ranked by the question's words only: the search by meaning did not answer in time, so this order "
+                      "matches words, not meaning.")
+
+
 def count_text(n: int, *, complete: bool) -> str:
     """A count as a line states it: exact, or a lower bound."""
     return str(n) if complete else f"at least {n}"
@@ -129,6 +149,8 @@ __all__ = [
     "TOP_GROUPS_CAPPED",
     "UNDECLARED_ROOT_MSG",
     "UNDECLARED_ZERO",
+    "WORDS_ONLY_RANKING",
+    "TextStep",
     "archived_not_counted",
     "archived_not_listed",
     "count_text",
