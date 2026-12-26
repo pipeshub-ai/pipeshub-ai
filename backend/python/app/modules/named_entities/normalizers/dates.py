@@ -23,7 +23,7 @@ from app.modules.named_entities.domain.values import DateRangeValue, DurationVal
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from dateparser.conf import Settings
     from dateparser.date import DateDataParser
@@ -97,6 +97,29 @@ class NormalizationContext:
     # reference time. Only where that time is when the text was written: a record's
     # creation, never an upload's (its own date comes from its content, afterwards).
     anchor_years: bool = False
+    # Read "07/03/2026" as March 7, not July 3 (``writes_day_first``).
+    day_first: bool = False
+
+
+# A date in numbers with its year last: "26/08/2026", "7-3-26". Dots are left out: a dotted date is day first anywhere.
+_YEAR_LAST = re.compile(r"(?<![\d/.-])(\d{1,2})([/-])(\d{1,2})\2(?:\d{4}|\d{2})(?![\d/])")
+# Languages whose own order for such a date is not day first, or not one order.
+_NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
+
+
+def writes_day_first(texts: Sequence[str]) -> bool:
+    """Whether a document writes the day before the month. A date that reads only one way settles it ("26/08/2026"),
+    else the document's language does."""
+    dates = [(int(found[1]), int(found[3])) for text in texts for found in _YEAR_LAST.finditer(text)]
+    if not dates:
+        return False
+    day_first = any(31 >= first > 12 >= second for first, second in dates)
+    month_first = any(31 >= second > 12 >= first for first, second in dates)
+    if day_first != month_first:
+        return day_first
+    from app.modules.parsers.text_splitting import detect_language
+
+    return detect_language("\n".join(texts)) not in _NOT_DAY_FIRST
 
 
 def _zone(name: str) -> ZoneInfo:
@@ -608,25 +631,28 @@ _DATEPARSER_SETTINGS = {
 _DATEPARSER_LOCK = threading.Lock()
 
 
-@lru_cache(maxsize=1)
-def _dateparser_engine() -> tuple[DateDataParser, Settings]:
-    """One parser for every reference time. dateparser keys its per-locale word
+@lru_cache(maxsize=2)
+def _dateparser_engine(*, day_first: bool) -> tuple[DateDataParser, Settings]:
+    """One parser for every reference time, per date order. dateparser keys its per-locale word
     and regex caches on the whole settings, so a base passed in the settings
     rebuilt them, and registered new settings, for every record. The base is set
     on the shared settings under the lock instead: no dateparser cache reads it."""
     from dateparser.conf import settings
     from dateparser.date import DateDataParser
 
-    shared = settings.replace(mod_settings=dict(_DATEPARSER_SETTINGS), **_DATEPARSER_SETTINGS)
+    chosen = {**_DATEPARSER_SETTINGS, "DATE_ORDER": "DMY"} if day_first else _DATEPARSER_SETTINGS
+    shared = settings.replace(mod_settings=dict(chosen), **chosen)
     return DateDataParser(settings=shared), shared
 
 
-def _parse_date_uncached(text: str, base: datetime) -> datetime | None:
-    parser, shared = _dateparser_engine()
+def _parse_date_uncached(text: str, base: datetime, *, day_first: bool = False) -> datetime | None:
+    parser, shared = _dateparser_engine(day_first=day_first)
     with _DATEPARSER_LOCK:
         shared.RELATIVE_BASE = base
         data = parser.get_date_data(text)
-    return data["date_obj"] if data else None
+    parsed = data["date_obj"] if data else None
+    # "08/26/2026" has no day-first reading: read it as any other document's.
+    return _parse_date_uncached(text, base) if parsed is None and day_first else parsed
 
 
 # Only a fixed reference time is memoized: without one the base is "now", which never repeats.
@@ -641,10 +667,10 @@ def _dateparser(text: str, kind: EntityKind, ctx: NormalizationContext) -> DateR
     tz = _zone(ctx.tz)
     if ctx.reference_time_ms:
         base = datetime.fromtimestamp(ctx.reference_time_ms / 1000, tz=UTC).astimezone(tz)
-        parsed = _parse_date(text, base.replace(tzinfo=None))
+        parsed = _parse_date(text, base.replace(tzinfo=None), day_first=ctx.day_first)
     else:
         base = datetime.now(tz)
-        parsed = _parse_date_uncached(text, base.replace(tzinfo=None))
+        parsed = _parse_date_uncached(text, base.replace(tzinfo=None), day_first=ctx.day_first)
     if parsed is None:
         return None
     start = parsed.replace(tzinfo=tz)

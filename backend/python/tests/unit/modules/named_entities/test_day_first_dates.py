@@ -1,0 +1,59 @@
+"""A date written in numbers is read in the order the document writes its dates."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.models.blocks import Block, BlockType, DataFormat
+from app.modules.named_entities.domain.kinds import EntityKind
+from app.modules.named_entities.extractor import (
+    NamedEntityExtractor,
+    NamedEntityRequest,
+)
+from app.modules.named_entities.normalizers.dates import (
+    NormalizationContext,
+    normalize_temporal,
+    writes_day_first,
+)
+
+pytest.importorskip("dateparser")
+
+ITALIAN = "Il presente contratto di fornitura decorre dal 07/03/2026 e ha durata di dodici mesi, salvo disdetta scritta."
+ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twelve months unless either party ends it."
+
+
+@pytest.mark.parametrize(("texts", "expected"), [
+    ([ITALIAN], True),
+    ([ENGLISH], False),
+    ([ENGLISH, "Signed on 26/08/2026."], True),  # its own dates settle it before its language does
+    ([ITALIAN, "Consegna 08/26/2026."], False),
+    ([ITALIAN, "Rif. 26/08/2026, invoice 08/26/2026."], True),  # they disagree, so the language does
+    (["Il contratto decorre dal 7 marzo 2026."], False),  # nothing to settle
+    ([ENGLISH, "Sort code 12-34-56."], False),  # not a date
+    ([], False),
+])
+def test_the_order_a_document_writes_its_dates_in(texts: list[str], expected: bool) -> None:
+    assert writes_day_first(texts) is expected
+
+
+@pytest.mark.parametrize(("surface", "day"), [
+    ("07/03/2026", "2026-03-07"),
+    ("7/3/26", "2026-03-07"),
+    ("07-03-2026", "2026-03-07"),
+    ("07/03/2026 14:30", "2026-03-07"),
+    ("26/08/2026", "2026-08-26"),
+    ("08/26/2026", "2026-08-26"),  # no day-first reading
+    ("2026-03-07", "2026-03-07"),
+    ("March 7, 2026", "2026-03-07"),
+    ("7 marzo 2026", "2026-03-07"),
+])
+def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
+    value = normalize_temporal(EntityKind.DATE, surface, NormalizationContext(day_first=True))
+    assert value is not None and value.timex[:10] == day
+
+
+@pytest.mark.parametrize(("text", "day"), [(ITALIAN, "2026-03-07"), (ENGLISH, "2026-07-03")])
+async def test_extraction_reads_the_documents_order(text: str, day: str) -> None:
+    block = Block(id="b0", index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=text)
+    extraction = await NamedEntityExtractor().extract(NamedEntityRequest(blocks=[block]))
+    assert [e.value.timex[:10] for e in extraction.entities if e.kind is EntityKind.DATE] == [day]
