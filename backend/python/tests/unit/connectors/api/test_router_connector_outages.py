@@ -472,9 +472,9 @@ def _github(status: int) -> GitHubTeamsConnector:
 
 def _gitlab(error: Exception) -> GitLabConnector:
     data_source = GitLabDataSource.__new__(GitLabDataSource)
-    data_source._sdk = MagicMock(auth=MagicMock(side_effect=error))
+    data_source._sdk = MagicMock(auth=MagicMock(side_effect=error), http_get=MagicMock(side_effect=error))
     return _bare(GitLabConnector, data_source=data_source, runtime=MagicMock(
-        refresh_token_if_needed=AsyncMock(), call_with_auth_retry=AsyncMock(side_effect=lambda op: op())))
+        refresh_token_if_needed=AsyncMock(), call_with_auth_retry=AsyncMock(side_effect=lambda op, **_: op())))
 
 
 def _snowflake(status: int, sql_state: str | None = None) -> SnowflakeConnector:

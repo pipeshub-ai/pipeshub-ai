@@ -74,6 +74,8 @@ class GitLabResponse(BaseModel):
     # ``RateLimit-Remaining`` and the seconds until ``RateLimit-Reset`` of the answer, when GitLab sent them.
     rate_limit_remaining: int | None = None
     rate_limit_reset_in: float | None = None
+    # The failure behind ``error`` when GitLab gave no answer at all: only its type tells an outage from a refusal.
+    cause: Any | None = Field(default=None, exclude=True, repr=False)
 
     def to_dict(self) -> dict[str, Any]:  # type: ignore
         return self.model_dump()

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors, RecordTypes
+from app.connectors.core.base.data_processor.source_accounts import account_node_id
 from app.connectors.sources.gitlab.constants import PSEUDO_USER_GROUP_PREFIX
 from app.connectors.sources.gitlab.listing import WholePages
 from app.models.entities import AppUserGroup
@@ -86,6 +87,7 @@ _REMOVALS_NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000
 _READ_CHUNK = 1000
 _PRINCIPAL_COLLECTIONS = frozenset({
     CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value,
+    CollectionNames.SOURCE_ACCOUNTS.value,
 })
 
 
@@ -100,10 +102,16 @@ class _Ticket:
     # The wanted grant behind each wanted edge, for a ticket whose stored grants may only be added to.
     wanted_by_edge: dict[tuple[str, str], Permission] = field(default_factory=dict)
     lookup_failed: bool = False
+    # Only the token's own account could not be looked up: its grant is held, everybody else's is still checked.
+    own_lookup_failed: bool = False
     add_only: bool = False
     # On a ticket that may only gain grants: the grants of ids it names who no longer read the project.
     left: list[Permission] = field(default_factory=list)
     left_principals: set[str] = field(default_factory=set)
+
+    @property
+    def holders(self) -> set[str]:
+        return {principal for principal, _ in self.stored}
 
     @property
     def removals(self) -> set[tuple[str, str]]:
@@ -117,7 +125,7 @@ class _Ticket:
     def new_principal_adds(self) -> set[tuple[str, str]]:
         """Wanted edges from principals with no stored edge: every store writes one edge per principal and record, so
         adding one for a principal that has an edge would rewrite that edge's role."""
-        held = {principal for principal, _ in self.stored}
+        held = self.holders
         return {edge for edge in self.adds if edge[0] not in held}
 
     @property
@@ -146,6 +154,12 @@ def _edge_principal(edge: dict) -> str | None:
             return None
         collection, key = source.split("/")
     return f"{collection}/{key}" if collection in _PRINCIPAL_COLLECTIONS and key and "/" not in key else None
+
+
+def _account_grant(address: str, gitlab_id: str) -> Permission:
+    """A confidential issue's grant to one GitLab account, by its address. It names the account, or a grant to an address
+    that belonged to another account before would reach nobody."""
+    return Permission(email=address, external_id=gitlab_id, type=PermissionType.OWNER, entity_type=EntityType.USER)
 
 
 class GitLabProjectsPermissionsMixin:
@@ -309,9 +323,12 @@ class GitLabProjectsPermissionsMixin:
         # it to direct members drops people who arrive through the group, a filter
         # that omitted an ancestor, or a project/group share. Work items inherit the
         # project, so a duplicate grant is harmless and a missing one hides the folder.
+        # Only an admin or an auditor reads the project without a membership: for any other token the injected row is
+        # not one, so the token's account that left the project keeps no confidential issue it wrote.
+        readers = dict_member if c._is_admin or c._is_auditor else dict(dict_member)
         if c._creator_token_view:
             c.users._inject_creator_member_into(dict_member)
-        c._project_reader_ids[int(project_id)] = project_reader_ids(dict_member.values())
+        c._project_reader_ids[int(project_id)] = project_reader_ids(readers.values())
         c._project_readers_unknown.discard(int(project_id))
 
         permission_project_level: list[Permission] = []
@@ -374,7 +391,7 @@ class GitLabProjectsPermissionsMixin:
                 (merge_requests_record_group, permission_merge_requests_level),
             ]
         )
-        await self._rejudge_confidential_exceptions(project, list(dict_member.values()))
+        await self._rejudge_confidential_exceptions(project, list(readers.values()))
 
     async def _exception_holder_permission(self, user_id: str) -> Permission | None:
         """The grant a confidential issue's author or assignee gets; None for none."""
@@ -382,19 +399,18 @@ class GitLabProjectsPermissionsMixin:
         return found if isinstance(found, Permission) else None
 
     async def _exception_holder(self, user_id: str) -> Permission | _NotTheirs | None:
-        """The grant a confidential issue's author or assignee gets. The token's own accounts are never looked up: an
-        account the creator was once linked under can answer a previous authenticator. A GitLab id the token signed in
-        as before is looked up, but its user counts only when their address is one GitLab showed for that account: on
-        this run's row, or from GET /user while the token signed in as it. ``NOT_THEIRS`` when the id answers a user
-        under another address: the account's own user may still hold a grant, which is then not removed."""
+        """The grant a confidential issue's author or assignee gets. The link of an account the token signs in as, or
+        signed in as before, can answer a previous authenticator, so its user counts only when their address is one
+        GitLab showed for that account: from GET /user while the token signed in as it and, for a former one, on this
+        run's row. ``NOT_THEIRS`` when the id answers a user under another address: the account's own user may still
+        hold a grant, which is then not removed."""
         # Defined beside ProjectsSync, whose module imports this one.
         from app.connectors.sources.gitlab.projects import PrincipalLookupError
 
         c = self.c
-        if user_id in c.current_token_ids():
-            return None
-        if user_id in (c.retired_token_ids() or set()):
-            shown = c.retired_token_addresses(user_id)
+        current = user_id in c.current_token_ids()
+        if current or user_id in (c.retired_token_ids() or set()):
+            shown = c.current_token_addresses(user_id) if current else c.retired_token_addresses(user_id)
             if not shown:
                 return None
             try:
@@ -408,10 +424,10 @@ class GitLabProjectsPermissionsMixin:
                 return None
             if email.lower() not in shown:
                 return NOT_THEIRS
-            # An address only her member row showed is kept, so that it is still named once she has left.
+            # The address is remembered before it is granted, so that it is still named once she has left.
             if not await c.remember_row_address(user_id, email):
                 raise PrincipalLookupError(f"user {user_id}: its address could not be remembered")
-            return Permission(email=email, type=PermissionType.OWNER, entity_type=EntityType.USER)
+            return _account_grant(email, user_id)
         return await self._create_permission_from_principal(
             EntityType.USER.value, user_id, PermissionType.OWNER.value, create_pseudo_group_if_missing=True,
         )
@@ -426,14 +442,13 @@ class GitLabProjectsPermissionsMixin:
             # account's addresses count only while it is still the token's: after a re-authorisation they are hers.
             startup = c._gitlab_user_addresses if str(c._gitlab_user_id) in c.current_token_ids() else set()
             taken = startup | c._token_account_addresses
-            return [Permission(email=address, type=PermissionType.OWNER, entity_type=EntityType.USER)
-                    for address in sorted(c.retired_token_addresses(user_id) - taken)]
+            return [_account_grant(address, user_id) for address in sorted(c.retired_token_addresses(user_id) - taken)]
         processor = c.data_entities_processor
         user = await processor.get_user_by_source_id(
             source_user_id=user_id, connector_id=c.connector_id, raise_on_error=True,
         )
         if user and getattr(user, "email", None):
-            return [Permission(email=user.email, type=PermissionType.OWNER, entity_type=EntityType.USER)]
+            return [_account_grant(user.email, user_id)]
         group = await processor.get_user_group_by_external_id(
             connector_id=c.connector_id, external_id=user_id, raise_on_error=True,
         )
@@ -477,6 +492,13 @@ class GitLabProjectsPermissionsMixin:
         tokens = c.current_token_ids() | (c._remembered_token_ids or set()) if withhold else c.current_token_ids()
         # Ids that neither read the project nor are kept: their grants go also from a ticket that may only gain some.
         gone = (lambda ids: ids - active - inactive - tokens) if not withhold else (lambda ids: set())
+        # The ids the token signs in as that still read the project: a member's, and an admin's or an auditor's without a
+        # membership. None while the members are unread.
+        reading = c.current_token_ids()
+        if withhold:
+            reading = set()
+        elif not (c._is_admin or c._is_auditor):
+            reading = reading & (active | inactive)
         tickets, legacy = await self._stored_confidential_tickets(int(project.id))
         if legacy:
             log_event(self.logger, "gitlab.confidential.legacy_tickets", project_id=int(project.id), tickets=legacy)
@@ -486,7 +508,12 @@ class GitLabProjectsPermissionsMixin:
         resolved: dict[str, Permission | _NotTheirs | list[Permission] | None | Exception] = {}
         for ticket in tickets:
             ticket.add_only = ticket.unmappable or bool(ticket.ids & (inactive | tokens))
-            for user_id in sorted(ticket.ids & active - tokens):
+            mine = ticket.ids & c.current_token_ids()
+            # The token owner's grant may be stored on the account's own node, which names no address. It stays there only
+            # while the user linked to the account has an address GitLab shows for it: looked up here, listed as a member
+            # or not. An account that left loses it without a lookup, so a failed one cannot keep it.
+            on_node = {i for i in mine & reading if self._account_node(i) in ticket.holders}
+            for user_id in sorted((ticket.ids & active) | on_node):
                 if user_id not in resolved:
                     try:
                         resolved[user_id] = await self._exception_holder(user_id)
@@ -494,11 +521,28 @@ class GitLabProjectsPermissionsMixin:
                         resolved[user_id] = e
                 found = resolved[user_id]
                 if isinstance(found, Exception):
-                    ticket.lookup_failed = True
+                    if user_id in mine:
+                        ticket.own_lookup_failed = True
+                    else:
+                        ticket.lookup_failed = True
                 elif found is NOT_THEIRS:
                     ticket.add_only = True
-                elif found is not None:
+                elif found is not None and user_id in active:
                     ticket.wanted.append(found)
+            for user_id in mine:
+                if isinstance(resolved.get(user_id), Exception):
+                    continue
+                # The token's own account loses the addresses GitLab showed for it before and shows no more. While the
+                # members are unread it loses every one: it is the one holder such a ticket can be given back, on the next
+                # run with members. So it does once it has left the project. By address: with no member listed, its link
+                # can answer the creator.
+                shown = c.current_token_addresses(user_id)
+                known = shown | c._remembered_token_addresses.get(user_id, set())
+                ticket.left.extend(
+                    _account_grant(a, user_id) for a in sorted(known - shown if user_id in reading else known)
+                )
+                if user_id not in reading or not isinstance(resolved.get(user_id), Permission):
+                    ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.
         for ticket in tickets:
@@ -515,9 +559,10 @@ class GitLabProjectsPermissionsMixin:
                         ticket.lookup_failed = True
                     elif isinstance(found, list):
                         ticket.left.extend(found)
+                        ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_left_principals(tickets)
 
-        kept = [t for t in tickets if t.lookup_failed or t.unmappable]
+        kept = [t for t in tickets if t.lookup_failed or t.own_lookup_failed or t.unmappable]
         if kept:
             log_event(
                 self.logger, "gitlab.confidential.rejudge_kept", level=logging.WARNING,
@@ -617,11 +662,14 @@ class GitLabProjectsPermissionsMixin:
         with the same address check as the write, so a ticket is rewritten only where the write would differ. A wanted
         address with no principal yet makes its ticket add-only."""
         c = self.c
-        found: dict[tuple[str, str], str | None] = {}
+        found: dict[tuple[str, str, str | None], str | None] = {}
         async with c.data_store_provider.transaction() as tx:
             for ticket in tickets:
+                held = ticket.holders
                 for permission in ticket.wanted:
-                    principal = await self._stored_principal(permission, tx, found)
+                    named = permission.entity_type == EntityType.USER and permission.external_id
+                    account = self._account_node(permission.external_id) if named else None
+                    principal = account if account in held else await self._stored_principal(permission, tx, found)
                     if principal:
                         edge = (principal, permission.type.value)
                         ticket.wanted_edges.add(edge)
@@ -636,7 +684,7 @@ class GitLabProjectsPermissionsMixin:
         if not any(ticket.left for ticket in tickets):
             return
         c = self.c
-        found: dict[tuple[str, str], str | None] = {}
+        found: dict[tuple[str, str, str | None], str | None] = {}
         async with c.data_store_provider.transaction() as tx:
             for ticket in tickets:
                 for permission in ticket.left:
@@ -644,19 +692,28 @@ class GitLabProjectsPermissionsMixin:
                     if principal:
                         ticket.left_principals.add(principal)
 
+    def _account_node(self, gitlab_id: str) -> str:
+        """``<collection>/<key>`` of a GitLab account's own node. With the connector's accounts kept in the graph
+        (``graph_mode_key``), a grant that names the account is written on it and not on its user. The key is derived, so
+        this reads nothing, and without that setting no grant has it."""
+        c = self.c
+        key = account_node_id(c.data_entities_processor.org_id, c.connector_id, gitlab_id)
+        return f"{CollectionNames.SOURCE_ACCOUNTS.value}/{key}"
+
     async def _stored_principal(
-        self, permission: Permission, tx: object, found: dict[tuple[str, str], str | None],
+        self, permission: Permission, tx: object, found: dict[tuple[str, str, str | None], str | None],
     ) -> str | None:
-        """``<collection>/<key>`` of the node a grant write would give ``permission`` to, without creating one."""
+        """``<collection>/<key>`` of the user, person or group a grant write would give ``permission`` to, without creating
+        one."""
         c = self.c
         if permission.entity_type == EntityType.USER:
-            principal = ("email", str(permission.email))
+            principal = ("email", str(permission.email), permission.external_id)
         else:
-            principal = ("group", str(permission.external_id))
+            principal = ("group", str(permission.external_id), None)
         if principal not in found:
             if principal[0] == "email":
                 hit = await c.data_entities_processor._resolve_principal(
-                    principal[1], tx, create_if_missing=False, account=(c.connector_id, None),
+                    principal[1], tx, create_if_missing=False, account=(c.connector_id, principal[2]),
                 )
                 found[principal] = f"{hit[1]}/{hit[0]}" if hit else None
             else:
@@ -846,9 +903,13 @@ class GitLabIssuesPermissionsMixin:
 
         Resolved through the same path as member permissions, so an author without a resolvable identity is parked on
         a pseudo-group rather than dropped. A lookup that fails raises, so the issue is retried instead of rewritten
-        without that grant. Empty when the project's readers, or the accounts the token signs in as, are unknown: the
+        without that grant; only the token's own account is left out instead, so that its lookup never holds an edit
+        that takes somebody else's grant, and the stored-issue check of a later run gives it its own back. Empty when the project's readers, or the accounts the token signs in as, are unknown: the
         grants are withheld, not kept, and the stored-issue check of the run that reads them gives them back.
         """
+        # Defined beside ProjectsSync, whose module imports this one.
+        from app.connectors.sources.gitlab.projects import PrincipalLookupError
+
         if await self.c.data_entities_processor.skips_permission_writes(self.c.connector_id):
             return []
         c = self.c
@@ -886,7 +947,22 @@ class GitLabIssuesPermissionsMixin:
             if user_id in seen:
                 continue
             seen.add(user_id)
-            permission = await c.projects._exception_holder_permission(str(user_id))
+            try:
+                permission = await c.projects._exception_holder_permission(str(user_id))
+            except PrincipalLookupError as e:
+                if str(user_id) not in c.current_token_ids():
+                    raise
+                log_failure(
+                    self.logger, "gitlab.confidential.own_account_unread", e, include_error_text=False,
+                    project_id=int(issue.project_id),
+                )
+                problem = (
+                    f"confidential issues of project {issue.project_id}: the connector's own account could not be looked "
+                    "up, so it gets its access to the ones it wrote or is assigned on a later sync"
+                )
+                if problem not in c.sync_problems:
+                    c.note_sync_problem(problem)
+                continue
             if permission:
                 permissions.append(permission)
         return permissions

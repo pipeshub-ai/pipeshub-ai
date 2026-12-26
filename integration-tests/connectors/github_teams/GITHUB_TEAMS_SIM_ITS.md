@@ -28,6 +28,8 @@ unchanged; the two suites' fixtures do not meet.
   answers with the shared certificate; `pipeshub-ai` trusts its CA through `SSL_CERT_FILE`. The other names of the shared
   certificate (`uploads.github.com`, `raw.githubusercontent.com`, ...) are not aliased: the connector does not call them.
 - `github-guard` is healthy only while the three names resolve to the front; `pipeshub-ai` starts after it.
+- The simulator serves no git, so the overlay sets `GITHUB_FULL_SYNC_CONTENT_SOURCE=api`: the suite covers the REST path of
+  the code sync, and a git request would count as one the simulator does not model.
 - `github_front` checks the same inside the container before any connector exists (fails, never skips); NET-001 asserts
   that every call the simulator counted names one of the three hosts; NET-002 is the negative control (an unaliased name
   does not resolve to the front); the comparison fails on a request the simulator does not model, a response outside
