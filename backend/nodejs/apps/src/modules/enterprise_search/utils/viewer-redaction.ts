@@ -101,6 +101,8 @@ export const ANSWER_LOST = {
   redacted: true,
   reason: 'no_longer_accessible',
 } as const;
+/** Marker on the viewer's own answer hidden only because records it used were deleted. */
+export const ANSWER_DELETED = { redacted: true, reason: 'deleted' } as const;
 /** Marker on an answer hidden because the access check could not answer. */
 export const ANSWER_UNCONFIRMED = {
   redacted: true,
@@ -108,6 +110,8 @@ export const ANSWER_UNCONFIRMED = {
 } as const;
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_DELETED_TEXT =
+  "You can't see this answer. A source it used was deleted.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
   "This search is hidden because this token can't reach everything it found.";
 const ANSWER_UNCONFIRMED_TEXT =
@@ -440,7 +444,7 @@ const askAccess = async (
   // record and the answer is hidden (fails closed, never shown).
   const unmatchedUrls: unknown = response.data?.unmatchedUrls ?? [];
   const names: unknown = response.data?.names ?? {};
-  // An older service says nothing about deleted records: none is said apart, so none is excused.
+  // An older service says nothing about deleted records: none is said apart.
   const deleted: unknown = response.data?.deleted ?? [];
   const published: unknown = response.data?.published ?? [];
   const publishedUnread: unknown = response.data?.publishedUnread ?? [];
@@ -1010,7 +1014,7 @@ export interface RedactOptions<M> {
   /**
    * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
    * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
-   * goes by its label (`unemptiedServiceAnswers`). A deleted source among the question's filters counts there too.
+   * goes by its label (`unemptiedServiceAnswers`).
    */
   agentReadsCount?: boolean;
   /**
@@ -1167,7 +1171,20 @@ export const withShownProvenance = async <M extends object>(
 };
 
 // A classified failure is stored as the turn's answer with type `error`, and still carries what it said.
-type HiddenMarker = typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED;
+type HiddenMarker =
+  typeof ANSWER_LOST | typeof ANSWER_DELETED | typeof ANSWER_UNCONFIRMED;
+
+const HIDDEN_TEXT: Record<HiddenMarker['reason'], string> = {
+  no_longer_accessible: ANSWER_LOST_TEXT,
+  deleted: ANSWER_DELETED_TEXT,
+  access_check_unavailable: ANSWER_UNCONFIRMED_TEXT,
+};
+/** The markers a turn's answers may leave on its cards, the one that counts first. */
+const MARKER_ORDER: readonly HiddenMarker[] = [
+  ANSWER_LOST,
+  ANSWER_DELETED,
+  ANSWER_UNCONFIRMED,
+];
 
 const isAnswer = (m: ViewerMessage): boolean =>
   m.messageType === 'bot_response' || m.messageType === 'error';
@@ -1214,9 +1231,6 @@ const isKeptAnswer = (part: PartEntry | null): boolean =>
   typeof part.content === 'string' &&
   part.content !== '';
 
-const hiddenText = (marker: HiddenMarker): string =>
-  marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT;
-
 /** A kept answer withheld as a hidden answer is; any other part as it is. */
 const withheldPart = (
   part: PartEntry | null,
@@ -1225,7 +1239,7 @@ const withheldPart = (
   part !== null && isKeptAnswer(part)
     ? {
         ...part,
-        content: hiddenText(marker),
+        content: HIDDEN_TEXT[marker.reason],
         answerHidden: { ...marker },
       }
     : part;
@@ -1233,10 +1247,10 @@ const withheldPart = (
 /** What the hidden answer keeps: who, when and which message, never what was said. */
 const hiddenAnswer = (
   m: object,
-  marker: typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED,
+  marker: HiddenMarker,
 ): Record<string, unknown> => ({
   ...m,
-  content: hiddenText(marker),
+  content: HIDDEN_TEXT[marker.reason],
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1546,9 +1560,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // An address no record is stored at is a plain web reference, shown as it is.
   const okUrl = (u?: string): boolean =>
     u !== undefined && (readable.urls.has(u) || readable.unmatched.has(u));
-  // A source an earlier question picked that no longer exists is no access its asker lost, where the check tells.
-  const pickedAndDeleted = (id: string): boolean =>
-    opts.agentReadsCount !== true && readable.deleted?.has(id) === true;
   // What a message used: record ids, and addresses where a reference has no record id. An address
   // no record is stored at (a public web page) is no record the viewer could have lost. A stored
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
@@ -1628,10 +1639,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const isWhole = ofAnother(m) || judgedWhole(m);
       ids.push(
         ...givenIds(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
-        ...[
-          ...(given.picked ?? []),
-          ...(isWhole ? (given.unopened ?? []) : []),
-        ].filter((id) => !pickedAndDeleted(id)),
+        ...(given.picked ?? []),
+        ...(isWhole ? (given.unopened ?? []) : []),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
@@ -1656,21 +1665,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: TurnDeps[] = [noDeps()];
   // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
   const namedDeps: TurnDeps[] = [noDeps()];
-  // The same as `turnDeps`, without the sources picked as a filter that were deleted since.
-  const ownDeps: TurnDeps[] = [noDeps()];
-  // A source its asker picked that no longer exists is no access they lost: it does not hide their own answer, which is
-  // still judged by every record it cites. For another reader, and for what a model is told, it counts as before.
-  const withoutDeleted = (filters: unknown): object =>
-    Object.fromEntries(
-      filterLists(filters as object | undefined).map(([k, l]) => [
-        k,
-        l.filter(
-          (e) =>
-            opts.agentReadsCount === true ||
-            refIds(e).every((id) => readable.deleted?.has(id) !== true),
-        ),
-      ]),
-    );
   // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
   const againDeps: TurnDeps[] = [noDeps()];
   let turn = 0;
@@ -1690,14 +1684,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       turn += 1;
       turnDeps[turn] = noDeps();
       namedDeps[turn] = noDeps();
-      ownDeps[turn] = noDeps();
       againDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
       const named = usedBy({
         ...m,
-        appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
+        appliedFilters: namedByAsker(m.appliedFilters) as object | undefined,
       });
       addTo(turnDeps, all);
       addTo(
@@ -1705,10 +1698,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         startsTurn(m) && isOthers(m)
           ? usedBy({ ...m, appliedFilters: undefined, referenceData: [] })
           : all,
-      );
-      addTo(
-        ownDeps,
-        usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
       );
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
     }
@@ -1756,8 +1745,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const own = usedBy(m, agentRead);
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
-    const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
-    const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
+    const strict = judgedBy(m, own, (named ? namedDeps : turnDeps)[t]);
     const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
     const again = againDeps[t];
     return read === undefined || again === undefined
@@ -1783,21 +1771,48 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
     const { isPublished, mayBePublished } = publishedFor(m);
-    // A settled denial hides the answer whatever else could not be checked.
+    // A settled denial hides the answer whatever else could not be checked. A deleted record is one: whether its asker
+    // could still open it before is not known. They are told that it was deleted when the answer itself used all that is
+    // closed; a source only the question names, or an earlier answer, is told like one they can't open.
     if (
       (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
       own.denied ||
-      deps?.denied === true ||
-      ids.some(
-        (id) =>
-          readable.asked.has(`i:${id}`) &&
-          !ok(id) &&
-          !isPublished(id) &&
-          !mayBePublished(id),
-      ) ||
-      urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
+      deps?.denied === true
     )
       return ANSWER_LOST;
+    const closed = ids.filter(
+      (id) =>
+        readable.asked.has(`i:${id}`) &&
+        !ok(id) &&
+        !isPublished(id) &&
+        !mayBePublished(id),
+    );
+    const closedUrls = urls.filter(
+      (u) => readable.asked.has(`u:${u}`) && !okUrl(u),
+    );
+    if (closed.length > 0 || closedUrls.length > 0) {
+      // Both lists were written as the answer was made, from sources its run was given after an access check.
+      const used = new Set([
+        ...(m.citations ?? []).map(recordIdOf),
+        ...(parseSourcesRead(
+          (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
+        )?.recordIds ?? []),
+      ]);
+      const isDeleted = (id?: string): boolean =>
+        id !== undefined && used.has(id) && readable.deleted?.has(id) === true;
+      // The address of a deleted record it cites is that record's.
+      const deletedAt = new Set(
+        (m.citations ?? [])
+          .filter((c) => isDeleted(recordIdOf(c)))
+          .map((c) => metaOf(c)?.webUrl),
+      );
+      return !isOthers(m) &&
+        closed.length > 0 &&
+        closed.every(isDeleted) &&
+        closedUrls.every((u) => deletedAt.has(u))
+        ? ANSWER_DELETED
+        : ANSWER_LOST;
+    }
     const unverified =
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
@@ -1887,7 +1902,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnVerdict = new Map<number, HiddenMarker>();
   answerVerdict.forEach((v, i) => {
     const t = turnOf[i] ?? 0;
-    if (v !== null && turnVerdict.get(t) !== ANSWER_LOST) turnVerdict.set(t, v);
+    if (v === null) return;
+    const seen = turnVerdict.get(t);
+    if (!seen || MARKER_ORDER.indexOf(v) < MARKER_ORDER.indexOf(seen))
+      turnVerdict.set(t, v);
   });
   if (opts.leadUnknown === true && !turnVerdict.has(0))
     turnVerdict.set(0, ANSWER_UNCONFIRMED);

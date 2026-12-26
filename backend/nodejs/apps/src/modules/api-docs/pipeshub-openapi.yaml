@@ -16802,15 +16802,21 @@ components:
             - stopped
           description: |
             `no_longer_accessible`: a record the answer used can no longer be read
-            by the reader. `access_check_unavailable`: access could not be
-            confirmed; try again. In a shared chat, someone else's answer, judged
+            by the reader. `deleted`: a source it used was deleted; on the
+            reader's own answer, nothing else hides it. A source that only the question names (a file, or a
+            picked source) gives `no_longer_accessible`, whether it is missing or not accessible.
+            On the reader's own answer in an agent's or a project's chat, a picked
+            source counts only when the question names it with an @ mention.
+            `access_check_unavailable`: access could not be confirmed; try again. In a shared chat, someone else's answer, judged
             by its label, gives one class of reason and never which source, tool,
             agent or earlier answer it was: `no_access`, it used something the
             reader can't open (also an earlier answer hidden from them, or a label
             that can't be relied on); `personal`, it was made with its asker's own
             access (a tool, server or skill on their sign-in); `agent`, it used an
-            agent the reader can't use; `deleted`, a source it used was deleted;
-            `stopped`, its asker stopped it before anything recorded what it used.
+            agent the reader can't use; `stopped`, its asker stopped it before
+            anything recorded what it used; `deleted`, every source it used itself that
+            the reader can't open was deleted (an earlier answer it built on may be
+            hidden from them too).
     RedactedSource:
       type: object
       additionalProperties: false
