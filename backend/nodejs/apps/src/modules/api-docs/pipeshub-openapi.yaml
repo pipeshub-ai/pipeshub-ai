@@ -60047,7 +60047,8 @@ paths:
                         type: boolean
                         description: |
                           `true` on a temporary chat: it is in no list, and once it is a day old the
-                          server's clean-up deletes it. Absent on any other conversation.
+                          server's clean-up deletes it, later if its files could not be deleted yet.
+                          Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:
