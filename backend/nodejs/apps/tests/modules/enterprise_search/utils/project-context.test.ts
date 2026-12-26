@@ -82,6 +82,16 @@ describe('project-context', () => {
       expect(payload).to.deep.equal({ filters: { apps: ['a'] } })
     })
 
+    it('an entry that is no id counts as a choice, and selects nothing', () => {
+      const project = makeProject({ knowledgeScope: { apps: ['a'], kb: ['kb-1'] } } as never)
+      for (const key of ['apps', 'kb', 'records']) {
+        const payload: Record<string, unknown> = { filters: { [key]: [undefined] } }
+        applyProjectScope(payload, project)
+        expect(payload.filters, key).to.deep.include({ apps: [], kb: [] })
+        expect(payload.strictScope).to.equal(true)
+      }
+    })
+
     it('sets projectInstructions when the project has instructions', () => {
       const payload: Record<string, unknown> = {}
       applyProjectScope(payload, makeProject({ instructions: '  Be concise.  ' }))
