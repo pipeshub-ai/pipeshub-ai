@@ -117,7 +117,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
     );
     return found != null && isAnswerRow(found.messageType)
-      ? withAsker(found)
+      ? withAsker(ref, found, tx)
       : null;
   }
 

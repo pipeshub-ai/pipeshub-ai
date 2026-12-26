@@ -140,7 +140,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       asMongoTx(txHandle),
     );
     return found != null && isAnswerRow(found.messageType)
-      ? withAsker(found)
+      ? withAsker(ref, found, asMongoTx(txHandle))
       : null;
   }
 
