@@ -43,7 +43,7 @@ data:
   tls.key: {{ index (index $bundle $role) "tls.key" | quote }}
 {{- end }}
 {{- end }}
-{{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
+{{- if and (eq (include "pipeshub-ai.brokerType" .) "kafka") (not (include "pipeshub-ai.external.kafka" .)) }}
 {{- $name := printf "%s-kafka-auth" $fullname }}
 {{- if and .Values.kafka.auth.password (not (regexMatch "^[A-Za-z0-9._~-]{16,}$" .Values.kafka.auth.password)) }}
 {{- fail "kafka.auth.password must be at least 16 characters of A-Z a-z 0-9 . _ ~ - (it is quoted into Kafka's JAAS setting); leave it empty to generate one" }}
