@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import weakref
 from typing import TYPE_CHECKING
 
 import pytest
@@ -137,6 +139,35 @@ async def test_closing_the_stream_early_stops_lookups_after_the_inner_stream_end
     assert await chunks.__anext__() == "first"
     await chunks.aclose()
     assert order == ["inner finished", "lookup cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_a_timer_made_in_a_turn_does_not_keep_its_answers_after_it() -> None:
+    class Answer: ...
+
+    answers: list[weakref.ref[Answer]] = []
+    timers: list[asyncio.TimerHandle] = []
+
+    async def compute() -> Answer:
+        answer = Answer()
+        answers.append(weakref.ref(answer))
+        return answer
+
+    @turn_memo.per_turn_lookups
+    async def stream() -> AsyncGenerator[str, None]:
+        await turn_memo.memo("k", compute)
+        # A database driver's idle timer: it holds a copy of the turn's context until it fires.
+        timers.append(asyncio.get_running_loop().call_later(300, int))
+        gc.collect()
+        yield "kept" if answers[0]() is not None else "lost"
+
+    async def turn() -> list[str]:
+        return [chunk async for chunk in stream()]
+
+    assert await asyncio.create_task(turn()) == ["kept"]
+    gc.collect()
+    assert answers[0]() is None
+    timers[0].cancel()
 
 
 @pytest.mark.asyncio

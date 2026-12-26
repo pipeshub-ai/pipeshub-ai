@@ -485,6 +485,8 @@ async def record_stream(
             ("app.api.routes.chatbot.get_llm_for_chat", llm_for_chat(scenario)),
             ("app.services.artifact_registry.ArtifactRegistryService", _FakeArtifactRegistry),
             ("app.models.citation_source.uuid4", live_ids()),
+            # A scripted model sends its tokens at once: the contract is one frame each, not what falls into a piece.
+            ("app.agents.agent_loop.factory.PIECE_INTERVAL_S", 0.0),
             *prefetch_patches(),
         ):
             stack.enter_context(patch(target, new=value))

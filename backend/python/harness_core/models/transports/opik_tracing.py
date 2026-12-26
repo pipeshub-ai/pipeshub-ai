@@ -342,6 +342,8 @@ def record_tool_span_output(span: Any, *, result: "ToolOutput") -> None:
     same try/except-and-log-at-DEBUG shape as `OpikTracingTransport`'s
     `_record_completion`, so a malformed/unserializable result never breaks
     the tool call itself."""
+    if span is None:  # tracing is off
+        return
     try:
         span.output = _masked({
             "success": result.success,
@@ -386,6 +388,8 @@ def record_agent_span_result(span: Any, *, result: Any) -> None:
     """Best-effort recording of a sub-agent's `AgentResult` onto its Opik
     span — mirrors `record_tool_span_output`. Records the full result
     including all fields (output, tool history, usage, etc.)."""
+    if span is None:  # tracing is off
+        return
     try:
         if hasattr(result, "model_dump"):
             span.output = _masked(result.model_dump(mode="json"))
@@ -428,6 +432,8 @@ def maybe_start_named_span(
 def record_named_span_output(span: Any, output: Any) -> None:
     """Best-effort recording of a `maybe_start_named_span` span's result —
     same shape as `record_tool_span_output`/`record_agent_span_result`."""
+    if span is None:  # tracing is off
+        return
     try:
         span.output = _masked(output if isinstance(output, dict) else {"output": output})
     except Exception:

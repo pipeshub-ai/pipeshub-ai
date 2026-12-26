@@ -568,6 +568,9 @@ export function getStorageVendor(storageType: string): StorageVendor {
  */
 export type ByteRange = { start: number; end: number };
 
+/** What a file stream reads, and sends, at a time. */
+const STREAM_CHUNK_BYTES = 64 * 1024;
+
 /**
  * Reads one `Range: bytes=...` header against a file of `size` bytes (RFC 9110 section 14.1.2).
  * `null` means "serve the whole file": no header, a multi-range, or a header that is not a valid range.
@@ -751,6 +754,18 @@ export function serveFileFromLocalStorage(
     `attachment; filename*=UTF-8''${filenameStar}`,
   );
 
+  // Handle streaming errors
+  const failed = (error: Error): void => {
+    logger[levelFor(classifyError(error))]('Streaming a local file failed', {
+      error,
+    });
+    if (!res.headersSent) {
+      res
+        .status(HTTP_STATUS.INTERNAL_SERVER)
+        .json({ error: 'Error streaming file' });
+    }
+  };
+
   // Stream the file
   if (range) {
     res.status(206);
@@ -764,20 +779,40 @@ export function serveFileFromLocalStorage(
     filePath,
     range ? { fd, start: range.start, end: range.end } : { fd },
   );
-  fileStream.pipe(res);
-  releaseOnClientClose(res, fileStream);
-
-  // Handle streaming errors
-  fileStream.on('error', (error) => {
-    logger[levelFor(classifyError(error))]('Streaming a local file failed', {
-      error,
-    });
-    if (!res.headersSent) {
-      res
-        .status(HTTP_STATUS.INTERNAL_SERVER)
-        .json({ error: 'Error streaming file' });
-    }
-  });
+  // Nothing is read, and the file is not closed, by a stream that is not started.
+  const stream = (): void => {
+    fileStream.pipe(res);
+    releaseOnClientClose(res, fileStream);
+    fileStream.on('error', failed);
+  };
+  if (range || size >= STREAM_CHUNK_BYTES) {
+    stream();
+    return;
+  }
+  // The stream of a small file is one chunk: read and sent here in one go, the same bytes for less work. The byte more
+  // that is asked for shows a file that has grown since it was opened; that one, or a read that fell short, is streamed.
+  fs.read(
+    fd,
+    Buffer.allocUnsafe(size + 1),
+    0,
+    size + 1,
+    0,
+    (error, bytesRead, buffer) => {
+      if (!error && bytesRead !== size) {
+        stream();
+        return;
+      }
+      if (error) {
+        failed(error);
+      } else if (!res.destroyed) {
+        if (bytesRead > 0) res.write(buffer.subarray(0, bytesRead));
+        res.end();
+      }
+      fs.close(fd, (closeError) => {
+        if (closeError) failed(closeError);
+      });
+    },
+  );
 }
 
 /**

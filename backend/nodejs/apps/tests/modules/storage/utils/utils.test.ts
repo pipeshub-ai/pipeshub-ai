@@ -934,7 +934,7 @@ describe('storage/utils/utils - additional coverage', () => {
     const failStream = (error: Error): { records: Record<string, any>[]; dir: string } => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'n5d-stream-'))
       const file = path.join(dir, 'Q3-board-minutes.pdf')
-      fs.writeFileSync(file, 'abc')
+      fs.writeFileSync(file, Buffer.alloc(64 * 1024))
       const res: any = Object.assign(new PassThrough(), { setHeader: () => undefined, headersSent: true })
       let source: NodeJS.EventEmitter | undefined
       res.on('pipe', (s: NodeJS.EventEmitter) => { source = s })

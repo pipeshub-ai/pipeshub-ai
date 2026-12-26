@@ -28,6 +28,7 @@ import {
   LocalStorageConfig,
   S3StorageConfig,
 } from '../config/storage.config';
+import { aloneAmongProcesses } from '../../../libs/services/api-processes';
 import { Logger } from '../../../libs/services/logger.service';
 import { isClientSafeError } from '../../../libs/errors/reader-friendly';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
@@ -132,8 +133,8 @@ import {
 
 const TREE_MOVE_WRITE_BATCH = 1000;
 
-// Per-org locks for local storage, held only within this process: enough,
-// since only one Node process uses a local mount (Compose).
+// Per-org locks for local storage within this process; withLocalStorageLock
+// adds the container's other API processes. Replicas are not covered.
 const treeMoveLocks = new Map<string, Mutex>();
 function treeMoveLock(orgId: string): Mutex {
   let lock = treeMoveLocks.get(orgId);
@@ -2355,7 +2356,9 @@ export class StorageController {
     if ((await this.getConfiguredStorageType(req)) !== 'local') {
       return fn();
     }
-    return treeMoveLock(orgId).runExclusive(fn);
+    return treeMoveLock(orgId).runExclusive(() =>
+      aloneAmongProcesses(orgId, fn),
+    );
   }
 
   async moveTree(

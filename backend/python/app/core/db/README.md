@@ -37,6 +37,10 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   happened; it is detected immediately and the unit fails loudly. (`COMMIT; BEGIN` in one statement string does not show in
   the connection status; a write unit still catches it, because the `now()` asked before COMMIT differs from the one the unit
   started with, and the text guard refuses the plain forms.)
+* **Read units hand their transaction on** (`lane.py`; the main pool of the query service only). A read unit that ended well does not wait for its
+  `COMMIT`. The next unit takes the connection over: one with the same `BEGIN` text (org, role, request, limits) goes on in the open transaction, if
+  that is `READ COMMITTED` and nothing was changed in it (its `now()` is then up to 0.25 s old); any other ends it in the message that begins its
+  own. When none comes, it is committed after 2 ms (20 ms while the event loop is behind).
 * **No nesting.** A unit started inside an open one (same task or a child task) raises `UowUsageError` at once; pass `tx`.
   An async generator that holds a unit must be consumed under the org that created it.
 * **Prepared statements:** `statement_cache_size` is 0 for every pooler profile; only `PG_POOLER=none` (direct) caches.

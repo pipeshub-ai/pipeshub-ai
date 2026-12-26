@@ -83,6 +83,7 @@ from app.agents.agent_loop.converters import (
 from app.agents.agent_loop.image_guard import cap_images
 from app.agents.agent_loop.langchain_output_limit import limited, output_limit_field
 from app.agents.agent_loop.prompt_cache import NoCacheStrategy, cache_target
+from app.services.model_identity.transport.client_paths import iter_http_clients
 from app.utils.embedding_retry import is_quota_exhausted
 from app.utils.is_truncated import is_truncated
 from app.utils.llm_api_mode_store import (
@@ -92,7 +93,9 @@ from app.utils.llm_api_mode_store import (
 )
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.message_chunks import merge_message_chunks_off_loop
+from harness_core.models.transports import connections
 from harness_core.models.transports.failures import is_retryable
+from harness_core.models.transports.joined_texts import join_texts
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -378,6 +381,10 @@ class LangChainTransport(LLMTransport):
         cache_strategy: "CacheStrategy | None" = None,
     ) -> None:
         self._llm = chat_model
+        # The SDK and LangChain build several objects for every event of a stream, however little it says.
+        for client in iter_http_clients(chat_model, ("root_async_client", "_async_client")):
+            connections.install(client)
+            join_texts(client)
         self._model = model_name
         # How this provider is asked to cache the tools, the system prompt and
         # the history (`prompt_cache.cache_strategy_for`). Narrowed by
