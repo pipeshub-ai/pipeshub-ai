@@ -202,7 +202,7 @@ class FakeRedriver:
         self.picks: list[Representative] = []
         self.claimed: set[tuple[str, str, str]] = set()
 
-    async def redrive_for_followers(self, vrid: str, rev: str, stage: str, representative: Representative) -> FollowerRedrive:
+    async def redrive_for_followers(self, vrid: str, rev: str, stage: str, representative: Representative, *, org_id: str) -> FollowerRedrive:
         self.picks.append(representative)
         key = (vrid, rev, stage)
         if key in self.claimed:

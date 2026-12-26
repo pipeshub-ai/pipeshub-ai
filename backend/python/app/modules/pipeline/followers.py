@@ -71,6 +71,7 @@ from app.services.messaging.config import (
 )
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.utils.error_class import log_failure
+from app.utils.logging_fields import log_once
 from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 
 FOLLOWER_TOPIC = "pipeline-followers"
@@ -806,7 +807,7 @@ class RepresentativePicker:
 
 class RevisionRedriver(Protocol):
     async def redrive_for_followers(
-        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative, *, org_id: str
     ) -> FollowerRedrive: ...
 
     async def has_seen_revision(self, virtual_record_id: str, rev: str) -> bool: ...
@@ -939,7 +940,9 @@ class FollowerJobHandler:
         representative = await self._picker.pick(rows, job.rev)
         if representative is None:
             return
-        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative)
+        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative, org_id=job.org_id)
+        if outcome is FollowerRedrive.HELD:
+            return
         if outcome is FollowerRedrive.NOT_APPLICABLE:
             # An unregistered stage: nothing is owed.
             revision = RevisionState(state=None, recorded=False)
@@ -947,6 +950,28 @@ class FollowerJobHandler:
                 _ = await self._enrichment.settle_or_defer(row, job.stage, revision)
         self._enrichment.counters["redriven"] += int(outcome is FollowerRedrive.CLAIMED)
         self._logger.info("followers.redriven vrid=%s stage=%s outcome=%s", job.virtual_record_id, job.stage, outcome.value)
+
+
+#: The outcomes that leave durable work that settles the copies: a stage job (CLAIMED), a SKIPPED state whose follower settles them, or a
+#: stage that does not exist (NOT_APPLICABLE). REFUSED (another run owns the state, or it is not claimable) and UNRECORDED create none.
+_COVERS = frozenset({FollowerRedrive.CLAIMED, FollowerRedrive.SKIPPED, FollowerRedrive.NOT_APPLICABLE})
+
+
+async def may_run_for_followers(graph: IGraphDBProvider, logger: logging.Logger) -> bool:
+    """Whether a stage may be run again for copies: always on a store that keeps stage states by organization, elsewhere only with exactly
+    one organization, inactive ones counted. Read each time, as one can be added while the process runs; an unreadable count is a no."""
+    if graph.stage_states_by_org:
+        return True
+    try:
+        return len(await graph.get_all_orgs(active=False, raise_on_error=True)) == 1
+    except Exception as exc:
+        if log_once("followers:org_count_unread"):
+            log_failure(logger, "followers.org_count_unread", exc, level=logging.WARNING, include_error_text=False)
+        return False
+
+
+class _PassHeld(Exception):
+    """A copy needs a run this installation does not start (``FollowerRedrive.HELD``)."""
 
 
 class FollowerSweep:
@@ -981,7 +1006,8 @@ class FollowerSweep:
     async def run_org(self, org_id: str) -> int:
         """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits.
         A revision whose visit fails keeps none of the others from theirs: it is logged, its copies get a later due time (they would
-        fill the next pass's page again) and the first failure is raised at the end, or after ``SWEEP_FAILURES_IN_A_ROW``."""
+        fill the next pass's page again) and the first failure is raised at the end, or after ``SWEEP_FAILURES_IN_A_ROW``.
+        A copy whose run is ``HELD`` ends the pass and stays due."""
         visits = failed_in_a_row = 0
         failure: Exception | None = None
         now = self._clock_ms()
@@ -995,6 +1021,10 @@ class FollowerSweep:
                 try:
                     await self._visit_group(org_id, stage, vrid, rev, members)
                     failed_in_a_row = 0
+                except _PassHeld:
+                    if failure is not None:
+                        raise failure from None
+                    return visits
                 except Exception as exc:
                     log_failure(self._logger, "followers.visit_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
                     failure = failure or exc
@@ -1044,18 +1074,24 @@ class FollowerSweep:
             if stage == "classify" and self._enrichment.legacy_finalised() != finalised:
                 await self._enrichment.heal_after_legacy(org_id, vrid, rev)
             return
-        attempted = covered = False
+        attempted = False
+        outcome: FollowerRedrive | None = None
         for row in members:
             copy_id = str(row.get("id") or row.get("_key") or "")
             result = await self._enrichment.settle_or_defer(row, stage, revision)
             if result is SettleResult.REDRIVE and not attempted:
                 attempted = True
-                covered = await self._redrive(org_id, stage, vrid, rev, members, state)
+                outcome = await self._redrive(org_id, stage, vrid, rev, members, state)
+                if outcome is FollowerRedrive.HELD:
+                    raise _PassHeld
             if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
                 # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here. Where no stage took the copy
-                # (every candidate's lease is busy), the copy stays owed and is read again later (``retry_due``), or is given up.
-                if result is SettleResult.REDRIVE and not covered:
-                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True)
+                # (every candidate's lease is busy), the copy stays owed and is read again later (``retry_due``), or is given up, but
+                # never one that was only put off.
+                if result is SettleResult.REDRIVE and outcome not in _COVERS:
+                    _ = await self._enrichment.retry_later(
+                        row, stage, result, fence_due=True, give_up=outcome is not FollowerRedrive.PUT_OFF
+                    )
                     continue
                 _ = await self._graph.set_owed_due_time(
                     copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)
@@ -1063,17 +1099,14 @@ class FollowerSweep:
 
     async def _redrive(
         self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]], state: StageState | None
-    ) -> bool:
-        """Whether a stage is now responsible for the copies: False where no representative could be picked (or the revision was never seen)."""
+    ) -> FollowerRedrive | None:
+        """What became of the copies' run: None where no representative could be picked (or the revision was never seen)."""
         if state is None and not await self._redriver.has_seen_revision(vrid, rev):
-            return False
+            return None
         representative = await self._picker.pick(members, rev)
         if representative is None:
-            return False
-        outcome = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
-        # Only these leave durable work that settles the copies: a stage job (CLAIMED), a SKIPPED state whose follower settles them, or
-        # a stage that does not exist (NOT_APPLICABLE). REFUSED (another run owns the state, or it is not claimable) and UNRECORDED create none.
-        return outcome in (FollowerRedrive.CLAIMED, FollowerRedrive.SKIPPED, FollowerRedrive.NOT_APPLICABLE)
+            return None
+        return await self._redriver.redrive_for_followers(vrid, rev, stage, representative, org_id=org_id)
 
 
 def _due_of(row: Mapping[str, Any], stage: str) -> int | None:

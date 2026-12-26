@@ -255,7 +255,7 @@ async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn(
     world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
     asked: list[tuple[str, str]] = []
 
-    async def redrive(vrid: str, rev: str, stage: str, representative: object) -> FollowerRedrive:
+    async def redrive(vrid: str, rev: str, stage: str, representative: object, *, org_id: str) -> FollowerRedrive:
         asked.append((rev, stage))
         if rev == "rev-bad":
             raise RuntimeError(stage)
@@ -278,7 +278,7 @@ def _failing_world(revs: list[str], *, bad: str) -> tuple[World, list[str]]:
     world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
     asked: list[str] = []
 
-    async def redrive(vrid: str, rev: str, stage: str, representative: object) -> FollowerRedrive:
+    async def redrive(vrid: str, rev: str, stage: str, representative: object, *, org_id: str) -> FollowerRedrive:
         asked.append(rev)
         if rev.startswith(bad):
             raise RuntimeError(rev)

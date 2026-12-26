@@ -227,7 +227,7 @@ async def test_a_stage_run_again_for_copies_waits_for_the_orgs_mode(
     )
     world.states.put(StageState.from_job(job, ProgressStatus.COMPLETED, world.clock()))
     assert await world.coordinator.redrive_for_followers(
-        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1")
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
     ) is outcome
     state = world.state("classify")
     assert state is not None and state.status is status
@@ -252,7 +252,7 @@ async def test_a_skip_another_dispatch_wrote_first_is_not_reported_as_this_calls
 
     world.states.get_many = read_then_dispatched  # type: ignore[method-assign]
     outcome = await world.coordinator.redrive_for_followers(
-        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1")
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
     )
     assert outcome is FollowerRedrive.REFUSED
     state = world.state("classify")
