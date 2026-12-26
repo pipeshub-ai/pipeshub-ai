@@ -5206,12 +5206,26 @@ export_requested_image_source() {
 
 # Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
 # MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
+# All of them in one write of .env: a run stopped between two writes would leave one version's tag beside another's
+# image digest.
 persist_requested_image_source() {
-  local kv
-  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do
+  local kv env="$ENV_FILE" staged steps at_exit
+  if [[ -z "${_REQUESTED_SOURCE_VARS[0]+set}" || ! -f "$env" ]]; then _REQUESTED_SOURCE_VARS=(); return 0; fi
+  if steps="$(env_copy_left)"; then die "$steps"; fi
+  env_assignments "$env" lines >/dev/null \
+    || die "${env} has a quoted value that never closes, so the image settings cannot be saved in it. Close the quote, then run again."
+  staged="$(mktemp)" || die "Cannot create a temporary file; ${env} was left unchanged."
+  at_exit="${_AT_EXIT:-}"
+  _AT_EXIT="rm -f $(printf '%q' "$staged")${at_exit:+; $at_exit}"
+  cat "$env" >"$staged" || die "Cannot read ${env}."
+  for kv in "${_REQUESTED_SOURCE_VARS[@]}"; do
     kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
-    persist_env_var "${kv%%=*}" "${kv#*=}"
+    ENV_FILE="$staged" persist_env_var "${kv%%=*}" "${kv#*=}"
   done
+  write_env_file "$env" <"$staged" \
+    || die "Saving the image settings in ${env} failed (is the disk full?); ${env} was left unchanged."
+  rm -f "${staged:?}"
+  _AT_EXIT="$at_exit"
   _REQUESTED_SOURCE_VARS=()
 }
 
@@ -8318,9 +8332,10 @@ if $_USE_BUILD; then
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
   # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
-  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
-  # once the run can no longer be declined.
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Saved with the tag, once the run
+  # can no longer be declined.
   export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
+  _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
   # The broker runs from the app image, and the CA bundle is cut from it, so build it before anything starts.
   if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
@@ -8332,8 +8347,6 @@ if $_USE_BUILD; then
   preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi

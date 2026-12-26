@@ -72,6 +72,8 @@ case "${1:-} ${2:-}" in
   "volume inspect") exit 1 ;;
   "volume "*|"ps "*) exit 0 ;;
   "image inspect")
+    # DIGESTS: the registry digest every image here has, for the runs that are to pin what they pulled.
+    if [[ -n "${DIGESTS:-}" && "$*" == *RepoDigests* ]]; then ref="${!#}"; echo "${ref%:*}@${DIGESTS}"; exit 0; fi
     case "$*" in *ai.pipeshub.capabilities*) echo "sandbox-broker,secret-key-file,agent-harness"; exit 0 ;; esac
     for i in "$@"; do
       case " ${HAVE:-} " in *" $i "*) exit 0 ;; esac
@@ -97,6 +99,8 @@ case " $* " in
 esac
 exit 0
 STUB
+# A cosign on this machine must not be asked about these made-up digests: the installer prefers it to the image.
+printf '#!/bin/sh\nexit 0\n' >"$BIN/cosign"; chmod +x "$BIN/cosign"
 # curl: serves the files of $RELEASE_TREE as the release's raw files, $LATEST as the latest release, and answers the
 # local health probe. URL_FAILS: a URL containing it is missing.
 cat >"$BIN/curl" <<'STUB'
@@ -999,16 +1003,53 @@ done
 eval "$(sed -n '/^kept_name()/,/^}/p' "$INSTALLER")"
 check_exact "a branch's files are kept in one folder" "$(kept_name feat/a/b) $(kept_name ..) $(kept_name .)" "feat_a_b previous previous"
 
+echo "== The tag and both image digests are saved in one write of .env =="
+# Killed right after each write of .env in turn. It must hold the old choice whole or the new one whole, and a plain
+# restart with signatures required must keep it: never the new app image beside the old sandbox.
+save="$TMP_ROOT/one-write"; mkdir -p "$save/bin"
+cat >"$save/bin/mv" <<EOF
+#!/bin/sh
+$(command -v mv) "\$@" || exit 1
+for a; do :; done
+[ "\$a" -ef "\$SAVE_ENV" ] || exit 0
+echo w >>"\$SAVE_ENV.writes"
+[ "\$(wc -l <"\$SAVE_ENV.writes" | tr -d ' ')" != "\$SAVE_KILL" ] || kill -9 \$PPID
+EOF
+chmod +x "$save/bin/mv"
+choice() { printf '%s %s %s' "$(val "$1" IMAGE_TAG)" "$(val "$1" PIPESHUB_APP_PINNED)" "$(val "$1" PIPESHUB_SANDBOX_PINNED)"; }
+new_app="pipeshubai/pipeshub-ai:9.9.9-slim@sha256:9b9b"; new_box="pipeshubai/pipeshub-sandbox:9.9.9-slim@sha256:9b9b"
+new_choice="9.9.9-slim $new_app $new_box"
+kept_have="$HAVE"; export HAVE="$HAVE $new_app $new_box ${PIN/:slim@/:1.0.0-slim@} ${SPIN/:slim@/:1.0.0-slim@}"
+bad=""; n=0
+while (( ++n < 20 )); do
+  work="$save/$n"; new_install "$work" 1.0.0-slim; old_choice="$(choice "$work")"
+  SAVE_ENV="$work/.env" SAVE_KILL="$n" PATH="$save/bin:$PATH" DIGESTS=sha256:9b9b PIPESHUB_IMAGE_VERIFY=require HEALTHY=1 \
+    run_in "$work" --upgrade --version 9.9.9-slim --yes 2>/dev/null
+  writes="$(cat "$work/.env.writes" 2>/dev/null | wc -l | tr -d ' ')"
+  (( writes >= n )) || break
+  got="$(choice "$work")"
+  [[ "$got" == "$old_choice" || "$got" == "$new_choice" ]] || bad="$bad [write $n: $got]"
+  PIPESHUB_IMAGE_VERIFY=require HEALTHY=1 run_in "$work" --yes
+  after="$(choice "$work")"
+  [[ "$rc" == 0 && ( "$after" == "$old_choice" || "$after" == "$new_choice" ) ]] || bad="$bad [plain run after write $n: $rc $after]"
+done
+export HAVE="$kept_have"
+check_exact "killed at each write of .env: the old choice whole or the new one, also after a plain restart" "$bad" ""
+check_exact "and the upgrade that is not killed saves the new one" "$rc $(choice "$work")" "0 $new_choice"
+(( n > 1 )) && pass "the kill was reached" || fail "the kill was reached"
+
 echo "== A rewrite of the image digests that fails leaves .env as it was =="
 fake="$TMP_ROOT/cut-awk"; mkdir -p "$fake"; printf '#!/bin/sh\necho "IMAGE_TAG=1.0.0"\nexit 2\n' >"$fake/awk"; chmod +x "$fake/awk"
 for f in "$INSTALLER" "$ROOT_INSTALLER" "$COMPOSE_DIR/rollback.sh"; do
-  work="$TMP_ROOT/pins-awk"; mkdir -p "$work"
+  work="$TMP_ROOT/pins-awk"; rm -rf "${work:?}"; mkdir -p "$work/tmp"
   printf '%s\n' IMAGE_TAG=1.0.0 PIPESHUB_APP_PINNED=new MONGO_PASSWORD=keepme >"$work/.env"
   rc=0; (eval "$(sed -n '/^write_env_file()/,/^}/p;/^saved_line()/,/^}/p;/^put_pins_back()/,/^}/p' "$f")"
+    # Its temporary copies where they can be counted: macOS mktemp, given no name, does not use TMPDIR.
+    mktemp() { command mktemp "$work/tmp/copy.XXXXXX"; }
     PATH="$fake:$PATH" put_pins_back "$work/.env" PIPESHUB_APP_PINNED=old "") || rc=$?
   check_exact "${f#"$COMPOSE_DIR"/}: a half-written rewrite is not saved" \
     "$rc $(tr '\n' ' ' <"$work/.env")" "1 IMAGE_TAG=1.0.0 PIPESHUB_APP_PINNED=new MONGO_PASSWORD=keepme "
-  check_exact "${f#"$COMPOSE_DIR"/}: and no copy of .env is left" "$(find "$work" -name '.env?*' | wc -l | tr -d ' ')" 0
+  check_exact "${f#"$COMPOSE_DIR"/}: and no copy of .env is left" "$(find "$work" \( -name '.env?*' -o -path "$work/tmp/*" \) | wc -l | tr -d ' ')" 0
 done
 
 echo "== A swap whose owner still runs is nobody else's to undo =="
