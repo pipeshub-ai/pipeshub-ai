@@ -718,7 +718,7 @@ class TestKeepMeetingsOlderThanTheReportRange:
             ("zoom-conn-1", "u1", 2, "d"),
         ]
         processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"], access_read=True)
-        processor.note_records_access_read.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
+        processor.note_records_grants_read.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
 
 
 # ============================================================================
@@ -897,7 +897,7 @@ class TestProcessOneMeetingAcl:
         connector._get_meeting_detail = AsyncMock(return_value=detail)  # type: ignore[method-assign]
         processor = connector.data_entities_processor
         processor.full_sync_running = MagicMock(return_value=full_sync)
-        processor.note_records_access_read = MagicMock()
+        processor.note_records_grants_read = MagicMock()
         processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-1"))
 
         rec, _ = await connector._process_one_meeting(
@@ -905,7 +905,7 @@ class TestProcessOneMeetingAcl:
         )
 
         assert rec.adds_permissions is (detail[0] is None or not participants_ok), "the stored grants stay"
-        assert [c.args[1] for c in processor.note_records_access_read.call_args_list] == ([["rec-1"]] if settled else [])
+        assert [c.args[1] for c in processor.note_records_grants_read.call_args_list] == ([["rec-1"]] if settled else [])
 
     @pytest.mark.asyncio
     async def test_a_failed_meeting_detail_read_adds_the_grants_read(self) -> None:

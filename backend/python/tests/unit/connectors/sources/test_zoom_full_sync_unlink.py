@@ -235,7 +235,7 @@ class FakeStore:
             if self.seen is not None:
                 self.seen.add(RECORDS, record_id)
 
-    def note_records_access_read(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_records_grants_read(self, connector_id: str, record_ids: list[str]) -> None:
         """Settles the grants only: it does not count as seen."""
 
     async def get_record_by_external_id(

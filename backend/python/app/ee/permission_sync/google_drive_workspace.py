@@ -1656,7 +1656,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                             if await self._drop_grants_of_people_who_cannot_open(
                                 existing_record, self._holder_sources, skip_email=user_email
                             ):
-                                self.data_entities_processor.note_records_access_read(
+                                self.data_entities_processor.note_records_grants_read(
                                     self.connector_id, [existing_record.id])
                         except Exception as e:
                             self.logger.warning(

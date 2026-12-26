@@ -208,8 +208,8 @@ async def test_the_log_names_what_holds_the_limit(caplog: pytest.LogCaptureFixtu
 
 async def test_what_a_caller_says_it_read_does_not_hold_the_limit() -> None:
     proc, _, seen = _licensed()
-    proc.note_kept_records(CONNECTOR, ["r"])
-    proc.note_records_access_read(CONNECTOR, ["r"])
+    proc.note_kept_records(CONNECTOR, ["r"], access_read=True)
+    proc.note_records_grants_read(CONNECTOR, ["r"])
     proc.note_kept_user_groups(CONNECTOR, [SimpleNamespace(id="g1")], access_read=True)
     await proc.note_kept_user_group(CONNECTOR, "g2", access_read=True)
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r", f"{GROUPS}/g1", f"{GROUPS}/g2"}))
@@ -223,10 +223,18 @@ async def test_a_record_read_through_what_it_is_filed_under_still_holds_with_acc
     assert await _lifts(proc, seen, _Graph(set(), {f"{RECORDS}/r"}))
 
 
+async def test_settling_a_records_grants_says_nothing_of_what_it_inherits() -> None:
+    proc, _, seen = _licensed()
+    proc.note_kept_records(CONNECTOR, ["r"])
+    proc.note_records_grants_read(CONNECTOR, ["r"])
+    assert not await _lifts(proc, seen, _Graph({f"{RECORDS}/r"}, {f"{RECORDS}/r"}))
+    assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r"}))
+
+
 async def test_settling_a_records_grants_does_not_make_it_seen() -> None:
     """The unlink after the sync still decides about a record the source no longer lists."""
     proc, _, seen = _licensed()
-    proc.note_records_access_read(CONNECTOR, ["r"])
+    proc.note_records_grants_read(CONNECTOR, ["r"])
     assert not seen.by_collection[RECORDS]
 
 
@@ -500,6 +508,7 @@ _ACCESS_READ_AT = {
     "connectors/sources/github_teams/git_sync.py": (1, "read through the repository, written every sync"),
     "connectors/sources/github_teams/repo_scope.py": (1, "read through the repository, itself noted kept"),
     "connectors/sources/gitlab/repos.py": (1, "read through the project's code group, written every sync"),
+    "connectors/sources/google/drive/team/connector.py": (1, "a file in a drive no synced user is in"),
     "connectors/sources/notion/connector.py": (1, "a page is read through the workspace, a file through its page"),
     "connectors/sources/slack/common/bursts.py": (1, "read through the channel, whose members were read"),
     "connectors/sources/zammad/connector.py": (2, "a ticket read back in its group, and a ticket's attachment"),
@@ -509,10 +518,11 @@ _ACCESS_READ_AT = {
     "ee/permission_sync/gitlab.py": (1, "a group that stands for one account"),
     "ee/permission_sync/google_drive_workspace.py": (1, "the members were worked out and are the stored ones"),
 }
-# ``note_records_access_read``: every stored grant was settled, though the list was not written whole.
+# ``note_records_grants_read``: every stored grant was settled, though the list was not written whole.
 _GRANTS_SETTLED_AT = {
     "connectors/sources/notion/connector.py": (1, "each connected user's own pass gave and took back their grants"),
     "connectors/sources/zoom/connector.py": (2, "whom a finished meeting, or one Zoom no longer has, invited cannot change"),
+    "connectors/sources/google/drive/team/connector.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/google_drive_workspace.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/salesforce.py": (1, "it writes the whole list of grants itself"),
 }
@@ -531,7 +541,7 @@ def test_only_the_listed_calls_say_the_access_they_keep_was_read() -> None:
                 if node.func.attr in _KEEPS:
                     keeps.add(name)
                     said[name] += any(k.arg == "access_read" for k in node.keywords)
-                settled[name] += node.func.attr == "note_records_access_read"
+                settled[name] += node.func.attr == "note_records_grants_read"
     assert len(keeps) > 30, "the walk found the connectors"
     assert dict(+said) == {name: count for name, (count, _) in _ACCESS_READ_AT.items()}
     assert dict(+settled) == {name: count for name, (count, _) in _GRANTS_SETTLED_AT.items()}

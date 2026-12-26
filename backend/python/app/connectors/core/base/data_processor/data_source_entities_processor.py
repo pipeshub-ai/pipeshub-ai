@@ -113,6 +113,7 @@ from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
     ACCESS_PLACED,
     ACCESS_READ,
+    GRANTS_READ,
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
     GROUP_WRITTEN_WITHOUT_MEMBERS,
@@ -6451,16 +6452,17 @@ class DataSourceEntitiesProcessor:
         What a full sync keeps unread holds a licence access limit (``access_kept_unread``), here and
         in the other ``note_kept_*`` methods. ``access_read=True`` only when they are read through a
         parent or group whose access this sync wrote: one that has a grant of its own, or is shared
-        into another group, still holds the limit. See ``note_records_access_read`` for those."""
+        into another group, still holds the limit. See ``note_records_grants_read`` for those."""
         for record_id in record_ids:
             self._note_full_sync_seen(connector_id, CollectionNames.RECORDS.value, record_id)
             self._note_full_sync_seen(connector_id, ACCESS_PLACED if access_read else INHERITANCE_KEPT, record_id)
 
-    def note_records_access_read(self, connector_id: str, record_ids: Iterable[str]) -> None:
-        """Note that the full sync in progress, if any, settled who may open these stored records, every grant
-        included, by other means than a write of the whole list (``access_kept_unread``). They do not count as seen."""
+    def note_records_grants_read(self, connector_id: str, record_ids: Iterable[str]) -> None:
+        """Note that the full sync in progress, if any, settled every grant these stored records have of their own, by
+        other means than a write of the whole list (``access_kept_unread``). Not what they inherit, and they do not
+        count as seen."""
         for record_id in record_ids:
-            self._note_access_read(connector_id, CollectionNames.RECORDS.value, record_id)
+            self._note_full_sync_seen(connector_id, GRANTS_READ, record_id)
 
     def note_kept_user_groups(
         self, connector_id: str, groups: list[AppUserGroup], *, access_read: bool = False

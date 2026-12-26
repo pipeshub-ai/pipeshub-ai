@@ -7,7 +7,8 @@ anyone access, unless the processor noted that this sync confirmed it:
 
 * its whole list of members or grants was read and written (``ACCESS_READ``): it never holds;
 * a record written without that list, or read through what it is filed under (``ACCESS_PLACED``): what it inherits there
-  is confirmed, so it holds only while it has a grant of its own or a share into another record group;
+  is confirmed, so it holds only while it has a grant of its own (unless settled another way, ``GRANTS_READ``) or a
+  share into another record group;
 * anything else, noted kept or not, holds while it has a member or grant, or inherits from anything.
 
 So a connector that keeps something and says nothing keeps the limit. What was emptied, removed or closed gives nobody
@@ -46,7 +47,8 @@ async def access_kept_unread(
         keys = sorted(key for key in seen.by_collection[collection] if (collection, key) not in seen.access_read)
         for start in range(0, len(keys), _BATCH):
             batch = keys[start:start + _BATCH]
-            found = await graph.keys_with_edges(collection, batch, match=_GRANTED)
+            unread = [key for key in batch if collection != _RECORDS or key not in seen.grants_read]
+            found = await graph.keys_with_edges(collection, unread, match=_GRANTED) if unread else set()
             if collection == _RECORDS:
                 found = found | await _open(graph, await _inheriting(
                     graph, [key for key in batch if key not in found], seen, settles_shares=settles_shares))

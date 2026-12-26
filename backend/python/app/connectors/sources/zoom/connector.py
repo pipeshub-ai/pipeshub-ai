@@ -576,7 +576,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             after = page[-1].id
         processor.note_kept_records(self.connector_id, kept, access_read=True)
         # Who took part in a meeting that is over does not change, so its grants are as good as read.
-        processor.note_records_access_read(self.connector_id, kept)
+        processor.note_records_grants_read(self.connector_id, kept)
 
     # ============================================================================
     # Utilities
@@ -1021,7 +1021,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                             self.connector_id, meeting_uuid, raise_on_error=True,
                         )
                         if stored is not None:
-                            self.data_entities_processor.note_records_access_read(self.connector_id, [stored.id])
+                            self.data_entities_processor.note_records_grants_read(self.connector_id, [stored.id])
                 return (rec, perms)
             except Exception as exc:
                 log_skipped_part(

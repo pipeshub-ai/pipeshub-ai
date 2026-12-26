@@ -7037,6 +7037,33 @@ async def test_a_runner_full_sync_keeps_an_audience_file_no_listing_shows_linked
     assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
 
 
+@pytest.mark.parametrize("case", ["asked", "no_limit", "unlicensed", "nobody_answers", "in_a_members_drive"])
+async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_shows(ws: Workspace, case: str) -> None:
+    """Nothing will read its sharing again, so without this the access limit could never lift."""
+    _audience_file_bob_loses(ws)
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    ws.records.access_limit = None if case == "no_limit" else "CREATOR"
+    if case == "unlicensed":
+        ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    if case == "nobody_answers":
+        ws.http.fail("GET", "/drive/v3/files/g1", 500, "backendError")
+    connector = await ws.connector_()
+    if case == "in_a_members_drive":
+        ws.records.records["g1"].external_record_group_id = "sd"
+        connector._synced_drive_ids, connector._drive_has_member_cache = {"sd"}, {"sd": True}
+    connector.synced_users = connector.synced_users or ws.connector.synced_users
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+
+    await connector._keep_records_no_listing_may_show()
+
+    kept = ws.records.records["g1"].id
+    assert kept in ws.records.full_sync_seen, "linked whatever the answer"
+    assert ws.records.settled_records == ({kept} if case == "asked" else set())
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1"), "its audience opens it"
+
+
 async def _runner_full_sync_with_failures(ws: Workspace) -> set[str]:
     """A full sync the runner starts from no sync points, ended as the runner ends it: a run that returns, or fails
     with IncompleteSyncError, has what it did not see unlinked when its coverage is complete; any other failure

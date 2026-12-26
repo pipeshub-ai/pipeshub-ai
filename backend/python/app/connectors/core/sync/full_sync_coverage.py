@@ -76,6 +76,9 @@ ACCESS_READ = "accessRead"
 #: inherits from there is confirmed, a grant of its own or a share into another record group is not.
 ACCESS_PLACED = "accessPlaced"
 
+#: Not a collection: a record whose own grants this sync settled another way than by writing the whole list.
+GRANTS_READ = "grantsRead"
+
 #: Not a collection: a record kept, or written again, with the inheritance it has stored, which was not read.
 INHERITANCE_KEPT = "inheritanceKept"
 
@@ -100,6 +103,7 @@ class FullSyncSeen:
     #: What ``access_kept_unread`` judges before a licence access limit lifts.
     access_read: set[tuple[str, str]] = field(default_factory=set)
     access_placed: set[str] = field(default_factory=set)
+    grants_read: set[str] = field(default_factory=set)
     inheritance_kept: set[str] = field(default_factory=set)
     #: Set when the sync could not keep stored nodes it did not write (``note_full_sync_gap``): the unlink would
     #: take their links, so the run counts as incomplete whatever the connector's coverage says.
@@ -121,6 +125,8 @@ class FullSyncSeen:
             self.access_read.add(node_id)
         elif collection == ACCESS_PLACED:
             self.access_placed.add(node_id)
+        elif collection == GRANTS_READ:
+            self.grants_read.add(node_id)
         elif collection == INHERITANCE_KEPT:
             self.inheritance_kept.add(node_id)
         elif collection in self.by_collection:

@@ -515,7 +515,7 @@ class SalesforcePermissionsMixin:
                 all_permission_tuples[:] = [t for t, p in zip(all_permission_tuples, asked) if id(p) in admitted]
                 record_edges, rg_edges = await self.data_store_provider.execute_in_transaction(write_permissions)
             if not unknown_users:       # their stored grants were written back unread (kept_unread_access)
-                self.data_entities_processor.note_records_access_read(
+                self.data_entities_processor.note_records_grants_read(
                     self.connector_id, [node_id for node_id, collection in delete_targets
                                         if collection == CollectionNames.RECORDS.value])
         finally:

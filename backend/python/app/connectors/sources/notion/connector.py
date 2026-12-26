@@ -1502,7 +1502,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         for record_type in GRANTED_TYPES:
             stored = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
             # Every connected user's pass gave and took back their own grants, and nobody else reaches the connector.
-            self.data_entities_processor.note_records_access_read(self.connector_id, [r.id for r in stored if r.id])
+            self.data_entities_processor.note_records_grants_read(self.connector_id, [r.id for r in stored if r.id])
             doomed = [r for r in stored if r.id and r.id not in held and not r.is_placeholder]
             if doomed:
                 self.logger.debug("Notion per-user sync: deleting %d %s record(s) no connected user can open",

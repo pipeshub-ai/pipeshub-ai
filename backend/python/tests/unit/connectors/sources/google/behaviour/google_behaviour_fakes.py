@@ -339,7 +339,8 @@ class FakeEntitiesProcessor:
         self._accounts: dict[str, SourceAccounts] = {}
         # The record ids the running full sync wrote or noted kept; None when no full sync runs.
         self.full_sync_seen: set[str] | None = None
-        self.settled_records: set[str] = set()  # note_records_access_read
+        self.settled_records: set[str] = set()  # note_records_grants_read
+        self.access_limit: str | None = None
 
     def source_accounts(self, connector_id: str) -> SourceAccounts:
         """The real per-address account state, kept in memory: no address changed hands unless ``reuse_address``."""
@@ -388,7 +389,10 @@ class FakeEntitiesProcessor:
         if self.full_sync_seen is not None:
             self.full_sync_seen.update(record_ids)
 
-    def note_records_access_read(self, connector_id: str, record_ids: list[str]) -> None:
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
+
+    def note_records_grants_read(self, connector_id: str, record_ids: list[str]) -> None:
         self.settled_records.update(record_ids)
 
     def _note_written(self, record: Record) -> None:
