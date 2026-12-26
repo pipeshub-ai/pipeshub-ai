@@ -233,5 +233,20 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: true } })).to.equal(true)
       expect(strict({ kind: 'assistant' }, {}, { filters: { strictScope: true } }), 'asked for in the filters').to.equal(true)
     })
+
+    it('asked of no source without a loaded project, the lists are sent empty: one left out is every source to the agent', () => {
+      const filters = (body: object, more: object = {}, target: Parameters<typeof buildAiChatRequest>[0] = { kind: 'assistant' }) =>
+        buildAiChatRequest(target, { query: 'q', noSources: true, ...body }, context(more)).payload.filters
+      const none = { apps: [], kb: [] }
+      // A tool declined in a chat whose picked sources can't be opened: the page leaves empty filters out.
+      const narrowed = { appliedFilters: { ...none, narrowed: true } }
+
+      expect(filters({ ...narrowed, chatMode: 'agent' })).to.deep.equal(none)
+      expect(filters(narrowed)).to.deep.equal(none)
+      expect(filters(narrowed, {}, { kind: 'agent', agentKey: 'a1' })).to.deep.equal(none)
+      expect(filters({ ...narrowed, filters: { people: [{ ids: ['p-1'] }] } })).to.deep.equal({ ...none, people: [{ ids: ['p-1'] }] })
+      expect(filters({ chatMode: 'agent' }, { inProject: true }), 'its project is not loaded').to.deep.equal(none)
+      expect(filters({ chatMode: 'agent' }) ?? {}, 'ignored for any other question').to.not.have.property('apps')
+    })
   })
 })

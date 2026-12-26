@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
-import { requestScopeOf, keepChatScopeForMcp } from '../../../../src/modules/enterprise_search/utils/mcp-chat-scope';
+import { requestScopeOf, keepChatScopeForMcp, PLACES_NOT_KEPT_MESSAGE } from '../../../../src/modules/enterprise_search/utils/mcp-chat-scope';
 import { storedScopeOf } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload';
 import { chatTurnInput } from '../../../../src/modules/agent-harness/transport/chat-turn-route';
@@ -254,7 +254,7 @@ describe('a chat continued by the MCP chat tool', () => {
         it(title, async () => {
           expect(outcome((await inProject(rows)).body), 'in the project').to.deep.equal(within);
           const { body, error } = await turn(rows);
-          if (error) expect(error).to.include({ statusCode: 422 });
+          if (error) expect(error).to.include({ statusCode: 422, message: PLACES_NOT_KEPT_MESSAGE });
           expect(error ? REFUSED : outcome(body), 'outside a project').to.deep.equal(outside);
         });
       }

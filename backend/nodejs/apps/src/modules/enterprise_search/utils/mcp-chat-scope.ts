@@ -17,6 +17,10 @@ import { startsTurn } from './viewer-redaction';
 export const LIMITS_NOT_KEPT_MESSAGE =
   "The last question in this chat was limited by people or entity filters that a follow-up can't repeat. Start a new chat to go on.";
 
+/** Why a follow-up of a question that says it was limited, and to nothing it names, is refused outside a project. */
+export const PLACES_NOT_KEPT_MESSAGE =
+  "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose sources for this one in PipesHub first.";
+
 const APP_LISTS = ['apps', 'kb'] as const;
 const BELOW_APP_LISTS = ['recordGroups', 'records', 'recordsExact'] as const;
 const LISTS = [...APP_LISTS, ...BELOW_APP_LISTS];
@@ -73,7 +77,7 @@ const placesOf = (
       return { apps: [], kb: [], narrowed: allTurnedOff(stored, inProject) };
     // The chat was limited, to nothing this question names: in a project it has left, or while no pick could be opened.
     if (stored.narrowed !== undefined)
-      throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
+      throw new UnprocessableEntityError(PLACES_NOT_KEPT_MESSAGE);
     // Empty lists beside named sources, or on a row from before a missing list was kept absent, are no choice of none.
     if (nodes.length > 0 || BELOW_APP_LISTS.some((key) => stored[key] != null))
       return {};
