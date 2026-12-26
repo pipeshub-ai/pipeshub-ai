@@ -425,3 +425,7 @@ async def test_other_org_and_deleted_records_are_never_paged(seeded: Graph) -> N
     ids = {k.id for k in await _read_pages(g, 2)}
     assert not ids & {g.rid("foreign"), g.rid("deleted"), g.rid("placeholder")}
     assert all(i.startswith(g.org) for i in ids)
+
+
+async def test_a_people_merge_adds_no_one_to_an_askers_people(store: Store) -> None:
+    await cases.check_a_people_merge_adds_no_one_to_an_askers_people(store)

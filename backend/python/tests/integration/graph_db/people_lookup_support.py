@@ -964,3 +964,65 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
         print(f"people lookup scale {row}")
         out.append(row)
     return out
+
+
+TWYLA_JIRA, TWYLA_CONF = "p-twyla-jira", "p-twyla-conf"
+TWIN_SEEN, TWIN_HIDDEN = "TW1", "TW2"
+
+
+async def check_a_people_merge_adds_no_one_to_an_askers_people(store: Store) -> None:
+    """The asker-level twin of the people merge: for every member, the people ``GET /search/people`` lists after the
+    job folds one Atlassian Cloud account's nodes are among those listed before, a folded node's entry counting as its
+    survivor's. The account has a node without an email (Jira hid it), which authored TW1 that Arjun reads, and a
+    node with the email of Pritam, a member (Confluence showed it), which authored TW2 that nobody reads."""
+    from app.connectors.core.base.data_processor import people_merge_job as job
+    from app.connectors.core.interfaces.connector.identity import ATLASSIAN_CLOUD
+
+    world = lookup_world()
+    world.person_nodes[TWYLA_JIRA] = {**_user(TWYLA_JIRA, ORG_A, None), "name": "Twyla Wren"}
+    world.person_nodes[TWYLA_CONF] = {**_user(TWYLA_CONF, ORG_A, "pritam@acme.test"), "name": "Twyla Wren"}
+    for rid in (TWIN_SEEN, TWIN_HIDDEN):
+        world.records[rid] = _rec(rid, ORG_A, "FILE", 9100, 9100)
+    world.edges += [Edge("records", TWIN_SEEN, "person", TWYLA_JIRA, "AUTHORED_BY"),
+                    Edge("records", TWIN_HIDDEN, "person", TWYLA_CONF, "AUTHORED_BY")]
+    world.grants.append({"kind": "user", "user": ARJUN, "record": TWIN_SEEN})
+    await _load(store, world)
+    org = store.org(ORG_A)
+    jira, conf = f"{org}-jira-cloud", f"{org}-confluence-cloud"
+    provider = store.provider
+    await provider.batch_upsert_nodes([
+        {"_key": a, "orgId": org, "name": t, "type": t, "appGroup": "Atlassian", "scope": "team", "isActive": True,
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for a, t in ((jira, "Jira"), (conf, "Confluence"))], "apps")
+    await provider.batch_create_edges([
+        {"from_id": org, "from_collection": "organizations", "to_id": a, "to_collection": "apps", "createdAtTimestamp": 1}
+        for a in (jira, conf)], "orgAppRelation")
+    await provider.batch_upsert_nodes([
+        {"_key": TWYLA_JIRA, "orgId": org, "fullName": "Twyla Wren", "sourceKey": f"{jira}:acc-tw",
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+        {"_key": TWYLA_CONF, "orgId": org, "fullName": "Twyla Wren", "email": "pritam@acme.test",
+         "sourceKey": f"{conf}:acc-tw", "createdAtTimestamp": 5, "updatedAtTimestamp": 5}], "person")
+    askers = sorted(u for u, d in world.users.items() if d["org"] == ORG_A and u != LEFT)
+    queries = ("twy", "pri", "pritam")
+
+    async def listed() -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {}
+        for asker in askers:
+            for q in queries:
+                got = await lookup(store, world, ORG_A, asker, q, AUTHOR)
+                assert isinstance(got, list), (asker, q, got)
+                out.setdefault(asker, set()).update(p["id"] for p in got)
+        return out
+
+    before = await listed()
+    assert TWYLA_JIRA in before[ARJUN]
+    grace = job.MERGE_DELETE_GRACE_S
+    job.MERGE_DELETE_GRACE_S = 0
+    try:
+        run = await job.merge_namespace_people(provider, org, ATLASSIAN_CLOUD)
+    finally:
+        job.MERGE_DELETE_GRACE_S = grace
+    assert run.folded == 1 and run.deleted == 1, run
+    after = await listed()
+    for asker in askers:
+        seen = {TWYLA_CONF if p == TWYLA_JIRA else p for p in before[asker]}
+        assert after[asker] <= seen, (asker, sorted(after[asker] - seen))
