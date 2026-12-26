@@ -15,6 +15,7 @@ import {
   stripMessageForCopy,
   copyArtifactsForFork as copyArtifactsForForkUnbound,
   copySessionUpToMessage as copySessionUpToMessageUnbound,
+  createCompareBranch,
   resolveForkProjectId,
   resolveForkOrigin,
   resolveForks,
@@ -22,13 +23,21 @@ import {
   FORK_COPY_BATCH_SIZE,
   replaceTurnWithBranch,
   redactMarkedCitationRows,
+  sourcesForCopier,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { SESSION_FORK_MAX_MESSAGES } from '../../../../src/modules/agent-harness/domain/session-forks'
+import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
+import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import type { TurnSession } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
@@ -206,6 +215,68 @@ describe('copySessionUpToMessage', () => {
     // Its question is another person's and goes only with an answer of its turn: it stays behind too.
     const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
     expect(forked).to.deep.equal([])
+  })
+
+  it("a chat handed over: the owner's copy has their own turns, and of an earlier owner's only what the reader check shows them", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
+    // No row names anyone: the first two are from before the hand-over.
+    store.addMessage(source, { messageType: 'user_query', content: 'What is the code?' })
+    const before = store.addMessage(source, { messageType: 'bot_response', content: 'It is HERON-1.' })
+    store.addMessage(source, { messageType: 'user_query', content: 'And the other?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'It is OSPREY-2.' })
+    sinon.stub(handOvers, 'handedOverChats').resolves(
+      new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(oid()), seq: (before as { seq: number }).seq }] }]]),
+    )
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
+    expect(forked).to.deep.equal(['And the other?', 'It is OSPREY-2.'])
+  })
+
+  it("a chat handed over: an earlier owner's answer the reader check shows is copied as that person's", async () => {
+    configureVisibility({
+      labelRule: async () => true,
+      readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+    })
+    try {
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const first = String(oid())
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
+      const ver = String(oid())
+      const content = 'It is HERON-1.'
+      const parts = [{ type: 'text', content }]
+      const direct = { records: ['rec-R'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?' })
+      const before = store.addMessage(source, {
+        messageType: 'bot_response',
+        content,
+        parts,
+        labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+      } as never)
+      sinon.stub(handOvers, 'handedOverChats').resolves(
+        new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: first, seq: (before as { seq: number }).seq }] }]]),
+      )
+
+      const result = await copySessionUpToMessage(source, String(before._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+      // A search of the owner's own words goes by who a row names (`findContentCandidates`).
+      const copied = store.messagesOf(result.conversation._id) as unknown as Array<{ messageType: string; requestedBy?: unknown }>
+      expect(copied.map((m) => [m.messageType, String(m.requestedBy)])).to.deep.equal([
+        ['user_query', first],
+        ['bot_response', first],
+      ])
+    } finally {
+      resetVisibility()
+    }
   })
 
   it("the owner's fork never copies what a collaborator picked on a card when their answer names them only by sender", async () => {
@@ -415,7 +486,8 @@ describe('copySessionUpToMessage', () => {
     const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
     const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
 
-    const forkOf = async (forker: 'owner' | 'other') => {
+    /** `opens`: the sources the forker can open; null when that can't be checked. */
+    const forkOf = async (forker: 'owner' | 'other', opens: string[] | null = ['app-1'], handedOver = false) => {
       const store = new InMemoryChatStore()
       store.install()
       const orgId = oid()
@@ -425,7 +497,7 @@ describe('copySessionUpToMessage', () => {
       // Sent by the owner (no sender stored), as the owner's first question.
       configureVisibility({
         labelRule: async () => true,
-        readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+        readable: async (_who, ids) => ({ readable: new Set(opens ?? []), asked: new Set(opens === null ? [] : ids), deleted: new Set<string>(), failed: opens === null, validUntil: Date.now() + 30_000 }),
       })
       store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
       // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
@@ -438,8 +510,12 @@ describe('copySessionUpToMessage', () => {
         provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
         consent: { by: owner, ver, scope: 'everyone' },
       } as never)
+      if (handedOver)
+        sinon.stub(handOvers, 'handedOverChats').resolves(
+          new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(other), seq: (last as { seq: number }).seq }] }]]),
+        )
       const result = await copySessionUpToMessage(
-        source as unknown as ChatSessionDto,
+        source as unknown as TurnSession,
         String(last._id),
         String(forker === 'owner' ? owner : other),
         String(orgId),
@@ -459,6 +535,41 @@ describe('copySessionUpToMessage', () => {
       expect(copy.appliedFilters).to.not.have.property('people')
       expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
       expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+
+    for (const [form, forker, handedOver] of [['someone who did not ask', 'other', false], ['the owner, of a question from before the chat was theirs,', 'owner', true]] as const) {
+      for (const [when, opens] of [["one they can't open", []], ['one whose access could not be checked', null]] as const) {
+        it(`${form} forks and gets neither name nor id of ${when}`, async () => {
+          const copy = await forkOf(forker, opens as string[] | null, handedOver)
+          expect(copy.content).to.equal('Q')
+          expect(copy.appliedFilters.apps).to.have.length(1)
+          expect(copy.appliedFilters.apps[0]).to.include({ redacted: true, name: 'Restricted source' })
+          expect(JSON.stringify(copy)).to.not.contain('app-1').and.not.contain('Drive').and.not.contain('Priya Shah')
+        })
+      }
+    }
+
+    it('a source named in the words of the question reads in the copy as the views give it to the forker', async () => {
+      const asked: string[] = []
+      useConversationExtensions({
+        views: {
+          ...conversationExtensions().views,
+          viewSources: async (rows, reader) => {
+            asked.push(reader.userId)
+            return rows.map((row) => ((row as { content?: string }).content === 'Q' ? { ...row, content: 'as shown' } : row))
+          },
+        },
+      })
+      try {
+        expect((await forkOf('other')).content).to.equal('as shown')
+        expect(asked).to.have.length(1)
+      } finally {
+        useConversationExtensions(undefined)
+      }
+    })
+
+    it("the asker keeps a source they picked and can't open any more", async () => {
+      expect((await forkOf('owner', [])).appliedFilters.apps).to.deep.equal(applied().apps)
     })
   })
 
@@ -594,6 +705,307 @@ describe('copySessionUpToMessage', () => {
 
     const dropped = await copySessionUpToMessage(source, target, String(owner), String(orgId), { sessionType: 'chat' })
     expect(dropped.conversation.projectId).to.equal(undefined)
+  })
+
+  describe("another person's turn in a Compare branch reads as the page shows it to the caller", () => {
+    afterEach(() => {
+      resetVisibility()
+      sinon.restore()
+    })
+    const CANARY = 'The code is CANARY-HERON-1.'
+
+    /**
+     * The rows of a branch made at the owner's last question. Its first turn is another person's: a member's while the
+     * chat was shared, or that of whoever had the chat before (whose rows name nobody). Their answer read `rec-R` and
+     * cites nothing. `opens`: what the caller can open; null when that can't be checked.
+     */
+    const branchOf = async (whose: 'member' | 'earlier owner', opens: string[] | null) => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+        if (opens === null) return { statusCode: 503, data: {} } as any
+        const { recordIds } = JSON.parse(this.body) as { recordIds: string[] }
+        return { statusCode: 200, data: { accessible: recordIds.filter((id) => opens.includes(id)), accessibleUrls: [], unmatchedUrls: [], names: {} } } as any
+      })
+      configureVisibility({
+        appConfig: () => ({ jwtSecret: 'x', scopedJwtSecret: 'y', aiBackend: 'http://query' }) as never,
+        readable: async (_who, ids) => ({ readable: new Set(opens ?? []), asked: new Set(opens === null ? [] : ids), deleted: new Set<string>(), failed: opens === null, validUntil: Date.now() + 30_000 }),
+      })
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const other = oid()
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
+      const by = (field: 'authorUserId' | 'requestedBy') => (whose === 'member' ? { [field]: other } : {})
+      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?', attachments: [{ recordId: 'att-1', recordName: 'plan.pdf' }], referenceData: [{ name: 'Budget 2031', metadata: { recordId: 'ref-1' }, webUrl: 'https://files/budget' }], ...by('authorUserId') } as never)
+      store.addMessage(source, { messageType: 'tool_call', content: 'CANARY-HERON-1', ...by('requestedBy') } as never)
+      const theirs = store.addMessage(source, {
+        messageType: 'bot_response',
+        content: CANARY,
+        citations: [],
+        sourcesRead: { recordIds: ['rec-R'], complete: true },
+        ...by('requestedBy'),
+      } as never)
+      store.addMessage(source, { messageType: 'user_query', content: 'Hello', authorUserId: owner })
+      store.addMessage(source, { messageType: 'bot_response', content: 'Hello to you.', requestedBy: owner })
+      const question = store.addMessage(source, { messageType: 'user_query', content: 'And now?', authorUserId: owner })
+      if (whose === 'earlier owner')
+        sinon.stub(handOvers, 'handedOverChats').resolves(
+          new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(other), seq: (theirs as { seq: number }).seq }] }]]),
+        )
+      const result = await asRequestUser({ orgId: String(orgId) }, () =>
+        createCompareBranch(source as unknown as ChatSessionDto, { _id: String(question._id), seq: (question as { seq: number }).seq }, String(owner), String(orgId)),
+      )
+      return { rows: store.messagesOf(result.conversation._id) as any[], count: result.messageCount }
+    }
+
+    for (const whose of ['member', 'earlier owner'] as const) {
+      const name = whose === 'member' ? 'a member' : 'an earlier owner'
+      for (const [when, opens] of [["the caller can't open what it read", []], ['access could not be checked', null]] as const) {
+        it(`the answer of ${name} is a placeholder when ${when}`, async () => {
+          const { rows, count } = await branchOf(whose, opens as string[] | null)
+          expect(JSON.stringify(rows)).to.not.contain('CANARY')
+          expect(rows[2].content).to.equal(FOREIGN_TURN_STUB)
+          expect(rows[2].foreignTurn).to.equal(true)
+          // Every row keeps its place, and the caller's own are whole.
+          expect(count).to.equal(5)
+          expect(rows.map((m) => m.messageType)).to.deep.equal(['user_query', 'tool_call', 'bot_response', 'user_query', 'bot_response'])
+          expect(rows[0].content).to.equal('What is the code?')
+          expect(rows[0].attachments ?? []).to.have.length(0)
+          expect(rows[0].referenceData).to.have.length(1)
+          expect(rows[0].referenceData[0]).to.include({ redacted: true, name: 'Restricted source' })
+          expect(JSON.stringify(rows)).to.not.contain('Budget 2031').and.not.contain('ref-1').and.not.contain('files/budget')
+          expect(rows.slice(3).map((m) => m.content)).to.deep.equal(['Hello', 'Hello to you.'])
+        })
+      }
+
+      it(`the answer of ${name} is copied when the caller can open what it read`, async () => {
+        const { rows } = await branchOf(whose, ['rec-R', 'att-1', 'ref-1'])
+        expect(rows[2].content).to.equal(CANARY)
+        expect(rows[0].attachments).to.have.length(1)
+        expect(rows[0].referenceData[0].name).to.equal('Budget 2031')
+      })
+    }
+  })
+
+  it('a thread longer than a copy may be is refused before a message of it is read or a branch is made', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const { source, owner, orgId } = seed(store, 1)
+    const question = { _id: String(oid()), seq: SESSION_FORK_MAX_MESSAGES + 2 }
+    const counted: unknown[] = []
+    let read = 0
+    /** The store, whose chat has `length` messages before the question. */
+    const chatOf = (length: number) =>
+      new Proxy(getConversationRepository(), {
+        get: (target, prop) => {
+          if (prop === 'countMessages')
+            return async (...args: unknown[]) => {
+              counted.push(args)
+              return length
+            }
+          if (prop === 'listMessages')
+            return async () => {
+              read += 1
+              return []
+            }
+          const value: unknown = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+        },
+      })
+    const branch = (length: number) =>
+      asRequestUser({ orgId: String(orgId) }, () =>
+        createCompareBranch(source as unknown as ChatSessionDto, question, String(owner), String(orgId), null, chatOf(length)),
+      )
+    const refused = await branch(SESSION_FORK_MAX_MESSAGES + 1).then(
+      () => undefined,
+      (error: { statusCode?: number }) => error,
+    )
+    expect(refused?.statusCode).to.equal(409)
+    expect(counted).to.deep.equal([[source._id, String(orgId), { maxSeq: question.seq - 1 }]])
+    expect(read).to.equal(0)
+    expect(store.sessions).to.have.length(1)
+
+    await branch(SESSION_FORK_MAX_MESSAGES)
+    expect(read).to.equal(1)
+    expect(store.sessions).to.have.length(2)
+  })
+
+  it('each question copied by "continue privately" is viewed with its own sources', async () => {
+    const pick = (id: string) => ({ apps: [{ id, name: `Name of ${id}`, nodeType: 'app', connector: 'DRIVE' }] })
+    const message = (messageType: 'user_query' | 'bot_response', id?: string) =>
+      ({ messageType, content: `about ${id ?? 'nothing'}`, citations: [], foreignTurn: false, fields: id ? { appliedFilters: pick(id) } : {} })
+    configureVisibility({
+      labelRule: async () => true,
+      readable: async (_who, ids) => ({ readable: new Set(['app-open']), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+    })
+    // A view that finds each row as stored by its id, as an edition's does.
+    useConversationExtensions({
+      views: {
+        ...conversationExtensions().views,
+        viewSources: async (rows, _reader, _ownerOf, stored) => {
+          const byId = new Map((stored ?? []).map((row) => [String((row as { _id?: unknown })._id), row]))
+          expect(byId.size).to.equal(rows.length)
+          return rows.map((row) => ({ ...row, appliedFilters: (byId.get(String((row as { _id?: unknown })._id)) as { appliedFilters?: object }).appliedFilters }))
+        },
+      },
+    })
+    try {
+      const copied = await sourcesForCopier({ userId: String(oid()), orgId: String(oid()) }, [
+        message('user_query', 'app-open'), message('bot_response'), message('user_query', 'app-closed'), message('bot_response'),
+      ] as never)
+      const apps = copied.map((m) => (m.fields.appliedFilters as { apps?: Array<{ name: string }> } | undefined)?.apps?.[0]?.name)
+      expect(apps).to.deep.equal(['Name of app-open', undefined, 'Restricted source', undefined])
+      expect(JSON.stringify(copied)).to.not.contain('Name of app-closed')
+      for (const m of copied) expect(m).to.not.have.property('_id')
+    } finally {
+      useConversationExtensions(undefined)
+      resetVisibility()
+    }
+  })
+
+  describe("a view that leaves out one of another person's rows", () => {
+    beforeEach(() => {
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      useConversationExtensions({
+        views: { ...conversationExtensions().views, viewSources: async (rows) => rows.slice(1) },
+      })
+      // The failed copy is discarded with its answers' closures, which the in-memory store does not hold.
+      sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+    })
+    afterEach(() => {
+      useConversationExtensions(undefined)
+      resetVisibility()
+    })
+    const refused = (copy: Promise<unknown>) =>
+      copy.then(
+        () => 'copied',
+        (error: unknown) => error,
+      )
+
+    /** The owner's chat with a turn of a member, and the owner's next question. */
+    const chat = () => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const [orgId, owner, member] = [oid(), oid(), oid()]
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat' })
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', authorUserId: member } as never)
+      const parts = [{ type: 'text', content: 'A' }]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const answer = store.addMessage(source, {
+        messageType: 'bot_response', requestedBy: member, content: 'A', parts, labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash('A', parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        consent: { by: member, ver, scope: 'everyone' },
+      } as never)
+      const question = store.addMessage(source, { messageType: 'user_query', content: 'And now?', authorUserId: owner } as never)
+      return { source: source as unknown as ChatSessionDto, answer, question: { _id: String(question._id), seq: (question as { seq: number }).seq }, owner: String(owner), orgId: String(orgId) }
+    }
+
+    it('nothing is copied into a branch', async () => {
+      const { source, answer, owner, orgId } = chat()
+      const append = sinon.spy(getConversationRepository(), 'appendMessages')
+      expect(await refused(copySessionUpToMessage(source as unknown as TurnSession, String(answer._id), owner, orgId, { sessionType: 'chat' }))).to.be.instanceOf(InternalServerError)
+      expect(append.args.flatMap(([, , rows]) => rows)).to.deep.equal([])
+    })
+
+    it('nothing is copied into a Compare branch', async () => {
+      const { source, question, owner, orgId } = chat()
+      const append = sinon.spy(getConversationRepository(), 'appendMessages')
+      expect(await refused(asRequestUser({ orgId }, () => createCompareBranch(source, question, owner, orgId)))).to.be.instanceOf(InternalServerError)
+      expect(append.args.flatMap(([, , rows]) => rows)).to.deep.equal([])
+    })
+
+    it('nothing is given to "continue privately"', async () => {
+      const passed = [{ messageType: 'user_query', content: 'Q', citations: [], foreignTurn: false, fields: {} }]
+      expect(await refused(sourcesForCopier({ userId: String(oid()), orgId: String(oid()) }, passed as never))).to.be.instanceOf(InternalServerError)
+    })
+  })
+
+  describe('a failed run that keeps the answers it gave before a message it then took', () => {
+    beforeEach(() => {
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+    })
+    afterEach(() => resetVisibility())
+
+    const FAILED = 'It stopped.'
+    const keptParts = [
+      { type: 'text', content: 'The first answer', keptAnswer: true },
+      { type: 'user_input', content: 'And the second?', messageSeq: 1 },
+      { type: 'text', content: FAILED, isFinal: true },
+    ]
+    const sourcesRead = { recordIds: ['rec-1'], complete: true }
+    /** The owner's chat: a member's failed run, then the owner's own, then the owner's next question. */
+    const chat = () => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const [orgId, owner, member] = [oid(), oid(), oid()]
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat' })
+      const failedRunOf = (who: typeof owner) => {
+        store.addMessage(source, { messageType: 'user_query', content: 'Q', authorUserId: who } as never)
+        const ver = String(oid())
+        const direct = { records: ['rec-1'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+        store.addMessage(source, {
+          messageType: 'error', requestedBy: who, content: FAILED, parts: keptParts, sourcesRead, labelVer: ver,
+          provenance: { v: 5, ver, contentHash: labelContentHash(FAILED, keptParts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        } as never)
+      }
+      failedRunOf(member)
+      failedRunOf(owner)
+      const question = store.addMessage(source, { messageType: 'user_query', content: 'And now?', authorUserId: owner } as never)
+      return { store, source: source as unknown as ChatSessionDto, question: { _id: String(question._id), seq: (question as { seq: number }).seq }, owner: String(owner), orgId: String(orgId) }
+    }
+    const failuresIn = (store: InMemoryChatStore, sessionId: string) =>
+      store.messagesOf(sessionId).filter((m) => m.messageType === 'error') as unknown as Array<{ parts?: object[]; sourcesRead?: object }>
+
+    it("a branch: the owner's own row keeps them with what its run read, another person's keeps only that it failed", async () => {
+      const { store, source, question, owner, orgId } = chat()
+      const { conversation } = await copySessionUpToMessage(source as unknown as TurnSession, question._id, owner, orgId, { sessionType: 'chat' })
+      const [theirs, own, ...more] = failuresIn(store, String(conversation._id))
+      expect(more).to.deep.equal([])
+      expect(theirs?.parts).to.deep.equal([{ type: 'text', content: FAILED, isFinal: true }])
+      expect(own?.parts).to.deep.equal(keptParts)
+      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+    })
+
+    it("a Compare branch: the owner's own row the same, another person's is a placeholder", async () => {
+      const { store, source, question, owner, orgId } = chat()
+      const { conversation } = await asRequestUser({ orgId }, () => createCompareBranch(source, question, owner, orgId))
+      const rows = store.messagesOf(conversation._id)
+      expect(rows).to.have.length(4)
+      const [theirs, own] = failuresIn(store, conversation._id)
+      expect(theirs).to.include({ foreignTurn: true })
+      expect(JSON.stringify(theirs)).to.not.contain('first answer').and.to.not.contain('the second')
+      expect(own?.parts).to.deep.equal(keptParts)
+      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+    })
+  })
+
+  it('a source a view already closed is worded in the copy like any closed one, and keeps its kind', async () => {
+    configureVisibility({
+      labelRule: async () => true,
+      readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+    })
+    const before = conversationExtensions()
+    const closed = { redacted: true, reason: 'no_access', nodeType: 'folder' }
+    useConversationExtensions({
+      ...before,
+      views: { ...before.views, viewSources: async (rows) => rows.map((row) => ({ ...row, appliedFilters: { apps: [], records: [closed] } })) },
+    })
+    try {
+      const [copied] = await sourcesForCopier({ userId: String(oid()), orgId: String(oid()) }, [
+        { messageType: 'user_query', content: 'q', citations: [], foreignTurn: false, fields: { appliedFilters: { apps: [], records: [{ id: 'f-1', name: 'Layoffs', nodeType: 'folder' }] } } },
+      ] as never)
+      expect(copied!.fields.appliedFilters).to.deep.equal({ apps: [], records: [{ ...closed, name: 'Restricted source' }] })
+    } finally {
+      useConversationExtensions(before)
+      resetVisibility()
+    }
   })
 
   describe('resolveForkProjectId', () => {
