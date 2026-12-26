@@ -1266,6 +1266,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         address, None for a listing that may leave some out; one that is no longer among them is forgotten."""
         stored = await self.user_sync_point.read_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY) or {}
         waiting = set(stored.get("accounts") or [])
+        if self._run_report is not None:
+            # Counted before anything below can fail: every account remembered then stays so.
+            self._run_report.accounts_without_shares = len(waiting | unread)
         if waiting & read and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
             if not await self.data_store_provider.graph_provider.update_node(
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True},

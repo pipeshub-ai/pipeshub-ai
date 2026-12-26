@@ -325,7 +325,10 @@ async def test_a_full_sync_that_reads_the_permission_id_asks_for_no_other(ws: Wo
     asked.assert_not_awaited()
 
 
-async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_run(ws: Workspace) -> None:
+async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_run(
+    ws: Workspace, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The run that could not ask still says that an account waits."""
     asked = _asked_for_a_full_sync(ws)
     asked.side_effect = [False, True]
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
@@ -333,11 +336,15 @@ async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_
     await ws.sync()
     ws.http.clear_faults()
 
-    with pytest.raises(RuntimeError, match="full sync"):
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="full sync"):
         await ws.sync()
+    assert "The shares of 1 account(s) at a re-used address were left out" in caplog.text
+    caplog.clear()
     await ws.sync()
 
     assert asked.await_count == 2
+    assert "were left out" not in caplog.text
 
 
 async def test_a_permission_id_noted_before_stays_good_when_drive_does_not_answer_again(ws: Workspace) -> None:
