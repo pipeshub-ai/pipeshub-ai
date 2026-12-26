@@ -41,10 +41,10 @@ def _neo4j_hooks(graph: object) -> tuple:
         # A relationship deleted and created again gets a new element id; one only matched again keeps its own.
         rows = await graph.client.execute_query(
             "MATCH (:Record {id: $id})-[e:LIVES_AT|LIVED_AT|REFERS_TO]->(k:LinkKey) "
-            "RETURN [type(e), k.id, elementId(e)] AS e ORDER BY type(e), k.id",
+            "RETURN [type(e), k.id, elementId(e)] AS edge ORDER BY type(e), k.id",
             parameters={"id": rid},
         )
-        return [tuple(r["e"]) for r in rows]
+        return [tuple(r["edge"]) for r in rows]
 
     return edges, purge, key_edges
 
@@ -215,6 +215,8 @@ async def test_the_catch_up_page_seeks_the_record_change_index(make_store) -> No
         await graph.ensure_record_change_index()
         await graph.client.execute_query("CALL db.awaitIndexes(600)", parameters={}, plain=True)
         assert await graph.record_change_index_online()
+        # The planner weighs the indexes by their sampled statistics, which can still be those of a smaller graph.
+        await graph.client.execute_query("CALL db.prepareForReplanning(600)", parameters={}, plain=True)
 
         sent: list[tuple[str, dict]] = []
         real = graph.client.execute_query
