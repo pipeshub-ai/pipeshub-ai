@@ -41,7 +41,7 @@ from app.modules.indexing.record_progress import (
 from app.modules.parse_engine import wiring
 from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.distributed.interface import IDistributedLeaseManager, IRetryTracker
-from app.services.messaging import broker_events, record_budget
+from app.services.messaging import broker_events, dead_letters, record_budget
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.backpressure import BackpressureEpisode
 from app.services.messaging.config import (
@@ -1913,6 +1913,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 return False
             if failure_count >= max_attempts:
                 return await self._abandon_or_leave_pending(
+                    topic,
                     message_id,
                     tracking_id,
                     parsed_message,
@@ -1951,6 +1952,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             if record_id and self._is_record_in_flight(str(record_id)):
                 return False
             return await self._abandon_or_leave_pending(
+                topic,
                 message_id,
                 tracking_id,
                 parsed_message,
@@ -1969,6 +1971,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     async def _abandon_or_leave_pending(
         self,
+        topic: str,
         message_id: str,
         tracking_id: str,
         parsed_message: StreamMessage | None,
@@ -1988,7 +1991,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         """
         try:
             await self._abandon_message(
-                message_id, tracking_id, parsed_message, reason=reason, attempts=attempts, ack=ack,
+                topic, message_id, tracking_id, parsed_message, reason=reason, attempts=attempts, ack=ack,
             )
         except Exception as e:
             self.logger.error(
@@ -1999,6 +2002,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     async def _abandon_message(
         self,
+        topic: str,
         message_id: str,
         tracking_id: str,
         parsed_message: StreamMessage | None,
@@ -2016,6 +2020,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         to hold, which no recovery sweep revisits, and the log names only a
         stream id that no longer resolves to anything.
 
+        A message about anything but one record's indexing is kept between the two
+        (``dead_letters``); one that cannot be kept is treated as one that could
+        not be acknowledged, and stays pending.
+
         ``ack`` is supplied by the caller because acknowledging is loop-bound:
         the drain loop owns ``self.redis`` directly, while the processing
         wrapper runs on the worker loop and has to bridge back (see
@@ -2030,6 +2038,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             user_reason=user_reason,
         )
         try:
+            try:
+                await dead_letters.keep_message(
+                    topic, self.config.group_id, tracking_id, parsed_message, reason=reason, attempts=attempts
+                )
+            except Exception as e:
+                raise RedisAcknowledgementError("message could not be kept") from e
             await ack()
         except Exception as e:
             # Still pending: the next delivery decides again. index.end keeps the record's own exception, so the ack's
@@ -4397,6 +4411,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 )
             except EnvelopeRejected as e:
                 self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
+                # The caller acknowledges what this answers None for. A failure to keep it raises: the entry is read again.
+                await dead_letters.keep_value(
+                    stream_name, self.config.group_id, message_id, value_str, reason="envelope_rejected", attempts=1,
+                )
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
                 # The type only: a ValidationError's text quotes the payload's values. The cause names nesting or a
                 # too-long number behind a JSONDecodeError (decode_json).
@@ -4946,6 +4964,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await release_own_record_lease()
             try:
                 await self._abandon_message(
+                    stream_name,
                     message_id,
                     stable_message_id,
                     parsed_message,
@@ -5404,6 +5423,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # raised before it ever ran (a malformed envelope, a missing
                 # orgId) leaves no trace at all otherwise.
                 await self._abandon_message(
+                    stream_name,
                     message_id,
                     stable_message_id,
                     parsed_message,
@@ -5427,6 +5447,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     timing.note(reason="attempts_exhausted", attempt=failure_count)
                     await release_own_record_lease()
                     await self._abandon_message(
+                        stream_name,
                         message_id,
                         stable_message_id,
                         parsed_message,

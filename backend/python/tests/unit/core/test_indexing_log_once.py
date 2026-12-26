@@ -49,6 +49,8 @@ ALLOWED: dict[str, dict[str, int]] = {
         "initialize:Failed to create consumer: {}": 1,
         "start:Failed to start Kafka consumer: {}": 1,
         "__commit_if_appropriate:index.requeue_failed": 1,
+        # the copy's own failure, after a plug-in's store failed too (index.end keeps the record's)
+        "__keep:index.requeue_failed": 1,
         "__process_bound_message:index.requeue_failed": 1,
         "__settle_noted:index.commit_failed": 1,
     },
