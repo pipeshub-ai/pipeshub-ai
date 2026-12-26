@@ -44,7 +44,10 @@ import {
 } from '../../../../modules/agent-harness/domain/admission';
 import { MongoHeadRevisions } from '../../../../modules/control-plane';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
+import {
+  turnAskedAgain,
+  withAskedAgainSources,
+} from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -157,7 +160,10 @@ import {
 import { envFlag } from '../../../utils/env-flags';
 import { RunKeyDigest } from '../../../../modules/agent-harness/domain/run-key-digest';
 import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters/crypto/platform-run-key-digest';
-import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
+import {
+  appliedScopeOf,
+  broughtWithQuestion,
+} from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const activeSessionKey = (orgId: string, sessionId: string): string =>
   JSON.stringify([orgId, sessionId]);
@@ -434,6 +440,7 @@ export class MongoRunAdmissionStore
                 .session(mongoSession)
                 .lean();
         let input = command.input;
+        let named: Pick<AdmitRunCommand, 'historySources'> = command;
         let turn: UserTurn = {
           query: command.input.query,
           ...appliedScopeOf(command.input),
@@ -455,6 +462,7 @@ export class MongoRunAdmissionStore
             asked,
             (binding as SessionBinding).ownerId,
           ));
+          named = withAskedAgainSources(command, broughtWithQuestion(turn));
         }
         if (command.sessionId !== null) {
           // Capture history inside the admission transaction, before the new
@@ -669,14 +677,14 @@ export class MongoRunAdmissionStore
         ]);
         let importSummary: SessionImportSummary | undefined;
         if (run.harnessMajor === 2) {
-          let importEvent = historyEvents(command);
+          let importEvent = historyEvents(named);
           if (imported !== null) {
             const stored = await this.importContent.store(
               run,
               imported,
               mongoSession,
             );
-            importEvent = historyEvents(command, {
+            importEvent = historyEvents(named, {
               plan: imported,
               ref: stored.ref,
             });

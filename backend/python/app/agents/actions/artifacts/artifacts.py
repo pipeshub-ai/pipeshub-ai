@@ -791,6 +791,8 @@ class ArtifactManager:
                     signed = await _opens_every_version(graph_provider, self._record_actor(), record, served)
                     if signed:
                         pinned = {"version": resolve_storage_version(served, getattr(record, "versions", None), served)}
+                        # With no index of its own, a link would serve whatever is written there next.
+                        signed = pinned["version"] is not None
                 url = await blob_store.get_download_url(org_id, record.external_record_id, **pinned) if signed else None
             except Exception as exc:
                 log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="signed_url", include_error_text=False)

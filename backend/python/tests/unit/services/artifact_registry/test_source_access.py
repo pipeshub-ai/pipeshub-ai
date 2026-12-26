@@ -555,7 +555,7 @@ async def test_an_answer_of_a_file_tool_that_names_a_file_counts_what_it_was_mad
             id=report, org_id=ORG, record_name=record["recordName"], record_type=RecordType.ARTIFACT,
             origin=OriginTypes.UPLOAD, external_record_id=record["externalRecordId"], mime_type="text/markdown",
         ))
-        state |= {"graph_provider": graph, "blob_store": MagicMock(get_download_url=AsyncMock(return_value="https://s"))}
+        state |= {"graph_provider": graph, "blob_store": MagicMock(get_record_page_url=AsyncMock(return_value="https://p"))}
         with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
             link = await manager.get_record_download_url(report)
         ok, body = link.success, link.data
@@ -1583,6 +1583,7 @@ async def test_a_copy_describes_the_version_it_was_made_from(world: World) -> No
     )
     assert NAMED not in json.dumps(world.graph.nodes[ARTIFACTS][forked.artifact_id])
     world.restore()
+    # No description here: registering a file stores none, a copy's as little as any other.
     first = await copied(1)
     assert (first["name"], first["recordName"]) == (NAMED, NAMED)
 
@@ -1635,7 +1636,7 @@ def _written_after_the_check(world: World, sources: list[str]) -> Iterator[None]
         yield
 
 
-async def test_a_version_written_after_the_check_is_not_what_the_read_gives(world: World) -> None:
+async def test_a_later_version_written_after_the_check_is_not_what_the_read_gives(world: World) -> None:
     """The read asks for the version that was checked, on every way to the content."""
     report = await world.make(["other"])
     _ = await world.make(["other"], content=b"v2")
@@ -1652,7 +1653,7 @@ async def test_a_version_written_after_the_check_is_not_what_the_read_gives(worl
     assert await authorizer.authorize(MAKER, record) == 2
 
 
-async def test_a_link_is_signed_only_for_the_version_that_was_checked(world: World) -> None:
+async def test_no_link_is_signed_once_a_version_was_written_after_the_check(world: World) -> None:
     report = await world.make(["other"])
     _ = await world.make(["other"], content=b"v2")
     link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
@@ -1661,6 +1662,231 @@ async def test_a_link_is_signed_only_for_the_version_that_was_checked(world: Wor
         later = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
     # Another version was written since: the signed-in link, which checks its reader when it is opened.
     assert "/stream/record/" in later
+
+
+async def test_a_link_to_a_file_s_only_version_is_never_signed(world: World) -> None:
+    """Storage has no index for it, so a signed link would serve what is written there next."""
+    report = await world.make(["other"])
+    link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
+    assert "/stream/record/" in link
+
+
+async def _overwritten(world: World, report: str, content: bytes) -> str:
+    """The first half of a bump: storage holds the new version, the graph has not heard of it. The document's id."""
+    document = world.graph.nodes[RECORDS][report]["externalRecordId"]
+    _ = await world.blob.upload_artifact_version(
+        org_id=ORG, document_id=document, file_name="report.md", file_bytes=content, content_type="text/markdown",
+    )
+    return document
+
+
+@pytest.mark.parametrize("hashed", [True, False], ids=["hash kept", "from before hashes were kept"])
+async def test_a_file_s_only_version_is_what_is_read_and_copied_while_the_next_is_written(world: World, *, hashed: bool) -> None:
+    report = await world.make(["other"])
+    if not hashed:
+        world.graph.nodes[ARTIFACTS][report]["contentHash"] = None
+    assert await world.content(report) == b"v1"
+    document = await _overwritten(world, report, b"v2")
+    assert world.blob.documents[document]["content"] == b"v2"
+    assert await world.content(report) == b"v1"
+    [copy] = await world.copier.copy(
+        actor=MAKER, from_conversation_id=CHAT, to_conversation_id="to", refs=[CopyRequest(report, 1)],
+    )
+    forked = await world.registry.copy_to_conversation(
+        actor=MAKER, artifact_id=report, up_to_version=1, conversation_id="forked",
+    )
+    for copied in (copy.copy_id, forked.artifact_id):
+        assert await world.content(copied) == b"v1"
+
+
+async def test_a_file_whose_only_version_storage_no_longer_holds_is_refused(world: World) -> None:
+    report = await world.make(["other"])
+    # Cut short inside storage: the new bytes are written, its list of versions is not.
+    world.blob.documents[world.graph.nodes[RECORDS][report]["externalRecordId"]]["content"] = b"v2"
+    assert not await world.opens(report)
+    [copy] = await world.copier.copy(
+        actor=MAKER, from_conversation_id=CHAT, to_conversation_id="to", refs=[CopyRequest(report, 1)],
+    )
+    assert (copy.copy_id, copy.reason) == (None, "version_missing")
+
+
+async def test_the_first_version_stays_itself_after_a_bump_the_graph_never_heard_of(world: World) -> None:
+    report = await world.make(["other"])
+    _ = await _overwritten(world, report, b"lost")
+    assert await world.make(["other"], content=b"v2") == report
+    assert [await world.content(report, version=v) for v in (1, 2)] == [b"v1", b"v2"]
+
+
+@pytest.mark.parametrize("cut", ["wrong bytes", "read-back fails"])
+async def test_a_first_version_storage_did_not_keep_gets_no_index(world: World, cut: str) -> None:
+    report = await world.make(["other"])
+    document = world.blob.documents[world.graph.nodes[RECORDS][report]["externalRecordId"]]
+    down = AsyncMock(side_effect=ConnectionError("storage down"))
+    with patch.object(world.blob, "read_stored_version", down if cut == "read-back fails" else world.blob.read_stored_version):
+        if cut == "wrong bytes":
+            # Cut short inside storage: the next bump keeps these bytes as the first version.
+            document["content"] = b"lost"
+        assert await world.make(["other"], content=b"v2") == report
+    first = json.loads(world.graph.nodes[ARTIFACTS][report]["versions"])[0]
+    assert (first["registryVersion"], first["storageVersion"], bool(first["contentHash"])) == (1, None, True)
+    assert await world.content(report, version=2) == b"v2"
+    # The index is compared again when it is read: a first version storage does hold still opens.
+    assert await world.opens(report, version=1) is (cut == "read-back fails")
+    # Later bumps leave it as it is, and read nothing back.
+    with patch.object(world.blob, "read_stored_version", down):
+        asked = down.await_count
+        assert await world.make(["other"], content=b"v3") == report
+    assert down.await_count == asked
+    stored = json.loads(world.graph.nodes[ARTIFACTS][report]["versions"])
+    assert [(e["registryVersion"], e["storageVersion"]) for e in stored] == [(1, None), (2, 1), (3, 2)]
+    assert await world.opens(report, version=1) is (cut == "read-back fails")
+
+
+async def test_a_repair_keeps_a_first_version_without_an_index_as_it_is(world: World) -> None:
+    """Neither the repair of a lost bump nor the recovery of a missing entry gives it the index it was refused."""
+    from app.services.artifact_registry.versioning import (
+        PENDING_RECONCILE_REASON,
+        complete_pending_version,
+        rebuild_version_bookkeeping,
+    )
+
+    report = await world.make(["other"])
+    stored = world.graph.nodes[RECORDS][report]
+    world.blob.documents[stored["externalRecordId"]]["content"] = b"lost"
+    assert await world.make(["other"], content=b"v2") == report
+    # Two bumps storage has: the graph never heard of the third version, and the fourth left its marker.
+    for content in (b"v3", b"v4"):
+        _ = await _overwritten(world, report, content)
+    stored |= {"version": 4, "reason": PENDING_RECONCILE_REASON}
+    assert await complete_pending_version(graph_provider=world.graph, blob_store=world.blob, org_id=ORG, record=dict(stored))
+    entries = json.loads(world.graph.nodes[ARTIFACTS][report]["versions"])
+    mapped = [(1, None), (2, 1), (3, 2), (4, 3)]
+    assert sorted((e["registryVersion"], e["storageVersion"]) for e in entries if e["registryVersion"] > 1) == mapped[1:]
+    assert [e["storageVersion"] for e in entries if e["registryVersion"] == 1] == [None]
+    assert not await world.opens(report, version=1)
+    assert [(e["registryVersion"], e["storageVersion"]) for e in rebuild_version_bookkeeping(4, entries)] == mapped
+
+
+async def test_a_version_another_bump_wrote_over_is_not_given(world: World) -> None:
+    """Two bumps at once can write the same storage index: it holds the other's bytes then."""
+    report = await _two_versions(world)
+    history = world.blob.documents[world.graph.nodes[RECORDS][report]["externalRecordId"]]["version_history"]
+    assert await world.opens(report, version=2)
+    history[1] = b"the other bump's"
+    assert not await world.opens(report, version=2)
+    [copy] = await world.copier.copy(
+        actor=MAKER, from_conversation_id=CHAT, to_conversation_id="to", refs=[CopyRequest(report, 2)],
+    )
+    assert (copy.copy_id, copy.reason) == (None, "version_missing")
+    assert await world.opens(report, version=1)
+
+
+@pytest.mark.parametrize("route", ["internal content", "signed link"])
+async def test_the_routes_that_serve_the_current_version_read_the_one_they_checked(world: World, route: str) -> None:
+    from app.connectors.api import router
+
+    record = SimpleNamespace(
+        id="art-1", org_id=ORG, record_name="report.md", record_type=RecordType.ARTIFACT, connector_id="c", version=2,
+    )
+    world.graph.get_record_by_id = AsyncMock(return_value=record)
+    world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
+    world.graph.nodes[CollectionNames.APPS.value]["c"] = {"_key": "c", "type": "X"}
+    checked, served = AsyncMock(return_value=True), AsyncMock(return_value=Response(content=b"bytes"))
+    with (
+        patch.object(router, "can_read_record", checked),
+        patch.object(router, "_resolve_record_content_response", served),
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "bind_reader_limit", MagicMock(return_value=False)),
+        patch.object(router, "_caller_org_and_user", MagicMock(return_value=(ORG, "maker", False))),
+    ):
+        if route == "internal content":
+            _ = await router.get_record_content_internal(
+                MagicMock(), "art-1", version=None, graph_provider=world.graph, config_service=AsyncMock(),
+                claims={"orgId": ORG, "userId": "maker"},
+            )
+        else:
+            token = SimpleNamespace(record_id="art-1", user_id="maker", additional_claims={"org_id": ORG})
+            _ = await router.download_file(
+                MagicMock(), ORG, "art-1", "c", "token", graph_provider=world.graph,
+                signed_url_handler=MagicMock(validate_token=MagicMock(return_value=token)),
+            )
+    assert (checked.await_args.kwargs["version"], served.await_args.kwargs["version"]) == (2, 2)
+
+
+async def test_a_first_version_storage_has_an_index_for_is_read_by_it(world: World) -> None:
+    """As local storage keeps it: at index 0 from the start."""
+    save = world.blob.save_versioned_artifact_to_storage
+
+    async def indexed(**sent: Any) -> dict:  # noqa: ANN401
+        saved = await save(**sent)
+        document = world.blob.documents[saved["documentId"]]
+        document["version_history"] = [document["content"]]
+        return {**saved, "storageVersion": 0}
+
+    with patch.object(world.blob, "save_versioned_artifact_to_storage", indexed):
+        report = await world.make(["other"])
+    world.blob.documents[world.graph.nodes[RECORDS][report]["externalRecordId"]]["content"] = b"v2"
+    assert await world.content(report) == b"v1"
+    assert await world.make(["other"], content=b"v2") == report
+    assert [await world.content(report, version=v) for v in (1, 2)] == [b"v1", b"v2"]
+
+
+@pytest.mark.parametrize("way", ["stream", "preview", "record reader"])
+async def test_the_record_ways_give_a_file_s_only_version_or_nothing(world: World, way: str) -> None:
+    from app.connectors.api import router
+    from app.modules.transformers.blob_storage import BlobStorage
+    from app.services.record_content.models import RecordContentUnavailableError
+    from app.services.record_content.strategies import BlobBackedContentStrategy
+
+    report = await world.make(["other"])
+    stored = world.graph.nodes[RECORDS][report]
+    document = stored["externalRecordId"]
+    record = SimpleNamespace(
+        id=report, org_id=ORG, record_name="report.pptx", record_type=RecordType.ARTIFACT, origin=OriginTypes.UPLOAD,
+        mime_type="text/markdown", external_record_id=document, version=1, versions=[],
+        content_hash=world.graph.nodes[ARTIFACTS][report]["contentHash"],
+    )
+
+    async def buffer(*, route: str, token: str) -> dict:
+        index = route.partition("?version=")[2]
+        return {"data": await world.blob.get_buffer(ORG, document, int(index) if index else None)}
+
+    async def fetch(*, version: int | None, **_: object) -> bytes:
+        return await world.blob.get_buffer(ORG, document, version)
+
+    async def converted(data: bytes, *_: object) -> Response:
+        return Response(content=data)
+
+    async def read() -> bytes:
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={})
+        with (
+            patch.object(router, "make_api_call", buffer),
+            patch.object(router, "generate_jwt", AsyncMock(return_value="t")),
+            patch.object(router, "convert_buffer_to_pdf_stream", converted),
+            patch("app.services.record_content.strategies.fetch_blob_bytes", new=fetch),
+            patch.object(BlobStorage, "get_document_version_history", world.blob.get_document_version_history),
+        ):
+            if way != "record reader":
+                to = "application/pdf" if way == "preview" else None
+                return (await router._stream_artifact_from_storage(record, ORG, config, convert_to=to, version=1)).body
+            return await BlobBackedContentStrategy().fetch(
+                record, actor=MAKER, version=1, max_bytes=100, session=None, config_service=config,
+            )
+
+    assert await read() == b"v1"
+    _ = await _overwritten(world, report, b"v2")
+    assert await read() == b"v1"
+    world.blob.documents[document]["version_history"] = []
+    with pytest.raises((HTTPException, RecordContentUnavailableError)) as refused:
+        _ = await read()
+    assert getattr(refused.value, "status_code", 404) == 404
+    # With an index, the bytes that are held whole are compared as well.
+    record.versions = [{"registryVersion": 1, "storageVersion": 0, "contentHash": record.content_hash}]
+    world.blob.documents[document]["version_history"] = [b"the other bump's"]
+    if way != "stream":
+        with pytest.raises((HTTPException, RecordContentUnavailableError)):
+            _ = await read()
 
 
 async def test_a_file_read_as_a_record_has_the_type_of_the_version_served(world: World) -> None:
@@ -1682,7 +1908,12 @@ async def test_a_file_read_as_a_record_has_the_type_of_the_version_served(world:
         assert record.mime_type == "text/x-of-v2"
         world.lose()
         _ = await _stream_as(router, world, report)
-    assert record.mime_type == "text/markdown"
+        assert record.mime_type == "text/markdown"
+        # A version from before types were kept: never the newest one's.
+        record.versions = [{k: v for k, v in e.items() if k != "mimeType"} for e in json.loads(stored["versions"])]
+        record.record_name, record.mime_type = "report.csv", "text/x-of-v2"
+        _ = await _stream_as(router, world, report)
+    assert record.mime_type == "text/csv"
 
 
 async def test_a_neutral_name_ends_as_the_version_shown(world: World) -> None:

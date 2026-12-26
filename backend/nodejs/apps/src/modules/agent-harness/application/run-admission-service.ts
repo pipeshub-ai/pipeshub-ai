@@ -261,15 +261,18 @@ const picksOf = ({
 
 /**
  * `checked` with what the asker of an agent brings with this very question: it is in no earlier answer. First, so that
- * the bound on the names a run journals never drops it.
+ * the bound on the names a run journals never drops it. A question asked again is read off the chat as the store admits
+ * it, never off the request: the store names what came with it (`withAskedAgainSources`).
  */
 function withQuestionSources(
   checked: CheckedHistory,
-  turn: Pick<AdmitRunCommand, 'input'> & { agentKey?: string },
+  turn: Pick<AdmitRunCommand, 'input' | 'agentKey'> & { regenerate?: unknown },
   questionSources: QuestionSources | undefined,
 ): CheckedHistory {
   const brought =
-    turn.agentKey !== undefined && turn.agentKey !== ''
+    turn.agentKey !== undefined &&
+    turn.agentKey !== '' &&
+    turn.regenerate === undefined
       ? (questionSources?.(turn.input) ?? [])
       : [];
   return brought.length === 0
