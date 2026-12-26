@@ -487,14 +487,26 @@ export const withheldWorkspaceId = (
   key: string,
 ): string => `${ownWorkspaceId(principal)}${FORK}withheld-${key}`;
 
-/** A skill bundle of the session, stored at its digest: files of a skill, never of a run. */
-const isSkillBundle = (sessionId: string, workspaceId: string): boolean => {
-  const skills = `${sessionWorkspaceId(sessionId)}:skills:`;
+/** A skill bundle under `root`, stored at its digest: files of a skill, never of a run. */
+const isSkillBundle = (root: string, workspaceId: string): boolean => {
+  const skills = `${root}:skills:`;
   return (
     workspaceId.startsWith(skills) &&
     /^[0-9a-f]{64}$/.test(workspaceId.slice(skills.length))
   );
 };
+
+/**
+ * The workspace a chat's owner sees in it: the session's, or their own beside it where the chat was somebody else's first
+ * (`own`: the owner), which is the one their runs write (`runAudience`).
+ */
+export const ownersWorkspaceId = (scope: {
+  sessionId: string;
+  own?: string;
+}): string =>
+  scope.own === undefined
+    ? sessionWorkspaceId(scope.sessionId)
+    : ownWorkspaceId({ sessionId: scope.sessionId, actorId: scope.own });
 
 /**
  * Whether the workspace is the principal's own or one under it, such as a
@@ -514,8 +526,9 @@ export const workspaceOfPrincipal = (
       (principal.withheldKey !== undefined &&
         workspaceId ===
           withheldWorkspaceId(principal, principal.withheldKey)) ||
+      isSkillBundle(own, workspaceId) ||
       (principal.sessionRole !== 'collaborator' &&
-        isSkillBundle(principal.sessionId, workspaceId))
+        isSkillBundle(sessionWorkspaceId(principal.sessionId), workspaceId))
     );
   }
   if (workspaceId === own || workspaceId.startsWith(`${own}:`)) return true;
@@ -553,8 +566,9 @@ export const childForkId = (sessionId: string, childRunId: string): string =>
  * What a run may write (P6.4): a root run any workspace of its principal; a
  * child neither its principal's own workspace nor another run's fork, so it
  * writes its files only on its own fork, and `seed`s (a `seed` commit at base
- * revision 0) only its session's skill bundles. Which principal's workspaces a
- * run reaches at all is `workspaceOfPrincipal`'s (OWD-16).
+ * revision 0) only skill bundles, the session's or its principal's own. Which
+ * principal's workspaces a run reaches at all is `workspaceOfPrincipal`'s
+ * (OWD-16).
  */
 export function workspaceWritableBy(
   run: WorkspacePrincipal & { runId: string; parent?: unknown },
@@ -563,7 +577,13 @@ export function workspaceWritableBy(
 ): boolean {
   if (run.parent === undefined || run.parent === null) return true;
   // Its controller stores the skills it runs with before its engine starts; a bundle is write-once at its digest.
-  if (seed && isSkillBundle(run.sessionId, workspaceId)) return true;
+  if (
+    seed &&
+    [sessionWorkspaceId(run.sessionId), ownWorkspaceId(run)].some(
+      (root) => isSkillBundle(root, workspaceId),
+    )
+  )
+    return true;
   // A principal's own workspace (no fork in its id) is never a child's; a fork only when it is this child's, of
   // whichever of its principal's workspaces its parent worked in (a pinned parent's is its own, `principalWorkspaceId`).
   if (!workspaceId.includes(FORK)) return false;

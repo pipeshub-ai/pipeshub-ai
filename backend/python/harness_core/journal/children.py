@@ -292,17 +292,24 @@ def pins_history(spec: RunSpec) -> bool:
 def run_workspace(spec: RunSpec, session_id: str) -> str | None:
     """The workspace a run writes: the one its spec pins, else its principal's own in the session when
     ``/workspace`` is mounted (OWD-16), else none (a run that mounts no workspace forks nothing)."""
-    pinned = child_workspace(spec)
-    if pinned is not None:
-        return pinned.workspace_id
-    if WORKSPACE_MOUNT in _str_list(_pipeshub(spec).get("mounts")):
-        audience = _pipeshub(spec).get("audience")
-        collaborator = isinstance(audience, dict) and audience.get("sessionRole") == "collaborator"
-        # A run whose host pinned its history works in its asker's own workspace, the owner's too (Node's
-        # ``principalWorkspaceId``; ``RunContext.workspace_id``): its children merge back there.
-        actor = spec.principal_ref.removeprefix("p_")
-        return principal_workspace_id(session_id, actor, collaborator=collaborator or pins_history(spec))
-    return None
+    if child_workspace(spec) is None and WORKSPACE_MOUNT not in _str_list(_pipeshub(spec).get("mounts")):
+        return None
+    return workspace_of_run(spec, session_id)
+
+
+def workspace_of_run(spec: RunSpec, session_id: str) -> str:
+    """The one workspace a run may work in, whether or not its spec mounts it (an engine's root run mounts nothing and
+    works there): the one its spec pins, else its principal's own in the session. Node names the same
+    (``principalWorkspaceId``) and refuses any other; ``contracts/harness/vectors/principal-workspace.json``."""
+    fork = child_workspace(spec)
+    if fork is not None:
+        return fork.workspace_id
+    audience = _pipeshub(spec).get("audience")
+    collaborator = isinstance(audience, dict) and audience.get("sessionRole") == "collaborator"
+    # A run whose host pinned its history works in its asker's own workspace, the owner's too
+    # (``RunContext.workspace_id``): its children merge back there.
+    actor = spec.principal_ref.removeprefix("p_")
+    return principal_workspace_id(session_id, actor, collaborator=collaborator or pins_history(spec))
 
 
 def forks_for(grants: dict[str, JsonValue], parent: RunSpec) -> bool:
@@ -723,4 +730,5 @@ __all__ = [
     "forks_for",
     "pins_history",
     "run_workspace",
+    "workspace_of_run",
 ]

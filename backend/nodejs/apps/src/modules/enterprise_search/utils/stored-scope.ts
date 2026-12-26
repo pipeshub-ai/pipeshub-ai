@@ -7,7 +7,8 @@ import {
   turnDatesOf,
 } from '../../../libs/validators/turn-dates';
 
-const SCOPE_KEYS = [
+/** The lists of a scope: the sources a question was asked with, by kind. */
+export const SCOPE_KEYS = [
   'apps',
   'kb',
   'recordGroups',

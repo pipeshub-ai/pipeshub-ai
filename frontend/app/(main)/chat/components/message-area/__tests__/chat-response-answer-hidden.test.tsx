@@ -234,6 +234,28 @@ describe('ChatResponse hidden answer', () => {
     expect(request.attachments).toEqual([att]);
   });
 
+  it('Ask again sends no source that is shown without its id, in the filters or in what is stored of them', async () => {
+    const request: Record<string, unknown> = { query: 'q', filters: { apps: [], kb: [] } };
+    buildRequest.mockReturnValueOnce(request as never);
+    const node = { id: 'app-1', name: 'Jira', nodeType: 'app', connector: 'Jira' };
+    const closed = { redacted: true, name: 'Restricted source' };
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, appliedFilters: { apps: [closed, node], kb: [closed] } as never });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await waitFor(() => expect(streamMessageForSlot).toHaveBeenCalledTimes(1));
+    const [, , sent] = streamMessageForSlot.mock.calls[0]!;
+    expect(sent.appliedFilters).toEqual({ apps: [node], kb: [] });
+    expect(sent.filters).toMatchObject({ apps: ['app-1'], kb: [] });
+  });
+
+  it('Ask again sends nothing, instead of asking everything, when every source is shown without its id', async () => {
+    useToastStore.setState({ toasts: [] });
+    useChatStore.getState().setFilters({ apps: [], kb: [] });
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, appliedFilters: { apps: [{ redacted: true, name: 'Restricted source' }], kb: [] } as never });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+    expect(streamMessageForSlot).not.toHaveBeenCalled();
+  });
+
   describe("when the person can't open a source the question was asked in any more", () => {
     const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
     const askAgainIn = (apps: string[]) => {
