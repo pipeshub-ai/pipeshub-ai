@@ -145,11 +145,10 @@ def _view(tile: Mapping[str, Any]) -> tuple[str, str]:
     if "group_by" not in tile:
         return "The number of ", ""
     ((kind, name),) = tile["group_by"].items()
-    if kind == "month":
-        return "The number of ", f", for each month of {_label(name)} (UTC); the latest months, at most {GROUPS}"
+    each = f"month of {_label(name)} (UTC)" if kind == "month" else _label(name)
     several = kind == "person_role" or (kind == "field" and FIELDS[name].multi)
     return "The number of ", (
-        f", for each {_label(name)}; at most the {GROUPS} with the most records"
+        f", for each {each}; at most the {GROUPS} with the most records"
         + ("; a record with several is counted under each" if several else "")
     )
 

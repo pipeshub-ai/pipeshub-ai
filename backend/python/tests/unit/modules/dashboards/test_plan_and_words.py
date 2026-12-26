@@ -39,9 +39,14 @@ from app.modules.dashboards.words import (
     request_anchor,
     tile_words,
 )
-from app.modules.retrieval.record_fields import FIELDS
+from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS
+from app.modules.retrieval.record_query.evaluate import (
+    bounded_groups,
+    evaluate_all,
+    field_value,
+)
 from app.modules.retrieval.record_query.model import MAX_GROUPS, MAX_ROWS, RecordQuery
-from app.modules.retrieval.record_query.paging import encode_cursor
+from app.modules.retrieval.record_query.paging import encode_cursor, page
 from tests.unit.modules.dashboards.support import (
     HOSTILE,
     KEYS,
@@ -511,7 +516,7 @@ def test_the_words_of_a_tile_say_how_its_run_is_read(raw: dict[str, Any], names:
             by = asked.group_by
             assert before == "The number of "
             if by.month:
-                assert after == f", for each month of {by.month.replace('_', ' ')} (UTC); the latest months, at most {asked.top}"
+                assert after == f", for each month of {by.month.replace('_', ' ')} (UTC); at most the {asked.top} with the most records"
             else:
                 several = by.person_role or FIELDS[str(by.field)].multi
                 assert after == (
@@ -535,7 +540,77 @@ def test_a_sentence_as_a_person_reads_it() -> None:
     assert f"it is inside one of {OPEN}Payments{CLOSE}, something you can't open and it is directly under {OPEN}Checkout{CLOSE}" in said
     assert f"labels is one of {OPEN}bug{CLOSE}, {OPEN}Störung{CLOSE} (capital letters ignored)" in said
     assert "c-2" not in said and "p-2" not in said
-    assert render(tile_words(definition, "t7"), name_of).endswith(", for each month of created (UTC); the latest months, at most 20")
+    assert render(tile_words(definition, "t7"), name_of).endswith(", for each month of created (UTC); at most the 20 with the most records")
+
+
+def _asked_and_said(tile: dict[str, Any], where: list[dict[str, Any]] | None = None) -> tuple[RecordQuery, str]:
+    definition = check_stored({**EXAMPLE, "queries": {"q": {"where": where or []}}, "tiles": [
+        {"id": "t1", "title": "T", "width": "half", "query": "q", **tile}]})
+    (run,) = plan_runs(definition, ["t1"])
+    return to_record_query(definition, run, ANCHOR), render(tile_words(definition, "t1"), lambda _: None)
+
+
+def _row(key: str, **values: object) -> dict[str, Any]:
+    """A record as the record query reads it, each value where the field registry says a row holds it."""
+    row: dict[str, Any] = {"_key": key, "recordType": "TICKET", "sortTs": 0}
+    for name, value in values.items():
+        spec = FIELDS[name]
+        part = row.setdefault(ROW_SECTIONS[spec.store], {}) if spec.store in ROW_SECTIONS else row
+        part[spec.row_name] = value
+    return row
+
+
+def _ms(year: int, month: int, day: int = 15) -> int:
+    return int(dt.datetime(year, month, day, tzinfo=dt.UTC).timestamp() * 1000)
+
+
+def test_a_line_shows_the_months_its_sentence_promises() -> None:
+    asked, said = _asked_and_said({"type": "line", "group_by": {"month": "created"}})
+    # More months than a chart takes, and the later a month, the fewer its records.
+    months = [(2024 + n // 12, n % 12 + 1) for n in range(GROUPS + 4)]
+    rows = [_row(f"{y}-{m}-{i}", created=_ms(y, m)) for n, (y, m) in enumerate(months) for i in range(len(months) - n)]
+    names = [f"{y}-{m:02d}" for y, m in months]
+    promised = names[-GROUPS:] if "latest" in said else names[:GROUPS]
+    kept, _ = bounded_groups(asked, rows)
+    assert sorted(g.key for g in kept) == promised, said
+
+
+def test_a_bar_shows_the_groups_its_sentence_promises() -> None:
+    asked, said = _asked_and_said({"type": "bar", "group_by": {"field": "labels"}})
+    assert said.endswith(f"; at most the {GROUPS} with the most records; a record with several is counted under each")
+    labels = [f"label-{n:02d}" for n in range(GROUPS + 4)]
+    # Record i carries every label from the i-th on, so the last label has the most records.
+    kept, _ = bounded_groups(asked, [_row(f"r{i}", labels=labels[i:]) for i in range(len(labels))])
+    assert [(g.key, g.count) for g in kept] == [(labels[n], n + 1) for n in reversed(range(4, len(labels)))]
+
+
+@pytest.mark.parametrize(("sort", "words", "order"), [
+    ("due asc", "by due, earliest first", ["low", "high", "none"]),
+    ("due desc", "by due, latest first", ["high", "low", "none"]),
+    ("points asc", "by points, lowest first", ["low", "high", "none"]),
+    ("points desc", "by points, highest first", ["high", "low", "none"]),
+    ("newest", "newest first", ["none", "high", "low"]),
+    ("oldest", "oldest first", ["low", "high", "none"]),
+])
+def test_a_table_is_in_the_order_its_sentence_promises(sort: str, words: str, order: list[str]) -> None:
+    asked, said = _asked_and_said({"type": "table", "columns": ["title"], "sort": sort, "rows": 5})
+    assert said.endswith(f"; {words}; 5 a page")
+    rows = [
+        {**_row("high", due=_ms(2026, 5), points=8), "sortTs": 2},
+        {**_row("none"), "sortTs": 3},
+        {**_row("low", due=_ms(2026, 4), points=1), "sortTs": 1},
+    ]
+    shown, *_ = page(rows, sort=asked.sort, cursor=asked.cursor, limit=asked.limit, value_of=field_value)
+    assert [row["_key"] for row in shown] == order
+
+
+@pytest.mark.parametrize("name", sorted(FREE_FIELDS))
+def test_capital_letters_are_ignored_where_the_sentence_says_so(name: str) -> None:
+    asked, said = _asked_and_said({"type": "number"}, [{"field": name, "in": ["Störung"]}])
+    assert said.endswith("(capital letters ignored)")
+    for stored, matches in (("STÖRUNG", True), ("störung", True), ("Storung", False)):
+        value = [stored] if FIELDS[name].multi else stored
+        assert evaluate_all(asked.where, _row("r1", **{name: value})).value is matches
 
 
 def test_an_authors_word_and_a_key_are_never_part_of_the_servers_own_words() -> None:

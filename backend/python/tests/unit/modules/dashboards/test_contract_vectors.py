@@ -487,7 +487,7 @@ def test_a_refusal_never_repeats_what_the_author_wrote(caplog: pytest.LogCapture
                 assert SENTINEL.lower() not in f"{exc!s} {exc!r} {exc.refusal!r}".lower()
                 assert exc.__cause__ is None and (exc.__context__ is None or exc.__suppress_context__)
     assert refused > 200
-    assert SENTINEL.lower() not in caplog.text.lower()
+    assert caplog.records == []
 
 
 def test_the_words_of_the_error_hold_the_code_and_never_the_authors_name_of_a_query() -> None:

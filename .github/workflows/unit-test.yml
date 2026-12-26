@@ -12,8 +12,6 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
-      # Both readers of a dashboard definition run its vectors (test_contract_vectors.py, contract-vectors.test.ts).
-      - 'contracts/dashboards/**'
       # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
       - 'backend/db/versions/**'
       - 'backend/db/surface.snapshot.txt'
@@ -32,6 +30,8 @@ on:
       - 'deployment/sandbox/**'
       # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
       - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # Both readers of a dashboard definition run its vectors (test_contract_vectors.py, contract-vectors.test.ts).
+      - 'contracts/dashboards/**'
       # The wait-reason writer inventory test reads the markers the UI matches on.
       - 'frontend/lib/utils/wait-reason.ts'
       - 'frontend/lib/utils/rate-limit-pause.ts'
