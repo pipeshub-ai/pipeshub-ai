@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ForbiddenError } from '../../../../src/libs/errors/http.errors';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
 const SERVICE = '../../../../src/modules/projects/services/project.service';
@@ -182,5 +183,30 @@ describe('ProjectService.softDelete on a replica set', () => {
     // The fresh module copy is still wired to the shared error classes.
     expect(caught).to.be.instanceOf(ForbiddenError);
     expect(startSessionStub.called).to.equal(false);
+  });
+});
+
+describe('MongoProjectRepository.upsertMembers with ownerUserId', () => {
+  afterEach(() => sinon.restore());
+
+  const add = (projectId: string) =>
+    new MongoProjectRepository().upsertMembers(
+      projectId, [{ principalId: MEMBER_ID, principalType: 'user', role: 'viewer' }], OWNER_ID, { onlyNew: true, ownerUserId: OWNER_ID },
+    );
+
+  it('asks for the owner in the read and in the save, and answers null when the project passed on in between', async () => {
+    const project = makeProjectDoc();
+    project.save = sinon.stub().rejects(new mongoose.Error.DocumentNotFoundError({} as never));
+    const read = sinon.stub(Project, 'findOne').resolves(project);
+    expect(await add(project._id.toString())).to.equal(null);
+    expect(String((read.firstCall.args[0] as unknown as { userId: unknown }).userId)).to.equal(OWNER_ID);
+    expect(String(project.$where.userId)).to.equal(OWNER_ID);
+  });
+
+  it('passes any other failure of the save on', async () => {
+    const project = makeProjectDoc();
+    project.save = sinon.stub().rejects(new Error('store down'));
+    sinon.stub(Project, 'findOne').resolves(project);
+    expect(await add(project._id.toString()).then(() => null, (e: Error) => e.message)).to.equal('store down');
   });
 });

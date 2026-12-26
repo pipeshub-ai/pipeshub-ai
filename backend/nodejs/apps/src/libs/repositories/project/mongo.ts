@@ -322,7 +322,16 @@ export class MongoProjectRepository implements ProjectRepository {
         });
       }
     }
-    return dto(await project.save({ session }));
+    try {
+      return dto(await project.save({ session }));
+    } catch (error) {
+      if (
+        opts.ownerUserId !== undefined &&
+        error instanceof mongoose.Error.DocumentNotFoundError
+      )
+        return null;
+      throw error;
+    }
   }
 
   async removeMember(
