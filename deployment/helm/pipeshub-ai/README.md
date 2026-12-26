@@ -654,8 +654,20 @@ The chart names every store to the app, so a new default in the application neve
 The graph database, key-value store, broker and Redis mode are in the pods' `env`. The document store (`DOC_STORE`),
 vector store (`VECTOR_DB_TYPE`), `REDIS_DB` and `REDIS_KV_PREFIX` come from the `<fullname>-store-defaults`
 ConfigMap, which the pods read before `extraEnvFrom`: an `extraEnv` or `extraEnvFrom` entry of the same name wins.
-The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`.
+The sandbox broker reads the app's configuration store but gets neither, so with `config.sandboxMode=broker` keep the
+default `REDIS_DB` and `REDIS_KV_PREFIX`.
+The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`, except that with
+`PIPESHUB_STORE=postgres` it is `postgres`.
 Do not change which store a running release uses without moving its data first.
+
+The app also records the stores it runs on in `stores.record` on its data volume, once an organisation exists, and
+refuses to start on others, printing a code. After moving the data, set `PIPESHUB_STORES_CHANGE` to that code through
+`extraEnv`. This does not notice a move to another, empty server of the same kind, and with
+`persistence.enabled: false` the record does not survive the pod. Only the app pod checks it.
+
+The app starts without comparing the stores when `stores.record` is missing, cannot be read, or was written by a newer
+release; the last two are logged and the file is left as it is. Stores changed before the first start on a release
+with the record are not noticed.
 
 ## Upgrading Qdrant
 
@@ -851,6 +863,143 @@ not rewritten, and keep the datatype they were created with. Set `vectorDb.autot
 autotuner never overrides it); `docs/deployment/upgrading-vector-storage.md` has the details. Size `qdrant.resources.limits.memory`
 from `docs/deployment/vector-db-sizing.md`; the chart passes it to the app as `QDRANT_MEMORY_LIMIT`, which the
 memory report and the layout autotuner (`docs/deployment/vector-storage-autotune.md`) compare the index with.
+
+## External stores
+
+Each store is bundled by default. To use one you run, turn the bundled one off, set its `external` block and give
+the chart a Secret you created; the chart renders no password for it.
+
+| Store | Set | Secret keys |
+| --- | --- | --- |
+| MongoDB | `mongodb.enabled=false`, `mongodb.builtin.enabled=false`, `mongodb.external.{enabled,existingSecret}` | `mongodb-uri` (the whole URI) |
+| Redis | `redis.enabled=false`, `redis.builtin.enabled=false`, `redis.external.{enabled,host,existingSecret}`, `redis.auth.password=""` | `redis-password` |
+| Neo4j | `neo4j.enabled=false`, `neo4j.external.{enabled,uri,existingSecret}`, TLS on (`neo4j.external.tls.enabled`) | `neo4j-password` |
+| Qdrant | `qdrant.external.{enabled,host,existingSecret}`, TLS on (`qdrant.external.tls.enabled`) | `qdrant-api-key` |
+| Kafka | `messageBroker.type=kafka`, `kafka.external.{enabled,brokers,existingSecret}` | `username`, `password` |
+
+TLS to an external Qdrant and Neo4j is **on by default** and verified against the public CAs, or against
+`storeTls.ca` for a private one (one bundle, so put every private CA in it). Turn it off only for a server that has no
+TLS, with `qdrant.external.tls.enabled=false` or `neo4j.external.tls.enabled=false`: the API key or password then
+crosses the network in the clear. A bundled store's TLS settings do not carry over to an external one. A `neo4j+s://`
+URI has its own TLS with the public CAs. External Redis uses TLS with `redis.clientTls.enabled=true` (off by default),
+MongoDB with `mongodb+srv://` or `tls=true` in the URI (a private CA: `&tlsCAFile=/etc/pipeshub/store-tls/ca.crt`), and
+Kafka by default (`kafka.external.ssl`, public CAs only). Kafka brokers must be host names or IPv4 addresses.
+
+An external Kafka's brokers, TLS and login come from these values at every start, as one set: change any of them and
+upgrade. `extraEnv` entries for `KAFKA_BROKERS`, `KAFKA_SSL`, the SASL variables or `KAFKA_CONFIG_FROM_ENV` are refused
+with it, so these values are the only source. Pointing at another cluster leaves the events still queued in the old one, and its consumer offsets, behind.
+
+The Qdrant and Neo4j TLS settings and an external Kafka need an application image that reads them: release 1.4.0 or
+later. With the default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or
+a digest, add `external-store-tls` (Qdrant, Neo4j) or `kafka-env-config` (Kafka) to `image.capabilities`. No release up to
+1.3.0 has either, and the chart refuses those (external Qdrant and Neo4j work there with TLS off, or for Neo4j a
+`neo4j+s://` URI).
+
+The Kafka login comes from a Secret as environment variables, which running pods do not reread. To rotate without an
+interruption, create a second login, put it in the Secret, restart the app's Deployments
+(`kubectl -n <namespace> rollout restart deployment/<release fullname>`, and the same for parsing and any other worker
+Deployments), check they connect, then revoke the old one; a new Secret named in `kafka.external.existingSecret` rolls
+them by itself. Changing the password of the only login ends the old one at once, so expect failures until the restart.
+With External Secrets, wait until the Secret holds the new value before restarting.
+
+With External Secrets, an `existingSecret` that names the Secret this release creates must have each of its keys in
+`remoteRefs` or `extraRemoteRefs`.
+
+The sandbox broker gets `REDIS_DB` and `REDIS_KV_PREFIX` as the app does, from `extraEnv` or one `extraEnvFrom` source.
+With several `extraEnvFrom` sources that could hold them (a source under another prefix does not count) the broker takes
+them from none: if one does, set the two in `extraEnv`
+(defaults `0` and `pipeshub:kv:`). The render is refused where the cluster shows that a source holds one; without
+cluster access, or for a source that does not exist yet, nothing checks it. In broker mode an `extraEnv` value of
+either that refers to another variable with `$(...)` is refused too.
+
+With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clusterCidrs` needs a
+`networkPolicy.extraEgress` rule. The same is needed for any external store when
+`networkPolicy.appExternalEgress` is off or narrowed.
+
+### Switching a running release
+
+Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself first,
+with nothing writing while you take the final copy:
+
+1. Note the replica count of each app and worker Deployment. Pause any autoscaler you run on them, then scale them to 0
+   (`kubectl -n <namespace> scale "deployment/<release fullname>" --replicas=0`, and the same for parsing and any other
+   worker Deployments). Leave the stores running and do not scale them: with
+   `persistentVolumeClaimRetentionPolicy.whenScaled=Delete` a StatefulSet deletes the claims of the pods it scales away,
+   upgrade or not.
+2. Wait until `kubectl -n <namespace> get pods` shows none of them: `scale` returns before the pods stop, and a pod that
+   is shutting down can still write.
+3. Copy each store you are moving.
+4. Run the upgrade. It renders the replica counts of your values, so the new pods start writing at once. To check the
+   external store before anything writes to it, add `--set replicaCount=0 --set parsing.replicas=0` (with `replicaRange`
+   the live 0 is kept; with `podDisruptionBudget.minAvailable` set, also
+   `--set podDisruptionBudget.minAvailable=null`, with `--reset-then-reuse-values` rather than `--reuse-values`, which
+   puts the old value back). Once you are satisfied, upgrade again with your replica counts set:
+   `--reuse-values` would keep the 0. Then resume the autoscaler. With `replicaRange` the upgrade keeps the count the
+   Deployment has, which is 0 here, so scale it back up yourself. Check the data in the app.
+   Render this upgrade with `--dry-run=server` before you stop the app, so that a refusal does not arrive during the
+   outage.
+
+What is written to the external store after the switch exists only there: `helm rollback` does not copy it back, so
+going back later means stopping the app again and copying it back first, or losing it.
+
+An upgrade that would move a running release off its MongoDB, Redis, Neo4j, ArangoDB or Qdrant is refused, naming
+the store and the volume claims that stay, until you add `--set <store>.external.dataMoved=true` (`neo4j` for
+ArangoDB). The new server otherwise starts empty, and Redis holds the stored configuration and queued events.
+
+To return to the revision before the move, use `helm rollback`. With Helm 3 that fails for ArangoDB and for a
+standalone subchart MongoDB (`no PersistentVolumeClaim with the name ... found`, although the claim is kept: Helm 3
+cannot take back a claim it left behind). There use Helm 4, or go back by changing values. To go back by changing
+values, copy what was written externally back first; the upgrade is refused until you set `<store>.external.dataMovedBack=true`. Each confirmation is
+for one move: `dataMoved` set while the store is not external, or `dataMovedBack` while it is, is refused, so set the
+old one to `false` when you switch direction (`--reuse-values` keeps it). A values file shared by several releases
+confirms the move for all of them. A release whose Redis was external before this chart version is recorded only after
+one upgrade with this version, so going back in that first upgrade is not asked about. Going back to the default
+MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went with the subchart.
+
+An upgrade that turns a bundled store off, for an external one or for `mongodb.builtin` or `redis.builtin`, is
+refused while it would delete data: while a volume claim of that store belongs to the release and is not annotated
+`helm.sh/resource-policy=keep` (a standalone Bitnami MongoDB or Redis, or the MongoDB backup claim), or while a
+StatefulSet of the store has `persistentVolumeClaimRetentionPolicy.whenDeleted=Delete` or still owns one of its claims.
+After the policy is `Retain`, Kubernetes removes that owner only for a pod that is ready, and never at zero replicas, so
+the refusal names the command that removes it. Other changes that drop a claim,
+such as turning a store's persistence or backup off while the store stays on, are not checked, and with
+`allowRename=true` neither is an upgrade that leaves every store in the cluster.
+
+`helm upgrade` reads the release's namespace, so its account needs `list` on Deployments, StatefulSets and
+PersistentVolumeClaims, and on DaemonSets with `redis.external.enabled`, besides `get` on what it upgrades. With
+`allowRename=true` and no external store, listing Deployments is enough. Without a permission the upgrade fails before
+it changes anything, with the cluster's message, for example `persistentvolumeclaims is forbidden: User "..." cannot list
+resource "persistentvolumeclaims" in API group "" in the namespace "..."`.
+
+With External Secrets, when the external store's password goes into the release's own Secret, switch in two upgrades:
+first add only its remote path and wait until the key is in the Secret, then switch. The second one is refused while the
+key is missing. Give Redis, Neo4j and Qdrant a key name of their own for this (`redis.external.passwordKey`,
+`neo4j.external.passwordKey`, `qdrant.external.apiKeyKey`, listed in `extraRemoteRefs`): the default name is the one the
+bundled store reads, and is refused while that store runs. Moving a release to an external Kafka, from the chart's Kafka or from Redis
+Streams, is refused, and so is turning an external Kafka off again: queued events are not moved. To change, install anew
+on empty stores (an uninstall keeps the Redis claims, and an external Redis is untouched, so empty those too). These
+Kafka refusals read the running release: Argo CD, `helm template` and other renders without cluster access are not
+protected by them, and `helm rollback` runs none of them. A rollback across such a move leaves the app's stored Kafka
+record on the external brokers, because it is replaced only while `kafka.external.enabled` is set; the chart has no
+command to correct it, so upgrade forward again.
+
+Where the chart can read the cluster it also refuses a Secret or key named for an external store that is not there.
+With `--create-namespace`, create the namespace and the Secrets first. `helm template`, a client-side dry run and
+Argo CD cannot read the cluster: there the chart renders without these checks, and it cannot check that the data was
+moved, that a standalone claim is annotated, or that the Secrets exist. Check those yourself before you sync a running
+release.
+
+### Redis databases and Redis Cluster
+
+PipesHub keeps everything it puts in Redis in one logical database. The chart sets `REDIS_DB` to 0, which every mode
+accepts. Another number is deprecated and works only with `redis.mode=standalone` (another mode refuses to start),
+and the Redis vector store accepts only database 0. Use `redis.keyNamespace` to separate releases, with the limit
+in the Redis table below.
+
+Redis Cluster works with `redis.mode=cluster` and `redis.external.clusterEndpoints`, with two exceptions: Celery has
+no cluster transport, so `celery.brokerUrl` must name a non-cluster Redis (set `celery.resultBackend` to it too),
+and `VECTOR_DB_TYPE=redis` needs a standalone Redis. The project's cluster tests cover the Python services; the Node API is not tested against a live
+cluster by them.
 
 ## Secret Management Modes
 
@@ -1102,7 +1251,8 @@ disk survives its claim depends on the storage class's reclaim policy.
 `helm template` and Argo CD render without reading the cluster, so anything the chart would generate is new on every sync.
 Supply all of them; two renders are then identical. None of the checks against the running release happens there: **a
 changed `secretKey` is applied without a word, and the stored credentials can no longer be read** (see
-[Uninstall and reinstall](#uninstall-and-reinstall)).
+[Uninstall and reinstall](#uninstall-and-reinstall)). Moving a running release to an [external store](#external-stores)
+is not checked either: the chart cannot check that the data was moved or that the Secrets you name exist.
 
 A Flux `HelmRelease` installs and upgrades through Helm itself, so the chart can read the cluster there. Supplying the
 values is still the way to have Git describe the release.
@@ -1133,6 +1283,10 @@ otherwise),
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
+Outside `broker` mode the chart sets `SANDBOX_BROKER_BACKEND` to an empty value, which says that there is no broker:
+erasing an organization or a chat then skips the steps that end its sandboxes and remove its sandbox folders. With
+`extraEnvFrom` the chart leaves the variable out, because its value may come from there; add
+`SANDBOX_BROKER_BACKEND` with an empty value to `extraEnv` when it does not.
 In `docker` and `broker` modes, package installs in a sandbox go to
 `config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
 in your network), else to PyPI and npm. `e2b` ignores both settings and
@@ -1511,6 +1665,9 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
+| `config.pdfTables.extraction`, `.hybridShadow` | `PDF_TABLE_EXTRACTION`, `PDF_TABLE_HYBRID_SHADOW` |
+| `config.pdfTables.maxTablesPerDoc`, `.timeoutS`, `.docSeconds` | `PDF_TABLE_MODEL_MAX_TABLES_PER_DOC`, `PDF_TABLE_MODEL_TIMEOUT_S`, `PDF_TABLE_MODEL_DOC_SECONDS` |
+| `config.pdfTables.spoolDir` | `PIPESHUB_TABLE_SPOOL_DIR` (a directory the app can write to, on the pod's own disk; the chart adds no volume for it. Empty uses the container's temp directory) |
 
 ```bash
 kubectl -n <namespace> create secret generic pipeshub-reranker --from-literal=api-key=<key>

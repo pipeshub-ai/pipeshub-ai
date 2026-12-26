@@ -616,12 +616,19 @@ _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 _WRITE_CONFLICT_ATTEMPTS = 6
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
-# the bound org's.
-_LOCK_NODES_AQL = """
+# the bound org's; so is one that names no org (agents created before they kept theirs), unless its creator or an ORG grant into it names
+# another org: then it has no lock document. This picks a lock; who may write is the caller's check (``check_agent_permission``).
+_LOCK_NODES_AQL = f"""
             LET lock_nodes = (FOR g IN @lock_targets LET t = DOCUMENT(CONCAT(g.c, "/", g.k))
                               LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
                               LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
-                              RETURN {c: g.c, k: g.k, connectorId: own_app ? app : null, orgId: own_app ? null : (t == null ? @lock_org : t.orgId)})"""
+                              LET unnamed = !own_app AND t != null AND t.orgId IN [null, ""]
+                              LET maker = unnamed AND t.createdBy != null ? DOCUMENT(CONCAT("{CollectionNames.USERS.value}/", t.createdBy)).orgId : null
+                              LET elsewhere = maker NOT IN [null, "", @lock_org] OR LENGTH(
+                                  FOR id IN (unnamed ? [t._id] : []) FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == id
+                                    FILTER e.type == "ORG" AND PARSE_IDENTIFIER(e._from).key != @lock_org LIMIT 1 RETURN 1) > 0
+                              RETURN {{c: g.c, k: g.k, connectorId: own_app ? app : null,
+                                      orgId: own_app OR elsewhere ? null : (t == null OR unnamed ? @lock_org : t.orgId)}})"""
 # A grant is never added or changed unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``). A write
 # that only removes grants takes the locks that exist (``_grant_write``).
 _NO_LOCK = "grant lock: no lock document exists for a node a grant is written into"
@@ -8144,10 +8151,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         wanted = list(dict.fromkeys(external_ids))
         if not wanted:
             return {}
-        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index. One seek an id, not `IN @external_ids`: that keeps
+        # one of the values the server's collation calls equal (a letter with its accent, and the letter followed by the accent), so the
+        # other's record was answered as not stored.
         query = f"""
+        FOR external_id IN @external_ids
         FOR doc IN {CollectionNames.RECORDS.value}
-            FILTER doc.externalRecordId IN @external_ids
+            FILTER doc.externalRecordId == external_id
             AND doc.connectorId == @connector_id
             AND {aql_record_visibility("doc", visibility)}
             RETURN doc
@@ -8172,10 +8182,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         external_ids = list(dict.fromkeys(external_record_ids))
         if not external_ids or not connector_names:
             return []
-        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index; one seek an id, as get_records_by_connector_external_ids.
         query = f"""
+        FOR external_id IN @external_ids
         FOR doc IN {CollectionNames.RECORDS.value}
-            FILTER doc.externalRecordId IN @external_ids
+            FILTER doc.externalRecordId == external_id
             FILTER doc.orgId == @org_id
             FILTER doc.connectorName IN @connector_names
             FILTER doc.isDeleted != true
@@ -8792,7 +8803,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record _keys to virtualRecordIds. Used to fetch blob for child records by id.
@@ -8820,6 +8833,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             )
             return {row["_key"]: row["virtualRecordId"] for row in (results or [])}
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_virtual_record_ids_for_record_ids")
             return {}
@@ -9941,6 +9956,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[Record]:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -10197,6 +10214,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return typed_records
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group", connector_id=connector_id)
             return []
@@ -33377,6 +33396,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -33518,6 +33538,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return result_list, total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_teams")
             return [], 0
 

@@ -231,8 +231,11 @@ Where the figures come from:
   "enough" (`available_source=host`). A stated `QDRANT_MEMORY_LIMIT` above the figure Qdrant reports is lowered to
   it.
 
-There is no warning while the index itself is under 1 GiB, whatever the limit,
-so small installs never see one.
+There is no warning while the index itself is under 1 GiB, unless the limit is
+below the base (the measured base, or 2 GiB when Qdrant's resident memory is
+unknown): Qdrant needs that on its own, so a lower limit is reported as
+`insufficient` whatever the index size. Small installs at the shipped limit
+never see a warning.
 
 **A cold working set is never "ok".** When a collection's quantized copy or graph
 sits in the cold tier, every query reads it from disk, and a container that is
@@ -287,7 +290,7 @@ With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_points`, `pipeshub_vector_db_memory_insufficient`
 (1 while short), `pipeshub_vector_db_memory_write_needed_bytes` and
 `pipeshub_vector_db_memory_write_insufficient` (1 while `write_status` is
-`insufficient`; 0 for `ok` and also for `unknown` or an index under 1 GiB, so 0
+`insufficient`; 0 for `ok` and also for `unknown` or an index under 1 GiB with a limit of at least the base, so 0
 alone does not prove indexing fits),
 each labelled with the `store`.
 

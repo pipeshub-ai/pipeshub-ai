@@ -41,6 +41,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -163,6 +164,7 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 async def world(request: pytest.FixtureRequest, graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
     async with contextlib.AsyncExitStack() as cleanup:
         w = _World(graph, uuid.uuid4().hex[:10], request.param)
+        await cleanup.enter_async_context(org_document(graph, w.org))
         cleanup.push_async_callback(w.remove)
         await w.seed()
         await _first_pass(w)
@@ -212,6 +214,7 @@ async def teams(graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
         for h in ("own-live", "own-gone"):
             w.nodes.append(app(f"a-{h}", f"app {h}", connector=DRIVE, app_group="G"))
             w.edges.append({"type": "USER_APP_RELATION", "from": h, "to": f"a-{h}", "props": {"syncState": "COMPLETED", "lastSyncUpdate": TS}})
+        await cleanup.enter_async_context(org_document(graph, w.org))
         cleanup.push_async_callback(w.remove)
         templates = [w.sid(f"t-{h}") for h in ("own-live", "own-gone")]
 
@@ -223,7 +226,7 @@ async def teams(graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
                 await graph.http_client.execute_aql("FOR e IN permission FILTER PARSE_IDENTIFIER(e._to).key IN @ids REMOVE e IN permission", {"ids": templates})
         cleanup.push_async_callback(drop_templates)
         await w.seed()      # the teams first: Neo4j writes a relationship only between nodes it holds
-        assert await graph.batch_upsert_nodes([{"id": t, "name": t, "description": "d", "startMessage": "s", "systemPrompt": "p", "isDeleted": False, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}
+        assert await graph.batch_upsert_nodes([{"id": t, "name": t, "description": "d", "startMessage": "s", "systemPrompt": "p", "isDeleted": False, "orgId": w.org, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}
                                                for t in templates], collection="agentTemplates")
         assert await graph.batch_create_edges([{"from_id": w.sid(h), "from_collection": "teams", "to_id": w.sid(f"t-{h}"), "to_collection": "agentTemplates",
                                                 "type": "TEAM", "role": "READER", "createdAtTimestamp": TS} for h in ("own-live", "own-gone")], collection="permission")

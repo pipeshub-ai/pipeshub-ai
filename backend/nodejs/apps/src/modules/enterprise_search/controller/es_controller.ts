@@ -47,13 +47,15 @@ import { detachAgentFromSlackBots } from '../../configuration_manager/controller
 import {
   getConversationRepository,
   type ChatSessionDto,
+  type MessageDto,
   type ConversationListPart,
   type EditionRowFilter,
   type EditionSessionFilter,
   type ConversationRepository,
+  type QuestionWriter,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
-import { earlierOwnersOf } from '../../../libs/repositories/conversation/chat-files';
+import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
@@ -150,6 +152,8 @@ import {
   connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
+  givenWithPicks,
+  sourcesGivenBy,
   viewerOf,
   withShownProvenance,
   startsTurn,
@@ -246,6 +250,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import {
   agentChatNotInProjectError,
   applyProjectScope,
+  asksNoSources,
   loadProjectForSession,
   projectCallerFromRequest,
   projectSearchFilters,
@@ -259,6 +264,7 @@ import {
   userFacingChatError,
 } from '../utils/chat-error-messages';
 import {
+  compareAskerOf,
   copyArtifactsForFork,
   copySessionUpToMessage,
   redactMarkedCitationRows,
@@ -267,7 +273,10 @@ import {
   resolveForkOrigin,
   resolveForks,
   resolveForkProjectId,
+  saidByOf,
 } from '../utils/fork-conversation';
+import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
+import { questionAskedAgain } from '../utils/question-asked-again';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
@@ -282,6 +291,7 @@ import {
   assignToolsToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
+  searchedScopeOf,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
@@ -1798,7 +1808,7 @@ export const getConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: session.initiator ?? '',
-        earlierOwnerIds: earlierOwnersOf(session),
+        earlierOwnerIds: earlierFileOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -3225,12 +3235,36 @@ async function regenerateAnswersInternal(
       Array.isArray(editBody.attachments)
         ? uniqueAttachmentFiles(editBody.attachments as IChatAttachmentRef[])
         : undefined;
+    // Another person's question, as whoever asks now may take it; undefined: asked as stored.
+    const asked = await questionAskedAgain(
+      { userId: String(userId), orgId: String(orgId) },
+      validationResult.conversation as unknown as ChatSessionDto,
+      shownQuestion as unknown as MessageDto,
+      (req.body as { filters?: Record<string, unknown> }).filters ?? {},
+      {
+        identity: callerIdentityOf(req),
+        ownWords: requestedQuery !== '' || replacementAnswers !== undefined,
+      },
+    );
+    if (asked !== undefined) {
+      req.body = {
+        ...(req.body as object),
+        ...(asked.dates && {
+          ...Object.fromEntries(TURN_DATE_KEYS.map((key) => [key, undefined])),
+          ...asked.dates,
+        }),
+        filters: asked.filters,
+      };
+    }
+    const shownText = asked?.query ?? shownQuestion.content;
+    const shownFiles =
+      (asked?.attachments as unknown as IChatAttachmentRef[] | undefined) ??
+      shownQuestion.attachments;
     const textChanged =
-      Boolean(requestedQuery) &&
-      requestedQuery !== shownQuestion.content.trim();
+      Boolean(requestedQuery) && requestedQuery !== shownText.trim();
     const attachmentsChanged =
       requestedAttachments !== undefined &&
-      !sameAttachmentFiles(requestedAttachments, shownQuestion.attachments);
+      !sameAttachmentFiles(requestedAttachments, shownFiles);
     // An unchanged edit is a plain regenerate; only a real change rewrites the stored question.
     const isEdit = textChanged || attachmentsChanged;
     if (isEdit && replacementAnswers) {
@@ -3248,16 +3282,22 @@ async function regenerateAnswersInternal(
         'Can only edit the last question in the conversation',
       );
     }
-    const editedQuery = isEdit ? requestedQuery || shownQuestion.content : null;
+    const editedQuery = isEdit ? requestedQuery || shownText : null;
     // A card turn is asked again from its first question, edited or not: redoing only the reply to
     // the stored answers would keep the old card and its answers, with no way to choose again.
     // Changed answers (`replacementAnswers`) redo the reply to the card instead, so they keep the turn.
     const turnQuery =
-      editedQuery ??
-      (cardEdit && !replacementAnswers ? shownQuestion.content : null);
+      editedQuery ?? (cardEdit && !replacementAnswers ? shownText : null);
+    // Another person's question becomes the editor's with the files it is asked with, not with one they can't open.
+    const filesLeftOut =
+      isEdit &&
+      asked !== undefined &&
+      !sameAttachmentFiles(shownFiles ?? [], shownQuestion.attachments);
     const editedAttachments = attachmentsChanged
       ? requestedAttachments
-      : undefined;
+      : filesLeftOut
+        ? (shownFiles ?? [])
+        : undefined;
     const staleAskToolCallIds = validationResult.staleAskToolCallIds;
     // Set only once the request is accepted: an error that reaches the catch below with a
     // conversation in hand replaces the stored answer, which a refused edit must not do.
@@ -3280,8 +3320,19 @@ async function regenerateAnswersInternal(
     // The history is what came before the question being answered again; the turn itself (its
     // question, its answer and any `tool_call` rows beside them) is left out by position.
     // A card turn asked again starts from its first question, so its card rows are not history.
-    const askedQuestion =
+    const storedQuestion =
       turnQuery !== null && cardEdit ? shownQuestion : userQuery;
+    const askedQuestion: TurnRow =
+      asked === undefined
+        ? storedQuestion
+        : {
+            ...storedQuestion,
+            content: replacementAnswers ?? asked.query,
+            attachments: shownFiles,
+            appliedFilters: asked.appliedFilters,
+            // What it replies to, and refers to, was its author's pick.
+            ...{ replyTo: undefined, referenceData: undefined },
+          };
     const regenHistory = await deps.feed.historyBefore(
       existingConversation._id,
       askedQuestion.seq,
@@ -3289,6 +3340,42 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
+    // The history filter first (it reads what each answer names), then only what the reader check lets reach
+    // the asker's model, sealed with each row's version.
+    const regenGiven = await includableRows(
+      {
+        userId: String(userId),
+        orgId: String(orgId),
+        member: true,
+        identity: callerIdentityOf(req),
+      },
+      readSessionOf(req) ?? (existingConversation as unknown as ReaderSession),
+      await historyForModel(
+        appConfig,
+        viewerOf(userId, orgId),
+        regenHistory,
+        accessMemo,
+      ),
+      {
+        appConfig,
+        known: accessMemo,
+        // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+        unfiltered: regenHistory,
+        ownerId: String(existingConversation.userId),
+        ...(typeof existingConversation.agentKey === 'string' &&
+          existingConversation.agentKey !== '' && {
+            usableAgents: [existingConversation.agentKey],
+          }),
+        // As the follow-up it answers again: the row its question replies to is the sender's pick.
+        ...(repliedRowOf(askedQuestion) !== undefined && {
+          replyTargetId: repliedRowOf(askedQuestion),
+        }),
+        // And kept to what its question is: a row kept to anyone else is no part of its history.
+        ...(gate.lease !== undefined && {
+          keptTo: userQuery.agentUsersOnly ?? [],
+        }),
+      },
+    );
     const regenContext = await turns.regenerationContext({
       req,
       deps,
@@ -3302,43 +3389,7 @@ async function regenerateAnswersInternal(
               content: turnQuery,
               ...(editedAttachments && { attachments: editedAttachments }),
             },
-      // The history filter first (it reads what each answer names), then only what the reader check lets reach
-      // the asker's model, sealed with each row's version.
-      history: await includableRows(
-        {
-          userId: String(userId),
-          orgId: String(orgId),
-          member: true,
-          identity: callerIdentityOf(req),
-        },
-        readSessionOf(req) ??
-          (existingConversation as unknown as ReaderSession),
-        await historyForModel(
-          appConfig,
-          viewerOf(userId, orgId),
-          regenHistory,
-          accessMemo,
-        ),
-        {
-          appConfig,
-          known: accessMemo,
-          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
-          unfiltered: regenHistory,
-          ownerId: String(existingConversation.userId),
-          ...(typeof existingConversation.agentKey === 'string' &&
-            existingConversation.agentKey !== '' && {
-              usableAgents: [existingConversation.agentKey],
-            }),
-          // As the follow-up it answers again: the row its question replies to is the sender's pick.
-          ...(repliedRowOf(askedQuestion) !== undefined && {
-            replyTargetId: repliedRowOf(askedQuestion),
-          }),
-          // And kept to what its question is: a row kept to anyone else is no part of its history.
-          ...(gate.lease !== undefined && {
-            keptTo: userQuery.agentUsersOnly ?? [],
-          }),
-        },
-      ),
+      history: regenGiven,
       storedHistory: regenHistory,
       gate,
     });
@@ -3348,6 +3399,29 @@ async function regenerateAnswersInternal(
       turnRun = { ...turnRun, earlierResults: true };
       run = turnRun;
     }
+    // A project's own sources are no more its asker's pick than an agent's are.
+    const agentChat =
+      (typeof existingConversation.agentKey === 'string' &&
+        existingConversation.agentKey !== '') ||
+      existingConversation.projectId != null;
+    turnRun = {
+      ...turnRun,
+      // The question is asked now, so what it picks is judged by what its asker can open now.
+      sourcesGiven: await givenWithPicks(
+        appConfig,
+        viewerOf(userId, orgId),
+        askedQuestion.appliedFilters,
+        sourcesGivenBy(viewerOf(userId, orgId), regenHistory, regenGiven, {
+          ownerId: String(existingConversation.userId),
+          ...(agentChat && { agentChat }),
+        }),
+        {
+          agentChat,
+          sent: searchedScopeOf(req.body as Record<string, unknown>),
+        },
+      ),
+    };
+    run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
     // unless the user already renamed the chat. Only the owner's edit does: where others may edit too,
@@ -3382,6 +3456,25 @@ async function regenerateAnswersInternal(
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
+    // The new words are whoever asks now's, with the picks this turn asks with; a question put back is whose it was.
+    const asksNow: QuestionWriter = {
+      userId: String(userId),
+      appliedFilters: (asked ?? shownQuestion).appliedFilters,
+      saidBy: String(userId),
+    };
+    const askedBefore = (row: TurnRow): QuestionWriter => ({
+      userId:
+        compareAskerOf(row, String(existingConversation?.userId)) ??
+        String(userId),
+      appliedFilters: row.appliedFilters,
+      referenceData: row.referenceData,
+      // Named even where the row itself named nobody: the chat may get another owner before the words are put back, and
+      // they would read as the new owner's. Null for an older copy, which doesn't say whose words it holds.
+      saidBy:
+        row.metadata?.partAuthorId ??
+        saidByOf(row, String(existingConversation?.userId)) ??
+        null,
+    });
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
       if (!editedQuery) {
@@ -3405,6 +3498,7 @@ async function regenerateAnswersInternal(
           attachments: editedAttachments,
           putBy: String(userId),
         },
+        asksNow,
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3430,6 +3524,8 @@ async function regenerateAnswersInternal(
             existingConversation._id,
             existingConversation.orgId,
             session,
+            undefined,
+            askedBefore(userQuery),
           );
         } catch (err: unknown) {
           logger.error('Failed to put the original answers back', {
@@ -3453,6 +3549,7 @@ async function regenerateAnswersInternal(
             attachments: shownQuestion.attachments ?? [],
             putBy: filesBeforeEdit,
           },
+          askedBefore(shownQuestion),
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {
@@ -3499,8 +3596,11 @@ async function regenerateAnswersInternal(
       content: string;
       command?: IMessage['command'];
     }): string =>
-      (keepsTypedOnly(question.command) ? regenerateQuery(res) : undefined) ??
-      question.content;
+      asked !== undefined && asked.query !== shownQuestion.content
+        ? asked.query
+        : ((keepsTypedOnly(question.command)
+            ? regenerateQuery(res)
+            : undefined) ?? question.content);
 
     // Prepare AI payload
     const aiPayload: Record<string, unknown> = {
@@ -3516,7 +3616,9 @@ async function regenerateAnswersInternal(
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:
         editedAttachments ??
-        (turnQuery !== null ? shownQuestion : userQuery).attachments ??
+        (turnQuery !== null || asked !== undefined
+          ? shownFiles
+          : userQuery.attachments) ??
         [],
       // New fields for multi-model support
       modelKey: req.body.modelKey || null,
@@ -3554,7 +3656,12 @@ async function regenerateAnswersInternal(
     applyProjectScope(
       aiPayload,
       regenProject,
-      (req.body as { noSources?: unknown }).noSources === true,
+      asksNoSources(
+        (req.body as { noSources?: unknown }).noSources,
+        existingConversation.projectId != null || regenProject !== undefined,
+        // The body has no `appliedFilters`: the question says what it was asked with.
+        (asked ?? shownQuestion).appliedFilters,
+      ),
     );
     if (existingConversation.projectId) {
       void ProjectService.touchActivity(
@@ -3739,6 +3846,8 @@ async function regenerateAnswersInternal(
               existingConversation._id,
               existingConversation.orgId,
               session,
+              undefined,
+              asksNow,
             );
             if (!answersRow) {
               throw new InternalServerError(
@@ -5362,8 +5471,8 @@ export const search =
       // only). A saved copy keeps neither the flag nor the name-only matches, so it would read back as a search that
       // matched nothing, and a faithful copy would be a snapshot of an outage that is stale when read.
       const storageLeftNothing =
-        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown }).storageIncomplete === true &&
-        !aiResponse.data.searchResults?.length;
+        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown })
+          .storageIncomplete === true && !aiResponse.data.searchResults?.length;
       if (body.saveHistory === false || storageLeftNothing) {
         res.status(HTTP_STATUS.OK).json({
           searchResponse: buildSearchResponseForClient(
@@ -7387,7 +7496,7 @@ export const getAgentConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: initiatorId,
-        earlierOwnerIds: earlierOwnersOf(session),
+        earlierOwnerIds: earlierFileOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,

@@ -515,6 +515,7 @@ from app.utils.request_deadline import seconds_left
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
+from harness_core.deadline import deadline_at
 
 # Constants
 MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth is capped at this value)
@@ -7864,6 +7865,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[Record]:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -8063,6 +8066,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return typed_records
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group")
             return []
@@ -12997,7 +13002,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record IDs to virtualRecordIds. Used to fetch blob for child records by id.
@@ -13025,6 +13032,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
             return {row["record_id"]: row["virtualRecordId"] for row in (results or [])}
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_virtual_record_ids_for_record_ids")
             return {}
@@ -24658,29 +24667,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        """Memoized for the current chat turn (see `app.utils.turn_memo`); a
-        turn asked for the same answer about six times."""
-        if transaction is not None:
-            return await self._get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
-        from app.utils.turn_memo import memo
-
-        return await memo(
-            ("kh_access_v3", user_key, org_id),
-            lambda: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=timeout),
-        )
-
-    async def _get_knowledge_hub_access_v3(
-        self,
-        user_key: str,
-        org_id: str,
-        *,
-        transaction: str | None = None,
-        timeout: float | None = None,
-    ) -> dict[str, Any]:
         """Who this user is, and every node granted to them directly.
 
-        Resolved once per request: later queries test ``node.id IN $grantedIds``
-        instead of walking ``PERMISSION`` edges again.
+        Later queries of the same check test ``node.id IN $grantedIds`` instead of
+        walking ``PERMISSION`` edges again. Read each time it is asked, as on the
+        other stores: a caller that needs one answer for several checks passes it on.
 
         Grants are grouped by connector. Every gated app is a key, with an empty
         list when nothing was granted directly inside it (the user may still see
@@ -26159,9 +26150,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # Passed only when set, as `check_access` passes it: a caller written before the limit still answers the rest.
         limit: dict[str, float] = {"timeout": timeout} if timeout is not None else {}
         if access is None:
-            access = await self.get_knowledge_hub_access_v3(
-                user_key=user_key, org_id=org_id, transaction=transaction, **limit,
-            )
+            from app.utils.turn_memo import while_running
+
+            async def grants() -> dict[str, Any]:
+                return await self.get_knowledge_hub_access_v3(
+                    user_key=user_key, org_id=org_id, transaction=transaction, **limit,
+                )
+
+            if transaction is None and timeout is None:
+                # The checks of one tool call that run at the same time share the read while it runs; the next check reads
+                # again, and one outside a tool call always reads for itself: it must see a revocation made before it. Per
+                # tool-call deadline: the read ends at its starter's, which must not end a check that has time left.
+                access = await while_running(("access", id(self), deadline_at(), user_key, org_id), grants)
+            else:
+                access = await grants()
         # Each target is decided by walking UP from it: one parent per step in a
         # tree, so the cost follows depth, never the fan-out of a large group.
         # The arms are the listing's, cheapest first; every rule-bearing walk
@@ -32774,6 +32776,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -32898,6 +32901,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return converted_results if converted_results else [], total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_teams")
             return [], 0
 

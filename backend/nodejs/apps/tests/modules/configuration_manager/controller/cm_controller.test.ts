@@ -1636,6 +1636,24 @@ describe('ConfigurationManager Controller', () => {
       expect(decideForOrg.called).to.equal(false)
     })
 
+    it('with the harness switched off still answers knowledge publications where the org turned them on, to list and revoke', async () => {
+      const stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_KNOWLEDGE_PUBLICATIONS: true, ENABLE_AGENT_HARNESS: true } })}`
+      const handler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+        { decide: sinon.stub(), decideForOrg: sinon.stub() } as never,
+        HARNESS_OFF,
+        async () => false,
+      )
+      const res = createMockResponse()
+
+      await handler(createMockRequest(), res, createMockNext())
+
+      const { featureFlags, agentHarness } = res.json.firstCall.args[0]
+      expect(featureFlags).to.have.property('ENABLE_KNOWLEDGE_PUBLICATIONS', true)
+      expect(featureFlags).to.not.have.property('ENABLE_AGENT_HARNESS')
+      expect(agentHarness).to.equal(null)
+    })
+
     it('does not advertise the harness without an org identity', async () => {
       const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub() }
       const handler = getEffectivePlatformFeatureFlags(
@@ -3842,6 +3860,21 @@ describe('ConfigurationManager Controller', () => {
   // Kafka Config
   // -----------------------------------------------------------------------
   describe('createKafkaConfig', () => {
+    it('refuses while KAFKA_CONFIG_FROM_ENV makes the environment the source, and writes nothing', async () => {
+      const kvs = createMockKeyValueStore()
+      const next = createMockNext()
+      const fromEnv = process.env.KAFKA_CONFIG_FROM_ENV
+      process.env.KAFKA_CONFIG_FROM_ENV = 'true'
+      try {
+        await createKafkaConfig(kvs)(createMockRequest({ body: { brokers: ['localhost:9092'] } }), createMockResponse(), next)
+      } finally {
+        if (fromEnv === undefined) delete process.env.KAFKA_CONFIG_FROM_ENV
+        else process.env.KAFKA_CONFIG_FROM_ENV = fromEnv
+      }
+      expect(kvs.set.called).to.equal(false)
+      expect(next.firstCall.args[0].message).to.contain('KAFKA_CONFIG_FROM_ENV')
+    })
+
     it('should save Kafka config successfully', async () => {
       const kvs = createMockKeyValueStore()
       const handler = createKafkaConfig(kvs)
@@ -9683,7 +9716,7 @@ describe('ConfigurationManager Controller', () => {
     it('should return 400 for unsupported storage type', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({
-          storageType: 'gcs',
+          storageType: 'gcp',
         })),
       })
 

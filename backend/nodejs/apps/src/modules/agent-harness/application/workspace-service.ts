@@ -14,6 +14,7 @@ import {
   changedPaths,
   changeKinds,
   childForkOf,
+  mayBeWithheldFork,
   CommitReason,
   ConflictKind,
   conflictKind,
@@ -30,6 +31,7 @@ import {
   PINNED_HISTORY,
   planMerge,
   principalWorkspaceId,
+  ownersWorkspaceId,
   RETIRED_ROOT_HOLDER,
   sessionWorkspaceId,
   sortedFiles,
@@ -169,6 +171,8 @@ export interface WorkspaceVersions {
 export interface SessionWorkspaceScope {
   orgId: string;
   sessionId: string;
+  /** The owner, where the chat was somebody else's first: their own workspace beside the session's. */
+  own?: string;
 }
 
 /** A person looking at the session workspace: its owner, whom the routes checked. */
@@ -245,6 +249,8 @@ export interface SessionWorkspaceFork {
   fromSessionId: string;
   toSessionId: string;
   actorId: string;
+  /** Set, it is this person's own workspace beside the session's that is copied (`ownersWorkspaceId`). */
+  own?: string;
 }
 
 export interface ForkedSessionWorkspace {
@@ -836,8 +842,8 @@ export class WorkspaceService {
     scope: SessionWorkspaceViewer,
     page: { limit: number; before?: number },
   ): Promise<WorkspaceVersions> {
-    const workspaceId = sessionWorkspaceId(scope.sessionId);
-    if ((await this.rootAccess(scope)) !== 'reachable') {
+    const workspaceId = ownersWorkspaceId(scope);
+    if ((await this.viewAccess(scope)) !== 'reachable') {
       return { workspaceId, head: 0, versions: [] };
     }
     const [head, rows] = await Promise.all([
@@ -885,8 +891,8 @@ export class WorkspaceService {
     scope: SessionWorkspaceViewer,
     revision?: number,
   ): Promise<WorkspaceManifestView> {
-    const workspaceId = sessionWorkspaceId(scope.sessionId);
-    if ((await this.rootAccess(scope)) !== 'reachable') {
+    const workspaceId = ownersWorkspaceId(scope);
+    if ((await this.viewAccess(scope)) !== 'reachable') {
       if (revision === undefined || revision === 0)
         return emptyView(workspaceId);
       throw notFound(workspaceId, revision);
@@ -906,8 +912,8 @@ export class WorkspaceService {
   async lastTurn(
     scope: SessionWorkspaceViewer,
   ): Promise<{ from: number; to: number } | null> {
-    const workspaceId = sessionWorkspaceId(scope.sessionId);
-    if ((await this.rootAccess(scope)) !== 'reachable') return null;
+    const workspaceId = ownersWorkspaceId(scope);
+    if ((await this.viewAccess(scope)) !== 'reachable') return null;
     let runId: string | null = null;
     let from = 0;
     let to = 0;
@@ -949,7 +955,7 @@ export class WorkspaceService {
   async restore(
     request: RestoreWorkspaceVersion,
   ): Promise<RestoredWorkspaceVersion> {
-    const workspaceId = sessionWorkspaceId(request.sessionId);
+    const workspaceId = ownersWorkspaceId(request);
     const holder = `${RESTORE_HOLDER_PREFIX}${createHash('sha256')
       .update(
         [
@@ -980,7 +986,7 @@ export class WorkspaceService {
     if (request.revision < 1) {
       throw refuse(notFound(workspaceId, request.revision));
     }
-    if ((await this.rootAccess(request)) !== 'reachable') {
+    if ((await this.viewAccess(request)) !== 'reachable') {
       throw refuse(notFound(workspaceId, request.revision));
     }
     let target: WorkspaceManifestView;
@@ -1069,7 +1075,7 @@ export class WorkspaceService {
    * again after its answer was lost, it answers the revision it wrote.
    */
   async upload(request: UploadWorkspaceFiles): Promise<UploadedWorkspaceFiles> {
-    const workspaceId = sessionWorkspaceId(request.sessionId);
+    const workspaceId = ownersWorkspaceId(request);
     const holder = `${UPLOAD_HOLDER_PREFIX}${createHash('sha256')
       .update(
         [
@@ -1083,7 +1089,7 @@ export class WorkspaceService {
       .digest('hex')
       .slice(0, 32)}`;
     const bound = sessionBound(request, holder);
-    const access = await this.rootAccess(request);
+    const access = await this.viewAccess(request);
     if (access !== 'reachable') {
       this.refused(
         bound,
@@ -1158,12 +1164,17 @@ export class WorkspaceService {
    * `reseal` (the new session's key). Not a P6.4 fork: it records no origin
    * and is never merged back. Null when the source has no files yet; a fork
    * that already wrote its workspace (a resumed request) answers it again.
+   * `shown`: that revision's files as the forker is shown them; only those are copied.
    */
   async forkSession(
     request: SessionWorkspaceFork,
     reseal: () => Promise<ObjectReseal>,
+    shown: (revision: number) => Promise<Pick<WorkspaceManifestView, 'files'>>,
   ): Promise<ForkedSessionWorkspace | null> {
-    const from = sessionWorkspaceId(request.fromSessionId);
+    const from = ownersWorkspaceId({
+      sessionId: request.fromSessionId,
+      ...(request.own !== undefined && { own: request.own }),
+    });
     const into = sessionWorkspaceId(request.toSessionId);
     const holder = `${SESSION_FORK_HOLDER_PREFIX}${request.toSessionId}`;
     const existing = await this.repository.head(request.orgId, into);
@@ -1178,10 +1189,11 @@ export class WorkspaceService {
     }
     // Files written under a previous owner's access never move into the new conversation.
     if (
-      (await this.rootAccess({
+      (await this.viewAccess({
         orgId: request.orgId,
         sessionId: request.fromSessionId,
         actorId: request.actorId,
+        ...(request.own !== undefined && { own: request.own }),
       })) !== 'reachable'
     ) {
       return null;
@@ -1194,9 +1206,10 @@ export class WorkspaceService {
       from,
     );
     if (source.revision === 0) return null;
-    const bytes = source.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+    const { files: wanted } = await shown(source.revision);
+    const bytes = wanted.reduce((sum, file) => sum + file.sizeBytes, 0);
     if (
-      source.files.length > MAX_WORKSPACE_FILES ||
+      wanted.length > MAX_WORKSPACE_FILES ||
       bytes > SESSION_FORK_MAX_WORKSPACE_BYTES
     ) {
       throw new WorkspaceError(
@@ -1206,7 +1219,7 @@ export class WorkspaceService {
     }
     const copy = await reseal();
     const files = await mapWithConcurrency(
-      source.files,
+      wanted,
       SESSION_FORK_OBJECT_CONCURRENCY,
       copy,
     );
@@ -1228,7 +1241,7 @@ export class WorkspaceService {
         error instanceof WorkspaceError &&
         error.code === 'WORKSPACE_CONFLICT'
       ) {
-        return this.forkSession(request, reseal);
+        return this.forkSession(request, reseal, shown);
       }
       throw error;
     }
@@ -1368,7 +1381,7 @@ export class WorkspaceService {
         );
       }
       // OWD-16: in a shared conversation a run reaches only its own person's workspaces.
-      if (!workspaceOfPrincipal(await this.principalOf(run), workspaceId)) {
+      if (!(await this.reaches(run, workspaceId))) {
         this.refused(bound, 'other_principal', { workspaceId });
         throw new WorkspaceError(
           'WORKSPACE_FORBIDDEN',
@@ -1412,6 +1425,36 @@ export class WorkspaceService {
       }
     }
     return bound;
+  }
+
+  /**
+   * Whether the owner reaches the workspace they are shown (`ownersWorkspaceId`): their own beside the session's holds
+   * nobody else's files, so only the session's root is checked for a change of owner, as `bind` does for their runs.
+   */
+  private async viewAccess(scope: SessionWorkspaceViewer): Promise<RootAccess> {
+    return workspaceInRootTree(ownersWorkspaceId(scope), scope.sessionId)
+      ? this.rootAccess(scope)
+      : 'reachable';
+  }
+
+  private async reaches(
+    run: HarnessRun,
+    workspaceId: string,
+  ): Promise<boolean> {
+    const principal = await this.principalOf(run);
+    if (workspaceOfPrincipal(principal, workspaceId)) return true;
+    if (!mayBeWithheldFork(principal, workspaceId)) return false;
+    // By what it was forked from, up to the workspace its root works in. One not made yet holds nothing.
+    let at = workspaceId;
+    for (let hops = 0; hops < MAX_PRINCIPAL_HOPS; hops += 1) {
+      const head = await this.repository.head(run.orgId, at);
+      if (head === null) return at === workspaceId;
+      const origin = head.forkOf?.workspaceId;
+      if (origin === undefined) return false;
+      if (workspaceOfPrincipal(principal, origin)) return true;
+      at = origin;
+    }
+    return false;
   }
 
   /** Whether `actorId` reaches the session's root tree (`RootAccess`). */
@@ -1530,7 +1573,10 @@ export class WorkspaceService {
   ): Promise<WorkspacePrincipal> {
     // A store may hold `parent: null` on a root run (`childOf`).
     if (childOf(run) === null) return run;
-    let current: Pick<WorkspacePrincipal, 'requires'> &
+    let current: Pick<
+      WorkspacePrincipal,
+      'requires' | 'historyWithheld' | 'withheldKey'
+    > &
       Pick<HarnessRun, 'parent'> = run;
     for (
       let parent = childOf(current), hops = 0;
@@ -1545,7 +1591,14 @@ export class WorkspaceService {
       current = up;
     }
     return (current.requires?.features ?? []).includes(PINNED_HISTORY)
-      ? { ...run, pinnedRoot: true }
+      ? {
+          ...run,
+          pinnedRoot: true,
+          ...(current.historyWithheld === true && {
+            historyWithheld: true,
+            withheldKey: current.withheldKey,
+          }),
+        }
       : run;
   }
 

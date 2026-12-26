@@ -11,13 +11,18 @@ sources are narrowed before they are bounded (WP-81) because ``CitationJournal``
 from __future__ import annotations
 
 import dataclasses
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from app.agents.agent_loop.web_tool_adapter import accumulate_web_records
 from app.harness.assembly.tool_sources import SourcedTool
+from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.citations import CitationJournal
+from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.engines.answer import EngineAnswer
 from app.harness.engines.child_result import EngineChildResult
 from app.harness.engines.repository_citations import cite_repository_links
@@ -25,14 +30,21 @@ from app.harness.labels import (
     SessionSourceLedger,
     call_provenance,
     citation_provenance,
+    citation_sources,
     own_work_label,
 )
 from app.harness.repositories import TOOL_ID as REPOSITORY_ID
 from app.harness.tool_provenance import connector_rule, platform_rule
 from app.utils.chat_helpers import CitationRefMapper
+from app.utils.tool_handlers import ToolHandlerRegistry
+from app.web.addresses import web_addresses
+from harness_core.contracts import validate_contract
 from harness_core.contracts.generated.sink import SinkDescriptor
 from harness_core.effects.flow import FlowGuardedPolicy, FlowRule
 from harness_core.effects.types import ToolEffect, ToolExecution
+from harness_core.gateway.endpoint import (  # pyright: ignore[reportPrivateUsage]
+    _CitingCatalog,
+)
 from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable import ToolContext, classify_tool_effect
@@ -49,9 +61,12 @@ from harness_core.provenance.rules import (
 )
 from harness_core.provenance.stamp import PROVENANCE_EVENT, ProvenanceStamp
 from harness_core.provenance.types import (
+    ConnectorItem,
+    MemoryRef,
     RecordRef,
     RepositoryRef,
     ResultProvenance,
+    SkillSourceRef,
     WebPage,
     provenance_from_wire,
 )
@@ -69,10 +84,11 @@ from tests.unit.harness.engines.test_source_ledger import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from pydantic import BaseModel, JsonValue
 
-    from pydantic import JsonValue
+    from harness_core.provenance.rules import ProvenanceRule
 
+CONTRACTS = Path(__file__).resolve().parents[5] / "contracts" / "harness" / "ext" / "pipeshub" / "events"
 ENGINE = "run-engine"
 COMMIT = "4f83564c1f0e8596be3f71d78f847a96447a3bdd"
 ONYX = RepositoryRef("https://github.com/onyx-dot-app/onyx", COMMIT)
@@ -124,6 +140,196 @@ def test_wp96_port_2_a_granted_tool_without_a_rule_is_refused() -> None:
     effects = {"docs__search": classify_tool_effect("docs__search", [Tag("category", "read")])}
     with pytest.raises(UndeclaredProvenance):
         _ = RegistryToolPort(registry, effects, provenance=ProvenanceStamp({}, journal=True))
+
+
+# ---- the record always fits its event ----
+
+LONG_LINK = f"https://example.com/?q={'x' * 4400}"
+
+
+def _valid(event: NewEvent) -> dict[str, Any]:
+    """The event's data, checked against the contract the journal holds it to."""
+    assert event.type == PROVENANCE_EVENT
+    model = cast("type[BaseModel]", EVENT_MODELS[PROVENANCE_EVENT].model_fields["data"].annotation)
+    _ = validate_contract(model, event.data)
+    return cast("dict[str, Any]", event.data)
+
+
+def _journaled(payload: dict[str, Any]) -> dict[str, JsonValue]:
+    """What a web call with this payload journals as its citation state, held to the event's contract."""
+    state: dict[str, Any] = {"citation_ref_mapper": CitationRefMapper()}
+    web_addresses(state).note_result(payload)
+    records = ToolHandlerRegistry.get_handler(payload).extract_records(payload, org_id="org-1")
+    accumulate_web_records(state, records)
+    for record in records:
+        state["citation_ref_mapper"].get_or_create_ref(record["url"])
+    delta = CitationJournal(SimpleNamespace(tool_state=state)).delta("c1") or {}
+    model = cast("type[BaseModel]", EVENT_MODELS[CITATIONS_EVENT].model_fields["data"].annotation)
+    _ = validate_contract(model, delta)
+    json.dumps(delta, ensure_ascii=False).encode()
+    return delta
+
+
+def _delta(way: str, *, record: bool = False) -> dict[str, JsonValue]:
+    """The citation delta of a call that read ``LONG_LINK``: a page the person or the model named, or a search hit."""
+    if way == "fetch":
+        payload: dict[str, Any] = {
+            "ok": True, "result_type": "url_content", "url": LONG_LINK,
+            "blocks": [{"type": "text", "content": f"See https://onyx.app/docs and {LONG_LINK}2 ."}],
+        }
+    else:
+        payload = {
+            "ok": True, "result_type": "web_search", "query": "q",
+            "web_results": [
+                {"title": "Long", "link": LONG_LINK, "snippet": "A hit."},
+                {"title": "Short", "link": "https://onyx.app/", "snippet": "Another."},
+            ],
+        }
+    delta = _journaled(payload)
+    assert any(LONG_LINK in r["url"] for r in cast("list[dict[str, Any]]", delta["webRecords"]))
+    return {**delta, "records": {"vr-1": {"id": "rec-1"}}} if record else delta
+
+
+async def _served(served_by: str, delta: dict[str, JsonValue], rule: ProvenanceRule = WEB_RULE) -> dict[str, Any]:
+    """The record of one call whose citation delta is ``delta``, by the loop's tool port or the Tool Gateway."""
+    registry = _registry()
+    effects = {"docs__search": classify_tool_effect("docs__search", [Tag("category", "read")])}
+    stamp = ProvenanceStamp.for_tools(effects, {"docs__search": rule}, journal=True, sources_of=call_provenance)
+    cited = (NewEvent("x.pipeshub.citations.recorded", delta, critical=False),)
+
+    async def present(call: ToolCall, result: object) -> tuple[NewEvent, ...]:
+        del call, result
+        return cited
+
+    port: Any = (
+        RegistryToolPort(registry, effects, present=present, provenance=stamp)
+        if served_by == "port"
+        else _CitingCatalog(
+            RegistryToolPort(registry, effects), cast("Any", SimpleNamespace(record=lambda _id: cited)), stamp
+        )
+    )
+    done = await port.execute(ToolCall(id="c1", name="docs__search", arguments={"q": "x"}), _CTX)
+    return _valid(done.events[-1])["provenance"]
+
+
+def test_the_links_a_page_gave_are_journaled_whole_or_left_out() -> None:
+    assert _delta("fetch")["webLinks"] == [{"page": "", "links": ["https://onyx.app/docs"]}]
+    short = {"ok": True, "result_type": "url_content", "url": "https://onyx.app/", "blocks": [{"type": "text", "content": f"{LONG_LINK} "}]}
+    assert "webLinks" not in _journaled(short)
+
+
+def test_a_call_whose_address_utf_8_cannot_hold_is_journaled_with_its_numbers_and_says_it_is_incomplete() -> None:
+    page = "https://example.com/\ud800"
+    block = {"type": "text", "content": "See https://onyx.app/docs"}
+    delta = _journaled({"ok": True, "result_type": "url_content", "url": page, "blocks": [block]})
+    refs = cast("list[dict[str, str]]", delta["refs"])
+    assert [r["url"].split("#")[0] for r in refs] == ["https://example.com/?"] and refs[0]["ref"]
+    read = cast("list[dict[str, Any]]", delta["webRecords"])
+    assert read and all(record["trimmed"] and "url" not in record for record in read), "never another address"
+    assert citation_sources(delta).complete is False
+
+
+def test_an_address_left_out_for_its_length_leaves_what_was_read_named() -> None:
+    """Only the list of links a page offers leaves a long address out: the page and a record keep their entries."""
+    delta = _delta("fetch")
+    assert LONG_LINK not in json.dumps(delta["webLinks"])
+    assert any(LONG_LINK in r["url"] for r in cast("list[dict[str, Any]]", delta["webRecords"]))
+    state = {"virtual_record_id_to_result": {"vr-1": {"id": "rec-1", "record_name": "Plan", "weburl": LONG_LINK}}}
+    read = CitationJournal(SimpleNamespace(tool_state=state)).delta("c1") or {}
+    label = citation_sources(read)
+    assert label.complete and [s.record_id for s in label.sources] == ["rec-1"]
+    record = cast("dict[str, Any]", read["records"])["vr-1"]
+    assert (record["record_name"], record["weburl"]) == ("Plan", LONG_LINK)
+
+
+@pytest.mark.parametrize("served_by", ["port", "gateway"])
+async def test_a_page_whose_address_the_record_cannot_hold_is_a_public_page_without_its_address(served_by: str) -> None:
+    assert await _served(served_by, _delta("fetch")) == {"readers": "public", "integrity": "external", "sources": []}
+
+
+@pytest.mark.parametrize("served_by", ["port", "gateway"])
+async def test_a_search_keeps_the_hits_the_record_can_hold(served_by: str) -> None:
+    kept = await _served(served_by, _delta("search"))
+    assert (kept["readers"], kept["integrity"]) == ("public", "external")
+    assert [s["url"].split("#")[0] for s in kept["sources"]] == ["https://onyx.app/"]
+
+
+@pytest.mark.parametrize("served_by", ["port", "gateway"])
+async def test_a_record_read_beside_such_a_page_keeps_its_readers_and_its_name(served_by: str) -> None:
+    kept = await _served(served_by, _delta("fetch", record=True))
+    assert kept == {
+        "readers": "principals", "integrity": "external",
+        "sources": [{"kind": "record", "recordId": "rec-1", "recordKind": "indexed"}],
+    }
+
+
+def test_a_page_already_held_to_unknown_readers_stays_unknown_without_its_address() -> None:
+    stamp = ProvenanceStamp({"fetch_url": WEB_RULE}, journal=True, sources_of=call_provenance)
+    held = ToolExecution(
+        "ok", "text", provenance=ResultProvenance("unknown", "external", ()),
+        events=(NewEvent("x.pipeshub.citations.recorded", _delta("fetch"), critical=False),),
+    )
+    data = _valid(stamp.record("fetch_url", WEB_ID, "inv-1", held))
+    assert data["provenance"] == {"readers": "unknown", "integrity": "external", "sources": []}
+
+
+def _of_length(field: str, size: int) -> Any:  # noqa: ANN401 - each SourceRef kind
+    text = "x" * size
+    url = ("https://e.com/" + text)[:size]
+    return {
+        "web.url": WebPage(url, "T"),
+        "web.fetchedAt": WebPage("https://e.com/", text),
+        "repository.url": RepositoryRef(url, COMMIT),
+        "repository.path": RepositoryRef("https://e.com/r", COMMIT, text),
+        "record.recordId": RecordRef(text),
+        "record.publicationId": RecordRef("rec-1", "indexed", text),
+        "connector.connector": ConnectorItem(text, "file-1"),
+        "connector.externalRecordId": ConnectorItem("DRIVE", text),
+        "connector.connectorId": ConnectorItem("DRIVE", "file-1", text),
+        "memory.memoryId": MemoryRef(text),
+        "skill.name": SkillSourceRef(text),
+    }[field]
+
+
+def _limits() -> dict[str, int]:
+    """Every text of a source the contract limits, from the contract itself."""
+    schema = json.loads((CONTRACTS / f"{PROVENANCE_EVENT}.schema.json").read_text())
+    return {
+        f"{source['properties']['kind']['const']}.{name}": spec["maxLength"]
+        for source in schema["$defs"].values()
+        if "kind" in source["properties"]
+        for name, spec in source["properties"].items()
+        if "maxLength" in spec
+    }
+
+
+@pytest.mark.parametrize(("field", "limit"), sorted(_limits().items()))
+def test_every_text_of_a_source_is_kept_at_its_limit_and_the_source_left_out_above_it(field: str, limit: int) -> None:
+    stamp = ProvenanceStamp({"t": RECORDS_RULE}, journal=True)
+    execution = ToolExecution("ok", "text")
+    whole = ResultProvenance("principals", "first_party", (RecordRef("rec-0"), _of_length(field, limit)))
+    assert _valid(stamp.record("t", "a@b/t", "inv-1", execution, whole))["provenance"] == whole.to_wire()
+    over = ResultProvenance("principals", "first_party", (RecordRef("rec-0"), _of_length(field, limit + 1)))
+    kept = _valid(stamp.record("t", "a@b/t", "inv-1", execution, over))["provenance"]
+    assert [s["recordId"] for s in kept["sources"]] == ["rec-0"]
+    public = field.split(".")[0] in ("web", "repository")
+    assert (kept["readers"], kept["integrity"]) == (("principals", "external") if public else ("unknown", "first_party"))
+
+
+@pytest.mark.parametrize("source", [
+    WebPage("https://e.com/\ud800", "T"), WebPage("ftp://e.com/", "T"), RepositoryRef("https://e.com/r", "main"),
+    RecordRef(""),
+], ids=["not-encodable", "not-a-web-address", "not-a-commit", "empty"])
+def test_a_source_the_contract_refuses_for_another_reason_is_left_out_too(source: Any) -> None:  # noqa: ANN401
+    stamp = ProvenanceStamp({"t": WEB_RULE}, journal=True)
+    whole = ResultProvenance("public", "external", (source,))
+    assert _valid(stamp.record("t", "a@b/t", "inv-1", ToolExecution("ok", ""), whole))["provenance"]["sources"] == []
+
+
+def test_a_tool_id_the_record_cannot_hold_is_left_empty() -> None:
+    stamp = ProvenanceStamp({"t": WEB_RULE}, journal=True)
+    assert _valid(stamp.record("t", "x" * 512, "inv-1", ToolExecution("ok", "")))["toolId"] == "x" * 512
+    assert _valid(stamp.record("t", "x" * 513, "inv-1", ToolExecution("ok", "")))["toolId"] == ""
 
 
 # ---- declarations (WP96-DECL) ----
@@ -333,8 +539,6 @@ def test_wp96_cite_3_a_child_hands_its_repository_sources_to_its_parent() -> Non
 
 
 def test_wp96_cite_4_session_repositories_read_the_fetch_listing_from_the_cache(tmp_path: Path) -> None:
-    import json
-
     from app.harness.repositories import SessionRepositories
     from harness_core.repos.cache import TREE_FILE, RepositoryCache
     from harness_core.repos.fetch import MIB
@@ -521,6 +725,35 @@ def test_wp96_outcome_2_a_loop_run_journals_its_gathered_sources_from_the_ledger
     # Journaled once: nothing is left to record on a later finalize.
     fed.apply(stream.events)
     assert loop_outcome_events(list(fed.provenance.events_of(ENGINE)), ENGINE, fed) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        WebPage("https://example.com/?q=" + "x" * 2048, "T"),
+        RepositoryRef("https://github.com/onyx-dot-app/onyx", COMMIT, "docs/" + "x" * 2048 + ".md"),
+    ],
+    ids=["web", "repository"],
+)
+def test_wp96_outcome_3_a_source_too_long_for_the_journal_is_counted_and_journaled_once(source: WebPage | RepositoryRef) -> None:
+    from app.harness.labels import PipeshubReplay
+    from harness_core.engines.outcome.gathered import loop_outcome_events, with_sources
+    from harness_core.engines.outcome.ledger import ledger_from_events
+    from harness_core.provenance.ledger import ProvenanceFeed, ProvenanceLedger
+
+    stream = Stream()
+    stream.admitted(ENGINE)
+    _call(stream, "read-1", WEB_ID, {"integrity": "external"})
+    _recorded(stream, "read-1", WEB_ID, "web", ResultProvenance("public", "external", (source,)))
+    fed = ProvenanceFeed(ProvenanceLedger(PipeshubReplay()))
+    fed.apply(stream.events)
+    for event in loop_outcome_events(list(fed.provenance.events_of(ENGINE)), ENGINE, fed):
+        _ = stream.add(event.type, cast("dict[str, JsonValue]", event.data), run_id=ENGINE)
+    fed.apply(stream.events)
+    events = list(fed.provenance.events_of(ENGINE))
+    live, replayed = with_sources(events, ENGINE, fed), ledger_from_events(events, run_id=ENGINE)
+    assert len(live.sources) == 1 and live.sources == replayed.sources
+    assert loop_outcome_events(events, ENGINE, fed) == []
 
 
 # ---- a tool granted mid-run (WP96-LATE) ----

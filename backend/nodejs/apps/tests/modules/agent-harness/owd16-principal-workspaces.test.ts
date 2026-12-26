@@ -6,6 +6,8 @@
  * Node's workspace routes enforce it whatever a worker asks for.
  */
 import { expect } from 'chai';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   InMemoryWorkspaceKeyStore,
   InMemoryWorkspaceRepository,
@@ -22,10 +24,26 @@ import {
   childForkOf,
   principalWorkspaceId,
   WorkspaceFileEntry,
+  withheldWorkspaceId,
   workspaceOfPrincipal,
 } from '../../../src/modules/agent-harness/domain/workspace';
 import { dataKeyRing } from './support/data-protection';
 import { workspaceCode } from './support/workspace-repository-contract';
+
+interface PrincipalCase {
+  name: string;
+  sessionRole?: 'owner' | 'collaborator';
+  pinnedHistory: boolean;
+  childRunId?: string;
+  workspaceId: string;
+}
+
+const VECTORS = JSON.parse(
+  readFileSync(
+    path.resolve(__dirname, '../../../../../../contracts/harness/vectors/principal-workspace.json'),
+    'utf8',
+  ),
+) as { cases: PrincipalCase[] };
 
 const OWNER_WS = 'ws:s1';
 const MINE = 'ws:s1:p:u2';
@@ -159,6 +177,99 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     expect((await commit(running, forkId, 1)).revision).to.equal(2);
     for (const other of [OWNER_WS, childForkId('s1', 'c1'), MINE]) {
       expect(await workspaceCode(commit(running, other, 1))).to.equal('WORKSPACE_FORBIDDEN');
+    }
+  });
+
+  it('a run whose history leaves answers out reaches no file of an earlier turn, only a workspace of its own', () => {
+    const KEY = 'a'.repeat(32);
+    for (const [of, ownId] of [[run('r1', 'u1', 'owner'), 'ws:s1:p:u1'], [run('r2', 'u2', 'collaborator'), MINE]] as const) {
+      const principal = { ...of, historyWithheld: true as const, withheldKey: KEY };
+      const workspace = withheldWorkspaceId(principal, KEY);
+      expect(workspace).to.equal(`${ownId}:fork:withheld-${KEY}`);
+      expect(workspaceOfPrincipal(principal, workspace)).to.equal(true);
+      for (const other of [OWNER_WS, ownId, `${ownId}:fork:c1`, `${ownId}:fork:withheld-${'b'.repeat(32)}`, 'ws:s1:p:u9', 'ws:s1:fork:c1', `ws:s1:p:u9:fork:withheld-${KEY}`, 'ws:s2'])
+        expect(workspaceOfPrincipal(principal, other), other).to.equal(false);
+      // The skills it runs with are kept under its person's workspace, whatever it leaves out.
+      expect(workspaceOfPrincipal(principal, `${ownId}:skills:${'ab'.repeat(32)}`)).to.equal(true);
+      for (const other of [`${ownId}:skills:notahex`, `ws:s1:p:u9:skills:${'ab'.repeat(32)}`])
+        expect(workspaceOfPrincipal(principal, other), other).to.equal(false);
+    }
+  });
+
+  it("its children work on forks of that workspace, and none of its tree reaches a fork an earlier run's child made", async () => {
+    const child = (runId: string, parent: string): HarnessRun => {
+      const made = run(runId, 'u1', 'owner', { runId: parent, invocationId: 'i', depth: 1 });
+      runs.set(`org-1/${runId}`, made);
+      return made;
+    };
+    const pinned = { ...owner, requires: { foldVersion: 1, features: ['pinned_history'] } } as HarnessRun;
+    const root = (runId: string, over: Partial<HarnessRun>): HarnessRun => {
+      const made = { ...pinned, runId, attemptId: `attempt-${runId}`, ...over } as HarnessRun;
+      runs.set(`org-1/${runId}`, made);
+      return made;
+    };
+    const own = 'ws:s1:p:u1';
+    // Two earlier runs of the same person: one whose host pinned its history, one that left something else out.
+    const before = root('before', {});
+    await commit(before, own);
+    await service.forkForChild(claims(before), own, childForkOf(own, 'c-before'));
+    const other = root('other', { historyWithheld: true, withheldKey: 'k0' });
+    const otherWs = withheldWorkspaceId(other, 'k0');
+    await commit(other, otherWs);
+    await service.forkForChild(claims(other), otherWs, childForkOf(otherWs, 'c-other'));
+
+    const withheld = root('withheld', { historyWithheld: true, withheldKey: 'k1' });
+    const mine = withheldWorkspaceId(withheld, 'k1');
+    await commit(withheld, mine);
+    const kid = child('kid', 'withheld');
+    const kidFork = childForkOf(mine, 'kid');
+    await service.forkForChild(claims(withheld), mine, kidFork);
+    expect((await commit(kid, kidFork, 1)).revision).to.equal(2);
+    // A child's own child, forked from the fork, reads it and its parent merges it.
+    const grand = child('grand', 'kid');
+    const grandFork = childForkOf(kidFork, 'grand');
+    await service.forkForChild(claims(kid), kidFork, grandFork);
+    expect((await service.head(claims(grand), grandFork)).files).to.have.length(1);
+    await service.merge(claims(kid), kidFork, { forkId: grandFork, mergeKey: 'merge-grand' });
+
+    for (const reader of [withheld, kid, grand])
+      for (const lost of [OWNER_WS, own, otherWs, childForkOf(own, 'c-before'), childForkOf(own, 'c-other')])
+        expect(await workspaceCode(service.head(claims(reader), lost)), `${reader.runId} ${lost}`).to.equal('WORKSPACE_FORBIDDEN');
+  });
+
+  for (const vector of VECTORS.cases) {
+    it(`names the workspace the worker names: ${vector.name}`, () => {
+      const root = principalWorkspaceId({
+        sessionId: 's1',
+        actorId: 'u2',
+        ...(vector.sessionRole !== undefined ? { sessionRole: vector.sessionRole } : {}),
+        ...(vector.pinnedHistory ? { requires: { features: ['pinned_history'] } } : {}),
+      });
+      expect(vector.childRunId === undefined ? root : childForkOf(root, vector.childRunId)).to.equal(vector.workspaceId);
+    });
+  }
+
+  it("a collaborator's run and its child store the skills they run with under their own workspace, never the owner's", async () => {
+    const child = run('c1', 'u2', 'collaborator', { runId: 'run-collab', invocationId: 't1.0', depth: 1 } as never);
+    runs.set('org-1/c1', child);
+    const seed = (r: HarnessRun, workspaceId: string) =>
+      service.commit(claims(r), workspaceId, {
+        baseRevision: 0,
+        reason: 'seed',
+        changes: { upserts: [file('SKILL.md', 'x')], deletes: [] },
+      });
+    const [one, two] = ['ab'.repeat(32), 'cd'.repeat(32)];
+    expect((await seed(collaborator, `${MINE}:skills:${one}`)).revision).to.equal(1);
+    expect((await service.head(claims(child), `${MINE}:skills:${one}`)).revision).to.equal(1);
+    expect((await seed(child, `${MINE}:skills:${two}`)).revision).to.equal(1);
+    for (const [r, target] of [
+      [collaborator, `${OWNER_WS}:skills:${one}`],
+      [child, `${OWNER_WS}:skills:${one}`],
+      [child, `ws:s1:p:u3:skills:${one}`],
+      [child, `ws:s2:p:u2:skills:${one}`],
+      [child, `${MINE}:skills:notahex`],
+    ] as const) {
+      expect(await workspaceCode(seed(r, target)), target).to.equal('WORKSPACE_FORBIDDEN');
     }
   });
 
