@@ -727,6 +727,35 @@ def test_wp96_outcome_2_a_loop_run_journals_its_gathered_sources_from_the_ledger
     assert loop_outcome_events(list(fed.provenance.events_of(ENGINE)), ENGINE, fed) == []
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        WebPage("https://example.com/?q=" + "x" * 2048, "T"),
+        RepositoryRef("https://github.com/onyx-dot-app/onyx", COMMIT, "docs/" + "x" * 2048 + ".md"),
+    ],
+    ids=["web", "repository"],
+)
+def test_wp96_outcome_3_a_source_too_long_for_the_journal_is_counted_and_journaled_once(source: WebPage | RepositoryRef) -> None:
+    from app.harness.labels import PipeshubReplay
+    from harness_core.engines.outcome.gathered import loop_outcome_events, with_sources
+    from harness_core.engines.outcome.ledger import ledger_from_events
+    from harness_core.provenance.ledger import ProvenanceFeed, ProvenanceLedger
+
+    stream = Stream()
+    stream.admitted(ENGINE)
+    _call(stream, "read-1", WEB_ID, {"integrity": "external"})
+    _recorded(stream, "read-1", WEB_ID, "web", ResultProvenance("public", "external", (source,)))
+    fed = ProvenanceFeed(ProvenanceLedger(PipeshubReplay()))
+    fed.apply(stream.events)
+    for event in loop_outcome_events(list(fed.provenance.events_of(ENGINE)), ENGINE, fed):
+        _ = stream.add(event.type, cast("dict[str, JsonValue]", event.data), run_id=ENGINE)
+    fed.apply(stream.events)
+    events = list(fed.provenance.events_of(ENGINE))
+    live, replayed = with_sources(events, ENGINE, fed), ledger_from_events(events, run_id=ENGINE)
+    assert len(live.sources) == 1 and live.sources == replayed.sources
+    assert loop_outcome_events(events, ENGINE, fed) == []
+
+
 # ---- a tool granted mid-run (WP96-LATE) ----
 
 

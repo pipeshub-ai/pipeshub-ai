@@ -242,6 +242,19 @@ def _fits(link: str) -> bool:
     return len(link) <= MAX_REF_CHARS and _sent(link) == link
 
 
+def held(source: SourceGathered) -> SourceGathered:
+    """``source`` as the event holds it, so a source counted from the run and one read back from its journal are equal.
+
+    A ref may be a link, and a changed link opens another page: one the event can't hold becomes its digest, without
+    the tool, so the same link found by two tools stays one source after a replay."""
+    return SourceGathered(
+        source.ref if _fits(source.ref) else f"sha256:{_digest(source.ref)}",
+        _sent(source.tool)[:MAX_TOOL_CHARS],
+        source.url if source.url is not None and _fits(source.url) else None,
+        _sent(source.title)[:300] if source.title is not None else None,
+    )
+
+
 def fact_wire(fact: Fact) -> dict[str, JsonValue]:
     """One fact as ``x.pipeshub.outcome.recorded`` carries it."""
     match fact:
@@ -251,15 +264,11 @@ def fact_wire(fact: Fact) -> dict[str, JsonValue]:
                 **({"bytes": fact.bytes} if fact.bytes is not None else {}), "state": fact.state, "by": fact.by,
             }
         case SourceGathered():
-            tool = _sent(fact.tool)[:MAX_TOOL_CHARS]
+            source = held(fact)
             return {
-                "kind": fact.kind,
-                # A ref may be a link, and a changed link opens another page: one the event can't hold becomes its digest,
-                # without the tool, so the same link found by two tools stays one source after a replay.
-                "ref": fact.ref if _fits(fact.ref) else f"sha256:{_digest(fact.ref)}",
-                "tool": tool,
-                **({"url": fact.url} if fact.url is not None and _fits(fact.url) else {}),
-                **({"title": _sent(fact.title)[:300]} if fact.title is not None else {}),
+                "kind": source.kind, "ref": source.ref, "tool": source.tool,
+                **({"url": source.url} if source.url is not None else {}),
+                **({"title": source.title} if source.title is not None else {}),
             }
         case NoteSaved():
             return {"kind": fact.kind, "path": fact.path}
@@ -378,6 +387,7 @@ __all__ = [
     "workspace_artifacts",
     "fact_of",
     "fact_wire",
+    "held",
     "ledger_from_events",
     "recorded_events",
 ]
