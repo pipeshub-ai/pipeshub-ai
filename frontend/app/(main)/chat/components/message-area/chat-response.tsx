@@ -560,8 +560,11 @@ export const ChatResponse = React.memo(function ChatResponse({
         : { apps: [], kb: [] };
     }
     // Every project source off goes with the turn's own scope, not with what the picker holds now.
-    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
-    else delete request.noSources;
+    // Said on the question too: the chat may have left the project since.
+    if (allProjectSourcesOff(slot, appliedFilters)) {
+      request.noSources = true;
+      if (request.appliedFilters) request.appliedFilters.narrowed = true;
+    } else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, scope));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, checkingSources, t]);

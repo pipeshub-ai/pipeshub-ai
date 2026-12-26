@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { setProjectRepository, type ProjectRepository } from '../../../../src/libs/repositories/project'
+import { ForbiddenError } from '../../../../src/libs/errors/http.errors'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
@@ -42,6 +43,8 @@ interface Chat {
   inProject: boolean
   /** The project can't be loaded for this turn. */
   notLoaded?: true
+  /** The person was removed from the project since. */
+  removed?: true
   /** The question says it was asked in a project: in the request or, answered again, as stored. */
   narrowed?: boolean
 }
@@ -50,13 +53,16 @@ interface Chat {
 async function ask(route: Route, chat: Chat, body: Record<string, unknown>): Promise<Asked> {
   sinon.restore()
   sinon.stub(ProjectsFeature, 'isEnabled').resolves(chat.notLoaded !== true)
-  sinon.stub(ProjectService, 'assertAccess').resolves({
+  const access = sinon.stub(ProjectService, 'assertAccess')
+  if (chat.removed) access.rejects(new ForbiddenError('no access'))
+  else access.resolves({
     role: 'owner',
     project: { _id: PROJECT, chatSharing: 'private', knowledgeScope: { apps: [], kb: [SOURCE] }, linkedKnowledgeBaseId: OWN_FILES, tools: [] },
   } as never)
   sinon.stub(ProjectService, 'touchActivity').resolves()
-  // Read by the route's guard: the chat's owner needs nothing from it.
-  setProjectRepository({ getLive: () => Promise.resolve(null) } as unknown as ProjectRepository)
+  // Read by the route's guard, in one of these two ways: the chat's owner needs nothing from it.
+  const none = () => Promise.resolve(null)
+  setProjectRepository({ getLive: none, findLiveInOrg: none, isLiveWithoutTeamMembers: () => Promise.resolve(false) } as unknown as ProjectRepository)
   const store = new InMemoryChatStore({ copies: true })
   const ai = new FakeAIBackend()
   store.install()
@@ -114,6 +120,13 @@ describe('a question asked with every project source turned off', () => {
           expect(off.strictScope).to.equal(true)
           const unsaid = await ask(route, { inProject: true, notLoaded: true }, { noSources: true })
           expect(unsaid.filters).to.deep.include({ apps: [], kb: [] })
+        })
+
+        it('in a project the person was removed from searches nothing, in this question and once the chat has left it', async () => {
+          for (const inProject of [true, false]) {
+            const off = await ask(route, { inProject, removed: true, narrowed: true }, { filters: NONE, noSources: true })
+            expect(off.strictScope, String(inProject)).to.equal(true)
+          }
         })
       }
 

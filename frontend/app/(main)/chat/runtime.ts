@@ -407,6 +407,17 @@ export function buildStreamChatRequestForSlot(
   // closed ones, since an answer is shown only to who can open what its question lists.
   const picksClosed =
     declinedInNone || (plain && !resent && !allClosed && nothingOpenIn(currentState.settings.filters, metaCache));
+  // A project's chat whose project has not been read, or not for this person any more, holds only the stand-in for the
+  // picks of its last question. Without it the question would look like one with nothing picked, which asks everything
+  // once the chat has left the project. The server reads `noSources` with `narrowed` in and outside the project.
+  const onStandIn =
+    !plain &&
+    !isAgent &&
+    !resent &&
+    !projectScope &&
+    !projectPicked &&
+    hasAnyFilter(currentState.settings.filters) &&
+    !hasAnyFilter(withoutClosedPick(currentState.settings.filters));
   const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
   // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
   const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
@@ -427,10 +438,11 @@ export function buildStreamChatRequestForSlot(
   const noSources =
     declinedInNone ||
     (!isAgent &&
-      Boolean(projectScope || projectPick) &&
+      Boolean(projectScope || projectPick || onStandIn || (resent && !plain)) &&
       !isWebSearch &&
       mentionIds.size === 0 &&
-      (resent ? resent.narrowed !== false && !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick)))));
+      // A source shown without its id can't be sent, so it does not count.
+      (resent ? resent.narrowed !== false && !hasAnyFilter(placeFilters) : onStandIn || Boolean(projectPick && !hasAnyFilter(openSources(projectPick)))));
   const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
     (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
@@ -464,19 +476,19 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes('recordsExact') }
           : {}),
       }
-    : isAgent || hasComposerFilters || noSources || picksClosed
+    : isAgent || hasComposerFilters || noSources || picksClosed || onStandIn
       ? { apps: [], kb: [] }
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
     resent
-      ? resendApplied(resent)
+      ? { ...resendApplied(resent), ...(noSources ? { narrowed: true } : {}) }
       : placeApplied
         ? {
             ...placeApplied,
             // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
             ...(!isAgent && (projectScope || projectPick) && !isWebSearch ? { narrowed: !unnarrowed } : {}),
-            ...(picksClosed ? { narrowed: true } : {}),
+            ...(picksClosed || onStandIn ? { narrowed: true } : {}),
             ...composerApplied,
           }
         : undefined;
