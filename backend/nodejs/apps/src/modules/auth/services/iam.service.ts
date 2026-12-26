@@ -243,7 +243,7 @@ export class IamService {
           Authorization: `Bearer ${authServiceToken}`,
           'Content-Type': 'application/json',
         },
-        // Asked while a sign-in change holds its turn, so it must end: `timeout` alone counts silence only.
+        // A sign-in policy save waits for it, so it must end: `timeout` alone counts silence only.
         timeout: ADMIN_CHECK_TIMEOUT_MS,
         signal: AbortSignal.timeout(ADMIN_CHECK_TIMEOUT_MS),
       };

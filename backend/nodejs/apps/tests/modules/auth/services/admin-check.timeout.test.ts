@@ -8,7 +8,7 @@ describe('asking whether the caller is an admin', () => {
   const adapter = axios.defaults.adapter;
   afterEach(() => { axios.defaults.adapter = adapter; });
 
-  it('gives up after ten seconds, so a change holding its turn ends', async () => {
+  it('gives up after ten seconds, so a sign-in policy save ends', async () => {
     let sent: InternalAxiosRequestConfig | undefined;
     axios.defaults.adapter = async (config) => {
       sent = config;

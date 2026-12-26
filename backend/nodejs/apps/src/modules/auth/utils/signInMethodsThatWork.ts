@@ -123,7 +123,6 @@ export async function everyStepPassable(
   settings: SignInSettings,
 ): Promise<boolean> {
   const works: Record<string, () => Promise<boolean>> = {
-    [AuthMethodType.PASSWORD]: () => Promise.resolve(true),
     [AuthMethodType.OTP]: async () => isSmtpReady(await settings.mail()),
     [AuthMethodType.GOOGLE]: async () =>
       Boolean((await settings.provider('google')).clientId),
@@ -134,6 +133,12 @@ export async function everyStepPassable(
   };
   let unread: { error: unknown } | undefined;
   for (const { allowedMethods } of steps) {
+    // A password needs no settings: nothing is read, so a slow store does not hold up a save that has its turn.
+    if (
+      allowedMethods.some((method) => method.type === AuthMethodType.PASSWORD)
+    ) {
+      continue;
+    }
     try {
       const passable = await anyMethodWorks(
         allowedMethods.map((method) => method.type),

@@ -20,7 +20,6 @@ import { currentOrgContext } from '../../../libs/context/orgContext';
 import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
 import { withHeldMethodsKept } from '../utils/removedSignInMethods';
 import { judgingFailsClosed } from '../utils/signInMethodsThatWork';
-import { oneSignInChangeAtATime } from '../utils/signInChanges';
 import {
   BadRequestError,
   ForbiddenError,
@@ -199,16 +198,13 @@ export function createOrgAuthConfigRouter(container: Container) {
           if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
           (req.body as { authMethod: unknown }).authMethod = kept;
         }
-        await oneSignInChangeAtATime(async () => {
+        const orgId = String(currentOrgContext().orgId);
+        await userAccountController.updateAuthMethod(req, res, next, () =>
           // What the admin sent, without the held-back methods: nobody can sign in with those now.
-          await judgingFailsClosed(() =>
-            userAccountController.assertEveryStepUsable(
-              steps,
-              String(currentOrgContext().orgId),
-            ),
-          );
-          await userAccountController.updateAuthMethod(req, res, next);
-        });
+          judgingFailsClosed(() =>
+            userAccountController.assertEveryStepUsable(steps, orgId),
+          ),
+        );
       } catch (error) {
         next(error);
       }

@@ -116,6 +116,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
   let savedSecretKey: string | undefined;
   /** Holds each store write open, so that two requests are in flight at once. */
   let writeDelayMs: number;
+  let adminCheck: () => Promise<{ statusCode: number }>;
 
   const pause = () => new Promise((r) => setTimeout(r, writeDelayMs));
 
@@ -138,6 +139,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     writes = [];
     policy = [['password']];
     policyWrites = 0;
+    adminCheck = async () => ({ statusCode: 200 });
     writeDelayMs = 0;
 
     const kv = {
@@ -182,7 +184,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     Object.assign(accounts, {
       config: appConfig,
       configurationManagerService: new ConfigurationManagerService(),
-      iamService: { checkAdminUser: async () => ({ statusCode: 200 }) },
+      iamService: { checkAdminUser: () => adminCheck() },
       logger,
     });
     const container = new Container();
@@ -602,6 +604,22 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     });
   });
 
+  it('mail is saved while a policy save still waits to hear whether the caller is an admin', async () => {
+    mailIs('present');
+    let answer!: (value: { statusCode: number }) => void;
+    const asked = new Promise<void>((resolve) => {
+      adminCheck = () => { resolve(); return new Promise((r) => { answer = r; }); };
+    });
+    const saving = savePolicy([['otp']]);
+    await asked;
+    const mail = await Promise.race([deleteMail(), new Promise<null>((r) => setTimeout(r, 3000, null))]);
+    answer({ statusCode: 200 });
+    // Judged on the settings as they are once its turn comes, not as they were when it was sent.
+    expect((await saving).status).to.equal(400);
+    expect(mail?.status).to.equal(200);
+    expect(policyWrites).to.equal(0);
+  });
+
   describe('a sign-in policy that cannot be read', () => {
     const failures: Array<[string, () => Error]> = [
       ['the database drops the connection', () => new Error('Connection terminated at db.internal:5432')],
@@ -755,6 +773,21 @@ describe('No change leaves a workspace without a way to sign in because mail doe
       if (want !== got && !(mail === '?' && got === '503')) wrong.push(`${JSON.stringify(steps)} mail ${mail} ${JSON.stringify(st)} want ${want} got ${got}`);
     }
     expect(wrong.slice(0, 5), `seed ${String(seed)}: ${String(wrong.length)} differ`).to.deep.equal([]);
+  });
+
+  it('a step that allows a password reads no settings, whatever the order; one without it still does', async () => {
+    const { everyStepPassable } = await import('../../../src/modules/auth/utils/signInMethodsThatWork');
+    const reads: string[] = [];
+    const never = (what: string) => () => { reads.push(what); return new Promise<never>(() => undefined); };
+    const settings = { mail: never('mail'), provider: (method: string) => never(method)() };
+    const step = (...types: string[]) => ({ allowedMethods: types.map((type) => ({ type })) });
+    const answer = (steps: ReturnType<typeof step>[]) =>
+      Promise.race([everyStepPassable(steps, settings), new Promise((r) => setTimeout(r, 50, 'waiting'))]);
+
+    expect(await answer([step('otp', 'google', 'password'), step('microsoft', 'samlSso', 'password')])).to.equal(true);
+    expect(reads).to.deep.equal([]);
+    expect(await answer([step('google', 'password'), step('otp')])).to.equal('waiting');
+    expect(reads).to.deep.equal(['mail']);
   });
 
   it('everyStepPassable agrees with the same model over generated policies, repeated methods included', async () => {
