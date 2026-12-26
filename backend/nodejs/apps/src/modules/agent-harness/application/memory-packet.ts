@@ -40,6 +40,10 @@ import type {
 /** Content keys one call may name: the worker's search asks for at most this many passages. */
 export const MAX_PACKET_KEYS = 50;
 
+/** Who asks for passages: the pre-run packet, or the run's `recall_memories` tool (memory v2 B2). The same gate. */
+export const PACKET_VIA = ['push', 'tool'] as const;
+export type PacketVia = (typeof PACKET_VIA)[number];
+
 export interface PacketPart {
   contentKey: string;
   /** The message's words now, as the content key names them. */
@@ -116,6 +120,7 @@ export class MemoryPacketService {
     orgId: string,
     runId: string,
     contentKeys: readonly string[],
+    via: PacketVia = 'push',
   ): Promise<PacketAnswer> {
     const started = performance.now();
     const subject = await this.deps.runs.readClaimSubject(orgId, runId);
@@ -126,6 +131,7 @@ export class MemoryPacketService {
       orgId,
       sessionId: run.sessionId,
       runId,
+      via,
       asked: keys.length,
     };
     try {

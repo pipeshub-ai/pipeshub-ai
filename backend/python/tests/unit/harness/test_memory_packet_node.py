@@ -12,14 +12,15 @@ import pytest
 from app.harness.assembly.assembler import packet_steps, run_notes, run_packet
 from app.harness.labels import SessionSourceLedger
 from app.harness.memories import MEMORY_PACKET
-from app.harness.memory_packet import IndexPacketSearch, NodePacketHost
-from app.modules.memory_index.index import MemoryHit
+from app.harness.memory_packet import IndexPacketSearch, NodePacketHost, SearchRanker
+from app.modules.memory_index.index import MemoryHit, SaidRange
 from app.modules.memory_index.passages import passages
 from app.modules.memory_index.search import FoundPart, SearchAnswer, SearchOutcome
 from harness_core.journal.types import JournalEvent, JournalUnavailable
 from harness_core.logs import HarnessLog
 from harness_core.memories.packet import (
     PACKET_SLOT,
+    GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
     PacketCandidate,
@@ -103,11 +104,14 @@ class _Search:
     def __init__(self, answer: SearchAnswer | Exception) -> None:
         self.answer = answer
         self.asked: list[tuple[Any, ...]] = []
+        self.periods: list[SaidRange | None] = []
 
     async def search(
         self, org_id: str, partition: Any, query: str, *, authority_seq: int, limit: int, speakers: Sequence[str] = (),  # noqa: ANN401
+        said: SaidRange | None = None,
     ) -> SearchAnswer:
         self.asked.append((org_id, str(partition), query, authority_seq, limit, tuple(speakers)))
+        self.periods.append(said)
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -135,6 +139,80 @@ async def test_np4_the_index_search_is_the_person_s_own_partition_and_says_when_
     search.answer = RuntimeError("store said: secret query text")
     with pytest.raises(PacketUnavailable):
         await packet.search("venue", 7, 20)
+
+
+async def test_np4b_a_period_reaches_the_index_and_parts_outside_it_come_back_marked() -> None:
+    """Memory v2 B2: ``recall_memories``'s dates become the index's said range; a part said outside it is marked."""
+    inside = FoundPart(MemoryHit(KEY, "part", 1, (0, 5), "t", "personal", "active"))
+    outside = FoundPart(MemoryHit("c" * 64, "part", 1, (0, 4), "t", "personal", "active"), outside_period=True)
+    search = _Search(SearchAnswer(SearchOutcome.RESULTS, (), (inside, outside)))
+
+    async def factory() -> Any:  # noqa: ANN401
+        return search
+
+    packet = IndexPacketSearch(factory, org_id="org-1", actor_id="alice", logger=LOG._logger)  # type: ignore[attr-defined]
+    found = await packet.search("venue", 7, 50, said=(1_000, None))
+    assert search.periods == [SaidRange(1_000, None)]
+    assert found.outside == frozenset({PacketCandidate("c" * 64, 0, 4)})
+    _ = await packet.search("venue", 7, 50)
+    assert search.periods[-1] is None
+
+
+async def test_np8_the_recall_tool_names_itself_to_node_and_the_packet_body_stays_as_b1_sent_it() -> None:
+    route = Route({"outcome": "checked", "seq": 1, "parts": []})
+    await NodePacketHost(route, via="tool").probe()  # type: ignore[arg-type]
+    await NodePacketHost(route).probe()  # type: ignore[arg-type]
+    assert route.bodies == [{"contentKeys": [], "via": "tool"}, {"contentKeys": []}]
+
+
+class _Reranker:
+    model_name = "test"
+
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    async def rerank(self, query: str, documents: Sequence[str], top_n: int | None = None) -> list[Any]:
+        self.asked.append(list(documents))
+        return [SimpleNamespace(index=1, score=0.9), SimpleNamespace(index=0, score=0.1)]
+
+
+def _mode(private: bool, reranker_class: str = "cpu_small") -> Any:  # noqa: ANN401
+    return SimpleNamespace(private=private, policy=SimpleNamespace(reranker_class=reranker_class))
+
+
+async def test_np9_the_ranker_is_search_s_choice_for_the_org_and_an_unread_mode_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai_mode import runtime
+    from app.modules.reranker import factory
+    from app.modules.retrieval import evidence_plan
+
+    local, hosted = _Reranker(), _Reranker()
+    mode: list[Any] = [_mode(private=True)]
+
+    class Resolver:
+        async def resolve_for_chat(self, org_id: str) -> Any:  # noqa: ANN401
+            if isinstance(mode[0], Exception):
+                raise mode[0]
+            return mode[0]
+
+    async def hosted_choice(config: object) -> Any:  # noqa: ANN401
+        return hosted
+
+    monkeypatch.setattr(runtime, "shared_resolver", lambda config: Resolver())
+    monkeypatch.setattr(factory, "reranker_for_class", lambda cls, config: local if cls == "cpu_small" else None)
+    monkeypatch.setattr(evidence_plan, "hosted_reranker", hosted_choice)
+    ranker = SearchRanker(object(), "org-1")  # type: ignore[arg-type]
+    assert list(await ranker.order("which venue did we pick", ["a", "b"])) == [1, 0]
+    assert local.asked == [["a", "b"]] and hosted.asked == []
+    assert list(await ranker.order("quel lieu avons-nous choisi pour le séminaire", ["a", "b"])) == [0, 1], (
+        "the local cross-encoder is English only, as in search"
+    )
+    mode[0] = _mode(private=False)
+    assert list(await ranker.order("which venue", ["a", "b"])) == [1, 0] and hosted.asked == [["a", "b"]]
+    mode[0] = RuntimeError("mode store down")
+    assert list(await ranker.order("which venue", ["a", "b"])) == [0, 1]
+    assert len(hosted.asked) == 1, "an unread mode never falls through to the hosted service"
 
 
 def _claim(*, features: Sequence[str] = (MEMORY_PACKET,), run_kind: str = "top", trigger: object = None) -> Any:  # noqa: ANN401
@@ -171,9 +249,11 @@ def test_np5_only_a_person_s_own_top_level_run_under_a_node_that_serves_it_gets_
 
 def test_np6_the_run_s_notes_route_passages_to_the_packet_and_the_rest_to_the_standing_note() -> None:
     packet = run_packet(_run(), _claim(), _search)
-    assert isinstance(run_notes(None, packet, LOG), MemoryPacketResolver)
+    alone = run_notes(None, packet, LOG)
+    assert isinstance(alone, GivenPassages) and isinstance(alone._inner, MemoryPacketResolver)
     memory = SimpleNamespace(source=object(), zone=None, recalled=True)
-    assert isinstance(run_notes(memory, packet, LOG), RoutedNoteResolver)  # type: ignore[arg-type]
+    routed = run_notes(memory, packet, LOG)  # type: ignore[arg-type]
+    assert isinstance(routed, GivenPassages) and isinstance(routed._inner, RoutedNoteResolver)
     assert run_notes(None, None, LOG) is None
 
 

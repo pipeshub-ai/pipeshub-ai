@@ -25,7 +25,11 @@ from app.core.org_context import spawn_in_request
 from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FieldKind
 from app.modules.retrieval.record_fields import field as field_spec
-from app.modules.retrieval.record_query.engine import WINDOW, ParentAdmission
+from app.modules.retrieval.record_query.engine import (
+    WINDOW,
+    ParentAdmission,
+    split_archived,
+)
 from app.modules.retrieval.record_query.evaluate import (
     EDGE_ENTITY_TYPES,
     ROLE_CARRIERS,
@@ -62,8 +66,8 @@ RECALL_DEADLINE_SECONDS = 4.0
 MAX_POSSIBLE_SHOWN = 10
 _SERVER_GRACE_SECONDS = 1.0
 # Fields search has nothing to look for in: they are filters, which the
-# graph decides on each hit. A state category is a category no text is written in.
-_NOT_SEARCH_TERMS = frozenset({"source", "record_type", "container", "state_category"})
+# graph decides on each hit. A state category or content state is a category no text is written in.
+_NOT_SEARCH_TERMS = frozenset({"source", "record_type", "container", "state_category", "content_state"})
 # Pushdown keys the recall scan drops: their edges come from extraction, so a
 # hit without one is unknown and must reach the evaluator.
 _EDGE_KEYS = ("people", "organizations", "records")
@@ -191,6 +195,8 @@ async def reconcile(
     rows = await graph.get_record_query_rows(
         context.org_id, admitted=proof, pushdown=pushed, timeout_seconds=timeout,
     ) if proof.ids else []
+    # The count left these out (an archived page it matched is not in matched_ids): never offered back as possible.
+    rows, archived = split_archived(resolved, rows)
     if rows and (pushed.get("facts") or {}).get("parents"):
         # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
         await ParentAdmission(graph, context, WINDOW).settle(rows)
@@ -214,8 +220,8 @@ async def reconcile(
     by_connector = Counter(str(r.get("connectorName") or "?") for r in check.possible)
     logger.info(
         "record query %s recall: searched=%d outside=%d in_scope=%d admitted=%d possible=%d by_connector=%s "
-        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(proof.ids),
-        len(check.possible), dict(by_connector), dict(kinds), (time.monotonic() - started) * 1000,
+        "by_condition=%s archived=%d ms=%d", correlation_id, check.searched, len(outside), len(kept), len(proof.ids),
+        len(check.possible), dict(by_connector), dict(kinds), len(archived), (time.monotonic() - started) * 1000,
     )
     return check
 
