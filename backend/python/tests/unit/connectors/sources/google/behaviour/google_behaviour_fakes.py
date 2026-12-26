@@ -383,7 +383,7 @@ class FakeEntitiesProcessor:
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync_seen is not None
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         if self.full_sync_seen is not None:
             self.full_sync_seen.update(record_ids)
 
@@ -773,10 +773,10 @@ class FakeEntitiesProcessor:
         for user in users:
             self.app_users[user.email] = user
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         self.kept_user_groups.append(external_group_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         self.kept_user_groups.extend(g.source_user_group_id for g in groups)
 
     async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:

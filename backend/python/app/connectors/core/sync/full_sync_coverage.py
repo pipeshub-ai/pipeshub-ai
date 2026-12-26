@@ -68,6 +68,13 @@ GROUP_MEMBERS_UNSURE = "groupMembersUnsure"
 #: (batch_upsert_user_groups), whose members come one at a time afterwards.
 GROUP_WRITTEN_WITHOUT_MEMBERS = "groupWrittenWithoutMembers"
 
+#: Not a collection: ``(collection, node id)`` of a node whose whole list of members or grants this full sync read
+#: and wrote, or confirmed with the source.
+ACCESS_READ = "accessRead"
+
+#: Not a collection: a record noted kept as stored without its access read (``note_kept_records``).
+RECORDS_KEPT = "recordsKept"
+
 
 @dataclass
 class FullSyncSeen:
@@ -83,6 +90,9 @@ class FullSyncSeen:
     groups_written_without_members: set[str] = field(default_factory=set)
     #: Reads a step of this sync may reuse in a later one, keyed by the step: gone with the run.
     memo: dict[str, object] = field(default_factory=dict)
+    #: What ``access_kept_unread`` judges before a licence access limit lifts.
+    access_read: set[tuple[str, str]] = field(default_factory=set)
+    kept_records: set[str] = field(default_factory=set)
     #: Set when the sync could not keep stored nodes it did not write (``note_full_sync_gap``): the unlink would
     #: take their links, so the run counts as incomplete whatever the connector's coverage says.
     has_gap: bool = False
@@ -99,6 +109,10 @@ class FullSyncSeen:
             self.groups_members_unsure.add(node_id)
         elif collection == GROUP_WRITTEN_WITHOUT_MEMBERS:
             self.groups_written_without_members.add(node_id)
+        elif collection == ACCESS_READ:
+            self.access_read.add(node_id)
+        elif collection == RECORDS_KEPT:
+            self.kept_records.add(node_id)
         elif collection in self.by_collection:
             self.by_collection[collection].add(node_id)
 

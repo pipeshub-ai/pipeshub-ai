@@ -211,9 +211,7 @@ class ConfluenceDataCenterPermissionsMixin:
             raise
 
     async def _keep_group_as_stored(self, external_group_id: str) -> None:
-        """Note a group whose members could not be read kept as stored, so a full sync leaves its links
-        (and an access limit stays: ``kept_unread_access``)."""
-        self.kept_unread_access = True
+        """Note a group whose members could not be read kept as stored, so a full sync leaves its links."""
         try:
             await self.data_entities_processor.note_kept_user_group(self.connector_id, external_group_id)
         except Exception as e:
@@ -1148,7 +1146,10 @@ class ConfluenceDataCenterPermissionsMixin:
                         # Create pseudo-group on-the-fly
                         pseudo_group = await self._create_pseudo_group(principal_id)
                     else:
-                        self.data_entities_processor.note_kept_user_groups(self.connector_id, [pseudo_group])
+                        # It stands for one account, its only member: there is no member list to read.
+                        self.data_entities_processor.note_kept_user_groups(
+                            self.connector_id, [pseudo_group], access_read=True
+                        )
 
                     if pseudo_group:
                         # Not the id: on Data Center it is the user key, which can be the username.

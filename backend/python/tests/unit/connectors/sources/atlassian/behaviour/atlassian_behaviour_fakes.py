@@ -313,7 +313,7 @@ class FakeRecordsDb:
         )
         return [r for r in rows if after_key is None or r.id > after_key][:limit]
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         """Noted as seen by the full sync in progress, under the external ids its record writes are tracked by."""
         from app.config.constants.arangodb import CollectionNames
 
@@ -335,7 +335,7 @@ class FakeRecordsDb:
             raise RuntimeError("database unavailable")
         return list({g.source_user_group_id: g for g, _ in self.user_groups}.values())
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         seen = getattr(self, "full_sync_seen", None)
@@ -343,7 +343,7 @@ class FakeRecordsDb:
             for group in groups:
                 seen.add(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         if self.fail_note_kept_group:

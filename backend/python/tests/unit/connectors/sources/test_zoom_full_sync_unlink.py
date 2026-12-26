@@ -230,10 +230,16 @@ class FakeStore:
         page = [n for n in in_group if after_key is None or n.id > after_key][:limit]
         return [MagicMock(id=n.id, source_created_at=n.created_ms) for n in page]
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         for record_id in record_ids:
             if self.seen is not None:
                 self.seen.add(RECORDS, record_id)
+
+    async def get_record_by_external_id(
+        self, connector_id: str, external_id: str, *, raise_on_error: bool = False
+    ) -> Optional[MagicMock]:
+        node = self.nodes.get(external_id)
+        return None if node is None else MagicMock(id=node.id)
 
     async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
         node = self.nodes.get(external_group_id)

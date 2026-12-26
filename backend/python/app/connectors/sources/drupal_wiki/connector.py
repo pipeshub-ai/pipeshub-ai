@@ -1624,7 +1624,10 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 unanswered.append(f"{attachment_id} ({describe_exception(e)})")
                 continue
             if served:
-                self.data_entities_processor.note_kept_records(self.connector_id, [stored[external_id]])
+                # It is read through its page, whose own access decides.
+                self.data_entities_processor.note_kept_records(
+                    self.connector_id, [stored[external_id]], access_read=True
+                )
             else:
                 await self.data_entities_processor.delete_record_by_external_id(self.connector_id, external_id)
         if unanswered:

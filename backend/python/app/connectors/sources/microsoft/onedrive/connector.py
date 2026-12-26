@@ -568,8 +568,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         self._user_drive_ids: dict[str, str] = {}
         self._drives_read: dict[str, str] = {}  # drive id -> owner's user id, for the drives synced in this run
         self._full_sync_incomplete = False
-        # Set when a sync kept stored access in place of a list it could not read: an access limit then stays.
-        self.kept_unread_access = False
         self._unsynced_drive_owners: set[str] = set()  # source user ids whose drive this run skipped or failed
         # Source user ids of the active users this run synced drives for; None until the run reads them.
         self._drive_owners_in_scope: set[str] | None = None
@@ -953,6 +951,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 except Exception as read_error:
                     permission_failure = _read_failure(f"permissions of item {item.id}", read_error)
                     self.logger.warning(str(permission_failure))
+                    if existing_record is not None:
+                        self._keep_stored_record(existing_record.id)  # with the access it has stored
 
             if permission_failure and existing_record is None:
                 # A new file saved with no access stays that way until it next changes.
@@ -1874,9 +1874,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
     async def _keep_stored_group(self, group_id: str) -> None:
         """Note a stored user group whose members could not be read as seen by a full sync in
-        progress: it is still in the directory, so its stored members and grants stay (and so does an
-        access limit: ``kept_unread_access``)."""
-        self.kept_unread_access = True
+        progress: it is still in the directory, so its stored members and grants stay."""
         try:
             if self.data_entities_processor.full_sync_running(self.connector_id) is True:
                 await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
@@ -2234,7 +2232,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # scheduled runs that are days apart, causing the HTTP session to timeout
             await self._reinitialize_credential_if_needed()
             self.onedrive_users_synced = 0
-            self._full_sync_incomplete = self.kept_unread_access = False
+            self._full_sync_incomplete = False
             self._reset_permission_scopes()
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(

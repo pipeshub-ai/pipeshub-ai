@@ -201,7 +201,8 @@ class RepoScopeReconciler:
                 while True:
                     page = await p.get_records_in_record_group(
                         conn, group_id, _KEEP_PAGE, after_key, visibility=RecordVisibility.ALL)
-                    p.note_kept_records(conn, [r.id for r in page])
+                    # Read through the repository noted above, which holds an access limit while it keeps grants.
+                    p.note_kept_records(conn, [r.id for r in page], access_read=True)
                     if len(page) < _KEEP_PAGE:
                         break
                     after_key = page[-1].id

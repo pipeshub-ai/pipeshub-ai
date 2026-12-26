@@ -3822,7 +3822,7 @@ class TestFetchTicketAttachmentsAutoResponse:
         )
         if stored:
             connector.data_entities_processor.note_kept_records.assert_called_once_with(
-                connector.connector_id, ["att-rec-1"]
+                connector.connector_id, ["att-rec-1"], access_read=True
             )
             assert kept == {"42_1_10"}
         else:

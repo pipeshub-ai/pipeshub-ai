@@ -267,7 +267,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             # their members and every grant made to them.
             unchanged = set(digests) - set(changed)
             self.data_entities_processor.note_kept_user_groups(
-                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged]
+                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged],
+                access_read=True,  # worked out above, and the same people as were written
             )
             if changed:
                 # Forgotten first: a write that fails part way may have stored some of them, and none may then be

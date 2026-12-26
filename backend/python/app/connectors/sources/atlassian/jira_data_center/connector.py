@@ -734,9 +734,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         stored records. Each entry is handled once.
         """
         pending, self._kept_after_refusal = self._kept_after_refusal, []
-        if pending:
-            # Kept, not read: Jira may have withdrawn some of it since, so a limited connector stays limited.
-            self.kept_unread_access = True
         project_ids = {group.short_name: str(group.external_group_id) for group, _ in projects}
         for entity, external_id in pending:
             if entity == "projects":
@@ -876,10 +873,18 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if issue_ids is None:
             return
         unclosed = await close_kept_issues(self.data_entities_processor, stored, close & issue_ids, self.logger)
-        self.data_entities_processor.note_kept_records(self.connector_id, [
-            record.id for record in stored
+        kept = [
+            record for record in stored
             if record.external_record_id not in unclosed and record.parent_external_record_id not in unclosed
-        ])
+        ]
+        closed = (close & issue_ids) - unclosed
+        # What is filed under a closed issue reads through it, so nobody reads it either.
+        for under_closed in (False, True):
+            self.data_entities_processor.note_kept_records(
+                self.connector_id,
+                [record.id for record in kept if (record.parent_external_record_id in closed) is under_closed],
+                access_read=under_closed,
+            )
 
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
@@ -1299,8 +1304,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     )
                     # Noted as seen by a full sync in progress when it has stored grants, so
                     # the unlink after that sync does not take away the access kept here.
-                    self.kept_unread_access = True
-                    await self._has_stored_access("record_group", str(group.external_group_id))
+                    await self._keep_as_stored("record_group", str(group.external_group_id))
             readable_projects = await self._keep_stored_project_access(readable_projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
 

@@ -233,7 +233,8 @@ class SlackRegroupMixin:
         except Exception:
             self._full_sync_read_failed = True
             raise
-        processor.note_kept_records(self.connector_id, [stored.id, *(r.id for r in children)])
+        # A message is read through its channel, whose members this sync read to get here.
+        processor.note_kept_records(self.connector_id, [stored.id, *(r.id for r in children)], access_read=True)
 
     async def _delete_regrouped_records(
         self, external_ids: Iterable[str], external_record_group_id: str, unsaved: Iterable[str] = (),

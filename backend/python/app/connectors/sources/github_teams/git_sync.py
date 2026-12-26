@@ -1049,7 +1049,8 @@ class GitSync:
         leaves their links alone. A record written as well is noted twice, which does no harm."""
         processor = self.c.data_entities_processor
         for ids in index.stored_record_ids(kept_only=kept_only):
-            processor.note_kept_records(self.c.connector_id, ids)
+            # Read through the repository, whose access is written every sync: a file has no grant of its own.
+            processor.note_kept_records(self.c.connector_id, ids, access_read=True)
 
     async def _full_sync_once(self, repo: GhObject, head_sha: str) -> bool | None | object:
         if not await self.enabled():

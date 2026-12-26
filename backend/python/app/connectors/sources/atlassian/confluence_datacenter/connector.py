@@ -379,8 +379,6 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         self._authenticated_source_user_id: str | None = None
         # Set when a sync carried on past a part of Confluence it could not read (full_sync_coverage).
         self._sync_read_incomplete = False
-        # Set when a sync kept stored access in place of a list it could not read: an access limit then stays.
-        self.kept_unread_access = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
         self._saved_space_ids: set[str] = set()
         # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
@@ -550,7 +548,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             - Attachments
             - Comments (inline, footer)
         """
-        self._sync_read_incomplete = self.kept_unread_access = False
+        self._sync_read_incomplete = False
         org_id = self.data_entities_processor.org_id
         self.logger.info(f"🚀 Starting Confluence Data Center sync for org: {org_id}")
 
@@ -1073,7 +1071,6 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             self.logger.warning(
                                 f"Keeping the stored access of space {space_name}: its permissions could not be read"
                             )
-                            self.kept_unread_access = True
                             await self.data_entities_processor.note_kept_record_group(
                                 self.connector_id, record_group.external_group_id
                             )

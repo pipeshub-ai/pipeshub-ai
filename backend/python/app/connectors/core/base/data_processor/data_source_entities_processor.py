@@ -111,10 +111,12 @@ from app.connectors.core.interfaces.connector.apps import App, AppGroup
 from app.connectors.core.sql.graph_links import move_incoming_relations
 from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
+    ACCESS_READ,
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
     GROUP_WRITTEN_WITHOUT_MEMBERS,
     PERMISSIONS_REWRITTEN,
+    RECORDS_KEPT,
     FullSyncSeen,
 )
 from app.connectors.core.sync.record_changes import RecordChange
@@ -1142,6 +1144,12 @@ class DataSourceEntitiesProcessor:
             run.add(collection, node_id)
         else:
             pending.add((connector_id, collection, node_id))
+
+    def _note_access_read(self, connector_id: str | None, collection: str, node_id: str | None) -> None:
+        """Note that the running full sync of this connector read who has access to this node, in full
+        (``access_kept_unread``)."""
+        if node_id:
+            self._note_full_sync_seen(connector_id, ACCESS_READ, (collection, node_id))
 
     def _first_full_sync_visit(self, connector_id: str | None, collection: str, node_id: str) -> bool:
         """Whether a full sync is running and has not written this node yet."""
@@ -3743,6 +3751,7 @@ class DataSourceEntitiesProcessor:
                     )
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
                 self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                self._note_access_read(record.connector_id, CollectionNames.RECORDS.value, record.id)
                 # The sync read the item and only its sharing was written: found, and unchanged.
                 if (
                     read_at_source and isinstance(stored, dict)
@@ -4379,6 +4388,8 @@ class DataSourceEntitiesProcessor:
         await self._handle_record_permissions(record, permissions, tx_store, replace=replace)
         if permissions_fetched:
             self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+            if not record.adds_permissions:
+                self._note_access_read(record.connector_id, CollectionNames.RECORDS.value, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group_id)
         self._note_sync_progress(
@@ -5360,6 +5371,9 @@ class DataSourceEntitiesProcessor:
                         )
                         if permissions_fetched:
                             self._note_full_sync_seen(new_record.connector_id, PERMISSIONS_REWRITTEN, new_record.id)
+                            self._note_access_read(
+                                new_record.connector_id, CollectionNames.RECORDS.value, new_record.id
+                            )
                         self._note_full_sync_seen(
                             new_record.connector_id, CollectionNames.RECORDS.value, new_record.id
                         )
@@ -6420,24 +6434,37 @@ class DataSourceEntitiesProcessor:
             self._log_failure(f"Failed to publish reindex events: {str(e)}", e)
             raise e
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         """Note records a connector keeps as stored without writing them as seen by the full
-        sync in progress, if any, so the unlink after that sync leaves them alone."""
+        sync in progress, if any, so the unlink after that sync leaves them alone.
+
+        What a full sync keeps unread holds a licence access limit (``access_kept_unread``), here and
+        in the other ``note_kept_*`` methods. ``access_read=True`` only when this sync read who may
+        open them, or they have no access but that of a parent or group it writes."""
         for record_id in record_ids:
             self._note_full_sync_seen(connector_id, CollectionNames.RECORDS.value, record_id)
+            if not access_read:
+                self._note_full_sync_seen(connector_id, RECORDS_KEPT, record_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[AppUserGroup]) -> None:
+    def note_kept_user_groups(
+        self, connector_id: str, groups: list[AppUserGroup], *, access_read: bool = False
+    ) -> None:
         """Note user groups a connector keeps as stored without writing them as seen by the
-        full sync in progress, if any, so the unlink after that sync keeps their members."""
+        full sync in progress, if any, so the unlink after that sync keeps their members.
+        ``access_read``: this sync read their members, and they are the stored ones."""
         for group in groups:
             self._note_full_sync_seen(connector_id, CollectionNames.GROUPS.value, group.id)
+            if access_read:
+                self._note_access_read(connector_id, CollectionNames.GROUPS.value, group.id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(
+        self, connector_id: str, external_group_id: str, *, access_read: bool = False
+    ) -> None:
         """Note one stored user group whose members could not be read in full, so its stored
         members stay and the unlink after the full sync in progress, if any, leaves it alone.
         Every stored copy with that external id is noted, as in finish_full_sync_memberships:
         older syncs wrote one copy per run, and grants may sit on any of them.
-        A lookup that fails raises."""
+        ``access_read``: as in ``note_kept_user_groups``. A lookup that fails raises."""
         if self._full_sync_run(connector_id) is None:
             return
         groups = CollectionNames.GROUPS.value
@@ -6447,6 +6474,8 @@ class DataSourceEntitiesProcessor:
             )
         for doc in copies or []:
             self._note_full_sync_seen(connector_id, groups, doc.get("_key") or doc.get("id"))
+            if access_read:
+                self._note_access_read(connector_id, groups, doc.get("_key") or doc.get("id"))
 
     async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
         """Note a record group a connector keeps as stored without writing it as seen by the
@@ -6633,6 +6662,10 @@ class DataSourceEntitiesProcessor:
                     self._note_full_sync_seen(
                         record_group.connector_id, CollectionNames.RECORD_GROUPS.value, record_group.id
                     )
+                    if permissions is not None:
+                        self._note_access_read(
+                            record_group.connector_id, CollectionNames.RECORD_GROUPS.value, record_group.id
+                        )
 
                     if storage_cleanup and old_group_name is not None and (
                         old_group_name != record_group.name or parent_changed
@@ -7646,6 +7679,8 @@ class DataSourceEntitiesProcessor:
             replace=replace_members and existing_user_group is not None,
         )
         self._note_full_sync_seen(user_group.connector_id, CollectionNames.GROUPS.value, user_group.id)
+        if replace_members or existing_user_group is None:
+            self._note_access_read(user_group.connector_id, CollectionNames.GROUPS.value, user_group.id)
         return existing_user_group is not None
 
     @retry_on_deadlock()
@@ -7740,6 +7775,7 @@ class DataSourceEntitiesProcessor:
                         replace=existing_app_role is not None,
                     )
                     self._note_full_sync_seen(role.connector_id, CollectionNames.ROLES.value, role.id)
+                    self._note_access_read(role.connector_id, CollectionNames.ROLES.value, role.id)
                     if existing_app_role is not None:
                         rewritten.add(role.connector_id)
 
@@ -8516,6 +8552,8 @@ class DataSourceEntitiesProcessor:
                 group_ids, people = await self.data_store_provider.execute_in_transaction(give_members, external_id, members)
             for group_id in group_ids:
                 run.add(groups, group_id)
+                if external_id not in run.groups_members_unsure:
+                    run.add(ACCESS_READ, (groups, group_id))
             if people:
                 await notify_principals_changed(self.org_id or None, user_ids=people)
         await self._access_changed([connector_id])

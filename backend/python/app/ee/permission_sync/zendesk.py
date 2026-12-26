@@ -580,7 +580,6 @@ class ZendeskPermissionsMixin:
         incomplete instead, so nothing is unlinked and a full sync stays owed.
         """
         self._unanswered_org_ids.add(org_id)
-        self.kept_unread_access = True
         try:
             await self.data_entities_processor.note_kept_user_group(
                 self.connector_id, f"org_{org_id}"

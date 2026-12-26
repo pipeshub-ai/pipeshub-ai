@@ -52,6 +52,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
+from app.connectors.core.sync.access_kept_unread import access_kept_unread
 from app.connectors.core.sync.failing_streak import (
     MAIL_AFTER_FAILED_SYNCS,
     mail_failing_streak,
@@ -1339,7 +1340,8 @@ async def _lift_access_limit(
 ) -> bool | None:
     """After a full sync with a licence that accounted for the access of everything it holds (``_reads_whole_source``), so
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
-    that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
+    that kept stored access it could not read (``access_kept_unread``, or the connector's own ``kept_unread_access`` for
+    grants kept on something it did write). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``).
     ``ended``: the run was stopped or lost its lease; it lifts nothing then, and owes a full sync that does.
     Returns True once lifted, False when the source was not read whole, None when anything else kept the limit."""
@@ -1349,8 +1351,20 @@ async def _lift_access_limit(
     if not _reads_whole_source(coverage):
         # A record the source no longer lists kept grants this run did not rewrite.
         return False
-    # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
+    # Access it kept without reading it may be access the source has since withdrawn.
     if getattr(connector, "kept_unread_access", False) is True:
+        logger.warning("The access limit stays: the full sync kept stored access it could not read")
+        return False
+    try:
+        held = await access_kept_unread(graph_provider, seen)
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="access_kept_unread")
+        return None
+    if held:
+        logger.warning(
+            "The access limit stays: the full sync kept the stored access of %d or more items it could not read, such as %s",
+            len(held), ", ".join(held[:5]),
+        )
         return False
     # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
     if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):

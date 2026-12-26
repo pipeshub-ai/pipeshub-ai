@@ -717,7 +717,7 @@ class TestKeepMeetingsOlderThanTheReportRange:
             ("zoom-conn-1", "u1", 2, "b"),
             ("zoom-conn-1", "u1", 2, "d"),
         ]
-        processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
+        processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"], access_read=True)
 
 
 # ============================================================================
@@ -876,6 +876,27 @@ class TestProcessOneMeetingAcl:
             ("host@example.com", PermissionType.OWNER),
             ("alt@example.com", PermissionType.READ),
         ])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("whole", [True, False])
+    async def test_a_stored_meeting_whose_grants_were_read_in_part_is_noted_kept(self, whole: bool) -> None:
+        connector = _make_connector()
+        connector._get_fresh_datasource = AsyncMock(  # type: ignore[method-assign]
+            return_value=_acl_datasource(participants_ok=whole)
+        )
+        connector._get_meeting_detail = AsyncMock(  # type: ignore[method-assign]
+            return_value=ZoomMeetingDetail.model_validate({"settings": {}})
+        )
+        processor = connector.data_entities_processor
+        processor.full_sync_running = MagicMock(return_value=True)
+        processor.note_kept_records = MagicMock()
+        processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-1"))
+
+        await connector._process_one_meeting(
+            asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
+        )
+
+        assert [c.args[1] for c in processor.note_kept_records.call_args_list] == ([] if whole else [["rec-1"]])
 
     @pytest.mark.asyncio
     async def test_a_failed_meeting_detail_read_adds_the_grants_read(self) -> None:

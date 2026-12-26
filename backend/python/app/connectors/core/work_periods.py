@@ -264,7 +264,8 @@ async def keep_stored_work_periods(
         stored = (await _stored_work_periods(processor, connector_id, record_type)).get(group_external_id, {})
         if not stored:
             return
-        processor.note_kept_records(connector_id, sorted(stored.values()))
+        # Read through their container, which the sync writes: a period has no grant of its own.
+        processor.note_kept_records(connector_id, sorted(stored.values()), access_read=True)
         if sync_point is not None and key:
             remembered = remembered_work_period_ids(await sync_point.read_sync_point(key))
             if not set(stored) <= remembered:

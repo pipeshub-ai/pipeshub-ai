@@ -395,8 +395,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._deleted_ticket_group_ids: set[str] = set()
         self._skipped_this_sync: list[str] = []
         self._read_everything = True
-        # Set when a sync kept stored access in place of a list it could not read: an access limit then stays.
-        self.kept_unread_access = False
         self._token_refresh_lock = asyncio.Lock()
         self.records_sync_point = SyncPoint(
             connector_id=self.connector_id,
@@ -464,7 +462,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def run_sync(self) -> None:
         self._skipped_this_sync = []
         self._read_everything = True
-        self.kept_unread_access = False
         try:
             await self._run_sync()
         except ZendeskAuthError as e:

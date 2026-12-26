@@ -10,6 +10,7 @@ with their members. The free connector keeps listing and syncing spaces and cont
 without a licence key a company-wide connector reads none of this (the processor's licence gate).
 """
 
+import asyncio
 import json
 import time
 from datetime import datetime, timezone
@@ -606,6 +607,38 @@ class ConfluenceCloudPermissionsMixin:
                 inherits_space=record.inherit_permissions,
             )
 
+    async def _refresh_archived_access(self, pages: list[Record]) -> None:
+        """Read again the access of stored archived pages, one by one: the search leaves them out. One that cannot be
+        read keeps what is stored, and is already noted kept."""
+        if await self._copies_no_source_access():
+            return
+        semaphore = asyncio.Semaphore(self._PLACEHOLDER_SWEEP_CONCURRENCY)
+
+        async def refresh(page_id: str) -> None:
+            async with semaphore:
+                try:
+                    permissions = await self._fetch_page_permissions(page_id)
+                    if permissions is None:
+                        return
+                    record = await self.data_entities_processor.get_typed_record_by_external_id(
+                        self.connector_id, page_id
+                    )
+                    if record is None:
+                        return
+                    # A READ restriction keeps inheriting and is recorded as RESTRICTED; EDIT-only stays STRICT.
+                    record.access_rule = (
+                        AccessRule.RESTRICTED if any(p.type == PermissionType.READ for p in permissions)
+                        else AccessRule.STRICT
+                    )
+                    record.rewrite_permissions = True
+                    await self._save_with_access([(record, permissions)])
+                except AtlassianQuotaExhausted:
+                    raise
+                except Exception as e:
+                    self.logger.warning(f"Could not refresh the access of archived page {page_id}: {error_text(e)}")
+
+        await asyncio.gather(*(refresh(page.external_record_id) for page in pages))
+
     async def _refresh_access_by_ids(
         self, space_key: str, record_type: RecordType, ids: list[str], stored: dict[str, Record]
     ) -> set[str]:
@@ -1154,7 +1187,10 @@ class ConfluenceCloudPermissionsMixin:
 
                     if pseudo_group:
                         # Reused, not rewritten: without this the full sync unlinks it with its grants.
-                        self.data_entities_processor.note_kept_user_groups(self.connector_id, [pseudo_group])
+                        # It stands for one account, its only member: there is no member list to read.
+                        self.data_entities_processor.note_kept_user_groups(
+                            self.connector_id, [pseudo_group], access_read=True
+                        )
                     else:
                         # Create pseudo-group on-the-fly
                         pseudo_group = await self._create_pseudo_group(principal_id)

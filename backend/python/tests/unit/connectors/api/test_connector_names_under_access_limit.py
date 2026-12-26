@@ -22,7 +22,13 @@ from app.connectors.api.router import (
     get_connector_instances,
     get_inactive_connector_instances,
 )
+from app.connectors.core.base.user_access import (
+    UserConnection,
+    connection_path,
+    get_connection,
+)
 from app.connectors.core.registry.connector_registry import Connector, ConnectorRegistry
+from tests.support.in_memory_config import InMemoryConfigService
 
 ORG = "org-1"
 # Every app is the org's (its org edge), active, configured and on for agents, so every list could show it.
@@ -191,9 +197,27 @@ async def test_the_per_user_connector_list_follows_the_same_rule(graph: _LimitGr
     assert graph.asked == [not admin]
 
 
+_PER_USER = {"sync": {"accessMode": "per_user"}}
+
+
+class _Config(InMemoryConfigService):
+    """The settings store, with ``byAnn`` in per-user mode and u-bob connected to it. The first time his grants are taken
+    away it fails."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        connection = UserConnection(user_id="u-bob", email="x@acme.test", token="tok", source_user_id="s", source_email="x@acme.test",
+                                    connected_at=1)
+        self.values = {
+            "/services/connectors/byAnn/config": _PER_USER, connection_path("byAnn", "u-bob"): connection.to_dict(),
+        }
+        self.withdraw = AsyncMock(side_effect=[HTTPException(status_code=503, detail="graph down"), None])
+
+
 async def _by_id(call: str, graph: _LimitGraph, key: str, user: str, *, admin: bool = False,
-                 connected: bool = False, removed: bool = False) -> tuple[int, Any]:
-    """What a by-id route answers ``user``: the status and the detail. What follows the gate is stubbed to succeed."""
+                 connected: bool = False, config: _Config | None = None) -> tuple[int, Any]:
+    """What a by-id route answers ``user``: the status and the detail. What follows the gate is stubbed to succeed, but for
+    the connection when ``config`` holds it: then the connection reads and the removal are the real ones."""
     routes = user_access_router
     request = MagicMock()
     request.state.user = {"userId": user, "role": "admin" if admin else "member"}
@@ -201,8 +225,17 @@ async def _by_id(call: str, graph: _LimitGraph, key: str, user: str, *, admin: b
     provider = MagicMock()
     provider.get_document = AsyncMock(side_effect=lambda k, *a, **kw: next((dict(x) for x in graph.apps if x["_key"] == k), None))
     provider.get_user_connector_instances = graph.get_user_connector_instances
-    config = AsyncMock()
-    config.get_config.return_value = {"sync": {"accessMode": "per_user"}}
+    connection_code: dict[str, Any] = {}
+    if config is None:
+        config = AsyncMock()
+        config.get_config.return_value = _PER_USER
+        connection_code = {
+            "get_connection": AsyncMock(return_value=MagicMock() if connected else None),
+            "was_removed": AsyncMock(return_value=False), "_remove": AsyncMock(),
+        }
+    else:
+        provider.get_user_granted_records = AsyncMock(return_value=[])
+        connection_code = {"_withdraw": config.withdraw, "_drop_links": AsyncMock(), "revoke_user_connection_grant": AsyncMock()}
     calls = {
         "get": lambda: routes.get_my_connection(key, request, graph_provider=provider),
         "connect": lambda: routes.connect_my_account(key, request, token="tok", graph_provider=provider),
@@ -215,13 +248,11 @@ async def _by_id(call: str, graph: _LimitGraph, key: str, user: str, *, admin: b
             patch.object(routes, "get_user_or_503",
                          new=AsyncMock(return_value={"id": "n1", "userId": user, "email": "x@acme.test", "orgId": ORG})), \
             patch.object(routes, "_config_service", return_value=config), \
-            patch.object(routes, "get_connection", new=AsyncMock(return_value=MagicMock() if connected else None)), \
-            patch.object(routes, "was_removed", new=AsyncMock(return_value=removed)), \
+            patch.multiple(routes, **connection_code), \
             patch.object(routes, "_status", return_value={}), \
             patch.object(routes, "_connect", new=AsyncMock()), \
             patch.object(routes, "_authorization_url", new=AsyncMock(return_value="https://sign.in")), \
-            patch.object(routes, "_set_opted_out", new=AsyncMock(return_value=True)), \
-            patch.object(routes, "_remove", new=AsyncMock()):
+            patch.object(routes, "_set_opted_out", new=AsyncMock(return_value=True)):
         try:
             await calls[call]()
         except HTTPException as e:
@@ -258,9 +289,15 @@ async def test_a_connected_member_can_still_disconnect_and_nothing_else(graph: _
 
 
 async def test_a_member_whose_removal_stopped_part_way_can_finish_it_and_nothing_else(graph: _LimitGraph) -> None:
-    """Marked removed, the connection already reads as gone."""
-    answers = {call: (await _by_id(call, graph, "byAnn", "u-bob", removed=True))[0] for call in BY_ID}
-    assert answers == {**dict.fromkeys(BY_ID, 404), "disconnect": 200}
+    """The removal marks and deletes the connection first, so when taking the grants away fails it already reads as gone."""
+    config = _Config()
+    assert (await _by_id("disconnect", graph, "byAnn", "u-bob", config=config))[0] == 503
+    assert await get_connection(config, "byAnn", "u-bob") is None
+
+    others = {call: (await _by_id(call, graph, "byAnn", "u-bob", config=config))[0] for call in BY_ID if call != "disconnect"}
+    assert others == dict.fromkeys(others, 404)
+    assert (await _by_id("disconnect", graph, "byAnn", "u-bob", config=config))[0] == 200
+    assert config.withdraw.await_count == 2, "the grants went this time"
 
 
 @pytest.mark.parametrize(("user", "admin", "allowed"), [

@@ -663,7 +663,6 @@ class TestUsersAndGroups:
 
         assert db.members_of("eng") == ["ana@example.com", "bob@example.com"]
         assert kept == ["eng"], "kept as stored: a full sync leaves it linked"
-        assert connector.kept_unread_access is True, "kept without being read: an access limit stays"
 
     async def test_a_group_listing_cut_by_an_empty_page_is_incomplete(self, atlassian_api, db, store) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -1203,7 +1202,6 @@ class TestSpacePermissions:
 
         assert {p.external_id for p in db.record_group_permissions["10"]} == stored
         assert kept == ["10"], "kept as stored: a full sync leaves it linked"
-        assert connector.kept_unread_access is True, "kept without being read: an access limit stays"
 
     async def test_a_bundled_listing_read_in_full_and_empty_is_still_valid(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -1212,11 +1210,9 @@ class TestSpacePermissions:
             {"operation": {"operation": "read", "targetType": "space"},
              "subjects": {"group": {"results": [{"name": "eng"}], "size": 1}, "user": {"results": [], "size": 0}}}]))
 
-        connector.kept_unread_access = True  # an earlier sync's
         await connector.run_sync()
 
         assert {p.external_id for p in db.record_group_permissions["10"]} == {"eng"}
-        assert connector.kept_unread_access is False
 
     async def test_anonymous_view_reaches_logged_in_users_and_administrators_see_every_space(
         self, atlassian_api, db, store, search
@@ -3517,7 +3513,8 @@ class TestAFullSyncUnlinksOnlyWhatLeftConfluence:
                 lookups.append(found)
             return found
 
-        def spy_note(connector_id: str, groups: list[Any]) -> None:
+        def spy_note(connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
+            assert access_read, "it stands for one account: there is no member list to read"
             notes.append(groups)
             note(connector_id, groups)
 

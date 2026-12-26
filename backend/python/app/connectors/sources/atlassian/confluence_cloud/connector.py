@@ -3254,10 +3254,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             settled = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
         else:
             # The content search leaves archived pages out; Confluence still shows them to those
-            # allowed, so a full sync keeps them as stored rather than unlinking them.
-            archived = [r.id for r in stored if existing.get(r.external_record_id) == "archived"]
+            # allowed, so a full sync keeps them rather than unlinking them, and reads their access again: no
+            # other step does.
+            archived = [r for r in stored if existing.get(r.external_record_id) == "archived"]
             if archived:
-                self.data_entities_processor.note_kept_records(self.connector_id, archived)
+                self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in archived])
+                if self.data_entities_processor.full_sync_running(self.connector_id):
+                    await self._refresh_archived_access(archived)
             if self.data_entities_processor.full_sync_running(self.connector_id):
                 try:
                     kept = await self._dependents_kept_as_stored(space, stored, existing)
