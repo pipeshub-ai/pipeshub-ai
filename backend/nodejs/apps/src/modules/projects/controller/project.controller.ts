@@ -12,6 +12,7 @@ import {
   BadGatewayError,
   BadRequestError,
   ForbiddenError,
+  NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { BaseError, withCause } from '../../../libs/errors/base.error';
@@ -25,8 +26,10 @@ import {
   ProjectService,
   UpdateProjectInput,
 } from '../services/project.service';
-import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
-import { Logger } from '../../../libs/services/logger.service';
+import {
+  ProjectKnowledgeBaseService,
+  ProjectSharingChangedError,
+} from '../services/project-kb.service';
 import { assertExpected } from '../../../libs/repositories/project/expected';
 import type { ProjectPatch } from '../../../libs/repositories/project/types';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
@@ -40,6 +43,7 @@ import {
   withOpenableSourceNames,
 } from '../utils/source-names';
 import { toolsToSave, withVisibleTools } from '../utils/project-tools';
+import { markAccess } from '../services/project-access-mark';
 import {
   conversationContextOf,
   listScopeOf,
@@ -101,8 +105,6 @@ async function shownProject(
   const [shown] = await shownProjects(appConfig, req, orgId, [project]);
   return projectWithRole(shown ?? project, role, req.user?.userId as string);
 }
-
-const logger = Logger.getInstance({ service: 'ProjectController' });
 
 type ProjectRouteHandler = (
   req: AuthenticatedUserRequest,
@@ -271,14 +273,17 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
-      // The Files area opens with the project. In the background: it never
-      // throws, and the owner must not wait for it.
+      // Before the answer: the page offers what the project says, so the files must too.
+      await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, project);
+      // The Files area opens with the project. In the background: the owner must
+      // not wait for it, and a failure is logged there.
       if (role === 'owner') {
-        void ProjectKnowledgeBaseService.reconcileUserGrants(
+        void ProjectKnowledgeBaseService.syncMemberPermissions(
           appConfig,
           req.headers as Record<string, string>,
           project,
-        );
+          'nothing',
+        ).catch(() => undefined);
       }
       res.status(200).json({
         project: await shownProject(appConfig, req, orgId, project, role),
@@ -287,6 +292,32 @@ export const getProjectById =
       next(error);
     }
   };
+
+/**
+ * The save to private failed after the organization's access to the files was taken away. It is not given back here:
+ * another save may have made the project private meanwhile, and a grant that lands after that one would open its files.
+ * Another save may have given it back as well: the message says what may be, and what sets it right either way.
+ */
+function closedToOrg(error: unknown): unknown {
+  // Deleted meanwhile, or the caller owns it no more: nothing here is theirs to share again.
+  if (error instanceof NotFoundError || error instanceof ForbiddenError) {
+    return error;
+  }
+  const files =
+    "Your organization may not be able to open the project's files now. To set this right, limit the project to the people it's shared with, then share it with your organization again if they should open it.";
+  if (error instanceof BaseError && error.statusCode < 500) {
+    error.message = `${error.message} ${files}`;
+    return error;
+  }
+  return withCause(
+    markClientSafe(
+      new ServiceUnavailableError(
+        `The sharing change could not be completed. ${files}`,
+      ),
+    ),
+    error,
+  );
+}
 
 export const updateProject =
   (
@@ -308,7 +339,8 @@ export const updateProject =
         req.body as UpdateProjectInput,
       );
       const headers = req.headers as Record<string, string>;
-      let revoked = false;
+      let closed = false;
+      let closing: ProjectDto | undefined;
       // Narrower visibility is committed only after the org grant is gone.
       // Revoke first: a failed KB call must leave the project still org-wide.
       // Owner check here so a non-owner cannot drop the grant and then bounce
@@ -332,13 +364,16 @@ export const updateProject =
         // somebody else changed since it was read.
         ProjectService.assertNotArchived(current);
         if (expected) assertExpected(current, expected);
+        // Noted before it is stored: the first file may link a collection meanwhile, or this server may stop.
+        await markAccess(projectId);
+        closing = current;
         if (current.linkedKnowledgeBaseId && current.visibility === 'org') {
           await ProjectKnowledgeBaseService.revokeOrgVisibility(
             appConfig,
             headers,
             current,
           );
-          revoked = true;
+          closed = true;
         }
       }
       let project: ProjectDto;
@@ -353,47 +388,17 @@ export const updateProject =
           expected,
         );
       } catch (error) {
-        if (revoked) {
-          try {
-            await ProjectKnowledgeBaseService.restoreOrgVisibility(
-              appConfig,
-              headers,
-              projectId,
-            );
-          } catch (restoreError) {
-            // Closed to the org until its sharing is saved again, unless taking the grant back failed too.
-            logger.error('Could not give the org its project files back', {
-              projectId,
-              error:
-                restoreError instanceof Error
-                  ? restoreError.message
-                  : String(restoreError),
-            });
-          }
-        }
-        throw error;
-      }
-      // Again now that it is stored, also when it was private before: another
-      // save may have given the grant back since it was taken above.
-      if (patch.visibility === 'private') {
-        try {
-          await ProjectKnowledgeBaseService.revokeOrgVisibility(
+        // It may be stored all the same, with only its answer lost. This takes away what the stored project doesn't
+        // give and never gives anything; a failure is logged there, and the save's own error stays the answer.
+        if (closing) {
+          await ProjectKnowledgeBaseService.syncMemberPermissions(
             appConfig,
             headers,
-            project,
-          );
-        } catch (error) {
-          // A refusal (a token without `kb:delete`) says itself what is missing.
-          if (error instanceof BaseError && error.statusCode < 500) throw error;
-          throw withCause(
-            markClientSafe(
-              new ServiceUnavailableError(
-                'The project was set to private, but its files may still be open to your organization. Set it to private again.',
-              ),
-            ),
-            error,
-          );
+            closing,
+            'nothing',
+          ).catch(() => undefined);
         }
+        throw closed ? closedToOrg(error) : error;
       }
       const role = ProjectService.computeRole(
         project,
@@ -401,17 +406,10 @@ export const updateProject =
         orgId,
         callerTeamIds,
       );
-      // Widening is fail-closed the other way: the label may say org before
-      // the grant lands. Grant is a no-op if the edge already exists.
-      if (patch.visibility === 'org' && project.linkedKnowledgeBaseId) {
-        await ProjectKnowledgeBaseService.syncMemberPermissions(
-          appConfig,
-          headers,
-          project,
-        );
-      }
+      // Now that it is stored, also when the visibility was the same before:
+      // another save may have changed the access meanwhile, or left it unfinished.
       if (patch.visibility) {
-        await ProjectKnowledgeBaseService.reconcileUserGrants(
+        await ProjectKnowledgeBaseService.syncMemberPermissions(
           appConfig,
           headers,
           project,
@@ -818,25 +816,19 @@ export const upsertProjectMembers =
         userId,
         projectId,
         members,
-        (previous) => {
+        async (previous) => {
           for (const m of previous)
             had.add(`${m.principalType ?? 'user'}:${String(m.principalId)}`);
+          // A role may be lowered: noted before it is stored, as the files follow only after.
+          await markAccess(projectId);
         },
       );
-      if (project.linkedKnowledgeBaseId) {
-        await ProjectKnowledgeBaseService.syncMemberPermissions(
-          appConfig,
-          req.headers as Record<string, string>,
-          project,
-        );
-        if (members.some((member) => member.principalType === 'team')) {
-          await ProjectKnowledgeBaseService.reconcileUserGrants(
-            appConfig,
-            req.headers as Record<string, string>,
-            project,
-          );
-        }
-      }
+      await ProjectKnowledgeBaseService.syncMemberPermissions(
+        appConfig,
+        req.headers as Record<string, string>,
+        project,
+        'members',
+      );
 
       const added = members.filter(
         (m) => !had.has(`${m.principalType ?? 'user'}:${m.principalId}`),
@@ -870,6 +862,30 @@ export const upsertProjectMembers =
   };
 
 /**
+ * Closes the project's files to a member. Also when nothing was removed now: a
+ * repeat by the owner or by the member themselves finishes an earlier removal.
+ */
+async function closeFilesToRemoved(
+  appConfig: AppConfig,
+  headers: Record<string, string>,
+  { project, removed }: { project: ProjectDto; removed: boolean },
+  userId: string,
+  memberId: string,
+  memberType: 'user' | 'team',
+): Promise<void> {
+  const isLeaving = memberType === 'user' && memberId === userId;
+  if (!removed && project.userId !== userId && !isLeaving) return;
+  await ProjectKnowledgeBaseService.closeToRemovedMember(
+    appConfig,
+    headers,
+    project,
+    userId,
+    memberId,
+    memberType,
+  );
+}
+
+/**
  * DELETE /:projectId/members/:memberUserId — the owner removes a member, or a
  * member removes themselves to leave. `removed` is false when nothing matched.
  */
@@ -888,6 +904,9 @@ export const removeProjectMember =
       };
       const effectivePrincipalType = principalType ?? 'user';
       const callerTeamIds = await resolveCallerTeamIds(req, appConfig);
+      const headers = req.headers as Record<string, string>;
+      // When the removal can't be saved after the files were closed, the access is not given back here: another removal
+      // may have finished meanwhile. Removing them again finishes it; saving their role again gives the access back.
       const { project, removed } = await ProjectService.removeMember(
         orgId,
         userId,
@@ -895,23 +914,25 @@ export const removeProjectMember =
         memberUserId,
         effectivePrincipalType,
         callerTeamIds,
-        (matched) =>
-          ProjectKnowledgeBaseService.revokePrincipalPermission(
+        async (matched) => {
+          await ProjectKnowledgeBaseService.revokePrincipalPermission(
             appConfig,
-            req.headers as Record<string, string>,
+            headers,
             matched,
             memberUserId,
             effectivePrincipalType,
-          ),
+          );
+        },
       );
-
-      if (removed && effectivePrincipalType === 'team') {
-        await ProjectKnowledgeBaseService.reconcileUserGrants(
-          appConfig,
-          req.headers as Record<string, string>,
-          project,
-        );
-      }
+      // Before anyone is told.
+      await closeFilesToRemoved(
+        appConfig,
+        headers,
+        { project, removed },
+        userId,
+        memberUserId,
+        effectivePrincipalType,
+      );
 
       // An org-visible project stays readable by everyone, so nobody lost it.
       if (removed && project.visibility !== 'org') {
@@ -962,20 +983,30 @@ export const ensureProjectKnowledgeBase =
       const orgId = req.user?.orgId as string;
       const { projectId } = req.params as { projectId: string };
       const callerTeamIds = await resolveCallerTeamIds(req, appConfig);
-      const { project } = await ProjectService.assertAccess(
-        orgId,
-        userId,
-        projectId,
-        'editor',
-        callerTeamIds,
-      );
-      ProjectService.assertNotArchived(project);
-      const kbId = await ProjectKnowledgeBaseService.ensureLinkedKb(
-        appConfig,
-        req.headers as Record<string, string>,
-        orgId,
-        projectId,
-      );
+      let kbId: string | undefined;
+      for (let attempt = 1; !kbId; attempt++) {
+        const { project } = await ProjectService.assertAccess(
+          orgId,
+          userId,
+          projectId,
+          'editor',
+          callerTeamIds,
+        );
+        ProjectService.assertNotArchived(project);
+        try {
+          kbId = await ProjectKnowledgeBaseService.ensureLinkedKb(
+            appConfig,
+            req.headers as Record<string, string>,
+            orgId,
+            projectId,
+            userId,
+            project,
+          );
+        } catch (error) {
+          const again = error instanceof ProjectSharingChangedError;
+          if (!again || attempt === 3) throw error;
+        }
+      }
       res.status(200).json({ kbId });
     } catch (error) {
       next(error);

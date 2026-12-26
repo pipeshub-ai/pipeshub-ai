@@ -257,6 +257,11 @@ from app.services.graph_db.common.org_scope import (
     aql_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
+)
 from app.services.graph_db.common.query_shape import check_max_generation_text_inputs
 from app.services.graph_db.common.record_filter_indexes import (
     ARANGO_RECORD_FILTER_INDEXES,
@@ -306,6 +311,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     aql_team_grant_role,
+    team_level,
 )
 from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
@@ -611,7 +617,12 @@ def _aql_kb_edge_role_ok(edge: str) -> str:
     return f'(({edge}.role IN {_RETIRED_ROLES_AQL} ? "READER" : {edge}.role) IN {_KB_ROLES_AQL})'
 
 # What a member gets from a team's grant; the loops name the edges team_grant and team_member.
-_TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
+
+
+def _team_grant_role(target_var: str) -> str:
+    return aql_team_grant_role("team_grant", "team_member", target_var)
+
+
 
 _WRITE_CONFLICT_ATTEMPTS = 6
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
@@ -19019,7 +19030,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     RETURN r.role
             )
             RETURN best
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_AQL)
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb_doc"))
 
             result = await self.http_client.execute_aql(
                 query,
@@ -19130,10 +19141,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         FILTER team_grant._from == CONCAT('teams/', team_member.team_id)
                         FILTER team_grant.type == "TEAM"
                         FILTER STARTS_WITH(team_grant._to, "apps/")
-                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
-                        FILTER team_role != null
                         LET kb = DOCUMENT(team_grant._to)
                         FILTER kb != null
+                        LET team_role = {_team_grant_role('kb')}
+                        FILTER team_role != null
                         FILTER kb.orgId == @org_id
                         FILTER kb.type == @kb_type
                         FILTER kb.isHidden != true
@@ -19242,10 +19253,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         FILTER team_grant._from == CONCAT('teams/', team_member.team_id)
                         FILTER team_grant.type == "TEAM"
                         FILTER STARTS_WITH(team_grant._to, "apps/")
-                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
-                        FILTER team_role != null
                         LET kb = DOCUMENT(team_grant._to)
                         FILTER kb != null
+                        LET team_role = {_team_grant_role('kb')}
+                        FILTER team_role != null
                         FILTER kb.orgId == @count_org_id
                         FILTER kb.type == @count_kb_type
                         FILTER kb.isHidden != true
@@ -19318,10 +19329,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         FILTER team_grant._from == CONCAT('teams/', team_member.team_id)
                         FILTER team_grant.type == "TEAM"
                         FILTER STARTS_WITH(team_grant._to, "apps/")
-                        LET team_role = __TEAM_GRANT_ROLE__
-                        FILTER team_role != null
                         LET kb = DOCUMENT(team_grant._to)
                         FILTER kb != null
+                        LET team_role = __TEAM_GRANT_ROLE__
+                        FILTER team_role != null
                         FILTER kb.orgId == @filters_org_id
                         FILTER kb.type == @filters_kb_type
                         FILTER kb.isHidden != true
@@ -19348,7 +19359,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     permission: FIRST(sorted_roles),
                     kb_name: FIRST(roles).kb_name
                 }
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_AQL)
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb"))
 
             main_bind_vars: dict[str, Any] = {
                 "user_from": f"users/{user_id}",
@@ -22178,7 +22189,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         user_ids: list[str],
         team_ids: list[str],
         role: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        team_roles: dict[str, str] | None = None,
     ) -> dict:
         """Grant new members access to a knowledge base. The service validates the
         requester and sends only members without a grant: an existing member's role
@@ -22205,7 +22218,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 {
                     "from_id": team_id, "from_collection": CollectionNames.TEAMS.value,
                     "to_id": kb_id, "to_collection": CollectionNames.APPS.value,
-                    "type": "TEAM",
+                    "type": "TEAM", **({"role": team_roles[team_id]} if team_roles else {}),
                     "createdAtTimestamp": timestamp, "updatedAtTimestamp": timestamp,
                 }
                 for team_id in team_ids
@@ -22292,6 +22305,70 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
+
+    async def set_project_files_team_level(
+        self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool,
+    ) -> list[str]:
+        """See the interface."""
+        # ignoreRevs: a level written meanwhile makes this fail instead of being overwritten.
+        return await self._run_under_app_lock(
+            """
+            LET kb = DOCUMENT(CONCAT('apps/', @kb_id))
+            FILTER kb != null AND kb.type == @kb_type AND kb.orgId == @org_id AND kb.isHidden == true
+            FOR perm IN @@permissions
+                FILTER perm._to == kb._id AND perm.type == "TEAM" AND perm._from IN @team_froms
+                FILTER DOCUMENT(perm._from).orgId == @org_id
+                FILTER perm.role == null OR perm.role == "" OR (!@only_missing AND perm.role != @role)
+                UPDATE perm WITH { role: @role, updatedAtTimestamp: @timestamp } IN @@permissions
+                    OPTIONS { ignoreRevs: false }
+                RETURN PARSE_IDENTIFIER(NEW._from).key
+            """,
+            {
+                "kb_id": kb_id, "kb_type": Connectors.KNOWLEDGE_BASE.value, "org_id": org_id, "role": role,
+                "team_froms": [f"{CollectionNames.TEAMS.value}/{t}" for t in team_ids], "only_missing": only_missing,
+                "timestamp": get_epoch_timestamp_in_ms(), "@permissions": CollectionNames.PERMISSION.value,
+            },
+            [("", "", CollectionNames.APPS.value, kb_id)], None, None,
+        ) or []
+
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """See the interface. Under the collection's grant lock, as every write of a grant."""
+        rows = await self.http_client.execute_aql(
+            """
+            LET kb = DOCUMENT(CONCAT("apps/", @kb_id))
+            FILTER kb != null AND kb.type == @kb_type AND kb.orgId == @org_id AND kb.isHidden == true
+            RETURN (FOR perm IN @@permissions
+                FILTER perm._to == kb._id
+                LET from_id = PARSE_IDENTIFIER(perm._from)
+                FILTER from_id.collection IN @holders
+                LET holder = DOCUMENT(perm._from)
+                RETURN {ref: perm._key, role: perm.role, collection: from_id.collection,
+                        holder: holder.orgId == @org_id ? (from_id.collection == @users_coll ? holder.userId : holder._key) : null})
+            """,
+            {"kb_id": kb_id, "kb_type": Connectors.KNOWLEDGE_BASE.value, "org_id": org_id, "holders": list(HOLDERS),
+             "users_coll": CollectionNames.USERS.value, "@permissions": CollectionNames.PERMISSION.value},
+            txn_id=transaction)
+        if not rows:
+            return None
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows[0]], users, teams)
+        if limit.remove:
+            await self.http_client.execute_aql(
+                "FOR k IN @refs REMOVE k IN @@permissions", {"refs": limit.remove, "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        if limit.lower:
+            timestamp = get_epoch_timestamp_in_ms()
+            await self.http_client.execute_aql(
+                """
+                FOR l IN @lower
+                    UPDATE l.ref WITH {role: l.role, updatedAtTimestamp: @timestamp, lastUpdatedTimestampAtSource: @timestamp} IN @@permissions
+                """,
+                {"lower": [{"ref": g.ref, "role": role} for g, role in limit.lower], "timestamp": timestamp,
+                 "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
 
     @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])), only_removes=True)
     async def remove_kb_permission(
@@ -22565,6 +22642,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     email: entity.email,
                     role: perm.type == "TEAM" ? null
                         : (perm.role IN @retired_roles ? "READER" : perm.role),
+                    teamRole: perm.type == "TEAM" AND kb_doc.isHidden != null AND kb_doc.isHidden != false ? perm.role : null,
                     type: perm.type,
                     createdAtTimestamp: perm.createdAtTimestamp,
                     updatedAtTimestamp: perm.updatedAtTimestamp
@@ -22580,6 +22658,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 },
                 transaction=transaction,
             )
+            for permission in results or []:
+                if permission.get("type") == "TEAM":
+                    permission["teamRole"] = team_level(permission.get("teamRole"))
             return results or []
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="list_kb_permissions")
@@ -29708,7 +29789,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                             FILTER team_member._from == userDoc._id
                             FILTER team_member._to == team_grant._from
                             FILTER team_member.type == "USER"
-                            LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                            LET team_role = {_team_grant_role('kb')}
                             FILTER team_role != null
                             RETURN {{
                                 role: team_role,
@@ -30336,7 +30417,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         LET org_member_doc = DOCUMENT(team_member._to)
                         LET org_target_doc = DOCUMENT(team_grant._to)
                         FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
-                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                        LET team_role = {_team_grant_role('org_target_doc')}
                         FILTER team_role != null
                         RETURN team_role
             )
@@ -30531,7 +30612,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         LET org_member_doc = DOCUMENT(team_member._to)
                         LET org_target_doc = DOCUMENT(team_grant._to)
                         FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
-                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                        LET team_role = {_team_grant_role('org_target_doc')}
                         FILTER team_role != null
                         RETURN team_role
             )
@@ -30666,7 +30747,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         FILTER team_grant._from == team_member._to
                         AND team_grant._to == {node_var}._id
                         AND team_grant.type == "TEAM"
-                        RETURN {_TEAM_GRANT_ROLE_AQL}
+                        RETURN {_team_grant_role(node_var)}
             )
             LET team_kb_role = FIRST(
                 FOR r IN team_kb_roles

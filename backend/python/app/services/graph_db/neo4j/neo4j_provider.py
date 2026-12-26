@@ -232,6 +232,7 @@ from app.services.graph_db.common.org_scope import (
     cypher_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.project_files_limit import HeldGrant, limit_grants
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
     fragments_for,
@@ -273,6 +274,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     cypher_team_grant_role,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
@@ -607,7 +609,12 @@ _METADATA_FILTERS: tuple[tuple[str, str, str, str, str], ...] = (
 _RETIRED_ROLES_CYPHER = "[" + ", ".join(f"'{r}'" for r in sorted(RETIRED_ROLES)) + "]"
 
 # What a member gets from a team's grant; the matches name the edges team_grant and team_member.
-_TEAM_GRANT_ROLE_CYPHER = cypher_team_grant_role("team_grant", "team_member")
+
+
+def _team_grant_role(target_var: str) -> str:
+    return cypher_team_grant_role("team_grant", "team_member", target_var)
+
+
 
 # The roles a knowledge base grant can carry; any other direct role is no access.
 _KB_ROLES_CYPHER = "[" + ", ".join(f"'{r}'" for r in TEAM_GRANT_ROLES) + "]"
@@ -10657,9 +10664,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                     op="copy_document_relationships")
             return False
 
-    async def _in_copy_transaction(
-        self, transaction: str | None, work: Callable[[str | None], Awaitable[bool]]
-    ) -> bool:
+    async def _in_copy_transaction[T](
+        self, transaction: str | None, work: Callable[[str | None], Awaitable[T]]
+    ) -> T:
         """Run ``work`` in the caller's transaction, or in one of its own that commits when ``work`` returns and is run again after a
         deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) ``work`` runs as separate
         auto-commit statements."""
@@ -17019,7 +17026,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                  directAccess + groupAccess + recordGroupAccess + nestedRgAccess + directUserRgAccess + inheritedRgAccess + groupInheritedRgAccess + orgAccess + orgRgAccess + kbDirectAccess + kbTeamAccess AS allAccess
             WHERE size([a IN allAccess WHERE a.source IS NOT NULL]) > 0
             RETURN allAccess, directAccess, groupAccess, recordGroupAccess, nestedRgAccess, directUserRgAccess, inheritedRgAccess, groupInheritedRgAccess, orgAccess, orgRgAccess, kbDirectAccess, kbTeamAccess
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb2")).replace(
                 "__KB_EDGE_OK__", _kb_edge_role_ok("kbPerm"))
 
             access_results = await self.client.execute_query(
@@ -18098,7 +18105,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             ORDER BY priority DESC
             LIMIT 1
             RETURN role AS role
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb")).replace(
                 "__RETIRED_ROLES__", _RETIRED_ROLES_CYPHER).replace("__KB_ROLES__", _KB_ROLES_CYPHER)
 
             results = await self.client.execute_query(
@@ -18224,7 +18231,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 UNION
                 MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(team:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb:App)
                 WHERE team.orgId = $org_id
-                RETURN kb, {_TEAM_GRANT_ROLE_CYPHER} AS stored_role, false AS is_direct
+                RETURN kb, {_team_grant_role('kb')} AS stored_role, false AS is_direct
             }}
             WITH kb, is_direct,
                  CASE WHEN stored_role IN {_RETIRED_ROLES_CYPHER} THEN 'READER' ELSE stored_role END AS role
@@ -21432,7 +21439,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         user_ids: list[str],
         team_ids: list[str],
         role: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        team_roles: dict[str, str] | None = None,
     ) -> dict:
         """Create permissions for users and teams on a knowledge base"""
         try:
@@ -21470,6 +21479,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "to_id": kb_id,
                     "to_collection": CollectionNames.APPS.value,
                     "type": "TEAM",
+                    **({"role": team_roles[team_id]} if team_roles else {}),
                     "createdAtTimestamp": timestamp,
                     "updatedAtTimestamp": timestamp,
                 }
@@ -21492,6 +21502,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="create_kb_permissions")
             return {"success": False, "reason": str(e)}
+
+    async def set_project_files_team_level(
+        self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool,
+    ) -> list[str]:
+        """See the interface."""
+        # The edge is locked before its role is read: a level written meanwhile is seen, not overwritten.
+        rows = await self.client.execute_query(
+            """
+            MATCH (team:Teams)-[r:PERMISSION {type: "TEAM"}]->(kb:App {id: $kb_id, type: "KB"})
+            WHERE team.id IN $team_ids AND team.orgId = $org_id AND kb.orgId = $org_id AND kb.isHidden = true
+            SET r.matchLock = true
+            WITH team, r, (coalesce(r.role, '') = '' OR (NOT $only_missing AND r.role <> $role)) AS changes
+            SET r.role = CASE WHEN changes THEN $role ELSE r.role END,
+                r.updatedAtTimestamp = CASE WHEN changes THEN $timestamp ELSE r.updatedAtTimestamp END
+            REMOVE r.matchLock
+            WITH team, changes WHERE changes
+            RETURN DISTINCT team.id AS id
+            """,
+            parameters={"kb_id": kb_id, "team_ids": list(team_ids), "org_id": org_id, "role": role,
+                        "only_missing": only_missing, "timestamp": get_epoch_timestamp_in_ms()},
+        )
+        return [r["id"] for r in rows or []]
 
     async def _kb_grantable_team_ids(
         self, kb_id: str, team_ids: list[str], transaction: str | None
@@ -21619,6 +21651,53 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 "code": "500"
             }
 
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """See the interface."""
+        return await self._in_copy_transaction(transaction, lambda tx: self._limit_project_files(kb_id, org_id, users, teams, tx))
+
+    async def _limit_project_files(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], tx: str | None,
+    ) -> dict[str, int] | None:
+        # The collection and its grants are write-locked before they are read, so a change made meanwhile is seen.
+        rows = await self.client.execute_query(
+            """
+            MATCH (kb:App {id: $kb_id, type: "KB"}) WHERE kb.orgId = $org_id AND kb.isHidden = true
+            SET kb.matchLock = true REMOVE kb.matchLock
+            WITH kb
+            OPTIONAL MATCH (holder)-[r:PERMISSION]->(kb) WHERE holder:User OR holder:Teams OR holder:Organization
+            SET r.matchLock = true REMOVE r.matchLock
+            RETURN elementId(r) AS ref, r.role AS role,
+                CASE WHEN holder:User THEN $users_coll WHEN holder:Teams THEN $teams_coll ELSE $orgs_coll END AS collection,
+                CASE WHEN holder.orgId = $org_id THEN CASE WHEN holder:User THEN holder.userId ELSE holder.id END END AS holder
+            """,
+            parameters={"kb_id": kb_id, "org_id": org_id, "users_coll": CollectionNames.USERS.value,
+                        "teams_coll": CollectionNames.TEAMS.value, "orgs_coll": CollectionNames.ORGS.value},
+            txn_id=tx,
+        )
+        if not rows:
+            return None
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows if r["ref"]], users, teams)
+        if limit.remove:
+            await self.client.execute_query(
+                """
+                MATCH ()-[r:PERMISSION]->(:App {id: $kb_id}) WHERE elementId(r) IN $refs
+                DELETE r
+                """,
+                parameters={"kb_id": kb_id, "refs": limit.remove}, txn_id=tx)
+        if limit.lower:
+            timestamp = get_epoch_timestamp_in_ms()
+            await self.client.execute_query(
+                """
+                UNWIND $lower AS l
+                MATCH ()-[r:PERMISSION]->(:App {id: $kb_id}) WHERE elementId(r) = l.ref AND r.role = l.was
+                SET r.role = l.role, r.updatedAtTimestamp = $timestamp, r.lastUpdatedTimestampAtSource = $timestamp
+                """,
+                parameters={"kb_id": kb_id, "lower": [{"ref": g.ref, "was": g.role, "role": role} for g, role in limit.lower], "timestamp": timestamp},
+                txn_id=tx)
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
+
     async def remove_kb_permission(
         self,
         kb_id: str,
@@ -21675,7 +21754,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 properties(entity) as entity_props,
                 labels(entity) as entity_labels,
                 properties(r) as rel_props,
-                id(r) as rel_id
+                id(r) as rel_id,
+                coalesce(kb.isHidden, false) <> false as project_files
             """
 
             results = await self.client.execute_query(
@@ -21716,6 +21796,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     # Team permissions
                     permission["name"] = entity_props.get("name")
                     permission["role"] = None  # Teams don't have roles
+                    # A project's level for the team; an ordinary collection has none.
+                    permission["teamRole"] = team_level(rel_props.get("role")) if r.get("project_files") else None
                     permission["userId"] = None
                     permission["email"] = None
 
@@ -32315,7 +32397,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
                 WHERE team.orgId = target.orgId
-                WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
+                WITH {_team_grant_role('target')} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
             }}
@@ -32460,7 +32542,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
                 WHERE team.orgId = target.orgId
-                WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
+                WITH {_team_grant_role('target')} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
             }}
@@ -32561,7 +32643,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 collect(DISTINCT CASE WHEN direct_perm.role IN {_RETIRED_ROLES_CYPHER} THEN 'READER'
                                       WHEN {node_var}.type <> 'KB' OR direct_perm.role IN {_KB_ROLES_CYPHER} THEN direct_perm.role
                                       ELSE null END) AS direct_roles,
-                collect(DISTINCT {_TEAM_GRANT_ROLE_CYPHER}) AS team_kb_roles_list
+                collect(DISTINCT {_team_grant_role(node_var)}) AS team_kb_roles_list
 
             WITH {node_var}, {user_var}, has_user_app_rel, has_team_app_rel, has_direct_perm,
                 // The highest of the direct grants (normally one)

@@ -127,6 +127,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'hasRemovedAccount',
   'isAllowed',
   'list',
+  'listAccessToCheck',
   'listAccessibleIds',
   'listAdminIds',
   'listAgentRegistrationsForUser',

@@ -166,10 +166,17 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "PATCH", "/api/v1/entity/user/email"): {"entity:user:write"},
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
+    # Node's check of project files: takes away what a project doesn't give, never adds.
+    ("entity", "POST", "/api/v1/entity/internal/project-access/limit"): {"principal:erase"},
+    # Node's projects: grants on a project's files. The caller, when it names one, has to own the collection.
+    ("kb", "POST", "/api/v1/kb/{kb_id}/permissions"): {"project-files:grant"},
+    ("kb", "DELETE", "/api/v1/kb/{kb_id}/permissions"): {"project-files:grant"},
     # Node user deletion and restore: the person's own access to project files, org from the token.
     ("entity", "POST", "/api/v1/entity/internal/project-access/end"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/project-access/give-back"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node opening a project: what the stored project gives teams that already have access to its files.
+    ("kb", "POST", "/api/v1/kb/{kb_id}/internal/team-level"): {"project-files:level"},
     # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
     ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},

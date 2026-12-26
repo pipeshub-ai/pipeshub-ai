@@ -20,7 +20,7 @@ import type {
   IProjectAppliedFilters,
   IProjectKnowledgeScope,
 } from '../../../modules/projects/types/project.interfaces';
-import { assertExpected } from './expected';
+import { assertExpected, sameSharing } from './expected';
 import type {
   NewProject,
   ProjectDto,
@@ -656,10 +656,16 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(undefined, { write: true }, async (k) => {
+      if (sharedAs) {
+        // Under the row lock a save and a member change take too.
+        const current = (await lockLive(k, oid)) ? await load(k, oid) : null;
+        if (!current || !sameSharing(current, sharedAs)) return null;
+      }
       const done = await k.query(
         `/* pipeshub:content.project_claim_kb */ UPDATE content.projects SET linked_knowledge_base_id = $4, updated_at = $5
           WHERE org_id = $1 AND id = $2 AND linked_knowledge_base_id IS NOT DISTINCT FROM $3::text`,
@@ -672,6 +678,61 @@ export class PgProjectRepository implements ProjectRepository, Importable {
         ],
       );
       return done.rowCount === 1 ? load(k, oid) : null;
+    });
+  }
+
+  async accessMark(id: string): Promise<string | null | undefined> {
+    const oid = oidOf(id);
+    if (!oid) return undefined;
+    return inUnit(undefined, { write: false }, async (k) => {
+      const { rows } = await k.query<{ access_mark: string | null }>(
+        '/* pipeshub:content.project_access_mark */ SELECT access_mark FROM content.projects WHERE org_id = $1 AND id = $2 AND NOT is_deleted',
+        [k.orgId, oid],
+      );
+      return rows[0]?.access_mark;
+    });
+  }
+
+  async moveAccessMark(
+    id: string,
+    from: string | null,
+    to: string,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (!oid) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      const done = await k.query(
+        `/* pipeshub:content.project_move_access_mark */ UPDATE content.projects SET access_mark = $4
+          WHERE org_id = $1 AND id = $2 AND NOT is_deleted AND access_mark IS NOT DISTINCT FROM $3::text`,
+        [k.orgId, oid, from, to],
+      );
+      return done.rowCount === 1;
+    });
+  }
+
+  async listAccessToCheck(
+    orgId: string,
+    neverChecked: boolean,
+    limit: number,
+    afterId?: string,
+  ): Promise<Array<{ projectId: string; mark: string | null }>> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      const { rows } = await k.query<{
+        id: string;
+        access_mark: string | null;
+      }>(
+        `/* pipeshub:content.project_access_to_check */ SELECT id, access_mark FROM content.projects
+          WHERE org_id = $1 AND linked_knowledge_base_id IS NOT NULL AND NOT is_deleted AND access_mark IS DISTINCT FROM ''
+            AND (access_mark IS NULL) = $2::boolean AND (access_mark COLLATE "C" BETWEEN $5 AND 'wait;') IS NOT TRUE AND ($3::text IS NULL OR id > $3::text) ORDER BY id LIMIT $4`,
+        [
+          orgId,
+          neverChecked,
+          afterId ?? null,
+          limit,
+          `wait:${String(Date.now())}`,
+        ],
+      );
+      return rows.map((r) => ({ projectId: r.id, mark: r.access_mark }));
     });
   }
 }
