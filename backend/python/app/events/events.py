@@ -1995,11 +1995,11 @@ class EventProcessor:
         any byte (a script, an id, the order of keys) must never share one.
         """
         if is_repository_connector(connector_name):
-            return hashlib.md5(content).hexdigest() if content else None
+            return hashlib.md5(content, usedforsecurity=False).hexdigest() if content else None
         normalized = self._normalize_content_for_dedup(content=content, record_type=record_type, mime_type=mime_type)
         if not normalized:
             return None
-        return hashlib.md5(normalized).hexdigest()
+        return hashlib.md5(normalized, usedforsecurity=False).hexdigest()
 
     def _normalize_content_for_dedup(
         self,
