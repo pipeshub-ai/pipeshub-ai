@@ -222,12 +222,15 @@ const nonStreamingTurn =
         outcome = 'failed';
         run = turn.run;
         conversation = turn.conversation;
+        const context = await followUpContext(req, turn, deps);
         ({
           previousConversations,
           project,
           aiPayload,
           historyLabel: previousLabel,
-        } = await followUpContext(req, turn, deps));
+        } = context);
+        if (context.sourcesGiven !== undefined)
+          run = { ...run, sourcesGiven: context.sourcesGiven };
         // Given what earlier turns' tools returned: the rows this turn writes say so.
         if (
           givesEarlierResults(
@@ -263,6 +266,7 @@ const nonStreamingTurn =
               ...aiPayload,
             },
             project,
+            inProject: conversation.projectId != null,
             guestAgent: responder.respondingAgentKey !== undefined,
             measurementFrames:
               body.includeRetrievalContext === true &&

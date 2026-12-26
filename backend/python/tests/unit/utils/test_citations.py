@@ -2144,6 +2144,12 @@ class TestNormalizeMalformedCitations:
         assert "[source](ref3)" in result
         assert "[source](ref4)" in result       # bare ref wrapped
 
+    def test_a_link_with_one_source_keeps_its_number_and_a_group_does_not(self) -> None:
+        for text in ("See [7](ref7).", "See [124](ref124).", "See [7](https://ref7.xyz)."):
+            assert normalize_malformed_citations(text) == text
+        assert normalize_malformed_citations("See [7]([ref7]).") == "See [7](ref7)."
+        assert normalize_malformed_citations("See [7](ref7, ref8).") == "See [source](ref7) [source](ref8)."
+
     def test_bracket_ref_normalized_then_wrapping_pipeline(self):
         """Bracket refs participate in the full normalize_malformed_citations chain."""
         text = "[ref2] plus ref3"
@@ -2579,6 +2585,48 @@ class TestDescriptiveLinkTextIsKept:
     def test_link_text_that_restates_the_target_is_dropped(self, normalizer, label) -> None:
         out = self._normalize(normalizer, f"The cap is 15% [{label}](ref1).")
         assert out == f"The cap is 15% [1]({self.U1})."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    @pytest.mark.parametrize("figure", ["527", "2024", "1,250", "12,500,000"])
+    def test_a_figure_written_as_link_text_stays_in_the_answer(self, normalizer, figure) -> None:
+        out = self._normalize(normalizer, f"The team closed [{figure}](ref1) tickets.")
+        assert out == f"The team closed {figure} [1]({self.U1}) tickets."
+        assert self._normalize(normalizer, out) == out
+        assert self._normalize(normalizer, f"The team closed [{figure}](ref9) tickets.") == f"The team closed {figure} tickets."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    def test_beside_a_name_for_the_same_source_a_figure_goes(self, normalizer) -> None:
+        for links in ("[527](ref1) [Pricing review](ref1)", "[Pricing review](ref1) [527](ref1)"):
+            assert self._normalize(normalizer, f"See {links}.") == f"See Pricing review [1]({self.U1})."
+        text, _ = normalizer("See [124](ref124) [the policy](ref124).", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
+        assert text == f"See the policy [1]({self.U1})."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    def test_a_long_number_that_is_the_sources_own_is_a_label(self, normalizer) -> None:
+        text, _ = normalizer("The cap is 15% [124](ref124).", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
+        assert text == f"The cap is 15% [1]({self.U1})."
+        assert self._normalize(normalizer, "The cap is 15% [124](ref124).") == "The cap is 15% ."
+        # An id that only begins with those digits is another source's.
+        invented = "Revenue in [2024](ref2024abcd-0bf9-4daa-8c29-cc133ca4a3a6) grew."
+        assert self._normalize(normalizer, invented) == "Revenue in 2024 grew."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    def test_beside_a_word_for_the_same_source_a_figure_stays(self, normalizer) -> None:
+        for links in ("[source](ref1) [527](ref1)", "[527](ref1) [source](ref1)"):
+            assert self._normalize(normalizer, f"Closed {links}.") == f"Closed 527 [1]({self.U1})."
+        for links in ("[source](ref124) [124](ref124)", "[124](ref124) [source](ref124)"):
+            text, _ = normalizer(f"See {links}.", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
+            assert text == f"See [1]({self.U1})."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    @pytest.mark.parametrize("group", ["ref124,ref125", "ref125, ref124", "[ref124, ref125]", "(ref125,ref124)"])
+    def test_the_number_of_any_source_of_a_group_is_a_label(self, normalizer, group) -> None:
+        refs = {"ref124": self.U1, "ref125": self.U2}
+        for number in ("124", "125"):
+            text, _ = normalizer(f"Fact [{number}]({group}).", self.DOCS, records=[], ref_to_url=refs)
+            assert not re.search(r"\b12[45]\b", re.sub(r"\([^)]*\)", "", text)), text
+        text, _ = normalizer(f"Closed [527]({group}) tickets.", self.DOCS, records=[], ref_to_url=refs)
+        assert text.startswith("Closed 527 [") and text.count("527") == 1
 
     @pytest.mark.parametrize("normalizer", NORMALIZERS)
     def test_several_links_in_one_sentence(self, normalizer) -> None:

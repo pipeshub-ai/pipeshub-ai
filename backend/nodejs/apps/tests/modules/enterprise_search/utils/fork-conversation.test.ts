@@ -133,6 +133,23 @@ describe('copySessionUpToMessage', () => {
     expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
   })
 
+  it('a copy keeps what its run read and what the answers it was given used', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Sources', sessionType: 'chat' })
+    const sourcesRead = { recordIds: [], complete: true }
+    const sourcesGiven = { recordIds: ['rec-1'], read: ['rec-2'], complete: true }
+    store.addMessage(source, { messageType: 'user_query', content: 'again?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'Again.', sourcesRead, sourcesGiven })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
+    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+  })
+
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
     const store = new InMemoryChatStore()
     store.install()
@@ -521,7 +538,10 @@ describe('copySessionUpToMessage', () => {
         String(orgId),
         { sessionType: 'chat' },
       )
-      return store.messagesOf(result.conversation._id)[0] as any
+      const copies = store.messagesOf(result.conversation._id) as any[]
+      // Who said the turn goes with it, for the memory parts registry, whoever copies it.
+      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal([String(handedOver ? other : owner), String(owner)])
+      return copies[0]
     }
 
     it('the asker forks and keeps their people and place chips', async () => {
@@ -533,6 +553,7 @@ describe('copySessionUpToMessage', () => {
     it('someone who did not ask forks and gets no people, but keeps the place chips', async () => {
       const copy = await forkOf('other')
       expect(copy.appliedFilters).to.not.have.property('people')
+      expect(copy.authorUserId, 'names nobody as its author to a reader').to.equal(undefined)
       expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
       expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
     })

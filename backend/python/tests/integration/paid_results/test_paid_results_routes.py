@@ -1,4 +1,4 @@
-"""The paid-result routes against real storage (QA S7a round 1 probes s1-s5, promoted; ledger rows QA-S7a-*).
+"""The paid-result routes against real storage.
 
 Runs against storage-it-server.ts on local disk, S3 (MinIO) and Azure (Azurite): the storage job of
 backend-matrix.yml. Skipped when ARTIFACTS_IT_STORAGE_URL is not set; that job fails on any skip.
@@ -123,7 +123,7 @@ async def test_s3_conditional_put_and_the_first_writer_wins(store: NodePaidResul
 
 
 async def test_s3b_replace_is_for_manifests_and_refresh_for_results(store: NodePaidResultStore) -> None:
-    """QA-S7a-9: a signed overwrite of a stored result needs the mode that says so, and only for result paths."""
+    """A signed overwrite of a stored result needs the mode that says so, and only for result paths."""
     org = new_org()
     result = f"ocr_page/{uuid.uuid4().hex}{uuid.uuid4().hex}.json"
     manifest = "manifests/rev1/parse.json"
@@ -151,7 +151,7 @@ async def test_s3c_the_local_file_route_applies_the_same_mode_rule(store: NodePa
                 assert r.status == 400, (path, query, r.status)
 
 
-# ---- QA-S7a-12: an id the routes cannot hold is a 400 on the real route; the cache never sends one --------------
+# ---- an id the routes cannot hold is a 400 on the real route; the cache never sends one --------------
 
 async def test_s3d_a_record_id_the_routes_refuse_is_a_no_op_for_the_cache(store: NodePaidResultStore) -> None:
     org = new_org()

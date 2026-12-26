@@ -654,8 +654,20 @@ The chart names every store to the app, so a new default in the application neve
 The graph database, key-value store, broker and Redis mode are in the pods' `env`. The document store (`DOC_STORE`),
 vector store (`VECTOR_DB_TYPE`), `REDIS_DB` and `REDIS_KV_PREFIX` come from the `<fullname>-store-defaults`
 ConfigMap, which the pods read before `extraEnvFrom`: an `extraEnv` or `extraEnvFrom` entry of the same name wins.
-The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`.
+The sandbox broker reads the app's configuration store but gets neither, so with `config.sandboxMode=broker` keep the
+default `REDIS_DB` and `REDIS_KV_PREFIX`.
+The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `redis.mode`, except that with
+`PIPESHUB_STORE=postgres` it is `postgres`.
 Do not change which store a running release uses without moving its data first.
+
+The app also records the stores it runs on in `stores.record` on its data volume, once an organisation exists, and
+refuses to start on others, printing a code. After moving the data, set `PIPESHUB_STORES_CHANGE` to that code through
+`extraEnv`. This does not notice a move to another, empty server of the same kind, and with
+`persistence.enabled: false` the record does not survive the pod. Only the app pod checks it.
+
+The app starts without comparing the stores when `stores.record` is missing, cannot be read, or was written by a newer
+release; the last two are logged and the file is left as it is. Stores changed before the first start on a release
+with the record are not noticed.
 
 ## Upgrading Qdrant
 
@@ -1133,6 +1145,10 @@ otherwise),
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
+Outside `broker` mode the chart sets `SANDBOX_BROKER_BACKEND` to an empty value, which says that there is no broker:
+erasing an organization or a chat then skips the steps that end its sandboxes and remove its sandbox folders. With
+`extraEnvFrom` the chart leaves the variable out, because its value may come from there; add
+`SANDBOX_BROKER_BACKEND` with an empty value to `extraEnv` when it does not.
 In `docker` and `broker` modes, package installs in a sandbox go to
 `config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
 in your network), else to PyPI and npm. `e2b` ignores both settings and
@@ -1511,6 +1527,9 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
+| `config.pdfTables.extraction`, `.hybridShadow` | `PDF_TABLE_EXTRACTION`, `PDF_TABLE_HYBRID_SHADOW` |
+| `config.pdfTables.maxTablesPerDoc`, `.timeoutS`, `.docSeconds` | `PDF_TABLE_MODEL_MAX_TABLES_PER_DOC`, `PDF_TABLE_MODEL_TIMEOUT_S`, `PDF_TABLE_MODEL_DOC_SECONDS` |
+| `config.pdfTables.spoolDir` | `PIPESHUB_TABLE_SPOOL_DIR` (a directory the app can write to, on the pod's own disk; the chart adds no volume for it. Empty uses the container's temp directory) |
 
 ```bash
 kubectl -n <namespace> create secret generic pipeshub-reranker --from-literal=api-key=<key>
