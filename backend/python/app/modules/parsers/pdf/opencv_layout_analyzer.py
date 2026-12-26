@@ -3474,6 +3474,8 @@ def _table_grid_by_words(
 
 # The row extents ``_table_grid_and_band`` measured for each table, read by ``_table_row_spans``.
 _ROW_EXTENTS: "weakref.WeakKeyDictionary[Table, list[tuple[float, float]]]" = weakref.WeakKeyDictionary()
+# The extent of each grid row below the band when ``_table_grid_and_band`` splits rows into records, read by ``_table_row_spans_of``.
+_RECORD_EXTENTS: "weakref.WeakKeyDictionary[Table, list[tuple[float, float]]]" = weakref.WeakKeyDictionary()
 # The extent of the cut row ``_table_grid_and_band`` put first in a table's band, read by ``_table_row_spans_of``.
 _CUT_ROW_EXTENTS: "weakref.WeakKeyDictionary[Table, tuple[float, float]]" = weakref.WeakKeyDictionary()
 
@@ -3594,6 +3596,7 @@ def _table_grid_and_band(
     _ROW_EXTENTS[table] = extents
 
     grid: list[list[Optional[str]]] = []
+    record_extents: list[tuple[float, float]] = []
     for ri, (row, row_buckets) in enumerate(zip(rows, buckets)):
         cells = list(row.cells)
         # The first row is the header: its labels wrap in narrow columns, which
@@ -3612,8 +3615,10 @@ def _table_grid_and_band(
             ]
             for band in bands or [row_buckets]
         )
+        record_extents.extend(_record_extents(bands, extents[ri]) if bands else [extents[ri]])
         if row_of is not None:
             row_of.extend([ri] * len(bands or [row_buckets]))
+    _RECORD_EXTENTS[table] = record_extents
     try:
         banded = _split_merged_header_band(grid, rows, placed, region, page_order)
     except Exception:
@@ -3628,6 +3633,23 @@ def _table_grid_and_band(
             min(float(w["top"]) for w in cut_row), max(float(w["bottom"]) for w in cut_row),
         )
     return band, banded[added:]
+
+
+def _record_extents(
+    bands: list[list[list[dict[str, Any]]]], row: tuple[float, float],
+) -> list[tuple[float, float]]:
+    """(top, bottom) of each record a row spanning ``row`` was split into: the extent of its shown
+    characters, with the first record reaching up to the row's top and the last down to its bottom."""
+    out: list[tuple[float, float]] = []
+    for band in bands:
+        shown = [c for chars in band for c in chars if str(c.get("text", "")).strip()]
+        if shown:
+            out.append((min(float(c["top"]) for c in shown), max(float(c["bottom"]) for c in shown)))
+        else:
+            out.append(out[-1] if out else row)
+    out[0] = (min(out[0][0], row[0]), out[0][1])
+    out[-1] = (out[-1][0], max(out[-1][1], row[1]))
+    return out
 
 
 def _column_rules_run_through(region: "Page", table: "Table", above: list[dict[str, Any]]) -> bool:
@@ -4020,17 +4042,17 @@ def _table_row_spans_of(
     table: "Table", row_of: list[int], n_rows: int,
 ) -> Optional[list[tuple[float, float]]]:
     """(top, bottom) of each grid row by the table row it came from (``row_of``), or None
-    when the mapping does not cover the grid.
-
-    shortcut: the records a row band was split into all get the band's span, as the header
-    band does with row 0's; a record's own span would need its words' extents per record.
-    """
+    when the mapping does not cover the grid. The records a row was split into each get their
+    own span; the header band rows get row 0's."""
     if not row_of or len(row_of) != n_rows:
         return None
     spans = _ROW_EXTENTS.get(table) or [(float(r.bbox[1]), float(r.bbox[3])) for r in table.rows]
     if any(not 0 <= i < len(spans) for i in row_of):
         return None
     out = [spans[i] for i in row_of]
+    records = _RECORD_EXTENTS.get(table)
+    if records:
+        out[-len(records):] = records
     cut = _CUT_ROW_EXTENTS.get(table)
     if cut is not None:
         out[0] = cut

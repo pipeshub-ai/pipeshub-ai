@@ -115,7 +115,7 @@ def lazy_producer(config_service: Any, log: logging.Logger) -> ProducerSource:  
                     await producer.initialize()
                 except BaseException:
                     # A start that failed, or was cut by the publish's timeout, leaves no half-started producer behind:
-                    # the next publish makes a fresh one (QA-CIT3b3-8).
+                    # the next publish makes a fresh one.
                     with contextlib.suppress(Exception):
                         await asyncio.shield(producer.cleanup())
                     raise
