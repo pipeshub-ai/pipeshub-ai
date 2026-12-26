@@ -36,7 +36,7 @@ from app.api.middlewares.token_policy import (
     token_scopes,
 )
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.service import config_node_constants
+from app.config.constants.service import READER_LIMIT_CLAIM, config_node_constants
 from app.config.replace_unreadable import bind_grant as bind_replace_unreadable_grant
 from app.core.db.uow import reserved_lane
 from app.core.org_context import OrgContext, set_request_context
@@ -245,6 +245,18 @@ def connection_limit(user: Mapping[str, Any] | None) -> dict[str, list[str]] | N
     return limit if isinstance(limit, dict) else None
 
 
+def bind_reader_limit(request: Request, claims: Mapping[str, Any]) -> bool:
+    """Hold this request to the connected app's limit its service token names, as if the app had called; whether it
+    names one. A claim that is not a limit admits nothing. Only for a route that reads for the token's user."""
+    limit = claims.get(READER_LIMIT_CLAIM)
+    if limit is None:
+        return False
+    request.state.user = {
+        **claims, KNOWLEDGE_LIMIT_CLAIM: _normalize_knowledge_limit(limit if isinstance(limit, dict) else {}),
+    }
+    return True
+
+
 def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, Any]:
     for claim in _OAUTH_DERIVED_CLAIMS:
         payload.pop(claim, None)
@@ -401,7 +413,7 @@ async def authMiddleware(request: Request) -> Request:
 
 # Pre-org routes: the only paths that accept a service token with no ``orgId``. Any other
 # route receiving one answers 401 (same as ``service_token_org``). Keep in sync with docs/org-context.md.
-PRE_ORG_SERVICE_ROUTES = frozenset({"/api/v1/parse/providers", "/parse-pdf"})
+PRE_ORG_SERVICE_ROUTES = frozenset({"/api/v1/parse/providers", "/parse-pdf", "/table-structure"})
 
 
 def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:

@@ -65,14 +65,14 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
-When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account, and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
+When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account (see the [setup token](#setup-token)), and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
 
 Run one PipesHub install per cluster: the saved key, the IAM roles and the backup plan are named after the cluster.
 
 The script protects what it did not create, and the only copy of the encryption key:
 
 - **A release installed by hand.** If `helm install` made the key Secret itself, the upgrade would delete it. The script stops and prints the `kubectl annotate` command that keeps it.
-- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`.
+- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`. To install again under the same cluster name after `--purge`, restore the saved key first, which needs `secretsmanager:RestoreSecret`.
 - **DNS.** A record for the hostname that points anywhere else is left as it is. The script finishes the install, warns, prints how to move the hostname here, and exits with status 3. That includes a record you point at a CDN in front of the load balancer on purpose: every run then exits 3.
 - **S3.** A bucket you name with `--bucket` that already exists is only read, and the script lists what differs from the settings above. Add `--configure-bucket` to apply them. The same holds for a bucket with the default name that you pass with `--bucket`, unless this install has a record that it created it. On the bucket it created, a re-run adds a setting that is missing and leaves a KMS key you have set since. A bucket with those settings missing still works. Reading them needs `s3:ListBucket`, `s3:GetBucketPublicAccessBlock`, `s3:GetEncryptionConfiguration` and `s3:GetBucketVersioning`.
 
@@ -82,7 +82,7 @@ If a step fails, the script prints the command that failed. Fix the cause and ru
 
 Before asking for confirmation, `--destroy` lists what it will delete and what it leaves. It deletes the DNS record only when the record points at this install's load balancer.
 
-Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` deletes the key for good, saved copy included. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
+Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` also schedules the saved copy for deletion; Secrets Manager can restore it for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
 
 To remove the release and the cluster, and keep the database disks:
 
@@ -96,7 +96,7 @@ To also delete that cluster's database disks, snapshots, S3 bucket, backup vault
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
 ```
 
-`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it.
+`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
 
 The rest of this guide is the same install step by step, for when you want to run or review each part yourself.
 
@@ -420,7 +420,7 @@ Verify: after a few minutes, `aws acm describe-certificate ... --query Certifica
 
 ## 5. Secrets
 
-`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, and `qdrant-api-key`.
+`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, `qdrant-api-key`, and `setup-token` (added by a later run if an older Secret lacks it).
 
 To keep these in AWS Secrets Manager instead, install External Secrets Operator, create a Secret with the same name and keys through it, and then run the installer. The installer reuses a Secret that already exists.
 
@@ -464,7 +464,11 @@ curl -s -o /dev/null -w '%{http_code}\n' "http://${PIPESHUB_HOST}/"
 
 Expect `200` from the first call and `301` from the second (HTTP redirects to HTTPS).
 
-Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Do this now. Until an admin exists, anyone who reaches the URL can create it.
+<a id="setup-token"></a>Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Releases up to 1.3.0, the default image included, do not ask for a setup token: until an admin exists, anyone who reaches the URL can create it. Later releases ask for the one-time setup token. Read it with:
+
+```bash
+kubectl get secret pipeshub-ai-secrets -n "$NAMESPACE" -o jsonpath='{.data.setup-token}' | base64 -d
+```
 
 ## 7. Check the databases
 
@@ -760,7 +764,7 @@ Keep the database disks:
 
 The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. The key cannot be recovered afterwards:
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. The script prints the command. Everything else is deleted at once:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
@@ -771,7 +775,7 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 ## Security checklist
 
 - HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
-- Create the first admin account right after install.
+- Create the first admin account right after install, and keep the setup token to yourself until then.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.
 - EBS volumes and Kubernetes Secrets are encrypted with KMS. The S3 bucket is private, encrypted, and versioned.

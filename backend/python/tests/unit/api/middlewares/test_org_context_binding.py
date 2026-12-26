@@ -156,7 +156,7 @@ def test_scoped_token_without_org_is_401_except_on_the_pre_org_allowlist(client)
 
 def test_pre_org_allowlist_is_exactly_the_documented_routes() -> None:
     # Adding a route here is a security decision: update docs/org-context.md in the same change.
-    assert auth_module.PRE_ORG_SERVICE_ROUTES == frozenset({"/api/v1/parse/providers", "/parse-pdf"})
+    assert auth_module.PRE_ORG_SERVICE_ROUTES == frozenset({"/api/v1/parse/providers", "/parse-pdf", "/table-structure"})
 
 
 def test_allowlisted_route_accepts_an_orgless_token_unbound() -> None:

@@ -24,6 +24,7 @@ import {
   type ReaderSession,
   type VisibilityDeps,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { asOfItsOwner } from '../../../../../../src/libs/repositories/conversation/chat-files'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
@@ -512,6 +513,21 @@ describe('the reader check: who may see an answer', () => {
       const t = answer('As I said.', {}, { parents: [{ id: a._id, ver: a.labelVer, mode: 'text' }] })
       const w = world([a, t], { deleted: [R] })
       expect((await verdictsFor(DANA, [t], w)).get(String(t._id))).to.include({ verdict: 'visible', basis: 'asker' })
+    })
+
+    it("in a chat handed over, an answer that names no one is its earlier owner's: the owner is nobody else's asker", async () => {
+      const chat = { ownerId: DANA, handedOver: [{ from: CAROL, seq: 2 }] }
+      const at = (seq: number) => {
+        const row: ReaderRow = { ...answer('R says.', { seq }, { direct: { records: [R] } }) }
+        delete row.requestedBy
+        return asOfItsOwner(row, chat)
+      }
+      const before = at(2)
+      const since = at(4)
+      const w = world([before, since], { deleted: [R] })
+      const verdicts = await verdictsFor(DANA, [before, since], w)
+      expect(verdicts.get(String(before._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
+      expect(verdicts.get(String(since._id))?.verdict).to.equal('visible')
     })
   })
 
