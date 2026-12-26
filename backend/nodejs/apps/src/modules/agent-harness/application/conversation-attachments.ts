@@ -30,11 +30,12 @@ export type CarriedElsewhere = (
 
 /**
  * Leaves out the uploads another live conversation still carries (a fork of a shared chat): a delete never removes
- * what another live owner uses. Asks for every other attachment once, in pages the query service's route takes
+ * what another live owner uses. That is read for each page right before it is erased, as another conversation can start
+ * to carry an upload meanwhile. Asks for every other attachment once, in pages the query service's route takes
  * (QA15-F4). A page that fails throws: the conversation step is retried, and
  * the messages still name what is left. What a page reports gone is marked in
  * other conversations before the next page (QA-15G), and again on a rerun,
- * which reports it gone too.
+ * which reports it gone too. An aborted `signal` ends it before the next page.
  */
 export async function eraseConversationAttachments(
   eraser: AttachmentEraser,
@@ -42,26 +43,33 @@ export async function eraseConversationAttachments(
   attachments: readonly ConversationAttachment[],
   markRemoved: MarkAttachmentsRemoved,
   carriedElsewhere: CarriedElsewhere,
+  signal?: AbortSignal,
 ): Promise<AttachmentCounts> {
-  const byOwner = new Map<string, Set<string>>();
-  for (const { recordId, ownerId } of attachments)
-    byOwner.set(ownerId, (byOwner.get(ownerId) ?? new Set()).add(recordId));
-  const unique: ConversationAttachment[] = [];
-  for (const [ownerId, recordIds] of byOwner) {
-    const kept = new Set(await carriedElsewhere([...recordIds], ownerId));
-    for (const recordId of recordIds)
-      if (!kept.has(recordId)) unique.push({ recordId, ownerId });
-  }
+  const unique = [
+    ...new Map(
+      attachments.map((a) => [JSON.stringify([a.recordId, a.ownerId]), a]),
+    ).values(),
+  ];
   let erased = 0;
   let blobs = 0;
   let refused = 0;
   let unrecorded = 0;
   let marked = 0;
   for (let at = 0; at < unique.length; at += ATTACHMENT_ERASE_PAGE) {
-    const page = await eraser.eraseAttachments(
-      orgId,
-      unique.slice(at, at + ATTACHMENT_ERASE_PAGE),
+    signal?.throwIfAborted();
+    const asked = unique.slice(at, at + ATTACHMENT_ERASE_PAGE);
+    // Asked for each owner: somebody else's note on the same record does not keep this one.
+    const carried = new Map<string, Set<string>>();
+    for (const ownerId of new Set(asked.map((a) => a.ownerId))) {
+      const theirs = asked.filter((a) => a.ownerId === ownerId);
+      const ids = theirs.map((a) => a.recordId);
+      carried.set(ownerId, new Set(await carriedElsewhere(ids, ownerId)));
+    }
+    const unused = asked.filter(
+      (a) => !carried.get(a.ownerId)?.has(a.recordId),
     );
+    if (unused.length === 0) continue;
+    const page = await eraser.eraseAttachments(orgId, unused);
     erased += page.attachments;
     blobs += page.blobs;
     refused += page.refused;
