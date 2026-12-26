@@ -150,18 +150,21 @@ _CHART_CAPABILITIES = re.compile(r'^image:\n(?:(?:[ #].*)?\n)*?  capabilities:[ 
 
 
 # What `auto` stands for, in the helper that reads it: every name it adds to the list, a release's own included.
-_AUTO_CAPABILITIES = re.compile(r'if has "auto" \$caps -\}\}\n(.*?)\n\{\{- end -\}\}\n', re.S)
-
-
+_AUTO_START = re.compile(r'\{\{-? *if has "auto" \$caps *-?\}\}')
+_STATEMENT = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.S)
 # The statements that block may hold. Any other one stops the release: a name it adds would go unchecked.
 _AUTO_ADDS = re.compile(r'\$caps = (?:concat \$caps \(list((?: "[a-z0-9-]+")+)\)|append \$caps( "[a-z0-9-]+"))')
 _AUTO_CONDITION = re.compile(r'if include "[\w.-]+" \.root|end')
 
 
 def _auto_capabilities(repo: Path) -> set[str]:
-    found = _AUTO_CAPABILITIES.search((repo / CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8"))
+    found = _AUTO_START.search((repo / CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8"))
     names: set[str] = set()
-    for statement in re.findall(r"\{\{-?\s*(.*?)\s*-?\}\}", found[1], re.S) if found else []:
+    depth = 1       # inside the block, up to its own `end`; an `if` within it has one too
+    for statement in _STATEMENT.findall(found.string, found.end()) if found else []:
+        depth += statement.startswith("if ") - (statement == "end")
+        if not depth:
+            break
         if _AUTO_ADDS.fullmatch(statement):
             names |= set(re.findall(r'"([^"]+)"', statement))
         elif not _AUTO_CONDITION.fullmatch(statement):
