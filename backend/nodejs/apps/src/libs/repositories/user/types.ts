@@ -43,6 +43,8 @@ export interface UserDto {
   mobile?: string;
   hasLoggedIn?: boolean;
   designation?: string;
+  /** The screen language the person chose for their account (an app language code). */
+  language?: string;
   kind?: 'human' | 'service';
   description?: string;
   isDisabled?: boolean;
@@ -70,6 +72,7 @@ export type UserFields = Partial<
     | 'mobile'
     | 'hasLoggedIn'
     | 'designation'
+    | 'language'
     | 'role'
     | 'address'
     | 'kind'

@@ -19,6 +19,8 @@ export interface UserData {
   firstName?: string;
   lastName?: string;
   designation?: string;
+  /** The screen language the person saved on their account; absent until they choose one. */
+  language?: string;
   email?: string;
   hasLoggedIn: boolean;
   isDeleted: boolean;
@@ -80,6 +82,11 @@ export const ProfileApi = {
       ...(payload.designation !== undefined ? { designation: payload.designation } : {}),
       ...(payload.role !== undefined ? { isAdmin: payload.role === 'admin' } : {}),
     });
+  },
+
+  /** PATCH /api/v1/users/{userId}/language: the signed-in person's own screen language, saved quietly. */
+  async updateLanguage(userId: string, language: string): Promise<void> {
+    await apiClient.patch(`${USERS_URL}/${userId}/language`, { language }, { suppressErrorToast: true });
   },
 
   /** GET /api/v1/users/dp — download current user's avatar (resolved from JWT) */

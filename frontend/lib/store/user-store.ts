@@ -41,6 +41,8 @@ export interface UserProfile {
   hasLoggedIn: boolean;
   /** null = none set; undefined = unknown (the users/:id request failed). */
   designation?: string | null;
+  /** The screen language saved on the account. null = none saved; undefined = unknown. */
+  language?: string | null;
 }
 
 interface UserProfileState {

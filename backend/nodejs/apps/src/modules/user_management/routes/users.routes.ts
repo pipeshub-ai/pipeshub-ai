@@ -59,6 +59,7 @@ import {
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { addChatPanelRoutes } from './chat-panel.routes';
+import { SCREEN_LANGUAGES } from '../constants/constants';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -234,6 +235,13 @@ const updateDesignationBody = z.object({
 
 const updateUserDesignationValidationSchema = z.object({
   body: updateDesignationBody,
+  query: z.object({}),
+  params: UserIdUrlParams,
+  headers: z.object({}),
+});
+
+const updateUserLanguageValidationSchema = z.object({
+  body: z.object({ language: z.enum(SCREEN_LANGUAGES) }).strict(),
   query: z.object({}),
   params: UserIdUrlParams,
   headers: z.object({}),
@@ -850,6 +858,26 @@ export function createUserRouter(container: Container) {
       try {
         const userController = container.get<UserController>('UserController');
         await userController.updateDesignation(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // A person's own screen language; nobody else's, admins included.
+  router.patch(
+    '/:id/language',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.USER_WRITE),
+    ValidationMiddleware.validate(updateUserLanguageValidationSchema),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.updateLanguage(req, res, next);
       } catch (error) {
         next(error);
       }

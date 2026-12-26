@@ -1937,6 +1937,35 @@ export class UserController {
     }
   }
 
+  /** The caller's own screen language; another person's id is refused, whoever asks. */
+  async updateLanguage(
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Unauthorized to update the user');
+      }
+      const { id } = req.params;
+      if (String(req.user.userId) !== String(id)) {
+        throw new ForbiddenError('You can change only your own language');
+      }
+      const user = await getUserRepository().updateProfile(
+        req.user.orgId as string,
+        id as string,
+        { language: req.body.language },
+      );
+      if (!user) {
+        throw new NotFoundError('User not found');
+      }
+      auditUserChange('user.update', id as string, 'profile');
+      res.json({ language: user.language });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async updateEmail(
     req: AuthenticatedUserRequest,
     res: Response,

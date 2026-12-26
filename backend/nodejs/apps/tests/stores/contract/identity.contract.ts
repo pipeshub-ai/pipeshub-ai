@@ -1139,6 +1139,8 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const up = await users.updateProfile(org, u._id, { fullName: 'New Name', designation: 'Dev' });
       expect(up).to.include({ fullName: 'New Name', designation: 'Dev' });
       expect((await users.getLive(org, u._id))!.designation).to.equal('Dev');
+      expect((await users.updateProfile(org, u._id, { language: 'hi-IN' }))!.language).to.equal('hi-IN');
+      expect((await users.getLive(org, u._id))!).to.include({ language: 'hi-IN', designation: 'Dev' });
       expect(await users.updateProfile(other, u._id, { fullName: 'x' })).to.equal(null);
       await users.markDeleted(org, u._id);
       expect(await users.updateProfile(org, u._id, { fullName: 'x' })).to.equal(null);

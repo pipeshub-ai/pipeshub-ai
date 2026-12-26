@@ -16,6 +16,7 @@
 import { useEffect } from 'react';
 import { useInitializeUserProfile } from '@/config';
 import { selectAdminRoleNeedsRetry, useUserStore } from '@/lib/store/user-store';
+import { followAccountLanguage } from '@/lib/hooks/account-language';
 import { getUserIdFromToken } from '@/lib/utils/jwt';
 
 const LOG = '[user-initializer]';
@@ -70,6 +71,14 @@ export function UserProfileInitializer() {
     const timer = setTimeout(() => initialize(true), ADMIN_ROLE_RETRY_MS);
     return () => clearTimeout(timer);
   }, [isAuthenticated, adminRoleNeedsRetry, initialize]);
+
+  // Once the account's language is known: show it here, and save each language the person picks to the account.
+  const profileUserId = useUserStore((s) => s.profile?.userId);
+  const accountLanguage = useUserStore((s) => s.profile?.language);
+  useEffect(() => {
+    if (!isAuthenticated || !profileUserId || accountLanguage === undefined) return;
+    return followAccountLanguage(profileUserId, accountLanguage);
+  }, [isAuthenticated, profileUserId, accountLanguage]);
 
   return null;
 }

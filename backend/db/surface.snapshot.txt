@@ -840,6 +840,7 @@ column identity.users.id type=identity.oid24 notnull=true identity= generated= d
 column identity.users.is_deleted type=boolean notnull=true identity= generated= default=false
 column identity.users.is_disabled type=boolean notnull=true identity= generated= default=false
 column identity.users.kind type=text notnull=true identity= generated= default='human'::text
+column identity.users.language type=text notnull=false identity= generated= default=-
 column identity.users.last_name type=text notnull=false identity= generated= default=-
 column identity.users.middle_name type=text notnull=false identity= generated= default=-
 column identity.users.mobile type=text notnull=false identity= generated= default=-

@@ -434,6 +434,7 @@ export interface IdentityUsers {
   updated_at: Date;
   deleted_at: Date | null;
   purge: unknown;
+  language: string | null;
 }
 
 export interface IntegrationsSlackThreads {
