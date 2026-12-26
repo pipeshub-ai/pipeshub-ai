@@ -94,7 +94,8 @@ class TestHelmTemplate:
         assert len(result.container.blocks) == 1
         block = result.container.blocks[0]
         assert block.citation_metadata.line_number == 3  # first content line
-        assert block.citation_metadata.section_title == "deployment.yaml"
+        # A top-level block names no section: never the record name, which a copy with the same bytes would share.
+        assert block.citation_metadata.section_title is None
 
     def test_large_file_splits_by_structure_and_keeps_scope_context(self, parser):
         # Pad env so the container item exceeds MAX_BLOCK_LINES and gets split.

@@ -24,6 +24,7 @@ from app.models.entities import (
     link_source_of,
     shown_web_url,
 )
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
 
@@ -101,15 +102,9 @@ def cursor_page_held_to_dates(
     return all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
 
 
-# All RecordRelations that represent containment (excluded from "Related" section)
-_CONTAINMENT_RELATIONS = frozenset({
-    RecordRelations.PARENT_CHILD.value,
-    RecordRelations.ATTACHMENT.value,
-})
-
-# All cross-reference relation types (everything else)
+# Every relation that is not containment: the "Related" section.
 _CROSS_REF_RELATIONS = [
-    r.value for r in RecordRelations if r.value not in _CONTAINMENT_RELATIONS
+    r.value for r in RecordRelations if r.value not in CONTAINMENT_RELATIONS
 ]
 
 _MAX_RELATED = 10

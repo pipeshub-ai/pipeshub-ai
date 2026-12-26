@@ -101836,6 +101836,10 @@ paths:
                   type: array
                   maxItems: 50
                   items: { type: string, minLength: 1, maxLength: 128 }
+                via:
+                  type: string
+                  enum: [push, tool]
+                  description: "Who asks: the pre-run packet (push, the default) or the run's `recall_memories` tool (memory v2 B2). Logged only; the gate is the same."
       responses:
         '200':
           description: The gate's answer
