@@ -5,6 +5,7 @@ runs a rival writer between a caller's read and its write, and ``lose_reply`` / 
 # ruff: noqa: ANN201, ANN202, ANN204
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -90,6 +91,19 @@ class Row:
         self.row.update(pendingFullSync=True, pendingResync=True)
 
 
+_REAL_SLEEP = asyncio.sleep
+
+
+async def _yielding_sleep(_delay: float = 0, *_args: object, **_kwargs: object) -> None:
+    """Skip the wait but still hand control back to the loop.
+
+    ``sr.asyncio`` is the process-wide module, so patching ``sleep`` reaches every caller, the progress writer's
+    ``while True: ... await asyncio.sleep(interval)`` included. A sleep that never yields would let that task
+    spin forever and starve the run it sits beside.
+    """
+    await _REAL_SLEEP(0)
+
+
 async def _run(g, *, lease=None, body=None, status="SYNCING"):
     submitted = []
 
@@ -103,7 +117,7 @@ async def _run(g, *, lease=None, body=None, status="SYNCING"):
     sr._START_FAILED_REISSUED_AT.clear()
     with patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", lambda: D()), \
          patch.object(sr, "drain_queued_syncs", AsyncMock(return_value=[])), \
-         patch.object(sr.asyncio, "sleep", AsyncMock()):
+         patch.object(sr.asyncio, "sleep", _yielding_sleep):
         with contextlib.suppress(Exception):
             await sr.run_sync_task(connector, CID, g, LOG, start_status=status, lease=lease, coordinator=AsyncMock(shutting_down=False), resync_spec=SPEC)
         await sr.join_cleanup_tasks(5)
