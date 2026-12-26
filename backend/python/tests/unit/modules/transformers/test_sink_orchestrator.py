@@ -1641,3 +1641,22 @@ class TestRevisionStampFollowsTheSource:
         row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert (row.get(INDEXED_REVISION_FIELD) == "rev-2") is stamped
         assert (INDEXED_REVISION_FIELD in row) is stamped
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skip_blob", [False, True])
+    async def test_the_checksum_of_what_was_indexed_is_stored_with_completed(self, skip_blob: bool) -> None:
+        """A save during the run stored a newer checksum; beside this run's COMPLETED it would describe content nobody indexed."""
+        from app.modules.indexing.connector_off_events import (
+            begin_run_revision,
+            note_run_checksum,
+        )
+
+        orch = _make_orchestrator()
+        ctx = _make_ctx()
+        ctx.settings = {"skip_blob": True} if skip_blob else {}
+        begin_run_revision({"_key": "rec-001"})
+        note_run_checksum("rec-001", "indexed")
+
+        await orch._update_indexing_status(ctx)
+
+        assert orch.graph_provider.update_node_fields_if.await_args.args[2]["md5Checksum"] == "indexed"

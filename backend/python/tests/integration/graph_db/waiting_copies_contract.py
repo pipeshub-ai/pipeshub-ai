@@ -6,6 +6,7 @@ indexed again after its caller read it. Run against a real store by the test mod
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,11 @@ from unittest.mock import patch
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
 from app.core.org_context import for_org
 from app.models.entities import Record, RecordType
+from app.modules.indexing.connector_off_events import (
+    begin_run_revision,
+    indexed_checksum_fields,
+    note_run_checksum,
+)
 from app.services.graph_db.common.record_visibility import is_searchable_record
 
 if TYPE_CHECKING:
@@ -92,10 +98,36 @@ async def a_record_indexed_again_hands_over_no_older_result(world: World) -> Non
         assert not is_searchable_record(await world.stored(waiting)), status
 
 
+def _completing_fields(key: str, md5: str) -> dict[str, Any]:
+    """What a run that indexed bytes with this checksum writes beside COMPLETED."""
+    def run() -> dict[str, Any]:
+        begin_run_revision({"_key": key})
+        note_run_checksum(key, md5)
+        return {"indexingStatus": COMPLETED, **indexed_checksum_fields(key)}
+
+    return contextvars.copy_context().run(run)
+
+
+async def a_record_replaced_while_it_was_indexed_hands_over_only_the_content_it_indexed(world: World) -> None:
+    """The replacement is saved during the run: the checksum and the status change, the virtual record stays."""
+    of_the_old = await world.record("old", ProgressStatus.QUEUED)
+    of_the_new = await world.record("new", ProgressStatus.QUEUED)
+    record = await world.record("old", ProgressStatus.IN_PROGRESS, virtualRecordId="v1")
+    saved = {"md5Checksum": "new", "indexingStatus": ProgressStatus.NOT_STARTED.value}
+    assert await world.provider.update_node(record, RECORDS, saved)
+    assert await world.provider.update_node(record, RECORDS, _completing_fields(record, "old"))
+
+    assert await world.finish(record, "v1") == 1
+
+    assert not is_searchable_record(await world.stored(of_the_new))
+    assert is_searchable_record(await world.stored(of_the_old))
+
+
 CASES = (
     a_waiting_copy_takes_the_result,
     a_copy_replaced_before_the_write_keeps_waiting,
     a_record_indexed_again_hands_over_no_older_result,
+    a_record_replaced_while_it_was_indexed_hands_over_only_the_content_it_indexed,
 )
 
 

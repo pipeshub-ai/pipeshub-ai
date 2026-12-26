@@ -27,6 +27,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.modules.indexing import replay_set
+from app.modules.indexing.parse_now_marker import store_only_active
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.connector_off import ConnectorOffResult
@@ -621,9 +622,34 @@ class GraphConnectorOffFilter:
 _run_revision: ContextVar[tuple[str, str | None] | None] = ContextVar("indexed_revision_run", default=None)
 
 
+# The checksum of the bytes a run indexes, for the write that ends it. Filled in by the duplicate check, so it is a holder: what a
+# task the run started puts in it is seen by the run.
+_run_checksum: ContextVar[dict[str, str | None] | None] = ContextVar("indexed_checksum_run", default=None)
+
+
 def begin_run_revision(record: Mapping[str, Any]) -> None:
     record_id = record.get("_key") or record.get("id")
     _run_revision.set((str(record_id), record.get("externalRevisionId")) if record_id else None)
+    _run_checksum.set({})
+
+
+def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
+    """The checksum the run's own bytes have (None: they hold nothing to compare)."""
+    holder = _run_checksum.get()
+    if holder is not None and record_id:
+        holder[record_id] = md5_checksum
+
+
+def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
+    """The field the write that ends a run stores beside COMPLETED or EMPTY, when this run hashed its bytes; nothing otherwise.
+
+    A save made while the run worked stores the checksum of newer content. Left beside this run's result it would say that
+    the result is of that content, and the copies waiting for that content would be given it. The save's own event indexes
+    the newer content and stores its checksum again."""
+    holder = _run_checksum.get()
+    if holder is None or record_id not in holder or store_only_active():
+        return {}
+    return {"md5Checksum": holder[record_id]}
 
 
 def indexed_revision_fields(record_id: str) -> dict[str, Any]:

@@ -85,6 +85,7 @@ from app.modules.indexing.connector_off_events import (
     connector_gated_event,
     connector_state,
     gating_connector_id,
+    note_run_checksum,
     replay_candidate,
     replayed_delivery,
 )
@@ -2426,6 +2427,9 @@ class RecordEventHandler(BaseEventService):
         # which after the delete would acknowledge a record whose vectors are
         # already gone and never revisit it.
         try:
+            if record.get("md5Checksum"):
+                # Nothing is hashed here: the stored blocks are of the content the record had when this run read it.
+                note_run_checksum(record_id, record["md5Checksum"])
             record_obj = convert_record_dict_to_record(record)
             record_obj.virtual_record_id = virtual_record_id
             record_obj.block_containers = BlocksContainer.model_validate(
