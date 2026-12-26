@@ -34,6 +34,9 @@ from app.services.vector_db.const.const import (
 from app.services.vector_db.models import SearchFailureKind
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
 
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
+
 
 @pytest.fixture(autouse=True)
 def _clear_user_cache():

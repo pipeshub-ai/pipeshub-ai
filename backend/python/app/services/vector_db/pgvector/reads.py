@@ -72,7 +72,9 @@ def _get_path(source: dict[str, Any], path: str) -> tuple[bool, Any]:
 
 
 _COLUMN_KEYS = {"metadata.virtualRecordId": "vrid", "metadata.blockId": "block_id", "metadata.entityType": "ent_type",
-                "metadata.entityId": "ent_id", "metadata.kind": "ent_kind", "metadata.level": "ent_level"}
+                "metadata.entityId": "ent_id", "metadata.kind": "ent_kind", "metadata.level": "ent_level",
+                "metadata.ownerId": "owner_id", "metadata.itemId": "item_id",
+                "metadata.partitionKey": "partition_key", "metadata.status": "item_status"}
 
 
 def to_point(row: asyncpg.Record, with_payload: list[str] | None, org: str) -> VectorPoint:
@@ -119,7 +121,7 @@ async def scroll(tx: Tx, org: str, collection_id: int, space_id: int, c: Compile
     join_text = need_json or need_text or c.needs_text
     rows = await tx.fetch(
         f"""/* pipeshub:pgvector.scroll */
-        SELECT p.point_sk, p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level,
+        SELECT p.point_sk, p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.owner_id, p.item_id, p.partition_key, p.item_status,
                {'pt.payload' if need_json else 'NULL::jsonb'} AS payload, {'pt.page_content' if need_text else 'NULL::text'} AS page_content,
                coalesce(g.connector_ids, '{{}}') AS connector_ids, coalesce(g.record_group_ids, '{{}}') AS record_group_ids,
                coalesce(g.root_record_group_ids, '{{}}') AS root_record_group_ids, {_SCOPE_COLUMNS}
@@ -176,7 +178,7 @@ async def count_filtered(tx: Tx, org: str, collection_id: int, space_id: int, c:
 async def retrieve(tx: Tx, org: str, collection_id: int, space_id: int, ids: list[uuid.UUID]) -> list[VectorPoint]:
     rows = await tx.fetch(
         """/* pipeshub:pgvector.retrieve */
-        SELECT p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, pt.payload, pt.page_content, coalesce(g.connector_ids, '{}') AS connector_ids,
+        SELECT p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.owner_id, p.item_id, p.partition_key, p.item_status, pt.payload, pt.page_content, coalesce(g.connector_ids, '{}') AS connector_ids,
                coalesce(g.record_group_ids, '{}') AS record_group_ids, coalesce(g.root_record_group_ids, '{}') AS root_record_group_ids,
                g.path_ids, g.acl_scope, g.scope_stamp, g.scope_version, g.scope_generation
         FROM retrieval.points p

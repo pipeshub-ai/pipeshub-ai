@@ -27,7 +27,11 @@ class PPTXParser:
             from docling.datamodel.base_models import InputFormat
             from docling.document_converter import DocumentConverter
 
-            self._converter = DocumentConverter(allowed_formats=[InputFormat.PPTX])
+            from app.modules.parsers.pptx.chart_smartart import pptx_format_option
+
+            self._converter = DocumentConverter(
+                allowed_formats=[InputFormat.PPTX], format_options={InputFormat.PPTX: pptx_format_option()}
+            )
         return self._converter
 
     @converter.setter

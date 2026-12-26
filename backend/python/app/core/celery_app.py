@@ -1,4 +1,5 @@
 import os
+import ssl
 import threading
 from typing import Any, Dict, Optional
 
@@ -19,6 +20,7 @@ from app.utils.request_context import (
     new_system_root,
     reset_context,
 )
+from app.utils.store_tls import TLS_MIN_VERSION
 
 # Create the Celery instance at module level
 celery = Celery("drive_sync")
@@ -49,6 +51,24 @@ def _celery_reset_trace_context(task_id: Optional[str] = None, **_: Any) -> None
     if token is not None:
         reset_context(token)
 
+
+def celery_redis_ssl_options(config: RedisConnectionConfig) -> dict[str, Any] | None:
+    """The provider's TLS trust for a Celery connection to the same Redis, or None without TLS.
+
+    A rediss:// URL alone is not enough: kombu then connects without verifying the server, and Celery's result
+    backend refuses to start without ssl_cert_reqs. Neither reads REDIS_TLS_CA_PATH.
+    """
+    if not config.tls:
+        return None
+    options: dict[str, Any] = {
+        "ssl_cert_reqs": ssl.CERT_REQUIRED if config.tls_reject_unauthorized else ssl.CERT_NONE,
+        "ssl_min_version": TLS_MIN_VERSION,
+    }
+    if config.tls_ca_path:
+        options["ssl_ca_certs"] = config.tls_ca_path
+    return options
+
+
 class CeleryApp:
     """Celery application manager"""
 
@@ -76,18 +96,19 @@ class CeleryApp:
         try:
             broker_url = os.getenv("CELERY_BROKER_URL")
             result_backend = os.getenv("CELERY_RESULT_BACKEND")
+            broker_ssl: dict[str, Any] | None = None
+            backend_ssl: dict[str, Any] | None = None
 
             if not (broker_url and result_backend):
                 redis_config = await self.config_service.get_redis_config()
-                provider = get_redis_provider(
-                    RedisConnectionConfig.from_host_port(
-                        host=redis_config.host,
-                        port=redis_config.port,
-                        password=redis_config.password,
-                        db=redis_config.db,
-                        tls=redis_config.tls,
-                    )
+                connection = RedisConnectionConfig.from_host_port(
+                    host=redis_config.host,
+                    port=redis_config.port,
+                    password=redis_config.password,
+                    db=redis_config.db,
+                    tls=redis_config.tls,
                 )
+                provider = get_redis_provider(connection)
                 if provider.is_cluster:
                     raise ValueError(
                         "REDIS_MODE=cluster has no Celery transport (kombu does not "
@@ -95,8 +116,11 @@ class CeleryApp:
                         "CELERY_RESULT_BACKEND to a separate, non-cluster broker."
                     )
                 default_url = provider.connection_url()
-                broker_url = broker_url or default_url
-                result_backend = result_backend or default_url
+                default_ssl = celery_redis_ssl_options(connection)
+                if not broker_url:
+                    broker_url, broker_ssl = default_url, default_ssl
+                if not result_backend:
+                    result_backend, backend_ssl = default_url, default_ssl
                 key_namespace = provider.key_namespace
             else:
                 # CELERY_BROKER_URL / CELERY_RESULT_BACKEND point at a
@@ -114,6 +138,10 @@ class CeleryApp:
                 "timezone": CeleryConfig.TIMEZONE.value,
                 "enable_utc": CeleryConfig.ENABLE_UTC.value,
             }
+            if broker_ssl:
+                celery_config["broker_use_ssl"] = broker_ssl
+            if backend_ssl:
+                celery_config["redis_backend_use_ssl"] = backend_ssl
             if key_namespace:
                 # REDIS_KEY_NAMESPACE (R9): kombu's own `global_keyprefix`
                 # transport option -- never applied as an ioredis-style

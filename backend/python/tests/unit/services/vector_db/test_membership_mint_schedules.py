@@ -288,6 +288,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, holder: dict[str, World]) -> None:
 async def _sweep(monkeypatch: pytest.MonkeyPatch, allow_residual: bool, force: frozenset[str] = frozenset()) -> tuple[Counter, Counter, list[int]]:
     holder: dict[str, World] = {}
     _install(monkeypatch, holder)
+    # The oracle judges membership arrays only. With the scope fields on a skip also needs the stored stamp to equal the projection, which
+    # this world (no stamp graph) never gives, so no schedule would reach a skip and the probe would prove nothing.
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     base = int(os.environ.get("MEMBERSHIP_SCHEDULE_SEED", "20261208"))
     n = int(os.environ.get("MEMBERSHIP_SCHEDULE_WORLDS", "300"))
     outcomes: Counter = Counter()

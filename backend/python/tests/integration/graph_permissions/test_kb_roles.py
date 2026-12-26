@@ -287,6 +287,27 @@ async def test_the_owner_count_counts_users_only(store) -> None:
     assert await store.provider.count_kb_owners(_kb_id("hidden")) == 1
 
 
+async def test_only_active_users_count_as_owners(store) -> None:
+    """A removed or deactivated owner manages nothing. A user stored without either field is active."""
+    people = {
+        "kbr-on": {"isActive": True, "isDisabled": False}, "kbr-old": {}, "kbr-off": {"isActive": True, "isDisabled": True},
+        "kbr-gone": {"isActive": False},
+    }
+    kb, team = "kbr-owned", "kbr-owned-team"
+    nodes = [_org(_node("User", key, userId=f"{key}-m", email=f"{key}@example.com", fullName=key, **state)) for key, state in people.items()]
+    nodes += [_org(app(kb, "owned", connector=KB, app_group="Local Storage", scope="personal")), _org(_node("Teams", team, name=team))]
+    await store.load(nodes, [perm(key, to, role="OWNER") for key in people for to in (kb, team)])
+    provider = store.provider
+
+    assert await provider.count_kb_owners(kb) == 2
+    assert await provider.count_kb_owners(kb, besides=["kbr-off", "kbr-on"]) == 1
+    info = await provider.get_team_owner_removal_info(team, ["kbr-on", "kbr-off"])
+    assert (sorted(info["owners_being_removed"]), info["total_owner_count"], info["inactive_owners"]) == (["kbr-off", "kbr-on"], 2, ["kbr-off"])
+    roles = await provider.get_team_permissions_and_owner_count(team, list(people))
+    assert (roles["owner_count"], sorted(roles["inactive_owners"])) == (2, ["kbr-gone", "kbr-off"])
+    assert roles["permissions"] == dict.fromkeys(people, "OWNER")
+
+
 @pytest.mark.parametrize(("name", "expected"), [
     ("reader-direct-writer-team", "READER"),
     ("writer-direct-reader-team", "WRITER"),

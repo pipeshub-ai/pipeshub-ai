@@ -11,6 +11,7 @@ import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context
 import {
   deactivateUser,
   giveBackProjects,
+  undoHandOver,
   pickHeir,
   settleProjectsForDataDelete,
   userDeletedEvent,
@@ -42,7 +43,7 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
       admins.filter((a) => ids.includes(a._id)) as UserDto[],
   } as never);
   setOAuthTokenRepository({
-    revokeAllForUser: async () => void calls.push('tokens'),
+    revokeAllForUser: async (_u: string, reason?: string) => void calls.push(reason === 'owner_removed' ? 'tokens' : 'tokens, no reason'),
     revokeAgentRegistrationsForUser: async () => void calls.push('agentRegistrations'),
     deleteUnusedCodesForUser: async () => void calls.push('codes'),
   } as never);
@@ -221,6 +222,24 @@ describe('user lifecycle service', () => {
     expect(await giveBackProjects(ORG, U, { handedOverProjects: ['p1'] })).to.deep.equal([]);
     expect(await giveBackProjects(ORG, U, undefined)).to.deep.equal([]);
     expect(calls).to.have.length(1);
+  });
+
+  it('undoHandOver gives the projects back only while the account is still there', async () => {
+    const calls = install([]);
+    const handOver = { heirUserId: A1, handedOverProjects: ['p1'] };
+    let account: { isDeleted: boolean } | null = { isDeleted: true };
+    setUserRepository({ getAny: async () => account } as never);
+    await undoHandOver(ORG, U, handOver);
+    account = null;
+    await undoHandOver(ORG, U, handOver);
+    expect(calls).to.deep.equal([]);
+
+    account = { isDeleted: false };
+    await undoHandOver(ORG, U, { heirUserId: null, handedOverProjects: [] });
+    await undoHandOver(ORG, U, { heirUserId: A1, handedOverProjects: [] });
+    expect(calls).to.deep.equal([]);
+    await undoHandOver(ORG, U, handOver);
+    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1`]);
   });
 
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {

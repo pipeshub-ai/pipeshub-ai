@@ -28,6 +28,9 @@ import {
 /** Domain separation: a signature made for anything else can never pass as a license. */
 export const LICENSE_SIGNING_PREFIX = 'pipeshub-license/v1\n';
 
+/** Another prefix than a license's, so neither signature can ever stand in for the other. */
+export const INSTALL_SIGNING_PREFIX = 'pipeshub-install/v1\n';
+
 const MESSAGES: Record<LicenseErrorReason, string> = {
   MALFORMED: 'This is not a valid license file',
   UNSUPPORTED_FORMAT:
@@ -48,6 +51,8 @@ const MESSAGES: Record<LicenseErrorReason, string> = {
     "This license is for a different web address than this server's",
   WRONG_INSTALL:
     'This license is bound to an installation, and this installation has no install ID yet or a different one. Use the license PipesHub issued for this installation.',
+  CLOCK_AHEAD:
+    'This license has not ended, but this installation last checked its license at a later time than the server clock shows now, so the clock was probably wrong then. Check the server clock, stop PipesHub, delete the stored value /services/licence/clock, and start it again.',
 };
 
 /** A 400 whose code (`HTTP_LICENSE_<REASON>`) names the reason, so a client can word it in its own language. */
@@ -99,6 +104,16 @@ export function canonicalJson(value: unknown): string {
 
 export const licenseSigningInput = (license: LicensePayload): Buffer =>
   Buffer.from(LICENSE_SIGNING_PREFIX + canonicalJson(license), 'utf8');
+
+/** What the billing service signs when an install registers: the ID it gives out and the challenge it was sent. */
+export const installSigningInput = (
+  installId: string,
+  challenge: string,
+): Buffer =>
+  Buffer.from(
+    INSTALL_SIGNING_PREFIX + canonicalJson({ challenge, installId }),
+    'utf8',
+  );
 
 const firstIssue = (error: {
   issues: Array<{ path: PropertyKey[]; message: string }>;
@@ -163,14 +178,14 @@ export function parseLicenseInput(input: unknown): SignedLicense {
  * Any trusted key may match (`keyId` is only the issuer's label); a garbled signature is a mismatch, never a throw.
  * Ed25519 only, whatever key reaches here: with a null algorithm Node would verify RSA or ECDSA signatures too.
  */
-export function verifyLicenseSignature(
-  file: SignedLicense,
+export function verifySignature(
+  input: Buffer,
+  encoded: string,
 ): 'ok' | 'NO_TRUSTED_KEY' | 'BAD_SIGNATURE' {
   const keys = trustedLicenseKeys();
   if (keys.length === 0) return 'NO_TRUSTED_KEY';
-  if (!/^[A-Za-z0-9_-]+$/.test(file.signature)) return 'BAD_SIGNATURE';
-  const input = licenseSigningInput(file.license);
-  const signature = Buffer.from(file.signature, 'base64url');
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return 'BAD_SIGNATURE';
+  const signature = Buffer.from(encoded, 'base64url');
   const matches = (key: KeyObject): boolean => {
     try {
       return (
@@ -211,7 +226,10 @@ export function checkLicense(
   { purpose = 'install' }: { purpose?: 'install' | 'stored' } = {},
 ): VerifiedLicense {
   const file = parseLicenseInput(input);
-  const signature = verifyLicenseSignature(file);
+  const signature = verifySignature(
+    licenseSigningInput(file.license),
+    file.signature,
+  );
   if (signature !== 'ok') throw new LicenseError(signature);
 
   const verified = toVerifiedLicense(file);

@@ -125,6 +125,23 @@ describe('owner records', () => {
     ).to.deep.equal([false, false, false, false]);
   });
 
+  it('withholds a call whose sources hold the entry a worker leaves for what it could not name', () => {
+    const run = new RunReads();
+    run.add(
+      [
+        recorded('c-cut', {
+          knownRecordIds: ['rec-open'],
+          toolRecords: [{ trimmed: true }],
+        }),
+        recorded('c-whole', { knownRecordIds: ['rec-open'] }),
+      ],
+      RUN,
+    );
+    const lost = new OwnerRecords(access(['rec-open']), run);
+    expect(lost.withheld('c-cut')).to.equal(true);
+    expect(lost.withheld('c-whole')).to.equal(false);
+  });
+
   it('withholds a call run beside the one that recorded an unreadable record, whose result came first', () => {
     const run = new RunReads();
     run.add(

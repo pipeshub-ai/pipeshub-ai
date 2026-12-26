@@ -1446,6 +1446,7 @@ describe('Connector Routes - handler coverage', () => {
         { path: '/:connectorId/config/auth', method: 'put' },
         { path: '/:connectorId/config/filters-sync', method: 'put' },
         { path: '/:connectorId/name', method: 'put' },
+        { path: '/:connectorId/records-when-off', method: 'put' },
         { path: '/:connectorId/oauth/authorize', method: 'get' },
         { path: '/oauth/callback', method: 'get' },
         { path: '/:connectorId/filters', method: 'get' },

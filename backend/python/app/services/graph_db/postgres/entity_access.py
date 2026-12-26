@@ -18,6 +18,7 @@ from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
+from app.services.graph_db.common.app_visibility import sql_app_served
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY
 from app.services.graph_db.common.team_grant_role import TEAM_GRANT_ROLES
 from app.services.graph_db.common.utils import (
@@ -433,7 +434,8 @@ class EntityAccessMixin(PgBase):
                   UNION SELECT unnest($7::text[])
                   UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND __L_OF_ORG__ AND l.doc->>'accessLimit' IS NOT NULL)
                 AND __A_OF_ORG__ AND (a.doc->>'accessLimit' IS NULL OR __LIMIT_ADMITS__)
-                AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""".replace(
+                AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) AND __A_SERVED__ ORDER BY a.id""".replace(
+                                      "__A_SERVED__", sql_app_served("a")).replace(       # only a connector the gate serves: hidden ones take no search slots
                                       "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace(       # a limited app: whom its limit admits, whatever edges exist
                                       "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
                                   org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, _, cid in principals if cid], want, skip, user_id)

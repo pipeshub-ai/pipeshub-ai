@@ -243,16 +243,29 @@ LOW_QUANTILE = 0.1
 # the per-unit first-byte wait is read at a high quantile, not the maximum: one noisy sample cannot price every later repository
 PER_UNIT_QUANTILE = 0.9
 SLACK = 2.0  # a host a little slower than anything observed is alive: the limit is twice the worst expectation
+# A chunk's server builds its pack (delta compression) before the first byte, in time proportional to its wants: measured live,
+# 3.84 s for 9,333 wants and 8.72 s for 21,284 (0.41 ms each). A prior like the others; the account's own p90 replaces it when slower.
+PRIOR_FIRST_BYTE_PER_WANT_S = 0.5e-3
+# The fewest wants whose first byte prices a want: at the prior that is 0.5 s of pack build, above round-trip jitter. A smaller
+# chunk's first byte is latency, and divided by a handful of wants it would price every later chunk.
+MIN_WANTS_TO_PRICE = 1_000
 
 
 def first_byte_limit_s(
-    observed: ObservedRates, units: int, size_kb: float | None = None, *, first_listing: bool = False
+    observed: ObservedRates, units: int, size_kb: float | None = None, *, first_listing: bool = False,
+    kind: Literal["listing", "chunk"] = "listing",
 ) -> float:
     """How long a fetch may take to show its first received byte. The server enumerates before it sends, so the wait grows
     with the work (``units``: tree entries of a listing, wants of a chunk): the account's p99 of the first-byte times plus
-    the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints."""
+    the p99 of the extra wait per unit it has shown beyond its fastest. Never a function of anything the host prints.
+
+    A chunk is priced per want (never by what a listing's tree entries taught), at least at the prior, and never below the
+    slowest honest first byte the priors measure."""
     # the worst first byte seen (not a percentile of a few samples: a loaded host shows up as an outlier, not as a tail)
     base = observed.estimate("connect_s", PRIOR_FIRST_BYTE_S, 1.0)
+    if kind == "chunk":
+        per_want = max(PRIOR_FIRST_BYTE_PER_WANT_S, observed.estimate("first_byte_per_want_s", 0.0, PER_UNIT_QUANTILE))
+        return max(SLACK * (base + max(units, 0) * per_want), SLACK * PRIOR_FIRST_BYTE_S)
     per_unit = observed.estimate("first_byte_per_unit_s", 0.0, PER_UNIT_QUANTILE)
     wait = max(units, 0) * per_unit
     if first_listing or size_kb is not None:
@@ -300,6 +313,7 @@ class Limits(NamedTuple):
 def fetch_limits(
     observed: ObservedRates, *, units: int, expected_bytes: float, key: str, factor: float = 1.0, kill_bps: float | None = None,
     size_kb: float | None = None, first_listing: bool = False, first_byte_cap_s: float | None = None,
+    kind: Literal["listing", "chunk"] = "listing",
 ) -> Limits:
     """The limits of one fetch. ``factor`` is what earlier kills taught (doubling per kill). Both limits grow with it: the
     data deadline up to the slowest honest case measured for these bytes (the priors), and the first-byte wait up to that same
@@ -308,7 +322,7 @@ def fetch_limits(
     is also a rate sample (``observe_fetch``): the retry's deadline is then the bytes over that real rate, which is what
     lets a slow honest link finish. With the first-byte wait, the data deadline bounds what a hostile host can cost."""
     f = max(factor, 1.0)
-    base = first_byte_limit_s(observed, units, size_kb, first_listing=first_listing)
+    base = first_byte_limit_s(observed, units, size_kb, first_listing=first_listing, kind=kind)
     data = data_deadline_s(observed, expected_bytes, key, kill_bps)
     worst = SLACK * (max(expected_bytes, 0.0) / PRIOR_LOW_THROUGHPUT_BPS + PRIOR_FIRST_BYTE_S)
     grown = min(data * f, max(data, worst))
@@ -334,8 +348,10 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
     if fetch.first_progress_s is not None:
         fastest = observed.estimate("connect_s", fetch.first_progress_s, 0.0)
         observed.observe("connect_s", fetch.first_progress_s)
-        if fetch.units > 0:
-            observed.observe("first_byte_per_unit_s", max(0.0, fetch.first_progress_s - fastest) / fetch.units)
+        if fetch.units >= (MIN_WANTS_TO_PRICE if fetch.kind == "chunk" else 1):
+            # the wait beyond the fastest first byte seen before (a full sync's listing, so a first chunk teaches its pack build)
+            per_unit = max(0.0, fetch.first_progress_s - fastest) / fetch.units
+            observed.observe("first_byte_per_want_s" if fetch.kind == "chunk" else "first_byte_per_unit_s", per_unit)
         if fetch.kind == "chunk":
             observed.observe("build_s", 0.0)
     fixed_work_s = observed.estimate("after_first_byte_s", 0.0, 0.0)  # the fastest seen before this fetch

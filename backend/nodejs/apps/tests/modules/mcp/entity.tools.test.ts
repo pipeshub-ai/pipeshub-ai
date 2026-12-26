@@ -349,6 +349,18 @@ describe('MCP entity tools', () => {
         .to.equal('Children 1-50:\n\nNext: pipeshub_get_record_content(mode="navigate", page=2) for more')
     })
 
+    it('continues a whole page whose rows were shortened to fit, leaving the note on it as written', () => {
+      // As the query service writes it: the header counts every row of the page, so the next one is a page number.
+      const note = '(Some rows are shortened so that all of this page fits; open a row to see all its details.)'
+      const rows = Array.from({ length: 200 }, (_, i) => `- [record/TICKET] Story ${i} | record_id=r${i}`).join('\n')
+      const out = rewriteGuidance(
+        `Children 1-200 of 454:\n${rows}\n${note}\n\nNext: navigate(node_id="x", cursor="abc") for more`,
+        { limit: '200' },
+      )
+      expect(out).to.contain(note)
+      expect(out).to.contain('pipeshub_get_record_content(mode="navigate", nodeId="x", page=2, limit=200) for more')
+    })
+
     it('repeats the page size and filters of the listing in a page hint, not in a child hint', () => {
       const listing = { limit: '100', depth: '2', nodeTypes: ['record'], createdAfter: '2026-01-01' }
       const text = 'Children 1-100 of 300:\n\nNext: navigate(node_id="c1") to open a child | navigate(node_id="x", cursor="abc") for more'

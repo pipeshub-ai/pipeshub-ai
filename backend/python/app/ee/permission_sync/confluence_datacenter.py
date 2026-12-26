@@ -623,7 +623,7 @@ class ConfluenceDataCenterPermissionsMixin:
                 # Update batch in database
                 if records_with_permissions:
                     await self.data_entities_processor.on_new_records(records_with_permissions)
-                    self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
+                    self.logger.debug(f"Updated permissions for {len(records_with_permissions)} content items")
 
             except Exception as batch_error:
                 self.logger.error(f"Failed to process titles batch: {error_text(batch_error)}")
@@ -691,7 +691,7 @@ class ConfluenceDataCenterPermissionsMixin:
 
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     if response and response.status == HttpStatusCode.NOT_FOUND.value:
-                        self.logger.info(f"Content {content_id} not found (likely deleted), skipping permission sync")
+                        self.logger.debug(f"Content {content_id} not found (likely deleted), skipping permission sync")
                         continue
                     self.logger.warning(
                         f"Failed to fetch content {content_id}: "
@@ -1238,7 +1238,7 @@ class ConfluenceDataCenterPermissionsMixin:
 
             # Save to database (empty members list)
             await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info("Created a pseudo-group for a user without email")
+            self.logger.debug("Created a pseudo-group for a user without email")
 
             return pseudo_group
 

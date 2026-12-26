@@ -917,6 +917,64 @@
   ],
   "type": "counter"
  },
+ "pipeshub_llm_cache_calls": {
+  "labels": [
+   "route",
+   "model",
+   "reported"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_llm_cache_input_cost_tokens": {
+  "labels": [
+   "route",
+   "model"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_llm_cache_prompt_tokens": {
+  "labels": [
+   "route",
+   "model",
+   "kind"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_llm_cache_sender_samples_dropped": {
+  "labels": [
+   "reason"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_llm_cache_shareable_first_calls": {
+  "labels": [
+   "provider",
+   "model",
+   "route",
+   "tool_set"
+  ],
+  "type": "counter"
+ },
+ "pipeshub_llm_call_gap_seconds": {
+  "buckets": [
+   10.0,
+   30.0,
+   60.0,
+   120.0,
+   300.0,
+   600.0,
+   1800.0,
+   3600.0,
+   7200.0,
+   21600.0,
+   86400.0,
+   Infinity
+  ],
+  "labels": [
+   "route"
+  ],
+  "type": "histogram"
+ },
  "pipeshub_membership_refused_mark": {
   "labels": [
    "result"

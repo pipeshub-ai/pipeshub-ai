@@ -456,6 +456,8 @@ export interface UpdateAgentApiResponse {
   message?: string;
   /** The version this save published; null for a draft save or a failed publish. */
   version?: AgentVersionSummary | null;
+  /** Set when an admin changed a service account agent's tools: whether that save also confirmed them. */
+  toolsConfirmed?: boolean;
 }
 
 /** GET /api/v1/knowledgeBase/ — list envelope (builder). */

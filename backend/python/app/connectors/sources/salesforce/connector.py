@@ -6543,10 +6543,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         try:
             await self._reinitialize_token_if_needed()
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Salesforce records")
+            self.logger.debug(f"Starting reindex for {len(records)} Salesforce records")
 
             if not self.data_source:
                 raise Exception("Salesforce client not initialized. Call init() first.")
@@ -6588,7 +6588,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if to_reindex:
                 await self.data_entities_processor.reindex_existing_records(to_reindex)
 
-            self.logger.info(
+            self.logger.debug(
                 "Reindex complete: %s updated, %s reindexed as-is",
                 len(records) - len(to_reindex),
                 len(to_reindex),

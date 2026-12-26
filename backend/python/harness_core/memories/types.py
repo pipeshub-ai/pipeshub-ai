@@ -30,6 +30,8 @@ class RecalledMemory:
     content: str
     # The host's label (P2.5a ``PipeshubTurnLabel`` for PipesHub), opaque here.
     label: Mapping[str, JsonValue] = field(default_factory=dict[str, "JsonValue"])
+    # When the host learned it, epoch milliseconds; None from a host that does not send it yet.
+    learned_at: int | None = None
 
 
 @dataclass(frozen=True)
