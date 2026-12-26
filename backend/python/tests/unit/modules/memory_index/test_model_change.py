@@ -1,4 +1,4 @@
-"""A model change rebuilds the memory projection even when memory is the only managed collection (QA-V13-5)."""
+"""A model change rebuilds the memory projection even when memory is the only managed collection."""
 from __future__ import annotations
 
 import logging
@@ -17,6 +17,9 @@ class _NewModel:
 
     async def embed(self, texts) -> list[list[float]]:
         return [[1.0 + i / 100.0] * 16 for i, _ in enumerate(texts)]
+
+    async def embed_query(self, text) -> list[float]:
+        return [1.0] * 16
 
 
 async def test_a_model_change_with_only_memory_held_drops_it_and_the_projector_refills_it_for_the_new_model() -> None:

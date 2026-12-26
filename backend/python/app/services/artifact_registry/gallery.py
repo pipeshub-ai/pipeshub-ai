@@ -174,12 +174,13 @@ class ArtifactGalleryService:
         # shortcut: every matching file is read for each page; ask the stores for it if one person's files run to many
         # thousands.
         opened: dict[str, ArtifactListItem] = {}
-        read = 0
+        met: set[str] = set()
+        skip = 0
         while True:
             rows, _ = await self._graph.list_accessible_artifacts(
                 user_id=user_key,
                 org_id=actor.org_id,
-                skip=read,
+                skip=skip,
                 limit=_LIST_BATCH,
                 search=query.search,
                 artifact_types=artifact_types,
@@ -190,12 +191,19 @@ class ArtifactGalleryService:
                 sort_order=sort_order,
                 ownership="all",
             )
-            for item in await self._opened(user_key, actor, rows or []):
-                # A file made while the batches are read moves the rest along: one is met twice at most.
-                _ = opened.setdefault(item.artifact_id, item)
-            read += len(rows or [])
-            if len(rows or []) < _LIST_BATCH:
+            rows = rows or []
+            ids = [str(row["id"]) for row in rows]
+            # Files deleted or made while the batches are read move the rest along. Each batch begins with the last row
+            # of the one before; one that holds no row met before may begin too far on, so the scan steps back.
+            if skip > 0 and met.isdisjoint(ids):
+                skip = max(skip - _LIST_BATCH, 0)
+                continue
+            for item in await self._opened(user_key, actor, [row for row in rows if str(row["id"]) not in met]):
+                opened[item.artifact_id] = item
+            met.update(ids)
+            if len(rows) < _LIST_BATCH:
                 break
+            skip += len(rows) - 1
         tabs = {
             "all": list(opened.values()),
             "mine": [item for item in opened.values() if item.role == "OWNER"],

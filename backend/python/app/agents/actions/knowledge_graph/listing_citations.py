@@ -26,7 +26,7 @@ from .ops.results import dedupe_append_tool_records
 from .views import _compact_date
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
 
@@ -69,9 +69,15 @@ async def cite_listed_records(
     graph_provider: Any,  # noqa: ANN401
     org_id: str,
     facts: Mapping[str, str],
+    shown: Callable[[Mapping[str, str]], Mapping[str, str]] | None = None,
 ) -> dict[str, str]:
     """Give each record in *facts* (Record ID -> what the listing says about it)
     a Citation ID. Returns Record ID -> Citation ID.
+
+    A listing that may shorten what it shows passes *shown*: it is called with
+    the Citation IDs, once they are known, and returns the facts as the listing
+    then printed them, which the citations quote instead. A record it does not
+    return was left out of the listing and is not cited.
 
     Only ever called with records the listing already checked the user may
     open. Returns nothing when the records cannot be loaded; the listing is
@@ -112,10 +118,6 @@ async def cite_listed_records(
     listed = {rid: doc for rid, doc in listed.items() if urls[rid]}
     if not listed:
         return {}
-    from app.modules.agents.privacy.ledger import note_shown
-
-    # A citation quotes the listing's facts about each of these records.
-    note_shown(records=list(listed))
     await attach_connector_instance_names(graph_provider, listed.values(), connection_sources_of(state.get("filters")))
     await learn_app_types(graph_provider, [doc.get("connectorId") for doc in listed.values()])
 
@@ -125,5 +127,14 @@ async def cite_listed_records(
     # A record listed again keeps one copy that quotes every listing: its Citation
     # ID is the same, and the answer may cite what either listing said (an amount
     # one matched, the entity another connected it to).
+    refs = {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}
+    if shown is not None:
+        printed = shown(refs)
+        listed = {rid: {**doc, LISTED_FACTS_KEY: printed[rid]} for rid, doc in listed.items() if rid in printed}
+        refs = {rid: ref for rid, ref in refs.items() if rid in listed}
+    from app.modules.agents.privacy.ledger import note_shown
+
+    # A citation quotes the listing's facts about each of these records.
+    note_shown(records=list(listed))
     state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(listed.values()))
-    return {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}
+    return refs

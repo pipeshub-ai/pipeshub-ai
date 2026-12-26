@@ -1,0 +1,57 @@
+import type { RetractedQuestion, UserTurn } from '../ports/conversation-writer';
+import { notLastAnswer, type AdmitRunCommand } from './admission';
+import { keepsTypedOnly } from './commands';
+import type { RunInputSnapshot } from './execution';
+
+/**
+ * The turn and the run input a regenerate asks its stored question with, never the browser's copy of it. Another
+ * person's question is asked only as it was made ready for whoever asks now (`AdmitRunCommand.regenerate.asked`);
+ * one that was not, or a question other than the one made ready, is refused.
+ */
+export function turnAskedAgain(
+  command: Pick<AdmitRunCommand, 'actorId' | 'input' | 'regenerate'>,
+  { questionId, askedBy, ...stored }: RetractedQuestion,
+  ownerId: string,
+): { turn: UserTurn; input: RunInputSnapshot } {
+  const asked = command.regenerate?.asked;
+  if (
+    asked === undefined
+      ? (askedBy ?? ownerId) !== command.actorId
+      : asked.questionId !== questionId
+  )
+    throw notLastAnswer();
+  const { appliedFilters: _stored, filesPutBy, ...rest } = stored;
+  const files = new Set(asked?.attachments.map((file) => file.recordId));
+  const keptFiles = filesPutBy?.filter((file) => files.has(file.recordId));
+  const question: UserTurn =
+    asked === undefined
+      ? stored
+      : {
+          ...rest,
+          query: asked.query,
+          attachments: asked.attachments,
+          ...(asked.appliedFilters !== undefined
+            ? { appliedFilters: asked.appliedFilters }
+            : {}),
+          ...(keptFiles?.length ? { filesPutBy: keptFiles } : {}),
+        };
+  const expanded = command.regenerate?.query;
+  return {
+    turn: { ...question, chatMode: command.input.model.chatMode },
+    input: {
+      ...command.input,
+      // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX), from the stored words.
+      query:
+        keepsTypedOnly(question.command) &&
+        expanded !== undefined &&
+        question.query === stored.query
+          ? expanded
+          : question.query,
+      attachments: question.attachments,
+      ...(question.command !== undefined ? { command: question.command } : {}),
+      ...(question.appliedFilters !== undefined
+        ? { appliedFilters: question.appliedFilters }
+        : {}),
+    },
+  };
+}

@@ -167,6 +167,10 @@ async def test_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped
     await cases.case_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(await make_store())
 
 
+async def test_a_holder_an_older_build_resaved_owes_its_connector_a_full_sync(make_store) -> None:
+    await cases.case_a_holder_an_older_build_resaved_owes_its_connector_a_full_sync(await make_store())
+
+
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:
     await cases.case_concurrent_worlds(make_store)
 

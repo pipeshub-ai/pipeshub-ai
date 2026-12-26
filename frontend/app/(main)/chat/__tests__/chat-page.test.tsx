@@ -147,9 +147,9 @@ vi.mock('../share-adapter', () => ({
   toChatSharedMembers: (sharedWith: unknown) => getSharedMembers(sharedWith),
 }));
 vi.mock('@/app/components/share', () => ({
-  ShareSidebar: ({ open, initialSearch }: { open: boolean; initialSearch?: string }) =>
+  ShareSidebar: ({ open, initialSearch, headerContent }: { open: boolean; initialSearch?: string; headerContent?: React.ReactNode }) =>
     open ? (
-      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''} />
+      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''}>{headerContent}</div>
     ) : null,
   ShareHeaderGroup: ({ members, onShareClick }: { members: { name: string }[]; onShareClick: () => void }) => (
     <div>
@@ -220,7 +220,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 }));
 
 import ChatPage from '../page';
-import { chatExtension, useAuthStore } from '@/config';
+import { chatExtension, chatSlots, useAuthStore } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
@@ -622,20 +622,23 @@ describe('Chat page — new chat', () => {
 });
 
 describe('Chat page — opening a conversation', () => {
+  /** The chat's loader, by its words: the page has other status regions, which wait empty for theirs. */
+  const loader = () => screen.queryByText('Loading…', { selector: '[role="status"]' });
+
   it('shows a loader until the history arrives, then the messages', async () => {
     let resolve: (v: ReturnType<typeof conversationDetail>) => void = () => {};
     fetchConversation.mockImplementation(() => new Promise((r) => { resolve = r; }));
 
     renderPage('conversationId=conv-1');
 
-    expect(screen.getByRole('status').textContent).toBe('Loading…');
+    expect(loader()).toBeTruthy();
     await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.anything()));
 
     await act(async () => resolve(conversationDetail()));
 
     expect(await screen.findByText('How many vacation days do I get?')).toBeTruthy();
     expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(loader()).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
     // The pane header names the chat, from the loaded conversation when the sidebar has no row for it.
     expect(screen.getByText('Vacation')).toBeTruthy();
@@ -1141,6 +1144,45 @@ describe('Chat page — opening a conversation', () => {
     expect(screen.getByRole('dialog', { name: 'Share conversation' })).toBeTruthy();
   });
 
+  describe("the project's access, in the Share panel", () => {
+    const inProject = (isOwner = true) => {
+      const detail = conversationDetail({ isOwner });
+      return { ...detail, conversation: { ...detail.conversation, projectId: 'p1', projectVisibility: 'project' } };
+    };
+    const openShare = async () => {
+      await screen.findByText('You get 25 days a year.');
+      fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    };
+    beforeEach(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never));
+
+    it('is there for the owner of a project chat', async () => {
+      fetchConversation.mockResolvedValue(inProject());
+      renderPage('conversationId=conv-1');
+      await openShare();
+      expect((await screen.findByRole('combobox', { name: 'People in this project' })).textContent).toBe('Can view');
+    });
+
+    it('is not there for a chat in no project', async () => {
+      fetchConversation.mockResolvedValue(conversationDetail());
+      renderPage('conversationId=conv-1');
+      await openShare();
+      await act(async () => {});
+      expect(screen.getByRole('dialog', { name: 'Share conversation' }).childElementCount).toBe(0);
+    });
+
+    it('is not there for someone else, even one an edition lets share', async () => {
+      const access = chatSlots.useChatAccess;
+      const sharing = vi.spyOn(chatSlots, 'useChatAccess').mockImplementation((slotId) => ({ ...access(slotId), canShare: true }));
+      fetchConversation.mockResolvedValue(inProject(false));
+      renderPage('conversationId=conv-1');
+      await openShare();
+      await act(async () => {});
+      expect(screen.getByRole('dialog', { name: 'Share conversation' }).childElementCount).toBe(0);
+      cleanup();
+      sharing.mockRestore();
+    });
+  });
+
   it('PR1-DK-1: no "Continue privately" while the server says the deployment cannot serve it', async () => {
     fetchConversation.mockResolvedValue(conversationDetail({ isOwner: false, isShared: true }));
     renderPage('conversationId=conv-1');
@@ -1273,7 +1315,7 @@ describe('Chat page — opening a conversation', () => {
     renderPage('conversationId=conv-1');
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    await waitFor(() => expect(loader()).toBeNull());
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastError.mock.calls[0][0]).toBe('Server error');
   });
@@ -1288,7 +1330,7 @@ describe('Chat page — opening a conversation', () => {
     expect(toastError).toHaveBeenCalledWith(
       "We couldn't open this conversation. Refresh the page to try again.",
     );
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(loader()).toBeNull();
   });
 
   it('stays quiet about the conversation when the whole server is unreachable', async () => {
@@ -1299,7 +1341,7 @@ describe('Chat page — opening a conversation', () => {
     renderPage('conversationId=conv-1');
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    await waitFor(() => expect(loader()).toBeNull());
     expect(toastError).not.toHaveBeenCalled();
   });
 

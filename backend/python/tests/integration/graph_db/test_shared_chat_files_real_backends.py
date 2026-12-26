@@ -16,6 +16,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.shared_chats import SharedChats
 
@@ -35,6 +36,7 @@ async def test_a_shared_chats_files_open_while_the_chat_opens(backend: str, monk
         if (disconnect := getattr(graph, "disconnect", None)) is not None:
             cleanup.push_async_callback(disconnect)
         world = ChatFiles(graph, f"org-{uuid.uuid4().hex[:10]}")
+        await cleanup.enter_async_context(org_document(graph, world.org))
         cleanup.push_async_callback(world.remove)
         await world.seed()
         await check(world, SharedChats(monkeypatch))

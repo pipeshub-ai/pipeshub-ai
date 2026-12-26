@@ -3,8 +3,9 @@
 A record delete removes its text from the org's conversations and agent journal as it happens: ``deleteRecord``
 inline, and a connector or knowledge base delete through the intent it records before its graph cascade
 (``app.connectors.services.conversation_redaction_intents``). Each batch first settles a page of the intents a delete
-could not settle itself, which name their records whatever the graph holds now, in key order from where the last
-page ended; it then sweeps a page too, so intents that stay due while their delete runs never hold the sweep back.
+could not settle itself (their records' text, or their stored model results), which name their records whatever the graph
+holds now, in key order from where the last page ended; it then sweeps a page too, so intents that stay due while their
+delete runs never hold the sweep back.
 
 Then it sweeps for what no delete named: records deleted before this existed, a record delete whose redaction ran out
 of retries, a fork that copied a citation while its record's redaction ran, and a run that wrote a record's text into
@@ -24,6 +25,7 @@ delete's own records are never left to this guard: its intent names them.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -32,6 +34,7 @@ from app.connectors.services.conversation_redaction_intents import (
     due_entries,
     settle_entry,
 )
+from app.connectors.services.paid_results_cleanup import PURGE_SECONDS
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
     gone_record_ids,
@@ -119,12 +122,17 @@ class ConversationRecordRedactionTask:
                 ctx.raw_config_service, now_ms=ctx.now_ms, limit=INTENTS_PER_BATCH, org_id=self._only_org,
                 after=intents_after if isinstance(intents_after, str) else None,
             )
+            clock = asyncio.get_running_loop().time
+            stop, settled = clock() + PURGE_SECONDS, 0
             for key, entry in due:
                 result.deleted += await settle_entry(
                     ctx.raw_config_service, graph, key, entry, self._transport, dry_run=ctx.dry_run,
                 )
-            if len(due) >= INTENTS_PER_BATCH:
-                more_intents = due[-1][0]
+                settled += 1
+                if clock() >= stop:
+                    break      # a slow storage purge: the rest go in the next batch, inside the runner's limit for one
+            if settled < len(due) or settled >= INTENTS_PER_BATCH:
+                more_intents = due[settled - 1][0]
         # A cursor already in the discovery walk, from a release without the unfinished walk, is past it.
         unfinished = cursor.pop("unfinished", True if "org" in cursor else None)
         if swept:

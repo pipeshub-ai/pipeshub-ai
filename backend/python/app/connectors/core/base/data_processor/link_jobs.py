@@ -32,6 +32,7 @@ from app.connectors.core.base.data_processor.link_catchup import (
     BACKFILL_STARTED_AT,
     CURSOR_KIND,
     CatchUp,
+    ensure_written,
 )
 from app.connectors.core.base.data_processor.link_catchup import (
     marker_id as cursor_id,
@@ -241,7 +242,9 @@ class LinkReconciler:
             fresh = {}
             if done:
                 state["linkKeysBackfilledAt"] = self.clock_ms()
-            await self.provider.batch_upsert_nodes([state], "linkStates")
+            # Taken as written, a refused marker loses the walk's start or done mark, and the walk moves on past it.
+            ensure_written("the link backfill marker",
+                           result=await self.provider.batch_upsert_nodes([state], "linkStates"))
             if done:
                 return BackfillStep(done=True, pages=read)
         return BackfillStep(done=False, pages=pages)

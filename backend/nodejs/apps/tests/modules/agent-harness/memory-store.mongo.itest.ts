@@ -37,7 +37,7 @@ describe('governed memory on a MongoDB replica set (P7.3)', function () {
     return () => stub.restore();
   });
 
-  it('QA-CIT3b2-2: citationsByIds reads through the org_cited_citation index, not the org\'s memories', async () => {
+  it('citationsByIds reads through the org_cited_citation index, not the org\'s memories', async () => {
     const store = await fresh();
     await AgentMemoryModel.insertMany(
       Array.from({ length: 2000 }, (_, i) => ({

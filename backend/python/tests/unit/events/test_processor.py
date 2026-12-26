@@ -608,6 +608,26 @@ class TestProcessPdfWithDoclingEvents:
         assert raised.value is stop
         assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TERMINAL
 
+    @pytest.mark.asyncio
+    async def test_a_provider_that_cannot_serve_now_passes_through_with_its_wait(self) -> None:
+        """As DOCLING_FAILED it became 'Docling failed after parsing completed', which names no wait and spends an attempt."""
+        from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
+        from app.services.llm_gateway.gateway import RateLimited
+
+        limited = RateLimited("slow down", provider="p", retry_after=120.0)
+        proc, _, _gp, _ = _make_processor()
+        proc.docling_client = AsyncMock()
+        proc.docling_client.parse_pdf_batched.return_value = MagicMock()
+        proc.docling_processor = AsyncMock()
+        proc.docling_processor.create_blocks.side_effect = limited
+
+        with pytest.raises(RateLimited) as raised:
+            await _collect(proc.process_pdf_with_docling(
+                recordName="test.pdf", recordId="rec-1", pdf_binary=b"pdf-content", virtual_record_id="vr-1",
+            ))
+
+        assert provider_rate_limit_wait(raised.value) == 120.0
+
 
 # ===========================================================================
 # Processor.process_pdf_with_pdf_plumber

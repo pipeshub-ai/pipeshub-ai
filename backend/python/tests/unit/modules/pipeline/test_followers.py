@@ -7,7 +7,16 @@ import pytest
 
 from app.config.constants.arangodb import ProgressStatus
 from app.models.blocks import SemanticMetadata
-from app.modules.pipeline.followers import RevisionState, SettleResult
+from app.modules.pipeline.coordinator import FollowerRedrive
+from app.modules.pipeline.followers import (
+    OWED_GIVE_UP_MS,
+    OWED_RETRY_CAP_MS,
+    SWEEP_FAILURES_IN_A_ROW,
+    RepresentativePicker,
+    RevisionState,
+    SettleResult,
+)
+from app.modules.pipeline.models import FollowerJob
 from app.modules.pipeline.stages.classify import (
     RESOLUTION_SNAPSHOT_KEY,
     classification_output,
@@ -236,3 +245,149 @@ async def test_an_output_that_resolved_nothing_settles_a_copy_with_no_twin_witho
     assert world.resolver_calls == 0
     assert ("copy-000", "classify") in world.outputs
     assert "classifyOwed" not in _row(world)
+
+
+@pytest.mark.asyncio
+async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    world = World(copies=0)
+    world.add_copy("copy-a", rev="rev-bad", stages=("classify", "entities"))
+    world.add_copy("copy-b", rev="rev-good", stages=("classify", "entities"))
+    world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
+    asked: list[tuple[str, str]] = []
+
+    async def redrive(vrid: str, rev: str, stage: str, representative: object, *, org_id: str) -> FollowerRedrive:
+        asked.append((rev, stage))
+        if rev == "rev-bad":
+            raise RuntimeError(stage)
+        return FollowerRedrive.CLAIMED
+
+    world.redriver.redrive_for_followers = redrive  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="classify"):
+        await world.sweep.run_org("org-1")
+    assert asked == [("rev-bad", "classify"), ("rev-good", "classify"), ("rev-bad", "entities"), ("rev-good", "entities")]
+    # Each has its own line, the raised one too.
+    lines = [r for r in caplog.records if r.getMessage().startswith("followers.visit_failed")]
+    assert [(getattr(r, "virtual_record_id", None), getattr(r, "stage", None)) for r in lines] == [("vr-1", "classify"), ("vr-1", "entities")]
+
+
+def _failing_world(revs: list[str], *, bad: str) -> tuple[World, list[str]]:
+    """One due copy per revision, in this order; a redrive of a revision that starts with ``bad`` raises."""
+    world = World(copies=0)
+    for index, rev in enumerate(revs):
+        world.add_copy(f"copy-{index}", rev=rev)
+    world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
+    asked: list[str] = []
+
+    async def redrive(vrid: str, rev: str, stage: str, representative: object, *, org_id: str) -> FollowerRedrive:
+        asked.append(rev)
+        if rev.startswith(bad):
+            raise RuntimeError(rev)
+        return FollowerRedrive.CLAIMED
+
+    world.redriver.redrive_for_followers = redrive  # type: ignore[method-assign]
+    return world, asked
+
+
+@pytest.mark.asyncio
+async def test_a_copy_behind_a_page_of_failing_ones_is_visited_by_the_next_pass() -> None:
+    world, asked = _failing_world(["bad-1", "bad-2", "good"], bad="bad")
+    world.sweep._page = 2
+    now = world.clock.now_ms
+    with pytest.raises(RuntimeError, match="bad-1"):
+        await world.sweep.run_org("org-1")
+    assert asked == ["bad-1", "bad-2"]
+    assert all(_row(world, copy)["classifyOwedDueAt"] > now for copy in ("copy-0", "copy-1"))
+
+    assert await world.sweep.run_org("org-1") == 1
+    assert asked == ["bad-1", "bad-2", "good"]
+    # The failed ones still owe, and have their turn again at their new time.
+    assert world.owed() == ["copy-0", "copy-1", "copy-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_visit_whose_copies_cannot_be_deferred_ends_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    world, asked = _failing_world(["bad", "good"], bad="bad")
+    due_time = world.graph.set_owed_due_time
+
+    async def refuse(record_id: str, *args: object, **kwargs: object) -> bool:
+        if record_id == "copy-0":
+            raise ConnectionError("store down")
+        return await due_time(record_id, *args, **kwargs)
+
+    world.graph.set_owed_due_time = refuse  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="bad"):
+        await world.sweep.run_org("org-1")
+    assert asked == ["bad", "good"]
+    assert [r.getMessage().split()[0] for r in caplog.records if "_failed" in r.getMessage()] == ["followers.visit_failed", "followers.defer_failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_store_outage_gives_no_copy_up_however_long_it_has_owed() -> None:
+    world, _ = _failing_world(["old"], bad="none")
+    now = world.clock.now_ms
+    world.graph.rows["copy-0"]["owedSince"] = now - 2 * OWED_GIVE_UP_MS
+
+    async def down(_key: str) -> None:
+        raise ConnectionError("store down")
+
+    world.states.get = down  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await world.sweep.run_org("org-1")
+    row = _row(world, "copy-0")
+    assert (row["classifyOwed"], row["classifyOwedDueAt"], row["extractionStatus"]) == (True, now + OWED_RETRY_CAP_MS, "NOT_STARTED")
+
+
+@pytest.mark.asyncio
+async def test_failures_in_a_row_end_the_pass_and_a_visit_between_them_does_not_count() -> None:
+    world, asked = _failing_world([f"bad-{n}" for n in range(SWEEP_FAILURES_IN_A_ROW + 3)], bad="bad")
+    with pytest.raises(RuntimeError, match="bad-0"):
+        await world.sweep.run_org("org-1")
+    assert len(asked) == SWEEP_FAILURES_IN_A_ROW
+
+    half = [f"bad-{n}" for n in range(SWEEP_FAILURES_IN_A_ROW - 1)]
+    world, asked = _failing_world([*half, "good", *(f"{rev}-again" for rev in half)], bad="bad")
+    with pytest.raises(RuntimeError, match="bad-0"):
+        await world.sweep.run_org("org-1")
+    assert len(asked) == 2 * len(half) + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["classify", "entities"])
+@pytest.mark.parametrize("hurdle", ["lease busy", "connector off", "failed write"])
+async def test_a_copy_no_pass_reached_for_a_month_still_gets_its_enrichment(stage: str, hurdle: str) -> None:
+    """Its long wait is no retry history: what keeps its first visit from settling it does not end it either."""
+    world = World(copies=0, stage=stage)
+    world.add_copy("copy-000", stages=(stage,))
+    marker, due = f"{stage}Owed", f"{stage}OwedDueAt"
+    row = world.graph.rows["copy-000"]
+    row["owedSince"] = world.clock.now_ms
+    world.clock.advance(30 * 24 * 3_600_000)
+    ready = False
+
+    async def is_ready(_key: str) -> bool:
+        return ready
+
+    if hurdle == "failed write":
+        world.seed_state(ProgressStatus.COMPLETED)
+        world.fail_next_writes = 1
+        await world.sweep.run_org("org-1")
+    else:
+        world.seed_state(ProgressStatus.SKIPPED, output=None, superseded=True)
+        world.sweep._picker = RepresentativePicker(**{"lease_free" if hurdle == "lease busy" else "connector_active": is_ready})
+        for _ in range(20):  # past the time a copy that keeps failing is given up
+            await world.sweep.run_org("org-1")
+            assert row[marker] and world.redriver.picks == []
+            world.clock.now_ms = row[due]
+        ready = True
+    assert row[marker] and row["extractionStatus"] == "NOT_STARTED"
+    assert row[due] <= world.clock.now_ms + OWED_RETRY_CAP_MS
+    world.clock.now_ms = max(world.clock.now_ms, row[due])
+    await world.sweep.run_org("org-1")
+    if hurdle != "failed write":
+        assert [pick.record_id for pick in world.redriver.picks] == ["copy-000"]
+        world.seed_state(ProgressStatus.COMPLETED, attempt=2)
+        await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id="vr-1", rev=REV, stage=stage))
+    assert marker not in row and ("copy-000", stage) in world.outputs
+    assert row["extractionStatus"] == ("COMPLETED" if stage == "classify" else "NOT_STARTED")

@@ -266,6 +266,7 @@ def _refresh_service(graph: Any) -> Any:  # noqa: ANN401
     service.logger, service.graph_provider = logging.getLogger("connector-off-twin"), graph
     service._messaging_producer, service._told_switched_off = None, {}     # no event bus: the switch-off writes isActive itself
     service._refresh_tasks, service._scheduled_at, service._marks_to_take_back = {}, {}, {}
+    service._cancelled_timers = set()
     return service
 
 

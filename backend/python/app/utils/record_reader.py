@@ -95,7 +95,9 @@ def lean_read_header(record: dict[str, Any]) -> dict[str, Any]:
             lines = SemanticMetadata.model_construct(**fields).to_llm_context()
         except Exception:  # a header we cannot match is left as it is
             lines = []
-        for line in lines:
+        # A header keeps each value on one line; one stored before that may still hold the breaks.
+        forms = [form for text in lines for form in (text, " ".join(text.splitlines()))]
+        for line in dict.fromkeys(forms):
             if line.startswith(_MODEL_WRITTEN_PREFIXES):
                 # Whole lines only: the same text inside a longer line (a record
                 # name with a line break and "Summary: …" in it) stays.

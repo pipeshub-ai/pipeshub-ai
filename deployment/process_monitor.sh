@@ -11,6 +11,16 @@ if [ "$(id -u)" = "0" ]; then
         /root/.cache/huggingface/.pipeshub-ownership-v1 || true
 fi
 
+# Refuses to start on stores other than the ones this install has been running on (the store record in the data
+# volume, backend/nodejs/apps/src/libs/config/store-record.ts), before any process opens a store or changes a schema.
+# Only that refusal (78) stops the start. The parsing role has no data volume, so only the app checks.
+if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ -f /app/backend/dist/scripts/store-record.js ]; then
+    store_check=0
+    (cd /app/backend 2>/dev/null && timeout 60 node dist/scripts/store-record.js check) || store_check=$?
+    if [ "$store_check" = 78 ]; then exit 78; fi
+    [ "$store_check" = 0 ] || echo "WARNING: the store record could not be checked (exit ${store_check}); starting anyway" >&2
+fi
+
 CHECK_INTERVAL=${CHECK_INTERVAL:-20}
 NODEJS_PORT=${NODEJS_PORT:-3000}
 EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}
@@ -55,6 +65,23 @@ while IFS= read -r capacity_line; do
             ;;
     esac
 done <<< "$capacity_facts"
+
+# PIPESHUB_* proxy and private CA, worked out once and inherited by every service: NODE_USE_ENV_PROXY
+# must be set before Node starts. Never evaluated. Standard proxy variables alone are left as they are.
+outbound_settings=""
+if [ -n "${PIPESHUB_HTTP_PROXY:-}${PIPESHUB_HTTPS_PROXY:-}${PIPESHUB_CA_CERT_FILE:-}" ]; then
+    outbound_settings=$(cd /app/python && timeout 30 python -m app.utils.outbound_proxy) || {
+        log "Could not apply the proxy or CA settings; see the error above."
+        exit 1
+    }
+fi
+while IFS= read -r outbound_line; do
+    case "$outbound_line" in
+        HTTP_PROXY=*|HTTPS_PROXY=*|ALL_PROXY=*|NO_PROXY=*|http_proxy=*|https_proxy=*|all_proxy=*|no_proxy=*|NODE_USE_ENV_PROXY=*|SSL_CERT_FILE=*|NODE_EXTRA_CA_CERTS=*|REQUESTS_CA_BUNDLE=*|CURL_CA_BUNDLE=*|HTTPLIB2_CA_CERTS=*|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=*)
+            export "${outbound_line?}"
+            ;;
+    esac
+done <<< "$outbound_settings"
 unset capacity_facts capacity_line capacity_value
 
 # A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
