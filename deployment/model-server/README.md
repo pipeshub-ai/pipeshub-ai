@@ -153,6 +153,8 @@ a certificate error; fix the bundle instead.
 - The weights stay in memory: they load into anonymous memory (`-lm none`, no mmap) and the server starts with no
   swap (`memswap_limit` equals `MEMORY_LIMIT`). Every token reads all the weights, so swapped-out weights slow an answer
   to a crawl. Keep `MEMORY_LIMIT` above the model plus its KV cache; past it the server is restarted, not swapped.
-  Docker's no-swap limit can be lifted while the server runs (on some hosts a systemd reload does it), so every
-  5 minutes the server checks and, once part of it is in swap, logs `model_server.swapped`. Restart the service to
-  apply the limit again. With `MEMORY_LIMIT=0` there is no limit to apply, and the warning repeats after a restart.
+  With runc older than 1.6.0 under Docker's systemd cgroup driver, a systemd reload (package upgrades run one) can lift
+  that limit while the server runs; runc 1.6.0 and later keep it (on Docker, runc comes with the `containerd.io`
+  package: check with `docker info --format '{{.RuncCommit.ID}}'` or `runc --version`). So every 5 minutes the server
+  checks and, once part of it is in swap, logs `model_server.swapped`. Restart the service to apply the limit again,
+  and upgrade runc so it stays. With `MEMORY_LIMIT=0` there is no limit to apply, and the warning repeats after a restart.

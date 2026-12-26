@@ -168,8 +168,8 @@ async def test_b2_serves_only_what_the_gate_allows_dated_and_speaker_marked_in_t
     assert '<passage said="2026-01-02" speaker="user" origin="typed">' in text
     assert index.asked == [("what did we decide about the offsite", SEARCH_LIMIT, None)]
     assert labels == [
-        {"memory": BUDGET.candidate.ref, "label": OWN_WORDS_LABEL},
-        {"memory": VENUE.candidate.ref, "label": OWN_WORDS_LABEL},
+        {"skill": "memory:" + BUDGET.candidate.ref, "label": OWN_WORDS_LABEL},
+        {"skill": "memory:" + VENUE.candidate.ref, "label": OWN_WORDS_LABEL},
     ], "each passage's reference is noted, so the session reads private and a redaction can find the copy"
 
 
@@ -342,7 +342,7 @@ async def test_b2_memory_off_for_the_run_gives_no_passage_section() -> None:
     tool, labels = _tool(gate, Index([VENUE]), source=InMemoryMemorySource(findable=[note]))
     out = await tool.execute(query="offsite")
     assert SECRET not in str(out.data) and PASSAGES_HEADER not in str(out.data)
-    assert labels == [{"memory": "mem-1", "label": {"complete": True, "sources": []}}]
+    assert labels == [{"skill": "memory:mem-1", "label": {"complete": True, "sources": []}}]
 
 
 async def test_b2_rerank_decides_which_passages_fit_the_budget() -> None:
@@ -409,7 +409,7 @@ async def test_b2_memory_off_with_nothing_else_says_so_and_stays_searchable() ->
     assert out.data != NOTHING_FOUND_ANYWHERE, "an unsearched section is never an absence"
     gate.off = False
     assert SECRET in str((await tool.execute(query="venue", said_from="2026-01-01")).data)
-    assert labels == [{"memory": VENUE.candidate.ref, "label": OWN_WORDS_LABEL}]
+    assert labels == [{"skill": "memory:" + VENUE.candidate.ref, "label": OWN_WORDS_LABEL}]
 
 
 async def test_b2_answers_without_results_still_say_how_the_dates_were_read() -> None:
@@ -490,7 +490,7 @@ async def test_b2_two_calls_of_one_turn_never_give_the_same_passage_twice() -> N
     answers = [str((await first).data), str((await second).data)]
     assert sum(SECRET in a for a in answers) == 1
     assert NOTHING_NEW_NOTE in answers
-    assert labels == [{"memory": VENUE.candidate.ref, "label": OWN_WORDS_LABEL}]
+    assert labels == [{"skill": "memory:" + VENUE.candidate.ref, "label": OWN_WORDS_LABEL}]
 
 
 async def test_b2_kept_notes_that_do_not_answer_in_time_are_unchecked_never_nothing(

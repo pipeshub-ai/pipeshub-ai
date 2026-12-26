@@ -49,6 +49,9 @@ if TYPE_CHECKING:
     from harness_core.memories.types import RecalledMemory
 
 RECALL_MEMORIES_TOOL: Final = "recall_memories"
+#: What a found memory's entry in the run's label list is named, before its id. The list's other entries are named by
+#: skill, and a skill's name holds only a-z, 0-9 and "-", so none can look like a memory's.
+MEMORY_LABEL_PREFIX: Final = "memory:"
 MAX_QUERY_CHARS: Final = 500
 # Calls an attempt may make; past it the tool answers CAP_NOTE without searching.
 MAX_RECALL_CALLS: Final = 5
@@ -265,7 +268,7 @@ class RecallMemoriesTool(Tool):
             rendered = render_memories(fresh_notes, zone=self._zone)
             for memory in rendered.shown:
                 self._shown_notes.add(memory.memory_id)
-                entry = {"memory": memory.memory_id, "label": dict(memory.label)}
+                entry = {"skill": f"{MEMORY_LABEL_PREFIX}{memory.memory_id}", "label": dict(memory.label)}
                 if entry not in self._labels:
                     self._labels.append(entry)
             sections.append(rendered.text)
@@ -284,7 +287,7 @@ class RecallMemoriesTool(Tool):
                 # shortcut: the passage's words go in the journaled tool result, unlike the packet's note (ADR-MEM-06
                 # Deviations, E13). Its reference is noted here, so a redaction can find every journal holding a copy;
                 # HARNESS_MEMORY_PACKET stays off by default until tool results are references or redacted by them.
-                self._labels.append({"memory": passage.candidate.ref, "label": dict(OWN_WORDS_LABEL)})
+                self._labels.append({"skill": f"{MEMORY_LABEL_PREFIX}{passage.candidate.ref}", "label": dict(OWN_WORDS_LABEL)})
         elif passages_down:
             sections.append(PASSAGES_UNAVAILABLE)
         notices = self._date_notices(dated=dated, passages=searched_passages and not off)
@@ -329,6 +332,7 @@ __all__ = [
     "CHECK_UNAVAILABLE_NOTE",
     "MAX_QUERY_CHARS",
     "MAX_RECALL_CALLS",
+    "MEMORY_LABEL_PREFIX",
     "NOTHING_FOUND",
     "NOTHING_FOUND_ANYWHERE",
     "NOTHING_NEW_NOTE",

@@ -214,6 +214,8 @@ async def _fetch(
     vector_db: IVectorDBService, collection: str, candidates: list[tuple[str, VectorPoint]],
 ) -> list[VectorPoint]:
     """The chosen points whole (payload and stored vector), up to ``SAMPLE`` with text, in the draw's order."""
+    # shortcut: reads every point of a chosen record's chosen blocks (hundreds for a long block, outside the scan's
+    # bound), as the interface has no vector read by point id; upgrade to one when a store adds it.
     points: list[VectorPoint] = []
     for start in range(0, len(candidates), _FETCH_BATCH):
         if len(points) >= SAMPLE:
