@@ -575,7 +575,7 @@ _ACCESS_READ_AT = {
 # ``note_records_grants_read``: every stored grant was settled, though the list was not written whole.
 _GRANTS_SETTLED_AT = {
     "connectors/sources/notion/connector.py": (1, "each connected user's own pass gave and took back their grants"),
-    "connectors/sources/zoom/connector.py": (1, "who took part in a finished meeting cannot change"),
+    "connectors/sources/zoom/connector.py": (1, "Zoom was asked who took part, or only the host holds the meeting"),
     "connectors/sources/google/drive/team/connector.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/google_drive_workspace.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/salesforce.py": (1, "it writes the whole list of grants itself"),
