@@ -4,6 +4,7 @@ import { ICacheService } from '../../../libs/services/cache/cacheService.interfa
 import { withCause } from '../../../libs/errors/base.error';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { RedisServiceNotInitializedError } from '../../../libs/errors/redis.errors';
+import { getCredentialRepository } from '../../../libs/repositories/credential';
 
 export interface SessionData {
   token?: string;
@@ -72,13 +73,35 @@ export class SessionService {
     );
   }
 
-  async completeAuthentication(session: SessionData): Promise<void> {
+  /**
+   * Ends every sign-in, whichever method its last step used. With the *account* signed in, its earlier wrong attempts no
+   * longer count.
+   */
+  async completeAuthentication(
+    session: SessionData,
+    account?: { userId: string; orgId: string },
+  ): Promise<void> {
     if (!session.token) {
       throw new Error('Session token is missing');
     }
 
     session.isAuthenticated = true;
     await this.deleteSession(session.token);
+    if (account) {
+      await this.clearCredentialAttempts(account.userId, account.orgId);
+    }
+  }
+
+  private async clearCredentialAttempts(
+    userId: string,
+    orgId: string,
+  ): Promise<void> {
+    const credential = await getCredentialRepository().find(userId, orgId);
+    const count = credential?.wrongCredentialCount ?? 0;
+    // Only while the count still reads this and the account is not locked: attempts made meanwhile stay counted.
+    if (count > 0) {
+      await getCredentialRepository().releaseAttempt(userId, orgId, count);
+    }
   }
 
   async deleteSession(token: string): Promise<void> {

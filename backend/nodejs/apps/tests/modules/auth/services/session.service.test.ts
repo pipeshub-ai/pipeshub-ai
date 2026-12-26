@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { SessionService, SessionData } from '../../../../src/modules/auth/services/session.service';
+import * as credentialRepository from '../../../../src/libs/repositories/credential';
 
 /** Parallel mocha can load error classes twice; name/code are stable across copies. */
 function expectRedisNotInitialized(error: unknown): void {
@@ -195,6 +196,27 @@ describe('SessionService', () => {
       expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.be
         .true;
     });
+
+    for (const [name, credential, released] of [
+      ['clears the earlier wrong attempts of the account signed in', { wrongCredentialCount: 9 }, [['user1', 'org1', 9]]],
+      ['leaves an account without wrong attempts alone', { wrongCredentialCount: 0 }, []],
+      ['completes for an account that has no password or code', null, []],
+    ] as const) {
+      it(name, async () => {
+        mockRedisService.delete.resolves();
+        const credentials = { find: sinon.stub().resolves(credential), releaseAttempt: sinon.stub().resolves() };
+        sinon.stub(credentialRepository, 'getCredentialRepository').returns(credentials as any);
+
+        await sessionService.completeAuthentication(
+          { token: 'abc-123', userId: 'NOT_FOUND', email: 'test@example.com' },
+          { userId: 'user1', orgId: 'org1' },
+        );
+
+        expect(credentials.find.args).to.deep.equal([['user1', 'org1']]);
+        expect(credentials.releaseAttempt.args).to.deep.equal(released);
+        expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.equal(true);
+      });
+    }
 
     it('should throw error when session token is missing', async () => {
       const session: SessionData = {

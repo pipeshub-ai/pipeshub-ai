@@ -605,16 +605,6 @@ export class UserAccountController {
     );
   }
 
-  /** The last step of the sign-in is passed: earlier wrong attempts no longer count. */
-  private async clearCredentialAttempts(
-    userId: string,
-    orgId: string,
-  ): Promise<void> {
-    const credential = await getCredentialRepository().find(userId, orgId);
-    const count = credential?.wrongCredentialCount ?? 0;
-    if (count > 0) await this.releaseCredentialAttempt(userId, orgId, count);
-  }
-
   async incrementWrongCredentialCount(userId: string, orgId: string) {
     return getCredentialRepository().incrementWrongCount(userId, orgId);
   }
@@ -2357,8 +2347,10 @@ export class UserAccountController {
       });
     } else {
       // 5. FINAL SUCCESS
-      await this.sessionService.completeAuthentication(sessionInfo);
-      await this.clearCredentialAttempts(String(user._id), String(user.orgId));
+      await this.sessionService.completeAuthentication(sessionInfo, {
+        userId: String(user._id),
+        orgId: String(user.orgId),
+      });
       // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
       const refusal =
         (await orgLifecycle().orgLifecycleHook?.signInRefusal(
