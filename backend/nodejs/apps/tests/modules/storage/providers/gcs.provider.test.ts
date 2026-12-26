@@ -1060,7 +1060,9 @@ describe('Google Cloud Storage calls that are not answered', () => {
     expect(asked).to.be.lessThan(10)
   })
 
-  it('looks for its identity again after finding none', async () => {
+  it('looks for its identity again after finding none', async function () {
+    // The library's own retries take about 7 s of this.
+    this.timeout(30_000)
     const found = { HOME: process.env.HOME, host: process.env.GCE_METADATA_HOST, key: process.env.GOOGLE_APPLICATION_CREDENTIALS }
     let status = 503
     handle = (_request, response) => {
