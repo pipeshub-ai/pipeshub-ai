@@ -28,8 +28,9 @@ services they wait for. A service that was stopped stays stopped, even when a ru
 space first, for the uncompressed size of the volumes. While it runs, it holds the lock of the one-click upgrade, and it
 discards the backup if a container was started during the copy.
 
-**Do not run `./install.sh` while a backup or restore is running.** Only `./install.sh --uninstall` is held off by the
-lock. A `docker run --rm` of your own that writes to a volume and exits during the copy is not noticed.
+`./install.sh`, `./rollback.sh` and the one-line installer take the same lock, so while a backup or restore runs they
+stop and change nothing (`./install.sh --status`, `--logs` and `--support-bundle` only read, and still run). Do not run
+`docker compose` yourself meanwhile. A `docker run --rm` of your own that writes to a volume and exits during the copy is not noticed.
 
 ## Backup format
 
@@ -80,8 +81,9 @@ Before it writes any data, `restore` removes the stack's containers (never the v
 script does not start the stack, `docker compose start` has nothing to start, and neither does a reboot. After it
 finishes, it creates and starts the services that were running, in the same way as `create`.
 
-**Until a restore has finished, do not run `docker compose up` or `./install.sh`.** Neither checks for an unfinished
-restore: both create new containers and start PipesHub on half-restored data.
+**Until a restore has finished, do not run `docker compose up`.** It does not check for an unfinished restore: it creates
+new containers and starts PipesHub on half-restored data. `./install.sh`, `./rollback.sh` and the one-line installer do
+check, and refuse.
 
 Removing the containers also removes their logs and any file a container kept outside a volume, so save `docker logs`
 first if you need them. The new containers come from the current compose files and `.env`, also after a restore that
@@ -122,7 +124,7 @@ a killed `create` had stopped, even if it then refuses to go on. A service that 
 warning. A temporary folder `pipeshub-backup.*` under `TMPDIR` holds secrets; the next run removes it.
 
 After a killed `restore`, run it again with `--overwrite` (needed once some data or `.env` is in place). While
-`.restore-incomplete` exists this script does not start the stack; do not run `docker compose up` or `./install.sh`.
+`.restore-incomplete` exists neither this script nor the installer starts the stack; do not run `docker compose up`.
 
 ## Scheduling
 

@@ -23,6 +23,7 @@ from app.utils.citations import (
     dead_link_text,
     extract_tiny_ref,
     normalize_malformed_citations,
+    ref_number,
     sub_in_order,
 )
 from app.utils.text_fragments import split_fragment_directive
@@ -347,7 +348,8 @@ def rewrite_engine_citations(text: str, read: ReadRecords, *, known: frozenset[s
         label = match.group("label")
         # Words that name a ref would be read as a citation of it, by the answer pipeline or a parent run, and an
         # address would still be a link, to a page nobody read.
-        words = "" if refs_in(label) or _LINKS_ITSELF.search(label) else dead_link_text(label, written)
+        own = (ref_number(ref),)
+        words = "" if refs_in(label) or _LINKS_ITSELF.search(label) else dead_link_text(label, written, own)
         return words if not words or words.startswith(" ") else match.group("space") + words
 
     out = sub_in_order(_REF_LINK, out, keep)
