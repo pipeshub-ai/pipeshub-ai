@@ -17,6 +17,7 @@ from app.connectors.api.artifacts_router import (
 )
 from app.models.entities import ArtifactType, ArtifactVisibility
 from app.modules.authz.chat_content_access import NoChatContentAccess
+from app.services.artifact_registry.access import ARTIFACT_SHARE_GRANT
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from tests.unit.services.artifact_registry.fakes import (
@@ -101,6 +102,7 @@ def _share(graph, artifact_id) -> None:
     graph.edges[CollectionNames.PERMISSION.value].append({
         "from_id": "ukey-2", "from_collection": CollectionNames.USERS.value,
         "to_id": artifact_id, "to_collection": RECORDS, "type": "USER", "role": "READER",
+        "grantedVia": ARTIFACT_SHARE_GRANT,
     })
 
 
@@ -280,6 +282,10 @@ def test_gallery_rows_carry_the_callers_role(client, graph) -> None:
         {"id": "a-2", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": "READER"}},
     ], {"mine": 1, "shared": 1}))
     graph.nodes[CollectionNames.ARTIFACTS.value]["a-2"] = {"provenance": stored_provenance([])}
+    graph.edges[CollectionNames.PERMISSION.value].append({
+        "from_id": "ukey-1", "from_collection": CollectionNames.USERS.value, "to_id": "a-2", "to_collection": RECORDS,
+        "type": "USER", "role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT,
+    })
 
     items = client.get("/api/v1/artifacts").json()["items"]
 
