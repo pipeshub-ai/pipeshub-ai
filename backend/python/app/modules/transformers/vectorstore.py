@@ -115,6 +115,7 @@ from app.modules.parsers.table_titles import table_titles
 from app.modules.parsers.text_splitting import detect_language, split_into_sentences
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers import embed_admission
+from app.modules.transformers.block_context import block_contexts
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
     SYMBOL_UNIT_KIND,
@@ -343,6 +344,12 @@ _LOCAL_CPU_DOCUMENT_BATCH_SIZE = 20
 _DEFAULT_DOCUMENT_BATCH_CHARS = 100_000
 # Document metadata key for text that feeds the sparse (keyword) vector only.
 _SPARSE_EXTRA = "_sparseExtra"
+# Document metadata key for the line (block_context) embedded, dense and sparse, ahead of the text. Never stored.
+_INDEX_CONTEXT = "_indexContext"
+_INDEX_ONLY_KEYS = frozenset({_SPARSE_EXTRA, _INDEX_CONTEXT})
+# Code units carry their own context line; SQL and summaries name their subject.
+_CONTEXT_TYPES = frozenset({BlockType.TEXT.value, BlockType.TABLE_ROW.value, BlockType.TABLE.value, BlockType.IMAGE.value})
+_CONTEXT_MAX_TOKENS = 64
 _LOCAL_CPU_DOCUMENT_BATCH_CHARS = 40_000
 
 # OpenAI and Azure OpenAI batches are bounded by tokens instead of by document
@@ -675,7 +682,7 @@ def _batch_documents_by_size(
     current_chars = 0
 
     for index, document in enumerate(documents):
-        size = len(document.page_content)
+        size = len(_indexed_text(document))
         if current and (
             len(current) >= max_documents or current_chars + size > max_chars
         ):
@@ -713,7 +720,7 @@ def _batch_documents_by_tokens(
     current_tokens = 0
 
     for index, document in enumerate(documents):
-        tokens = _token_len(document.page_content)
+        tokens = _token_len(_indexed_text(document))
         if current and (
             len(current) >= max_documents or current_tokens + tokens > max_tokens
         ):
@@ -1135,6 +1142,60 @@ def _chunk_oversized_text(
 
 def _with_title(title: str | None, text: str) -> str:
     return f"{title}: {text}" if title else text
+
+
+def _own_record_name(record: object) -> str | None:
+    """The record's name, for a record whose points no other record can share; else None.
+
+    A copy with the same content (md5) takes its twin's virtual record and points (``app/events/dedup.py``), so a point of
+    a record that has an md5 may serve records with other names: its context is built from the content alone.
+    shortcut: names only records with no md5; once each record has its own points, every record can be named.
+    """
+    if getattr(record, "md5_hash", "unknown") is not None:
+        return None
+    name = getattr(record, "record_name", None)
+    return name if isinstance(name, str) else None
+
+
+def _indexed_text(document: Document) -> str:
+    """What the dense vector embeds: the text, led by its context line when it has one."""
+    context = document.metadata.get(_INDEX_CONTEXT)
+    return f"{context}\n{document.page_content}" if context else document.page_content
+
+
+def _add_index_context(documents: list, record_name: str | None, container: BlocksContainer, window: _Window | None) -> None:
+    """Give each block's documents its context line (``block_context``), where it fits.
+
+    The limit keeps a quarter of the model's window free: it is counted in cl100k, and a local model's own
+    tokenizer can count the same text longer. When the window has the model's own count (its tokenizer, prompt
+    and special tokens), the text with its context must also fit that, counted for all of them in one batch. A
+    long text that leaves no room goes without; it is the terse ones that need it.
+    """
+    by_block, by_group = block_contexts(record_name, container.blocks, container.block_groups)
+    limit = min(_embed_token_ceiling(), window.limit if window else _embed_token_ceiling()) * 3 // 4
+    bounded: dict[str, str] = {}
+    fitting: list[tuple[dict, str, str]] = []
+    for document in documents:
+        if not isinstance(document, Document) or document.metadata.get("blockType") not in _CONTEXT_TYPES:
+            continue
+        meta = document.metadata
+        context = by_group.get(meta.get("blockGroupIndex")) if meta.get("isBlockGroup") else by_block.get(meta.get("blockIndex"))
+        if not context:
+            continue
+        if context not in bounded:
+            bounded[context] = (
+                _split_to_token_ceiling(context, _CONTEXT_MAX_TOKENS)[0]
+                if _exceeds_token_ceiling(context, _CONTEXT_MAX_TOKENS) else context
+            )
+        context = bounded[context]
+        indexed = f"{context}\n{document.page_content}"
+        if not _exceeds_token_ceiling(indexed, limit):
+            fitting.append((meta, context, indexed))
+    if fitting and window is not None and window.count is not None:
+        counts = window.count([indexed for _, _, indexed in fitting])
+        fitting = [entry for entry, tokens in zip(fitting, counts, strict=True) if tokens <= window.limit]
+    for meta, context, _ in fitting:
+        meta[_INDEX_CONTEXT] = context
 
 
 def _prefetched(window: _Window | None, texts: list[str]) -> _Window | None:
@@ -4035,7 +4096,7 @@ class VectorStore(Transformer):
             documents = kept
             if not documents:
                 return
-        texts = [doc.page_content for doc in documents]
+        texts = [_indexed_text(doc) for doc in documents]
         # The epoch of the collection this batch is accepted under, read before it is embedded: a cleanup that
         # drops the collection meanwhile moves it, and the batch then claims and confirms nothing.
         # Every provider has one: the id of each point depends on it. A caller that wrote ids before (a resumed record) passes its own.
@@ -4048,9 +4109,8 @@ class VectorStore(Transformer):
         if sparse is None:
             with stage("embed.sparse", detail=f"batch of {len(texts)} texts"):
                 sparse = await self._compute_sparse_embeddings([
-                    f"{doc.page_content}\n{doc.metadata[_SPARSE_EXTRA]}"
-                    if doc.metadata.get(_SPARSE_EXTRA) else doc.page_content
-                    for doc in documents
+                    f"{text}\n{doc.metadata[_SPARSE_EXTRA]}" if doc.metadata.get(_SPARSE_EXTRA) else text
+                    for doc, text in zip(documents, texts, strict=True)
                 ])
         if len(sparse) != len(documents):
             # Our own computation, so there is nothing to re-ask: a shift here would pair vectors with the wrong chunks.
@@ -4113,7 +4173,7 @@ class VectorStore(Transformer):
         Nothing is held between parts, so a part never waits on bytes the batch itself holds. Each part has its own attempts,
         reservation (its own sparse vectors and ids) and admission wait; the parent's sparse vectors are reused."""
         parts = embed_admission.repack_parts(
-            documents, repack.limit, repack.dimension, tokens_of=lambda d: _token_len(d.page_content),
+            documents, repack.limit, repack.dimension, tokens_of=lambda d: _token_len(_indexed_text(d)),
         )
         for start, part in parts:
             await self._embed_and_upsert_documents(
@@ -4158,7 +4218,7 @@ class VectorStore(Transformer):
                     dense_vector=dense,
                     sparse_vector=sparse,
                     payload=vector_point_payload(
-                        {**{k: v for k, v in doc.metadata.items() if k != _SPARSE_EXTRA}, **stamp, **precision_stamp},
+                        {**{k: v for k, v in doc.metadata.items() if k not in _INDEX_ONLY_KEYS}, **stamp, **precision_stamp},
                         doc.page_content,
                     ),
                 )
@@ -4946,9 +5006,10 @@ class VectorStore(Transformer):
                     code_text = [b for b in text_blocks if _is_code_text(b)]
                     # A partial update passes only the changed groups; the heading may come from one left out.
                     all_groups = getattr(getattr(record, "block_containers", None), "block_groups", None)
+                    # The fallback heading names the record only when no copy can share these points.
                     headings = code_text_headings(
                         code_text, all_groups if isinstance(all_groups, list) else block_groups,
-                        _record_context_line(record),
+                        _record_context_line(record) if _own_record_name(record) is not None else "",
                     ) if code_text else {}
                     packed: Counter = Counter()
                     with stage("chunk", detail=f"{len(text_blocks)} text blocks"):
@@ -5202,6 +5263,12 @@ class VectorStore(Transformer):
                     _RECORD_CPU,
                     _group_table_row_documents, documents_to_embed, self.model_window
                 )
+            # From the record's full lists: a partial update passes only the changed blocks.
+            full = getattr(record, "block_containers", None)
+            full = full if isinstance(full, BlocksContainer) else block_containers
+            await to_thread_in(
+                _RECORD_CPU, _add_index_context, documents_to_embed, _own_record_name(record), full, self.model_window,
+            )
 
             # Record summary (only on fresh full index, not reconciliation/partial update)
             if record is not None and not (is_reconciliation or block_ids_to_delete):

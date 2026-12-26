@@ -185,6 +185,7 @@ async def _function_plans(admin: asyncpg.Connection, org: str, connector: str) -
     return plans
 
 
+@pytest.mark.pg_table_lock           # analyses the shared nodes table
 async def test_the_page_reads_the_partial_index(admin) -> None:
     """At a realistic size (200,000 records of one connector, one in a hundred owed) the vetted page, with the planner's default
     settings, reads the partial index in its order on every page, whatever ANALYZE's sample: never another (org, connector)
