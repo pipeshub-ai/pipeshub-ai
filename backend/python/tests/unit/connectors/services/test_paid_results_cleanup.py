@@ -51,7 +51,7 @@ async def test_lists_every_record_in_pages_trashed_included(monkeypatch: pytest.
 @pytest.mark.asyncio
 async def test_writes_off_still_lists_every_id_and_every_page_forgets_its_replay_set(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
     # The ids also name the records whose conversation text goes, whatever the paid-result switch.
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     monkeypatch.setattr(mod, "PAGE_SIZE", 2)
     await _indexed(redis, "a", "b", "c", "other-connector")
     graph = _Graph(["a", "b", "c"])
@@ -94,7 +94,7 @@ async def test_a_failed_listing_does_not_raise(monkeypatch: pytest.MonkeyPatch) 
 
 
 async def test_with_writes_off_nothing_is_purged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     cache = MagicMock(purge_records=AsyncMock())
     monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
     graph = MagicMock(get_existing_keys=AsyncMock(return_value=set()))

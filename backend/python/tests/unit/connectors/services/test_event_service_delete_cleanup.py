@@ -223,7 +223,7 @@ class TestReplaySetGoesWithTheConnector:
     async def test_the_records_replay_sets_are_gone_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
 
-        monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+        monkeypatch.setenv("PAID_CACHE_WRITE", "off")
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
         for record_id in ("r1", "r2", "other"):
             await replay_set.record_delivery(redis, record_id, event_id="e1", delivery_id=None, flags="", completed_at_ms=1)

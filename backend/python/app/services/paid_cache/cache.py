@@ -54,6 +54,7 @@ from app.services.paid_cache.store import (
     PurgeCutoffNoMarker,
     VersionedBytes,
 )
+from app.services.redis.connection_provider_factory import uses_pg_state
 
 T = TypeVar("T")
 
@@ -107,10 +108,12 @@ class PurgeCutoffUnavailable(ConnectionError):
 
 
 def writes_enabled() -> bool:
-    """``PAID_CACHE_WRITE=true`` lets the cache store results and manifests; off by default for the release that
-    first ships it, so a record a consumer of the previous release deletes (which purges nothing) never leaves a
-    stored result behind. Reads and the purge are always on."""
-    return os.getenv("PAID_CACHE_WRITE", "off").strip().lower() in ("1", "true", "yes", "on")
+    """The cache stores results and manifests unless ``PAID_CACHE_WRITE=off``. Reads and the purge are always on.
+
+    Unset (Compose passes an empty value), it is off without a Redis server (``REDIS_MODE=postgres``): the delete marker
+    then stays in one process, so the parsing service could store text of a record deleted while it was being parsed."""
+    value = os.getenv("PAID_CACHE_WRITE", "").strip().lower()
+    return value not in ("off", "0", "false", "no") if value else not uses_pg_state()
 
 
 @dataclass(frozen=True, slots=True)
