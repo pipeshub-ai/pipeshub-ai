@@ -85,6 +85,7 @@ from app.modules.indexing.connector_off_events import (
     connector_gated_event,
     connector_state,
     gating_connector_id,
+    indexing_stopped,
     replay_candidate,
     replayed_delivery,
 )
@@ -2576,6 +2577,16 @@ class RecordEventHandler(BaseEventService):
             f"Could not store the refresh request of record {record_id}", details={"record_id": record_id},
         )
 
+    async def _skip_auto_index_off(self, record_id: str, record: dict) -> None:
+        self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)
+        note(outcome="skipped", reason="auto_index_off")
+        # The finally block releases no copies from AUTO_INDEX_OFF: a copy on a connector that indexes gets its
+        # own turn, as after a refusal.
+        await self._trigger_next_queued_duplicate(
+            record_id, record.get("virtualRecordId"),
+            fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
+        )
+
     async def _end_request_unserved(self, record_id: str, run: RefreshRun | None) -> None:
         """The record's connector is off or gone, so no run will serve the request it holds: it ends here (as it does in the intent
         sweep and in stale recovery), and no done marker is written, because no refresh ran. Turning the connector on re-queues the
@@ -3245,6 +3256,14 @@ class RecordEventHandler(BaseEventService):
                         delay_s=HELD_FOR_DELETE_DELAY_S,
                     )
 
+            if not parse_now and indexing_stopped(payload, record):
+                # Before the stages and the connector's state: a stopped record runs neither, and keeps why it is stopped.
+                refresh_run = await self._end_request_unserved(record_id, refresh_run)
+                await self._skip_auto_index_off(record_id, record)
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
             # An exact replay of a delivery that completed this record (a lost acknowledgement, a
             # rebalance) is answered by the replay set, an optimisation that is simply absent when Redis
             # is unreachable or evicted it. Decided before a stage redrive, which would run a completed
@@ -3429,12 +3448,13 @@ class RecordEventHandler(BaseEventService):
                             # The reader is waiting on the marker, which no run will ever write.
                             await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=CONNECTOR_OFF)
                         # Update status to MANUAL_INDEXING and reson to connector is inactive
-                        await self.__update_document_status(
-                            record_id=record_id,
-                            indexing_status=ProgressStatus.AUTO_INDEX_OFF.value,
-                            extraction_status=record.get("extractionStatus", ProgressStatus.NOT_STARTED.value),
-                            reason=CONNECTOR_OFF,
-                        )
+                        if not indexing_stopped(payload, record):  # that reason stays: turning the connector on would index it
+                            await self.__update_document_status(
+                                record_id=record_id,
+                                indexing_status=ProgressStatus.AUTO_INDEX_OFF.value,
+                                extraction_status=record.get("extractionStatus", ProgressStatus.NOT_STARTED.value),
+                                reason=CONNECTOR_OFF,
+                            )
                         refresh_run = await self._end_request_unserved(record_id, refresh_run)
                         note(outcome="skipped", reason="connector_inactive")
                         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -3452,14 +3472,7 @@ class RecordEventHandler(BaseEventService):
                     event_type, payload, record, held_for_manual=await self._parked_while_off_on_manual(record, payload),
                 )
             ):
-                self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)
-                note(outcome="skipped", reason="auto_index_off")
-                # The finally block releases no copies from AUTO_INDEX_OFF: a copy on a connector that indexes gets its
-                # own turn, as after a refusal.
-                await self._trigger_next_queued_duplicate(
-                    record_id, record.get("virtualRecordId"),
-                    fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
-                )
+                await self._skip_auto_index_off(record_id, record)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
