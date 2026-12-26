@@ -1219,7 +1219,7 @@ class BlobStorage(Transformer):
         return headers, nodejs_endpoint, await self.storage_type()
 
     async def storage_type(self) -> str:
-        """The storage type downloads go through: ``local``, ``s3`` or ``azureBlob``."""
+        """The storage type downloads go through: ``local``, ``s3``, ``azureBlob`` or ``gcs``."""
         # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -122,6 +123,25 @@ async def test_the_teams_are_read_in_the_transaction_of_the_check(chats: SharedC
     provider.get_user_team_roles.assert_awaited_once_with(CAROL, ORG, transaction="txn-1")
 
 
+@pytest.mark.parametrize("slow", ["get_edges_to_node", "get_nodes_by_field_in", "get_user_team_roles", "node"])
+async def test_a_slow_read_or_answer_ends_with_the_limit_of_the_check(
+    chats: SharedChats, monkeypatch: pytest.MonkeyPatch, slow: str,
+) -> None:
+    provider = _provider(SHARED)
+    chats.opens = {(ORG, "u-carol", FILE)}
+
+    async def never(*_: object, **__: object) -> None:
+        await asyncio.sleep(30)
+
+    if slow == "node":
+        monkeypatch.setattr("app.services.janitor.node_call.post_to_node", never)
+    else:
+        monkeypatch.setattr(provider, slow, never)
+    async with asyncio.timeout(5):
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await provider.check_access(CAROL, ORG, node_ids=[FILE], timeout=0.05)
+
+
 async def test_no_answer_is_an_outage_never_access(chats: SharedChats) -> None:
     provider = _provider(SHARED)
     chats.opens = {(ORG, "u-carol", FILE)}
@@ -154,7 +174,7 @@ async def test_an_undecided_file_is_left_out_of_a_list_and_is_an_error_to_open(
     chats.opens, chats.undecided = {(ORG, "u-carol", MADE)}, {FILE}
     with caplog.at_level("WARNING"):
         found = await provider.check_access(CAROL, ORG, node_ids=[FILE, MADE], virtual_record_ids=[f"v-{FILE}"])
-    assert (found.node_ids, found.records_by_vrid, found.undecided) == ({MADE}, {}, {FILE})
+    assert (found.node_ids, found.records_by_vrid, found.undecided) == ({MADE}, {}, {FILE, f"v-{FILE}"})
     assert logged_line(caplog.records, logging.WARNING, "too many chats").getMessage().endswith(": 1")
     assert_not_logged(caplog.records, FILE, "u-carol", "u-bob", ORG)
     assert await provider.filter_accessible_record_ids([FILE, MADE], "u-carol", ORG) == {MADE}

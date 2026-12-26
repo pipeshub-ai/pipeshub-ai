@@ -616,12 +616,19 @@ _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 _WRITE_CONFLICT_ATTEMPTS = 6
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
-# the bound org's.
-_LOCK_NODES_AQL = """
+# the bound org's; so is one that names no org (agents created before they kept theirs), unless its creator or an ORG grant into it names
+# another org: then it has no lock document. This picks a lock; who may write is the caller's check (``check_agent_permission``).
+_LOCK_NODES_AQL = f"""
             LET lock_nodes = (FOR g IN @lock_targets LET t = DOCUMENT(CONCAT(g.c, "/", g.k))
                               LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
                               LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
-                              RETURN {c: g.c, k: g.k, connectorId: own_app ? app : null, orgId: own_app ? null : (t == null ? @lock_org : t.orgId)})"""
+                              LET unnamed = !own_app AND t != null AND t.orgId IN [null, ""]
+                              LET maker = unnamed AND t.createdBy != null ? DOCUMENT(CONCAT("{CollectionNames.USERS.value}/", t.createdBy)).orgId : null
+                              LET elsewhere = maker NOT IN [null, "", @lock_org] OR LENGTH(
+                                  FOR id IN (unnamed ? [t._id] : []) FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == id
+                                    FILTER e.type == "ORG" AND PARSE_IDENTIFIER(e._from).key != @lock_org LIMIT 1 RETURN 1) > 0
+                              RETURN {{c: g.c, k: g.k, connectorId: own_app ? app : null,
+                                      orgId: own_app OR elsewhere ? null : (t == null OR unnamed ? @lock_org : t.orgId)}})"""
 # A grant is never added or changed unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``). A write
 # that only removes grants takes the locks that exist (``_grant_write``).
 _NO_LOCK = "grant lock: no lock document exists for a node a grant is written into"
@@ -1708,6 +1715,8 @@ _AQL_WALK_STOP = "record.isDeleted == true OR (record.accessRule != null AND rec
 _AQL_WALK_HOP = (f"NOT ({_AQL_WALK_STOP})"
                  f" AND LENGTH(FOR kh_wh IN {CollectionNames.NODE_RELATIONS.value} FILTER kh_wh._to == record._id"
                  f" AND kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] LIMIT 1 RETURN 1) > 0")
+# The same stop for a read pinned to given records, which climbs from the record: its ``ancestor`` is the node the walk would be at.
+_AQL_CLIMB_STOP = _AQL_WALK_STOP.replace("record.", "ancestor.")
 _AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}"
 _AQL_DATED_RETURN = "RETURN pair"
 # The row a connector read adds when its records may hold members of a declared group the walk does not reach (``_declared_members``).
@@ -31581,10 +31590,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         with_dates: bool = False,
         limit: int | None = None,
         virtual_record_ids: list[str] | None = None,
+        listed_whole: set[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector covering all permission paths.
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows (``record_filter_readable``).
+        With ``listed_whole``, the connector id is added to it when this read takes the app-level arm (the gate and the model as this
+        statement read them): what it returns of the App is then exactly what ``check_access`` admits.
         With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
         ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up.
 
@@ -31748,6 +31760,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 pinned_kept = kept_rows(row_limit_clause, f", member: appWide AND {_AQL_APP_MEMBER}")
                 # Each id read by the (virtualRecordId, orgId) index (its prefix): left to the planner, the connector's index scans the
                 # connector. The orgId filter stays the app-level arm's alone, as the whole read's walk applies none.
+                # The climb is the walk above read from the record up: it does not pass a node whose rule or state stops the walk, and a
+                # record that is not itself a seed is kept only where the walk would return it.
                 pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
                 walk = f"""LET seedIds = {seeds}
             LET allPairs = (
@@ -31755,9 +31769,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
                         FILTER record.virtualRecordId == v
                         FILTER appWide ? record.orgId == @orgId : LENGTH(
-                            FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                            FOR ancestor, kh_pe IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                                PRUNE kh_pe != null AND ({_AQL_CLIMB_STOP})
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
                                 FILTER ancestor._id IN seedIds
+                                FILTER kh_pe == null OR ({_AQL_WALK_HOP})
                                 LIMIT 1
                                 RETURN 1
                         ) > 0
@@ -31875,6 +31891,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 ))
             answer = results[0] if results else {}
             if answer.get("appWide"):
+                if listed_whole is not None:
+                    listed_whole.add(connector_id)
                 # An app-level app admits a record the walk does not reach (RULE-K01, RULE-K02): its members are admitted as read,
                 # and check_access decides the other candidates, so the read is what the check admits.
                 cut = limit is not None and virtual_record_ids is None and len(results) > limit
@@ -32380,8 +32398,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
         one at a time, each cut at ``READ_BUDGET_FACTOR * ceiling + 1`` rows inside its loop, and, for every Collection
         or app-level connector of the search the user passes the gate of (``get_gated_apps``), every record of it
-        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
-        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        (``_app_member_rows``): ``check_access`` may admit any of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. An app-level connector's own records are left out of that read when its
+        connector read above listed it whole (``listed_whole``): that read decided the gate and the model in the statement that
+        listed it, and lists exactly what the check admits. Past ``ceiling`` vrids it is incomplete."""
         if not connector_ids:
             return [], True
         user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -32390,21 +32410,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
         tr = dict(time_range) if time_range else None
         try:
+            listed: set[str] = set()
             found = await self._accessible_virtual_ids(
                 user_id, org_id, record_filter_scope(filters, connector_ids), tr,
-                raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+                raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit, listed_whole=listed,
             )
         except ReadBudgetExceeded:
             return [], False
         if found is None:
             return [], False
-        wide = gate_opens_every_record(
-            await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id), connector_ids, exclude_app_ids)
+        gated = await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id)
+        wide = gate_opens_every_record(gated, connector_ids, exclude_app_ids)
         # an app whose members must each be checked is read by the connector read above alone, which asks check_access of all of them
         wide = [a for a in wide if await self._app_members_need_no_check(org_id, a)]
         members = await bounded_vrids(
             [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
-             for app_id in wide for filed in (False, True)], tr, row_limit)
+             for app_id in wide for filed in (False, True) if filed or app_id not in listed], tr, row_limit)
         if members is None:
             return [], False
         found = set(found) | members
@@ -32453,6 +32474,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         copies: bool = False,
         row_limit: int | None = None,
         pinned: list[str] | None = None,
+        listed_whole: set[str] | None = None,
     ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -32559,7 +32581,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 if copies and row_limit is not None:
                     return lambda: self._get_virtual_ids_for_connector(  # type: ignore[return-value]
                         user_id, org_id, connector_id, metadata_filters, time_range=time_range,
-                        raise_on_error=True, with_dates=True, limit=row_limit,
+                        raise_on_error=True, with_dates=True, limit=row_limit, listed_whole=listed_whole,
                     )
                 if copies:
                     return rows_within(

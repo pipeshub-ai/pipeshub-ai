@@ -1,4 +1,4 @@
-"""Boot resume, round 13: which dead rows are resumed (and when), the covered-row marker, and the boot reference of always-owed rows.
+"""Boot resume: which dead rows are resumed (and when), the covered-row marker, and the boot reference of always-owed rows.
 
 The real phase functions and the real PostgreSQL claim store over the fake server on a virtual clock (``tests/support/resume_world.py``).
 A row is rewritten before the pods boot (``rows_patch``); a run is alive while it is in ``World.running`` (it holds the sync lease)."""
@@ -15,7 +15,7 @@ from app.connectors.core.sync.resume_claim import PgResumeClaimStore
 from tests.support.resume_fake_pg import FakePg
 from tests.support.resume_world import World, run_virtual
 
-LOG = logging.getLogger("round13")
+LOG = logging.getLogger("dead_rows_and_covered_marker")
 
 
 def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None = None, pods: int = 1, stagger: float = 0.0,

@@ -463,6 +463,18 @@ PORTS: dict[str, tuple[str, str]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "harness_core.kernel.durable.ports.NoteAwarePreRunStep": (
+        "an optional capability of a PreRunStep (memory v2 B1), not a store: MemoryPacketStep runs PreRunStepContract, and "
+        "test_memory_packet.py drives the kernel passing the session's noted references to it"
+    ),
+    "harness_core.memories.packet.PacketHost": (
+        "a run's view of Node's packet gate (memory v2 B1), not a store: NodePacketHost is its one adapter, tested in "
+        "test_memory_packet_node.py, and the gate itself by memory-packet.test.ts in Node"
+    ),
+    "harness_core.memories.packet.PacketSearch": (
+        "a run's view of the worker's memory index (memory v2 B1), not a store: IndexPacketSearch wraps MemorySearch, whose "
+        "scenarios MemorySearchContract runs on the in-memory store and on Qdrant, OpenSearch, Redis and pgvector"
+    ),
     "harness_core.sandbox.ports.ReportsGvisorRelease": (
         "an optional capability of a SandboxBroker (GVREL), not a store: the Docker, remote, failover and fake brokers "
         "answer it from the release the installer recorded; test_gvisor_release_floor.py runs each against the engine "

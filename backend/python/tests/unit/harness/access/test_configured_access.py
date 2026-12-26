@@ -351,3 +351,13 @@ async def test_sec4_9_the_resolved_route_masks_the_key_it_holds() -> None:
     resolved = await access.resolve("org-1", route, run_id="run-1")
     assert resolved.secrets.mask("401: test-key-not-real refused") == f"401: {SECRET_MASK} refused"
     assert "test-key-not-real" not in repr(resolved)
+
+
+@pytest.mark.parametrize(("provider", "method"), [("azureOpenAI", "entraId"), ("vertexAI", "applicationDefault")])
+async def test_a_refused_keyless_model_says_why(provider: str, method: str) -> None:
+    entry = _entry(provider, "k", "m")
+    entry["configuration"]["authMethod"] = method
+    access = ConfiguredModelAccess(FakeConfig({"llm": [entry]}), transports=Builds())  # type: ignore[arg-type]
+
+    with pytest.raises(AccountNotPermitted, match="server's identity.*API key"):
+        await access.resolve("org-1", PinnedRoute(provider.lower(), "m", config_key="k", config_model="m"))

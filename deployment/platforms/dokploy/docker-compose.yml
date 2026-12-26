@@ -53,7 +53,12 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set a random string of 8 or more letters and digits}
       NEO4J_DATABASE: neo4j
       KV_STORE_TYPE: redis
+      PIPESHUB_STORES_CHANGE: ${PIPESHUB_STORES_CHANGE:-}
       MESSAGE_BROKER: redis
+      DOC_STORE: mongo
+      VECTOR_DB_TYPE: qdrant
+      REDIS_DB: '0'
+      REDIS_KV_PREFIX: 'pipeshub:kv:'
       REDIS_HOST: pipeshub-redis
       REDIS_PORT: '6379'
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set a random string of letters and digits}
