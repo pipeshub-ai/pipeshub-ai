@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ForbiddenError } from '../../../../src/libs/errors/http.errors';
+import { VersionConflictError } from '../../../../src/libs/repositories/errors';
 import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
@@ -217,7 +218,7 @@ describe('MongoProjectRepository.upsertMembers with ownerUserId', () => {
 
   it('passes the failure on when someone else changed the members of a project that is still theirs', async () => {
     const { project } = missedSave(true);
-    expect(await add(project._id.toString()).then(() => null, (e: Error) => e.name)).to.equal('VersionError');
+    expect(await add(project._id.toString()).then(() => null, (e: Error) => e)).to.be.instanceOf(VersionConflictError);
   });
 
   it('passes any other failure of the save on', async () => {

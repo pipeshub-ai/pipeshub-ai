@@ -42,8 +42,14 @@ export const TokenScopes = Object.freeze({
   // dual write). Never accepted by the Python services.
   CAPABILITIES_SYNC: 'capabilities:sync',
   // Node user and org deletion -> connectors: erase the principal's personal
-  // toolset and MCP instances (C-14); the org is the token's.
+  // toolset and MCP instances (C-14); the org is the token's. Also Node's check
+  // of project files -> connectors: takes away the access a project doesn't
+  // give, and can't give any.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node's projects -> connectors: give access to a project's files. With a
+  // `userId`, for that owner of the collection; without, to make the project's
+  // stored owner its owner. The org is the token's.
+  PROJECT_FILES_GRANT: 'project-files:grant',
   // Node's memory reconciliation -> connectors: the org's chat-record nodes in
   // memory's own graph collection (memory v2 CHAT-3); the org is the token's.
   MEMORY_GRAPH: 'memory:graph',

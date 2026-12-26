@@ -47,6 +47,8 @@ class TestAcceptedServiceScopes:
                 "entity:user:write",
                 # Node user and org deletion (C-14): the principal's personal toolset and MCP instances.
                 "principal:erase",
+                # Node's projects: grants on a project's files.
+                "project-files:grant",
                 "entity:user:ensure",
                 # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes.
                 "memory:graph",
