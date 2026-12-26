@@ -9,7 +9,10 @@ import type {
   JanitorTask,
 } from '../../../libs/services/janitor/types';
 import type { AppConfig } from '../../tokens_manager/config/config';
-import { deleteTemporaryChatAttachments } from '../utils/temporary-chat-cleanup';
+import {
+  deleteTemporaryChatAttachments,
+  newCleanupProgress,
+} from '../utils/temporary-chat-cleanup';
 import { eraseStoredOutputs } from './janitor-tasks';
 import type { ConversationPurgeSteps } from './janitor-tasks';
 
@@ -41,9 +44,9 @@ export function createTemporaryChatSweepTask(
   > = getConversationRepository,
 ): JanitorTask {
   const name = 'temporaryChatSweep';
-  // The chat a batch was last on. A batch the runner gives up starts at the same chat again, and nothing stored says which
-  // of its kept uploads are marked by then: without this, a chat with many of them would never end, nor any after it.
-  let current = { id: '', sent: new Set<string>() };
+  // The chat a batch was last on, and its uploads that are done with. A batch the runner gives up starts at the same chat
+  // again, and its messages still name every upload: without this, a chat with many would never end, nor any after it.
+  let current = { id: '', done: newCleanupProgress() };
   return {
     name,
     intervalMs: 60_000,
@@ -70,7 +73,7 @@ export function createTemporaryChatSweepTask(
       );
       const stopAt = Date.now() + BATCH_BUDGET_MS;
       // A chat with many files ends at the budget too, between two pages. It then comes first in the next batch, where the
-      // budget doesn't cut it: its files are asked for from the start again, so it might never get to the end otherwise.
+      // budget doesn't cut it: another replica, which may run that one, asks for its files from the start again.
       const budget = AbortSignal.timeout(BATCH_BUDGET_MS);
       let last: ExpiredTemporaryCursor | null = null;
       for (const row of expired) {
@@ -92,8 +95,9 @@ export function createTemporaryChatSweepTask(
           result.deleted += 1;
           continue;
         }
-        if (current.id !== row.id) current = { id: row.id, sent: new Set() };
-        const { sent } = current;
+        if (current.id !== row.id)
+          current = { id: row.id, done: newCleanupProgress() };
+        const { done } = current;
         try {
           const removed = await forEnumeratedOrg(
             row.orgId,
@@ -104,7 +108,7 @@ export function createTemporaryChatSweepTask(
                 row.id,
                 row,
                 signal,
-                sent,
+                done,
               );
               const outputsGone = await eraseStoredOutputs(
                 steps,
