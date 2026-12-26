@@ -38,6 +38,11 @@ on:
       - 'backend/python/tests/support/repurge_window.py'
       - 'backend/python/tests/support/plan_gate.py'
       - 'backend/python/app/services/redis/**'
+      # The token refresh switch-off and the scan that finishes it, and their twins on PostgreSQL
+      # (graph_db/postgres/test_connector_off_twin.py and the scan's own tests).
+      - 'backend/python/app/**/token_service/**'
+      - 'backend/python/tests/integration/graph_db/connector_off_twin_support.py'
+      - 'backend/python/**/*token_refresh_scan_support.py'
       - 'backend/python/app/services/cache/**'
       - 'backend/python/app/config/**'
       - 'backend/python/tests/integration/db/**'

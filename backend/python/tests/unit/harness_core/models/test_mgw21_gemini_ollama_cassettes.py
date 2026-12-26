@@ -78,10 +78,11 @@ _GEMINI = Provider(
     is_stream=lambda r: r.url.path.endswith(":streamGenerateContent") and r.url.params.get("alt") == "sse",
     declared_tools=_gemini_tools,
     # thoughtsTokenCount is billed output that never shows as text.
-    text_usage=TokenUsage(input_tokens=11, output_tokens=31, cache_read_tokens=4, reasoning_tokens=24),
-    tool_usage=TokenUsage(input_tokens=30, output_tokens=12),
-    stream_usage=TokenUsage(input_tokens=9, output_tokens=10, reasoning_tokens=6),
-    stream_tool_usage=TokenUsage(input_tokens=30, output_tokens=8),
+    # A body with usage states its cache read (Gemini leaves a zero count out); Ollama's states none.
+    text_usage=TokenUsage(input_tokens=11, output_tokens=31, cache_read_tokens=4, reasoning_tokens=24, cache_reported=True),
+    tool_usage=TokenUsage(input_tokens=30, output_tokens=12, cache_reported=True),
+    stream_usage=TokenUsage(input_tokens=9, output_tokens=10, reasoning_tokens=6, cache_reported=True),
+    stream_tool_usage=TokenUsage(input_tokens=30, output_tokens=8, cache_reported=True),
     errors=(("error_429.json", 429, True), ("error_400.json", 400, False)),
 )
 _OLLAMA = Provider(

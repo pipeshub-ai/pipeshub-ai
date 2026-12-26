@@ -36,8 +36,14 @@ from app.services.vector_db.memory_fields import (
     MEMORY_RECORD_ID_FIELD,
     MEMORY_SAID_AT_FIELD,
     MEMORY_SCOPE_FIELD,
+    MEMORY_SPEAKER_FIELD,
 )
-from app.services.vector_db.models import HybridSearchRequest, VectorPoint
+from app.services.vector_db.models import (
+    HybridSearchRequest,
+    SearchFailureKind,
+    SparseVector,
+    VectorPoint,
+)
 from app.services.vector_db.strategy import RecordContext
 
 if TYPE_CHECKING:
@@ -106,6 +112,10 @@ class MemoryHit:
     status: str
     record_id: str | None = None
     block_id: str | None = None
+    # Whose words (``user`` or ``assistant``) and where the span's text came from (``typed``, ``pasted``, ``attached``,
+    # ``unknown``, ``mixed``): what a packet marks; None where the point does not say.
+    speaker: str | None = None
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +160,13 @@ class MemoryIndex:
         # A store with one embedding space per org (pgvector) ties the model to each org's space and refuses a write of another;
         # the shared collection's manifest then names no model, so one org's model change never relabels every org's memory.
         self._model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
+        # Qdrant and pgvector keep a BM25 sparse vector per point for the lexical leg; the others search the text itself.
+        self.keeps_sparse = getattr(vector_db.get_capabilities(), "supports_sparse_vectors", False) is True
+
+    def leg_timed_out(self, error: BaseException) -> bool:
+        """Whether a leg's read failed only because the store ran out of time: the search may go on without that leg. A
+        store that cannot be reached, a bad request or anything else fails the whole search."""
+        return isinstance(error, TimeoutError) or self._db.transient_search_error(error) is SearchFailureKind.TIMEOUT
 
     # -- generation ------------------------------------------------------------------------------------------
 
@@ -205,23 +222,25 @@ class MemoryIndex:
 
     async def upsert(
         self, org_id: str, items: Sequence[MemoryItem], vectors: Sequence[Sequence[float]], fence: Fence, model: str,
-        generation: int = 0,
+        generation: int = 0, sparse: Sequence[SparseVector] | None = None,
     ) -> None:
-        """Write every span of the items: ``vectors`` holds one per span, in ``item.point_spans()`` order item by item."""
+        """Write every span of the items: ``vectors`` (and ``sparse``, the lexical leg's BM25 vectors on a store that keeps
+        them) hold one per span, in ``item.point_spans()`` order item by item."""
         if not items:
             return
         # Read fresh right before the write: the collection may have been relabelled for another model since it was ensured.
         await self._registry.check_writer_model(self.collection, self._fenced_model(model), fence)
         spans = [(item, span) for item in items for span in item.point_spans()]
-        if len(spans) != len(vectors):
+        if len(spans) != len(vectors) or (sparse is not None and len(sparse) != len(vectors)):
             raise ValueError("one vector per span")
         points = [
             VectorPoint(
                 id=fence.point_id(base_point_id(org_id, item.partition, item.item_id, span)),
                 dense_vector=list(vector),
+                sparse_vector=sparse[n] if sparse is not None else None,
                 payload=payload_of(org_id, item, span, fence, model, self._exact, generation),
             )
-            for (item, span), vector in zip(spans, vectors, strict=True)
+            for n, ((item, span), vector) in enumerate(zip(spans, vectors, strict=True))
         ]
         await self._db.upsert_points(self.collection, points)
         # The items' points of another layout under this epoch (a span a new version or split dropped) go; other epochs are
@@ -251,8 +270,10 @@ class MemoryIndex:
     async def delete_partition(self, org_id: str, partition: PartitionKey) -> None:
         # The watermark first: one left over a partition whose points are gone would vouch for them; a failed delete raises
         # before any point goes, so a retry still finds the partition.
+        await self._watermarks.deleting(self.collection, org_id, partition)  # keeps the org found by later rounds until the points are gone
         await self._watermarks.forget(self.collection, org_id, partition)
         await self._delete(_pin(org_id, partition))
+        await self._watermarks.deleted(self.collection, org_id, partition)
 
     async def set_scope(self, org_id: str, partition: PartitionKey, record_id: str, scope: str) -> None:
         """A conversation moved: every point of its chat record takes the new scope, by filter (no key changes)."""
@@ -311,18 +332,40 @@ class MemoryIndex:
 
     async def nearest(
         self, org_id: str, partition: PartitionKey, vector: Sequence[float], *, limit: int,
-        said: SaidRange | None = None, kinds: Sequence[str] = (),
+        said: SaidRange | None = None, kinds: Sequence[str] = (), speakers: Sequence[str] = (),
     ) -> Nearest:
         """The partition's parts nearest ``vector`` under the current epoch, best first, one hit per part (its best span).
-        ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named. One single-leg request: memory fuses its
+        ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named, ``speakers`` the speakers named. One single-leg request: memory fuses its
         own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order. ``partial`` carries the
         store's reasons when it answered from less than its full search (a failed shard, a cut leg), with hits or without."""
+        return await self._leg(
+            org_id, partition, {"dense_query": list(vector)}, limit=limit, said=said, kinds=kinds, speakers=speakers,
+        )
+
+    async def matching(
+        self, org_id: str, partition: PartitionKey, text: str, sparse: SparseVector | None, *, limit: int,
+        said: SaidRange | None = None, kinds: Sequence[str] = (), speakers: Sequence[str] = (),
+    ) -> Nearest:
+        """The lexical leg: the partition's parts that best match ``text`` by BM25, as ``nearest`` answers. A store that keeps
+        sparse vectors (``keeps_sparse``) ranks by ``sparse``, the query's BM25 vector; the others rank the stored text by
+        ``text`` themselves. Each store reads only the field it searches, so both go."""
+        return await self._leg(
+            org_id, partition, {"text_query": text, "sparse_query": sparse if self.keeps_sparse else None},
+            limit=limit, said=said, kinds=kinds, speakers=speakers,
+        )
+
+    async def _leg(
+        self, org_id: str, partition: PartitionKey, query: dict[str, object], *, limit: int,
+        said: SaidRange | None, kinds: Sequence[str], speakers: Sequence[str] = (),
+    ) -> Nearest:
         if limit <= 0:
             raise ValueError("a search asks for at least one part")
         if not await self._db.collection_exists(self.collection):
             return Nearest([])
         fence = await self.fence()
         narrow = {MEMORY_ITEM_KIND_FIELD: sorted(set(kinds))} if kinds else {}
+        if speakers:
+            narrow[MEMORY_SPEAKER_FIELD] = sorted(set(speakers))
         ranges = {MEMORY_SAID_AT_FIELD: (said.start_ms, said.end_ms)} if said else None
         flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: fence.token}, **narrow), ranges=ranges)
         # Spans of one part compete for places, and a part may have any number of them: the request widens until ``limit``
@@ -331,7 +374,7 @@ class MemoryIndex:
         while True:
             with degraded_notice.collect() as noted:
                 [results] = await self._db.query_nearest_points(
-                    self.collection, [HybridSearchRequest(dense_query=list(vector), filter=flt, limit=asked)])
+                    self.collection, [HybridSearchRequest(filter=flt, limit=asked, **query)])  # type: ignore[arg-type]
             hits: dict[str, MemoryHit] = {}
             for result in results:
                 hit = _hit((result.payload or {}), said)
@@ -381,6 +424,7 @@ def _hit(payload: dict, said: SaidRange | None) -> MemoryHit | None:
         part_id=part_id, item_kind=str(meta.get("itemKind") or ""), said_at_ms=said_at, span=(start, end),
         text=str(payload.get("page_content") or ""), scope=str(meta.get("scope") or ""), status=str(meta.get("status") or ""),
         record_id=meta.get("recordId") or None, block_id=meta.get("blockId") or None,
+        speaker=meta.get("speaker") or None, origin=meta.get("origin") or None,
     )
 
 

@@ -168,7 +168,13 @@ export async function toolsToSave(
   const stored = project.tools.filter((tool) => !gone.has(handleOf(tool)));
   if (!sent) return stored;
   const given = sent.filter((tool) => !isSourceHandle(tool));
-  if (![...project.tools, ...given].some(isMcpTool)) return given;
+  const standIns = new Set(sent.filter(isSourceHandle));
+  const sentBack = stored.filter((tool) => standIns.has(handleOf(tool)));
+  // Whose the MCP tools are only matters for one that is named, or left out of the list without its stand-in.
+  const leftOut = stored.filter((tool) => !standIns.has(handleOf(tool)));
+  if (![...given, ...leftOut].some(isMcpTool)) {
+    return withinLimit([...given, ...sentBack]);
+  }
   const { names, personal, gap } = await callerMcpTools(appConfig, req);
   // A shared tool can have the same full name as a personal one: the plain name is then the shared one's.
   const named = given.map((tool) =>
@@ -182,14 +188,17 @@ export async function toolsToSave(
       "Tools can't be checked right now. Try again in a moment.",
     );
   }
-  const standIns = new Set(sent.filter(isSourceHandle));
-  const tools = new Set([
+  return withinLimit([
     ...named.filter((tool) => isShown(tool, names)),
     ...stored.filter(
       (tool) => !isShown(tool, names) || standIns.has(handleOf(tool)),
     ),
   ]);
-  // The ones kept are counted too: past the limit, the list a read returns could not be sent back.
+}
+
+/** Each tool once. The ones kept are counted too: past the limit, the list a read returns could not be sent back. */
+function withinLimit(list: string[]): string[] {
+  const tools = new Set(list);
   if (tools.size > PROJECT_TOOLS_MAX) {
     throw new BadRequestError(
       `A project may list at most ${String(PROJECT_TOOLS_MAX)} tools`,

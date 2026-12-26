@@ -75,7 +75,7 @@ export async function runSearch(query: string, refine = false): Promise<void> {
     if (isStale()) return;
     store.setSearchResults(
       response.searchResponse.searchResults,
-      response.searchId,
+      response.searchId ?? null,
       query,
       response,
     );

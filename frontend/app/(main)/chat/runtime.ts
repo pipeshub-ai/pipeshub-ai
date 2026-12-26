@@ -38,7 +38,7 @@ import {
   type ToolApprovalAnswer,
 } from './types';
 import { isPlainChat, nothingOpenIn, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
-import { hasAnyFilter, openSources } from './utils/tree-selection';
+import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -400,6 +400,8 @@ export function buildStreamChatRequestForSlot(
     return null;
   }
   const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
+  // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
+  const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0
@@ -420,8 +422,8 @@ export function buildStreamChatRequestForSlot(
     !isWebSearch &&
     mentionIds.size === 0 &&
     (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
-  const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
-    ids
+  const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
+    (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
       .map((id) => {
         const meta = metaCache[id];
@@ -433,22 +435,24 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
+          // Picked for the chat as well: a reopened chat goes on with it.
+          ...(mentionIds.has(id) && ownPicks[key]?.includes(id) ? { picked: true } : {}),
         };
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
   const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
-        apps: buildAppliedFilterNodes(resolvedFilters.apps),
-        kb: buildAppliedFilterNodes(resolvedFilters.kb),
+        apps: buildAppliedFilterNodes('apps'),
+        kb: buildAppliedFilterNodes('kb'),
         ...(resolvedFilters.recordGroups?.length
-          ? { recordGroups: buildAppliedFilterNodes(resolvedFilters.recordGroups) }
+          ? { recordGroups: buildAppliedFilterNodes('recordGroups') }
           : {}),
         ...(resolvedFilters.records?.length
-          ? { records: buildAppliedFilterNodes(resolvedFilters.records) }
+          ? { records: buildAppliedFilterNodes('records') }
           : {}),
         ...(resolvedFilters.recordsExact?.length
-          ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
+          ? { recordsExact: buildAppliedFilterNodes('recordsExact') }
           : {}),
       }
     : isAgent || hasComposerFilters || noSources
@@ -1491,6 +1495,13 @@ export function buildExternalStoreConfig(
         return;
       }
 
+      // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one;
+      // and whether a new chat is temporary stays as it was when it was sent.
+      const waiting = (sendPending: boolean) => {
+        if (!currentSlot.convId) useChatStore.getState().updateSlot(targetSlotId, { sendPending });
+      };
+      waiting(true);
+
       // Sending on without choosing keeps the primary answer and drops the branch.
       const settling = settleBeforeSend(targetSlotId);
       if (settling) await settling;
@@ -1506,6 +1517,7 @@ export function buildExternalStoreConfig(
           message,
         })
       ) {
+        waiting(false);
         return;
       }
 
@@ -1514,7 +1526,10 @@ export function buildExternalStoreConfig(
         (msgAttachments && msgAttachments.length > 0
           ? ATTACHMENT_ONLY_STREAM_QUERY
           : '');
-      if (!apiQuery) return;
+      if (!apiQuery) {
+        waiting(false);
+        return;
+      }
 
       // A message sent before the page's model list arrives would go out with no
       // model and be rejected; wait for the list, as regenerate does.
@@ -1524,6 +1539,9 @@ export function buildExternalStoreConfig(
           console.warn('[runtime] Failed to fetch models before sending:', error);
         });
       }
+
+      waiting(false);
+      if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
 
       const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
       if (!request) {
