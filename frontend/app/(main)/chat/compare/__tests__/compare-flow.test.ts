@@ -34,7 +34,7 @@ const { streamRegenerateForSlot } = await import('../../streaming');
 const { columnStatus } = await import('../column-state');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { MAX_SLOTS } = await import('../../types');
-const { queueSend } = await import('../../utils/queued-send');
+const { queueOf, queueSend } = await import('../../utils/queued-send');
 const { sendNextQueued } = await import('../../utils/send-when-free');
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -646,7 +646,8 @@ describe('leaving the comparison', () => {
   });
 
   const REGENERATE = '/api/v1/conversations/conv-1/message/bot-conv-1/regenerate';
-  const again = (edit?: { query: string }) => streamRegenerateForSlot(primarySlotId, 'bot-conv-1', MODEL_A, undefined, edit);
+  const FILE = { recordId: 'r1', recordName: 'q3.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
+  const again = (edit?: { query: string; attachments?: (typeof FILE)[] }) => streamRegenerateForSlot(primarySlotId, 'bot-conv-1', MODEL_A, undefined, edit);
 
   it('asking for the primary answer again drops the other one first, without stopping the primary', async () => {
     enableCompare();
@@ -683,6 +684,34 @@ describe('leaving the comparison', () => {
     await asked;
     expect(slotOf(primarySlotId).composerRestore).toBe('First words');
     expect(slotOf(other).composerRestore ?? null).toBeNull();
+  });
+
+  it('is asked in its own chat, with the tools picked for it, when an agent is opened while the choice is on its way', async () => {
+    enableCompare();
+    await runToCompletion();
+    events.length = 0;
+    streams[REGENERATE] = planOf(finish('conv-1', 'Again', MODEL_A));
+    useChatStore.setState({ universalAgentStreamTools: ['jira.search'] });
+    const asked = again();
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-2'), universalAgentStreamTools: null });
+    window.history.replaceState(null, '', '/chat/?agentId=agent-b&conversationId=conv-2');
+    await asked;
+    expect(events).toEqual(['choose primary', `stream ${REGENERATE}`]);
+    expect(sentStreams.at(-1)!.body.tools).toEqual(['jira.search']);
+    expect(slotOf(primarySlotId).threadAgentId ?? null).toBeNull();
+  });
+
+  it('an edit with files that is not asked waits above its box with both, and is not sent by itself', async () => {
+    enableCompare();
+    await runToCompletion();
+    chooseAnswers(400, ACTED);
+    events.length = 0;
+    await again({ query: 'And this file?', attachments: [FILE] });
+    expect(events).toEqual([]);
+    const [waiting] = queueOf(slotOf(primarySlotId));
+    expect(waiting).toMatchObject({ query: 'And this file?', attachments: [FILE] });
+    expect(waiting.failed).toBeTruthy();
+    expect(slotOf(primarySlotId).composerRestore ?? null).toBeNull();
   });
 
   it.each([
