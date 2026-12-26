@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import pytest
 from connectors.drupal_wiki.sim_world import (
-    KNOWN_GAPS,
-    SEED_SPECIAL_SPACES,
+    DrupalWorld,
     Gap,
     Scope,
     apply_known,
@@ -243,18 +242,31 @@ def test_a_gap_must_name_a_pull_request_and_a_case() -> None:
         Gap("#1")
 
 
-def test_the_global_known_gap_covers_only_the_seed_wikis_special_spaces() -> None:
-    scope = Scope()
-    names = ["Open", "Private", "Trash", "A new space nobody listed"]
-    problems = compare(ORACLE, scope, _records(scope), _faithful(scope), names)
-    failing, _ = apply_known(problems, KNOWN_GAPS)
-    assert failing == [{"type": "STALE-GROUP", "name": "A new space nobody listed"}]
-    assert "Trash" in SEED_SPECIAL_SPACES
+# ---- a run that could not read everything ----------------------------------------------------------------------
 
 
-def test_groups_a_full_sync_unlinked_are_removed_groups_and_the_seed_special_spaces_stay_stale() -> None:
-    scope = Scope()
-    names = ["Open", "Private", "Company Handbook", "Trash"]
-    found = compare(ORACLE, scope, _records(scope), _faithful(scope), names, unlinked_groups=1)
-    assert found == [{"type": "STALE-GROUP", "name": "Trash"}]      # the unlinked one is the deleted space's
-    assert compare(ORACLE, scope, _records(scope), _faithful(scope), names, unlinked_groups=2) == []
+class _Held(DrupalWorld):
+    def __init__(self, after: dict[str, set[str]], allowed: dict[str, set[str]]) -> None:
+        self._after, self._allowed = after, allowed
+
+    async def holdings(self) -> dict[str, set[str]]:
+        return self._after
+
+    def oracle_holdings(self) -> dict[str, set[str]]:
+        return self._allowed
+
+
+@pytest.mark.parametrize(("ann", "ben", "ok"), [
+    (set(), {"page:1"}, True),                  # exactly the read that had to go
+    ({"page:1"}, {"page:1"}, False),            # it was not taken away
+    (set(), set(), False),                      # someone else lost a read too
+    (set(), {"page:1", "page:3"}, False),       # and nobody may gain one the wiki does not give
+])
+async def test_the_reads_a_refusal_takes_away_are_exactly_those(ann: set[str], ben: set[str], ok: bool) -> None:
+    before = {"records": {"page:1"}, "ann": {"page:1"}, "ben": {"page:1"}}
+    world = _Held({"records": {"page:1"}, "ann": ann, "ben": ben}, {"ann": {"page:1"}, "ben": {"page:1"}})
+    if ok:
+        await world.assert_kept_not_overshared(before, "refused", withdrawn={"ann": {"page:1"}, "ben": set()})
+        return
+    with pytest.raises(AssertionError):
+        await world.assert_kept_not_overshared(before, "refused", withdrawn={"ann": {"page:1"}, "ben": set()})

@@ -658,6 +658,18 @@ config:
     apiKeySecret:
       name: ""
       key: ""
+  # How tables in PDFs are read, and the shadow run that measures the table-structure model and only logs the result
+  # (docs/indexing-service.md). Empty leaves the variable unset; an extraEnv entry of the same name wins.
+  pdfTables:
+    extraction: ""       # PDF_TABLE_EXTRACTION: legacy (app default), shadow or evidence
+    hybridShadow: ""     # PDF_TABLE_HYBRID_SHADOW: "true" starts the shadow run; needs extraction: shadow (app default false)
+    maxTablesPerDoc: ""  # PDF_TABLE_MODEL_MAX_TABLES_PER_DOC (app default 300)
+    timeoutS: ""         # PDF_TABLE_MODEL_TIMEOUT_S, for one table (app default 120)
+    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS, for one document (app default 300)
+    # PIPESHUB_TABLE_SPOOL_DIR: where the shadow run keeps table images while a PDF is parsed. The app must be able to
+    # write there: the chart adds no volume for it. Keep it on the pod's own disk, never on a shared volume. Empty: the
+    # container's temp directory.
+    spoolDir: ""
   # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
   # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
   # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
