@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -817,8 +818,9 @@ async def test_validating_a_space_takes_only_the_samples_the_leaf_can_afford(sea
         got["samples"] = samples
         return 0.99
 
-    async def save(db, org, space, mean, samples) -> None:
+    async def save(db, org, space, mean, samples) -> bool:
         got["saved"] = samples
+        return True
 
     async def count(tx, org, coll, space) -> int:
         return 40_000_000
@@ -845,7 +847,7 @@ class _ChecksDB:
         self.refused, self.error, self.writes, self.claimed, self.gate = refused, error, [], claimed, None
         self.pause: dict[str, tuple[asyncio.Event, asyncio.Event, Exception | None]] = {}   # tag: (entered, release, raise after), once
         self.stored = None if stored is None else {"recall": stored, "checked_at": None, "next_try_at": None, "attempts": 0,
-                                                   "now": __import__("datetime").datetime.now(__import__("datetime").timezone.utc)}
+                                                   "now": datetime.now(timezone.utc)}
 
     def tx(self) -> object:
         db = self
@@ -869,7 +871,7 @@ class _ChecksDB:
                         raise error
                 if tag in db.refused:
                     raise db.error()
-                return {"claimed": True} if db.claimed else None
+                return datetime.now(timezone.utc) if db.claimed else None           # the claim's time; a save: stored
 
             execute = fetchval = write
 
@@ -991,6 +993,37 @@ async def test_a_verdict_read_that_began_before_a_check_on_demand_does_not_repla
     db.gate.set()
     await read
     assert svc._bq[(ORG, 5)] is True                                                # the older read is dropped, not applied over it
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_another_process_stored_after_this_check_began_replaces_the_one_it_holds(checker) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_save"}, stored=0.99)
+    await svc._check_space(q, 5, 1_000)                                             # holds its own 0.5: the save was refused
+    assert svc._bq[(ORG, 5)] is False
+    now = datetime.now(timezone.utc)
+    db.stored = {**db.stored, "recall": 0.99, "checked_at": now, "now": now}       # another process then stores a newer 0.99
+    await svc._check_space(q, 5, 1_000)
+    assert svc._bq[(ORG, 5)] is True                                                # the newer stored verdict serves, not the held 0.5
+    assert scans == [5] and db.writes.count("space_check_claim") == 1               # and the hold still keeps this process from claiming
+
+
+@pytest.mark.asyncio
+async def test_a_check_on_demand_whose_save_a_newer_verdict_refused_applies_and_reports_that_verdict(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, _ = checker
+    now = datetime.now(timezone.utc)
+    svc._db = db = _ChecksDB(set(), stored=0.5, claimed=False)                     # the save finds a verdict of a check that began later
+    db.stored = {**db.stored, "checked_at": now, "now": now}
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(reads, "count", count)
+    monkeypatch.setattr(validate, "bit_recall", AsyncMock(return_value=0.99))
+    assert await svc.validate_space("records", ORG) == 0.5                          # the stored verdict is what serves, so it is what is reported
+    assert svc._bq[(ORG, 5)] is False
 
 
 @pytest.mark.asyncio

@@ -184,14 +184,14 @@ jobs:
           T="$RUNNER_TEMP"
           case "${{ matrix.shard }}" in
             cli)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 42 \
-                --expect-suite 'docstore-migrate: CLI end to end=42' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 51 \
+                --expect-suite 'docstore-migrate: CLI end to end=51' ;;
             reverse)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 37 \
                 --expect-suite 'docstore-migrate: rollback and the reverse copy=37' ;;
             switchover)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 45 \
-                --expect-suite 'docstore-migrate: offline and online switch-over=22' \
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 59 \
+                --expect-suite 'docstore-migrate: offline and online switch-over=36' \
                 --expect-suite 'docstore-migrate: follow, drain, reset and schema=23' ;;
             rest)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" "$T/docstore-fence-junit.xml" "$T/mongo-fence-single-junit.xml" --allow "timing" --min-tests 100 \
@@ -217,5 +217,5 @@ jobs:
                 --expect-suite 'Mongo store fence against a real MongoDB=18' \
                 --expect-suite 'docstore-migrate: pre-flight checks=16' \
                 --expect-suite 'docstore-migrate: command line gates=6' \
-                --expect-suite 'docstore-migrate: the application loses MongoDB writes at the switch=4' ;;
+                --expect-suite 'docstore-migrate: the application loses MongoDB writes at the switch=5' ;;
           esac

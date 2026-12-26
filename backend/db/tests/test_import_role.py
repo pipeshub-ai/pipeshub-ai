@@ -18,7 +18,7 @@ WRITTEN = sorted(
     "identity.orgs identity.org_logos identity.users identity.user_credentials identity.user_groups identity.user_group_members identity.org_auth_config "
     "identity.user_activities identity.used_reset_links identity.user_pictures identity.slug_counters conversation.chat_sessions "
     "conversation.chat_session_members conversation.chat_messages conversation.semantic_searches conversation.semantic_search_members "
-    "conversation.citations conversation.redacted_records content.documents content.projects "
+    "conversation.citation_verifications conversation.citations conversation.redacted_records content.documents content.projects "
     "content.project_members content.prompts platform.notifications platform.mail_log platform.connectors_config platform.outbox oauth.apps "
     "oauth.access_tokens oauth.refresh_tokens oauth.authorization_codes oauth.device_authorizations oauth.service_account_delegations oauth.delegation_events oauth.agent_registrations "
     "integrations.slack_threads integrations.slack_user_links platform.docstore_changes "      # (the change log: the reverse follower reads and trims it)
@@ -36,7 +36,7 @@ WRITTEN = sorted(
     "harness.cp_policy_history harness.cp_migration_ledger harness.cp_catalog_items harness.cp_installations harness.cp_installation_history "
     "harness.cp_grants harness.cp_capability_ledger harness.cp_bindings".split())
 # org tables the copy only reads: the row policy lets it see every org's rows, and its table privilege is SELECT
-READ_ONLY = ["migration.graph_capture"]      # the graph write capture
+READ_ONLY = ["migration.graph_capture", "migration.graph_rollback_log"]      # the graph write capture, and the rollback log of a graph store switch
 # R46-CARRY: deployment-wide tables (no org_id, no row policy) the import role writes by privilege alone
 DEPLOYMENT_WIDE = ["platform.docstore_keymap_deployment", "platform.docstore_refused", "harness.sandbox_reaps", "harness.erasure_backfill_plans", "harness.cp_deployment_head"]
 # tables that had no jobs privilege before, or only SELECT/DELETE (the sweeper) or SELECT/UPDATE/DELETE (the dispatcher)

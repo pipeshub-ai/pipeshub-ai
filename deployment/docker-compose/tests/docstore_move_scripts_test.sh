@@ -74,9 +74,9 @@ case "$args" in
     [[ "$args" == *" run "*" --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai node /app/backend/dist/scripts/docstore-migrate.js "* ]] \
       || step="APP_STARTED_INSTEAD:$tool"
     # the URLs reach the container through the environment, built from the env file
-    [[ "${PG_MIGRATE_URL:-}" == "postgresql://pipeshub_migrate:${EXPECT_MIGRATE_PW}@postgres:5432/pipeshub" ]] || step="$step:BAD_MIGRATE_URL"
-    [[ "${PG_NODE_URL:-}" == "postgresql://pipeshub_node_login:${EXPECT_NODE_PW}@pgbouncer:6432/pipeshub" ]] || step="$step:BAD_NODE_URL"
-    [[ "${PG_IMPORT_URL:-}" == postgresql://pipeshub_import:*@postgres:5432/pipeshub ]] || step="$step:BAD_IMPORT_URL"
+    [[ "${PG_MIGRATE_URL:-}" == "postgresql://pipeshub_migrate:${EXPECT_MIGRATE_PW}@postgres:5432/pipeshub?sslmode=disable" ]] || step="$step:BAD_MIGRATE_URL"
+    [[ "${PG_NODE_URL:-}" == "postgresql://pipeshub_node_login:${EXPECT_NODE_PW}@pgbouncer:6432/pipeshub?sslmode=disable" ]] || step="$step:BAD_NODE_URL"
+    [[ "${PG_IMPORT_URL:-}" == postgresql://pipeshub_import:*@postgres:5432/pipeshub\?sslmode=disable ]] || step="$step:BAD_IMPORT_URL"
     [[ "${MIGRATE_SCHEMA_COMMAND:-}" == none ]] || step="$step:BAD_SCHEMA_COMMAND"
     printf '%s\n' "${PG_IMPORT_URL:-}" >>"$IMPORT_URLS"
     # the tool's own MongoDB login: passed by name (-e), so its value is read from the environment, never the command line
@@ -177,7 +177,7 @@ check_eq "exits 0" "$RC" 0
 check_eq "steps in order" "$(steps)" \
   "verifier login-open stop:pipeshub-ai tool:preflight tool:migrate --offline login-close"
 check "the login is opened with a SCRAM verifier, not the password" "$(cat "$SQL")" "ALTER ROLE pipeshub_import LOGIN PASSWORD 'SCRAM-SHA-256\$"
-pw="$(sed -n 's#^postgresql://pipeshub_import:\(.*\)@postgres:5432/pipeshub$#\1#p' "$IMPORT_URLS" | sed -n 1p)"
+pw="$(sed -n 's#^postgresql://pipeshub_import:\(.*\)@postgres:5432/pipeshub?sslmode=disable$#\1#p' "$IMPORT_URLS" | sed -n 1p)"
 check_not "the tool gets a non-empty import password" "x${pw}x" "xx"
 no_secret_shown "the import password is never shown" "$pw"
 no_secret_shown "the migrate password is never shown" "$MIGRATE_PW"
@@ -186,6 +186,7 @@ check_eq "the import password is gone from the env file afterwards" "$(import_pw
 check "the other env lines are kept" "$(cat "$ENVF")" "PG_MIGRATE_PASSWORD=$MIGRATE_PW"
 check_eq "the env file stays private" "$(mode_of "$ENVF")" 600
 check "it says how to start the app on PostgreSQL" "$OUT" "docker-compose.postgres-docstore.yml"
+check "and what to do if that start refuses the change of store" "$OUT" "do not run the move again"
 
 echo
 echo "== offline: re-running is safe =="
@@ -310,6 +311,9 @@ new_install
 STDOUT="$(PATH="$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" EXPECT_MIGRATE_PW="$MIGRATE_PW" EXPECT_NODE_PW="$NODE_PW" \
           "$BASH_UNDER_TEST" "$ROLLBACK" 2>/dev/null)"
 check_eq "rollback (offline): stdout is only the tool's JSON lines" "$(printf '%s\n' "$STDOUT" | grep -v '^{"ok": true}$' | grep -c .)" 0
+new_install
+run_script "$ROLLBACK"
+check "rollback says what to do if the start refuses the change of store" "$OUT" "do not run the move again"
 
 echo "== online: Ctrl+C reaches the follower, and the script still says how to close the login =="
 new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"

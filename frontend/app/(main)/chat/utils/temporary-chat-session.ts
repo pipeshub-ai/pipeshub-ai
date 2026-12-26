@@ -73,21 +73,20 @@ export function clearTemporaryChatSession(): void {
   }
 }
 
-/** Conversation id to hard-delete when leaving a temporary chat, or null to keep it. */
-export function temporaryChatIdToPurgeOnNavigate(opts: {
+/** Whether this address leaves a temporary chat that was started, which deletes it. */
+export function leavesTemporaryChat(opts: {
   leavingIsTemporary: boolean;
+  /** Its first question was sent; the id may still be on the way. */
+  leavingStarted: boolean;
   leavingConvId: string | null | undefined;
   conversationId: string | null | undefined;
   scopedNewChat: boolean;
-}): string | null {
-  if (!opts.leavingIsTemporary || !opts.leavingConvId) return null;
-  if (opts.conversationId && opts.leavingConvId !== opts.conversationId) {
-    return opts.leavingConvId;
-  }
+}): boolean {
+  if (!opts.leavingIsTemporary || !opts.leavingStarted) return false;
+  if (opts.conversationId) return opts.leavingConvId !== opts.conversationId;
   // Temporary chats have no conversationId in the URL. Agent/project new-chat
   // is still a leave. F5 on /chat/ is not — that restores from sessionStorage.
-  if (!opts.conversationId && opts.scopedNewChat) return opts.leavingConvId;
-  return null;
+  return opts.scopedNewChat;
 }
 
 function readPending(): PendingPurge[] {
@@ -127,23 +126,18 @@ export function markTemporaryChatPurgePending(conversationId: string): void {
   writePending([...rest, { conversationId, ts: Date.now() }]);
 }
 
-/** Drops one chat's marker, or every marker when no id is given. */
-export function clearTemporaryChatPurgePending(conversationId?: string): void {
-  writePending(
-    conversationId
-      ? readPending().filter((p) => p.conversationId !== conversationId)
-      : [],
-  );
+/** Drops one chat's marker. */
+export function clearTemporaryChatPurgePending(conversationId: string): void {
+  writePending(readPending().filter((p) => p.conversationId !== conversationId));
 }
 
 /**
- * Takes every pending marker. A chat whose id this tab's sessionStorage still
- * holds was refreshed — cancel it. The rest belong to closed tabs: return their
- * ids to hard-delete.
+ * The marked chats to hard-delete: those of closed tabs, and those whose delete
+ * failed. A chat whose id this tab's sessionStorage still holds was refreshed:
+ * its marker is dropped. The others stay until the server has deleted the chat.
  */
-export function consumeTemporaryChatPurgePending(): string[] {
-  const pending = readPending();
-  clearTemporaryChatPurgePending();
+export function closedTemporaryChats(): string[] {
   const own = readTemporaryChatSession()?.conversationId;
-  return pending.map((p) => p.conversationId).filter((id) => id !== own);
+  if (own) clearTemporaryChatPurgePending(own);
+  return readPending().map((p) => p.conversationId);
 }

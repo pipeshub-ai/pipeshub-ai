@@ -54,8 +54,10 @@ export function workspaceWorld() {
     now: () => (now += 1),
   });
   const audience: { value: SessionStreamAccess['audience'] | null } = { value: 'owner' };
+  const takenOver = { value: false };
   const sessions = {
-    findStreamAccess: async () => (audience.value === null ? null : { audience: audience.value }),
+    findStreamAccess: async () =>
+      audience.value === null ? null : { audience: audience.value, ...(takenOver.value && { takenOver: true as const }) },
   };
   const files = new WorkspaceObjectResealer(keys, objects);
   const owner = new SessionWorkspaceService(
@@ -138,6 +140,7 @@ export function workspaceWorld() {
     workspaces,
     owner,
     audience,
+    takenOver,
     run,
     write,
     tree,

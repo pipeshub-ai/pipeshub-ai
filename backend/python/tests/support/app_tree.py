@@ -23,8 +23,16 @@ APP = Path(__file__).resolve().parents[2] / "app"
 
 @lru_cache(maxsize=None)
 def sources(root: Path = APP) -> tuple[tuple[Path, str], ...]:
-    """Every ``*.py`` file under ``root``, sorted, with its text (UTF-8, BOM tolerated)."""
-    return tuple((p, p.read_text(encoding="utf-8-sig")) for p in sorted(root.rglob("*.py")) if "__pycache__" not in p.parts)
+    """Every ``*.py`` file under ``root``, sorted, with its text (UTF-8, BOM tolerated).
+
+    ``__pycache__`` holds only compiled ``.pyc``; it is skipped below ``root`` alone, so a checkout whose path
+    has such a folder above ``root`` is still read in full.
+    """
+    return tuple(
+        (p, p.read_text(encoding="utf-8-sig"))
+        for p in sorted(root.rglob("*.py"))
+        if "__pycache__" not in p.relative_to(root).parts
+    )
 
 
 def may_contain_name(text: str, *names: str) -> bool:
