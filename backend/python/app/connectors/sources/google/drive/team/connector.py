@@ -3319,7 +3319,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     for record in page:
                         self._sync_ledger.see(record.external_record_id)
                 if full_sync:
-                    self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in page])
+                    # What they inherit is known once this run has written the drive's group with nobody in it.
+                    self.data_entities_processor.note_kept_records(
+                        self.connector_id, [r.id for r in page], access_read=drive_id in self._foreign_drives_written
+                    )
                 kept += len(page)
                 if len(page) < FOREIGN_DRIVE_PAGE_SIZE or not getattr(page[-1], "id", None):
                     break

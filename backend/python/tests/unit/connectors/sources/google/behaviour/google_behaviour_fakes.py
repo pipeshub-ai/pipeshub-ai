@@ -417,7 +417,7 @@ class FakeEntitiesProcessor:
         """The fake caches no access lists."""
 
     async def inheritance_when_unreadable(
-        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
     ) -> bool:
         """Whether the stored record inherits. The fake keeps that as the flag it was saved with."""
         stored = self.by_id(stored_id) if stored_id else None

@@ -7167,20 +7167,21 @@ class DataSourceEntitiesProcessor:
 
     @retry_on_deadlock()
     async def inheritance_when_unreadable(
-        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
     ) -> bool:
         """Whether a stored node has an inherit edge. A new node, or one that has none, does not.
 
         ``inherit_permissions`` is not stored on the record. A value loaded back
         from the graph is the model default, so a failed read must look at the edge.
         The inheritance written back is then the stored one, which no write of it confirms
-        (``access_kept_unread``).
+        (``access_kept_unread``). ``written_back=False`` when the answer is only looked at, not saved on the node.
         A failed read of the edge counts as "does not", or raises with ``raise_on_error``.
         """
         if not stored_id:
             return False
-        for connector_id in getattr(self, "_full_sync_runs", None) or ():
-            self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
+        if written_back:
+            for connector_id in getattr(self, "_full_sync_runs", None) or ():
+                self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
         async with self.data_store_provider.transaction() as tx_store:
             edges = await tx_store.get_edges_from_node(
                 f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value, raise_on_error=raise_on_error

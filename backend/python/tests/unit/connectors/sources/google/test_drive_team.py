@@ -1762,7 +1762,7 @@ class TestForeignSharedDrive:
         item = MagicMock(id="rec-1", external_record_group_id="0APG", parent_external_record_id="folder-L")
         metadata = self._viewer_item(connector, parents=["folder-L"], records={"file-1": item, "folder-L": limited})
         connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
-            side_effect=lambda _collection, record_id: record_id != "rec-L"
+            side_effect=lambda _collection, record_id, **_: record_id != "rec-L"
         )
 
         await connector._process_drive_item(
@@ -1771,6 +1771,9 @@ class TestForeignSharedDrive:
 
         connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
         connector.data_entities_processor.add_permission_to_record.assert_awaited_once()
+        asked = [c for c in connector.data_entities_processor.inheritance_when_unreadable.await_args_list
+                 if c.args[1] == "rec-L"]
+        assert asked and all(c.kwargs.get("written_back") is False for c in asked), "the folder is only looked at"
 
     async def test_a_revoked_leaver_is_not_written_back_while_their_file_grants_wait(self, connector) -> None:
         """The group revocation is stored once written; a failed file cleanup is retried, not undone."""
@@ -1793,11 +1796,14 @@ class TestForeignSharedDrive:
         assert _drives(state)["0APG"]["members"] == ["b@example.com"]
         assert _drives(state)["0APG"].get("leavers", []) == []
 
-    async def test_the_records_of_a_drive_nobody_reaches_are_kept_from_the_cleanup(self, connector) -> None:
+    @pytest.mark.parametrize("written", [True, False], ids=["group-written", "group-write-failed"])
+    async def test_the_records_of_a_drive_nobody_reaches_are_kept_from_the_cleanup(self, connector, written) -> None:
         state = self._store(connector)
         await connector._note_foreign_drives_reached(self._user("a@example.com"), [self.FOREIGN])
         await connector._note_foreign_drives_reached(self._user("a@example.com"), [])
         assert _drives(state)["0APG"]["members"] == []
+        if not written:
+            connector._foreign_drives_written.discard("0APG")
         dep = connector.data_entities_processor
         dep.get_record_group_by_external_id = AsyncMock(return_value=MagicMock(id="group-d"))
         dep.get_records_by_status = AsyncMock(side_effect=[[MagicMock(id="rec-1", external_record_id="file-1")]])
@@ -1808,7 +1814,7 @@ class TestForeignSharedDrive:
 
         assert kept == 1
         connector._sync_ledger.see.assert_called_once_with("file-1")
-        dep.note_kept_records.assert_called_once_with(connector.connector_id, ["rec-1"])
+        dep.note_kept_records.assert_called_once_with(connector.connector_id, ["rec-1"], access_read=written)
 
     async def test_the_records_of_a_drive_with_members_are_left_to_their_reads(self, connector) -> None:
         self._store(connector)
@@ -2175,7 +2181,7 @@ class TestForeignSharedDrive:
         dep = connector.data_entities_processor
         dep.get_record_by_external_id = AsyncMock(return_value=existing)
         inherits = {"rec-F"}
-        dep.inheritance_when_unreadable = AsyncMock(side_effect=lambda _c, record_id: record_id in inherits)
+        dep.inheritance_when_unreadable = AsyncMock(side_effect=lambda _c, record_id, **_: record_id in inherits)
         dep.stop_inheriting_permissions = AsyncMock(side_effect=lambda record_id, _c: inherits.discard(record_id))
         connector._fetch_permissions = AsyncMock(return_value=([], True, []))
         metadata = _make_file_metadata(file_id="folder-F", mime_type="application/vnd.google-apps.folder",
@@ -2291,7 +2297,7 @@ class TestForeignSharedDrive:
                                          parent_record_type=None, record_name="test.txt")
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
         connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
-            side_effect=lambda _c, record_id: record_id is not None
+            side_effect=lambda _c, record_id, **_: record_id is not None
         )
         metadata = _make_file_metadata(parents=["x"], owners=[])
         del metadata["parents"]
@@ -2353,7 +2359,7 @@ class TestForeignSharedDrive:
         connector._drive_role_of = AsyncMock(return_value=PermissionType.READ.value)
         connector._drop_grants_the_drive_keeps_out = AsyncMock()
         connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
-            side_effect=lambda _c, record_id: record_id not in (None, "rec-L")
+            side_effect=lambda _c, record_id, **_: record_id not in (None, "rec-L")
         )
 
         result = await connector._process_drive_item(

@@ -1286,7 +1286,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         if stored is None or stored.external_record_group_id != drive_id:
             return None
         if await self.data_entities_processor.inheritance_when_unreadable(
-            CollectionNames.RECORDS.value, stored.id, raise_on_error=True
+            CollectionNames.RECORDS.value, stored.id, raise_on_error=True, written_back=False
         ):
             return stored
         if not stored.parent_external_record_id:  # out of its place already: the cached lists may not be dropped yet
@@ -1788,7 +1788,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             return True
         return not existing_record.parent_external_record_id and not (
             await self.data_entities_processor.inheritance_when_unreadable(
-                CollectionNames.RECORDS.value, existing_record.id
+                CollectionNames.RECORDS.value, existing_record.id, written_back=False
             )
         )
 
@@ -1939,7 +1939,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             if folder is None or folder.is_placeholder is True:
                 return False
             if not await self.data_entities_processor.inheritance_when_unreadable(
-                CollectionNames.RECORDS.value, folder.id
+                CollectionNames.RECORDS.value, folder.id, written_back=False
             ):
                 return True
             folder_id = folder.parent_external_record_id
