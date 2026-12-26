@@ -290,7 +290,8 @@ class ParityArtifactRegistry:
         return f"https://storage.test/artifacts/{artifact_id}"
 
     async def resolve(
-        self, *, actor: Actor, ref: str, conversation_id: str | None = None, writing: bool = False
+        self, *, actor: Actor, ref: str, conversation_id: str | None = None, writing: bool = False,
+        told: object = None,
     ) -> ArtifactMetadata:
         if ref in self._entries:
             return self._entries[ref].metadata
@@ -309,7 +310,7 @@ class ParityArtifactRegistry:
         return entry.metadata
 
     async def resolve_by_logical_name(
-        self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False
+        self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False, told: object = None
     ) -> ArtifactMetadata | None:
         entry = self._by_name(name)
         return entry.metadata if entry else None
