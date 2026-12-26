@@ -217,6 +217,21 @@ describe('ChatResponse hidden answer', () => {
     expect(button.disabled).toBe(false);
   });
 
+  it.each([
+    ['a hidden answer', { answerHidden: { redacted: true, reason: 'deleted' } }],
+    ['a removed one', { answer: '', sourceRemoved: true }],
+  ] as const)('Ask again under %s is off while a run from another tab writes in the chat, and on again after it', (_label, props) => {
+    const slot = { isStreaming: false, isOwner: true, convId: 'conv-1' };
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { ...slot, remoteRunInProgress: true } } as never });
+    renderRow(props as never);
+    const button = screen.getByRole('button', { name: 'Ask again' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    act(() => useChatStore.setState({ slots: { 'slot-1': { ...slot, remoteRunInProgress: false } } as never }));
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
+  });
+
   it('Ask again resends the hidden turn\'s own filters and files, not the composer\'s', async () => {
     const node = (id: string) => ({ id, name: id, nodeType: '', connector: '' });
     const att = { recordId: 'r1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
@@ -296,6 +311,7 @@ describe('ChatResponse hidden answer', () => {
       ['another chat', () => useChatStore.setState({ activeSlotId: 'slot-2' })],
       ["an agent's chat", () => window.history.replaceState(null, '', '/chat/?agentId=agent-9')],
       ['another answer', () => useChatStore.setState({ slots: { 'slot-1': { isStreaming: true } } as never })],
+      ['a run from another tab', () => useChatStore.setState({ slots: { 'slot-1': { isStreaming: false, remoteRunInProgress: true } } as never })],
     ])('Ask again is not sent, and says so, once %s came first', async (_label, change) => {
       try {
         askAgainIn(['open']);
@@ -368,6 +384,14 @@ describe('ChatResponse hidden answer', () => {
       await waitFor(() => expect(onAskAgain).toHaveBeenCalled());
       expect(onAskAgain).toHaveBeenCalledExactlyOnceWith({ question: 'What was Q3 revenue?', attachments: [att], collections: undefined, appliedFilters, exactScope: true });
       expect(streamMessageForSlot).not.toHaveBeenCalled();
+    });
+
+    it('it decides itself about a run it did not start', () => {
+      const onAskAgain = vi.fn();
+      useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, remoteRunInProgress: true, convId: 'conv-1' } } as never });
+      renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, onAskAgain });
+      fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+      expect(onAskAgain).toHaveBeenCalledTimes(1);
     });
 
     it('Ask again waits for the answer being written, as elsewhere', () => {

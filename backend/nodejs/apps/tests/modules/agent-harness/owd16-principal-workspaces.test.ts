@@ -258,11 +258,9 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
     await service.forkForChild(claims(withheld), mine, mineFork);
     const head = sinon.stub(repository, 'head').callThrough();
     // Not there yet as the run binds it, there as its files are read.
-    for (const [id, expected] of [[fork, 'WORKSPACE_FORBIDDEN'], [mineFork, undefined]] as const) {
-      head.withArgs('org-1', id).callThrough().onFirstCall().resolves(null);
-      const code = await service.head(claims(withheld), id).then(() => undefined, (error: { code?: string }) => error.code);
-      expect(code, id).to.equal(expected);
-    }
+    for (const id of [fork, mineFork]) head.withArgs('org-1', id).callThrough().onFirstCall().resolves(null);
+    expect(await workspaceCode(service.head(claims(withheld), fork))).to.equal('WORKSPACE_FORBIDDEN');
+    expect((await service.head(claims(withheld), mineFork)).files).to.have.length(1);
     head.restore();
   });
 

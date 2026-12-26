@@ -169,6 +169,15 @@ describe("the answers an asker's own failed run keeps", () => {
       sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
     });
 
+    it('a deleted record says so as on a row that comes with its list, and not for one an earlier turn told the run', async () => {
+      const known = () => Object.assign(settled(['r-1'], ['r-2']), { deleted: new Set(['r-2']) });
+      hidden(await own(bare(), known()), ANSWER_DELETED, 'was deleted since');
+      for (const over of [{ told: ['r-2'] }, { asAgent: true, told: ['r-2'] }]) {
+        readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true, ...over }]]));
+        hidden(await own(bare(), known()), ANSWER_LOST, LOST.content);
+      }
+    });
+
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {
       const limited = (known: Readable, opts: Parameters<typeof own>[2] = { fresh: () => true }): Promise<Row> =>
         runWithRequestContext({ rootId: 'r' }, () => {

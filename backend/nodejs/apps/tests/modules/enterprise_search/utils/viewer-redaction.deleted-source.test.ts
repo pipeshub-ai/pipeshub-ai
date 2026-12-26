@@ -201,6 +201,15 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
       expect(hiddenOf((await view(said('r-gone', 'r-kept'), DANA, settled()))[1])).to.deep.equal(LOST)
     })
 
+    it('says as before while rows of its turn could not be read', async () => {
+      const seen = async (opts: object, a = said('r-gone')) =>
+        hiddenOf((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [question, a], ownerOf, { known: settled(), ...opts }))[1])
+      expect(await seen({ trailUnknown: true })).to.deep.equal(LOST)
+      expect(await seen({ leadUnknown: true }), 'another turn').to.deep.equal(DELETED)
+      const [tail] = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [said('r-gone')], ownerOf, { known: settled(), leadUnknown: true })
+      expect(hiddenOf(tail)).to.deep.equal(LOST)
+    })
+
     it('says as before while another source could not be checked', async () => {
       const k = settled((r) => r.asked.delete('i:r-kept'))
       expect(hiddenOf((await view(said('r-gone', 'r-kept'), DANA, k))[1])).to.deep.equal(LOST)

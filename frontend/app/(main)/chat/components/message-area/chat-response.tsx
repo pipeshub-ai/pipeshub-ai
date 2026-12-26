@@ -117,6 +117,7 @@ import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import {
   buildAssistantApiFilters,
+  type ChatSlot,
   type ConversationMessage,
   type AskUserQuestionAnswer,
   type AskUserQuestionPayload,
@@ -505,9 +506,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (convId) useChatStore.getState().invalidateConversation(convId);
   }, [answerSlotId]);
   const [checkingSources, setCheckingSources] = useState(false);
-  // Nothing is sent while an answer is being written here, so the button says so.
+  // Nothing is sent while an answer is being written here, or one from another tab or before a reload, so the button
+  // says so. A list that sends its questions itself decides about that other one.
+  const isBusy = useCallback(
+    (slot: ChatSlot | undefined) => Boolean(slot && (slot.isStreaming || (!onAskAgain && slot.remoteRunInProgress))),
+    [onAskAgain],
+  );
   const answerRunsHere = useChatStore((s) =>
-    Boolean((answerHidden || answerRemoved) && answerSlotId && s.slots[answerSlotId]?.isStreaming),
+    Boolean((answerHidden || answerRemoved) && answerSlotId && isBusy(s.slots[answerSlotId])),
   );
   const askAgainWaits = answerRunsHere || checkingSources;
   // Asks the same question again as a new turn of this answer's chat, answered with today's access.
@@ -515,7 +521,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (checkingSources) return;
     let slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
     // Two answers compete in a Compare column: one is chosen, not asked again.
-    if (columnMode || !answerSlotId || !slot || slot.isStreaming) return;
+    if (columnMode || !answerSlotId || !slot || isBusy(slot)) return;
     // The answer may be hidden because access changed: which of a plain chat's sources can be opened is asked first,
     // and the question goes without the others.
     let scope = appliedFilters;
@@ -527,7 +533,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       setCheckingSources(false);
       slot = useChatStore.getState().slots[answerSlotId];
       // Another chat was opened, or another answer started: it is not asked there.
-      if (!slot || slot.isStreaming || openChatNow() !== openChat) {
+      if (!slot || isBusy(slot) || openChatNow() !== openChat) {
         toast.info(t('chat.notSentChatChanged'));
         return;
       }
@@ -565,7 +571,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, scope));
-  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, checkingSources, t]);
+  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, isBusy, checkingSources, t]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );

@@ -1759,16 +1759,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // brought. One that only a service agent, or an earlier answer, had read may never have been open to them, so its
   // deletion is not told.
   const openedForAsker = (m: M): ReadonlySet<string | undefined> => {
-    const told = recordsTold(m);
+    // A row that comes without what its run read is looked up, as it is to judge the answer.
+    const read = withReads(m);
+    const told = recordsTold(read);
     return new Set([
       ...(m.citations ?? []).map(recordIdOf),
       ...broughtByViewer,
       ...attachedIds(m),
-      ...(readsAsAgent(m)
+      ...(readsAsAgent(read)
         ? []
-        : [...referencedIds(m), ...unshownOf(m)].filter(
-            (id) => !told.has(id),
-          )),
+        : [...referencedIds(m), ...unshownOf(m)].filter((id) => !told.has(id))),
     ]);
   };
   // A record published to the viewer counts for their own answers alone.
@@ -1861,6 +1861,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (!isAnswer(m)) return null;
     const t = turnOf[i] ?? 0;
     const v = verdictOf(m, t);
+    // A deletion is told only when nothing is left unchecked, and rows of this turn were not read.
+    if (v === ANSWER_DELETED && unreadTurn(t)) return ANSWER_LOST;
     if (v !== null) return v;
     const unconfirmed =
       unreadTurn(t) ||
