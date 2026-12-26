@@ -2999,6 +2999,8 @@
   "tests/integration/graph_db/postgres/test_other_reads.py::test_users_who_join_an_all_team_that_exists_and_is_empty_do_not_make_two_owners": 3.05,
   "tests/integration/graph_db/postgres/test_other_reads.py::test_users_who_join_together_do_not_make_two_owners": 0.66,
   "tests/integration/graph_db/postgres/test_own_record_keys_pg.py::test_a_shared_vrid_answers_each_org_its_own_records_in_batches": 0.22,
+  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[past_first]": 2.13,
+  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[present_first]": 7.8,
   "tests/integration/graph_db/postgres/test_parallel_edge_fields.py::test_a_collection_with_keys_of_its_own_is_refused_when_its_key_is_read[authenticatedAs-ior]": 0.07,
   "tests/integration/graph_db/postgres/test_parallel_edge_fields.py::test_a_collection_with_keys_of_its_own_is_refused_when_its_key_is_read[authenticatedAs-setdefault]": 0.07,
   "tests/integration/graph_db/postgres/test_parallel_edge_fields.py::test_a_collection_with_keys_of_its_own_is_refused_when_its_key_is_read[authenticatedAs-setitem]": 0.07,
@@ -4182,8 +4184,6 @@
   "tests/integration/graph_db/postgres/test_worldgen_pg.py::test_the_spec_names_one_org": 0.01,
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester[member_agent]": 1.09,
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester[outside_agent_person_node]": 0.97,
-  "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_the_requester_finds_their_ticket_at_the_app_root_and_never_the_folder_name": 1.48,
-  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[present_first]": 7.8,
-  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[past_first]": 2.13
+  "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_the_requester_finds_their_ticket_at_the_app_root_and_never_the_folder_name": 1.48
  }
 }
