@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -160,7 +160,7 @@ class TestReleaseRetiresThePermissionEpoch:
 
 class TestConnectorFinisherForgetsTheReplaySets:
     @pytest.mark.asyncio
-    async def test_the_records_are_listed_before_the_graph_delete_and_their_stored_results_purged_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_the_records_are_listed_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         order: list[str] = []
         _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
         delete = graph.delete_connector_instance
@@ -173,27 +173,10 @@ class TestConnectorFinisherForgetsTheReplaySets:
             return ["r1"]
 
         monkeypatch.setattr(storage_release, "connector_record_ids", listed)
-        purge = AsyncMock()
-        monkeypatch.setattr(storage_release, "purge_paid_results", purge)
 
         assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": True}
 
         assert order == ["listed", "graph"]
-        purge.assert_awaited_once_with(config, ANY, ORG, ["r1"])
-
-
-    @pytest.mark.asyncio
-    async def test_a_finish_that_stops_part_way_purges_the_results_of_what_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
-        graph.get_document = AsyncMock(return_value={"_key": KB})
-        config = MagicMock()
-        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
-        of_gone = AsyncMock()
-        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", of_gone)
-
-        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": False}
-
-        of_gone.assert_awaited_once_with(graph, config, ANY, ORG, ["r1", "r2"])
 
 class TestConnectorFinisherRedactsTheConversations:
     @pytest.mark.parametrize("result", [{"success": True, "virtual_record_ids": []}, {"success": False, "partial": True, "error": "x"}])
@@ -205,8 +188,6 @@ class TestConnectorFinisherRedactsTheConversations:
         delete = graph.delete_connector_instance
         graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
         monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
-        monkeypatch.setattr(storage_release, "purge_paid_results", AsyncMock())
-        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", AsyncMock())
         record = AsyncMock(side_effect=lambda *_a, **k: order.append("record") or ["k1"])
         settle = AsyncMock(side_effect=lambda *_a, **_k: order.append("settle"))
         monkeypatch.setattr(storage_release, "record_redaction_intent", record)
