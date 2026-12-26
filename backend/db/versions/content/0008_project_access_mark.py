@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.run_sql import run_sql
 
-revision = "content_0007"
-down_revision = "content_0006"
+revision = "content_0008"
+down_revision = "content_0007"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds a nullable column without a default and an index on it; older code neither reads nor writes it"
