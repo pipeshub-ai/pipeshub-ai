@@ -311,7 +311,7 @@ marker, when a shard list and the job matrix disagree, when the `demo` job and
 well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
 `reports-neo4j-<shard>` and `reports-arango-<shard>` artifacts (`*-results.xml`) when they look stale. The same
-check runs in CI through `python3 -m unittest discover -s scripts`.
+check runs in CI through `python3 scripts/run_script_tests.py`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
 (`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Eight of them, `servicenow`,
@@ -456,6 +456,24 @@ To run against your **local backend** (e.g. `localhost:3000`):
 5. **Auth:** Either set `CLIENT_ID` and `CLIENT_SECRET` in `.env.local`, or leave them empty and set `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`; the suite signs in as that user.
 
 Run: `pytest -m integration -v` (same command; `.env` with `PIPESHUB_TEST_ENV=local` selects local).
+
+### The licence
+
+The licence is always enforced: without one, a company-wide connector is limited to the person who created it. The
+integration stacks (`docker-compose.integration.neo4j.yml` and `.arango.yml`) trust the key behind
+[`helper/test_license.json`](helper/test_license.json), and the suite installs that licence at the start of a local run
+that has `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`. A run with only `CLIENT_ID` and `CLIENT_SECRET` uses
+the licence its stack already has. The test licence turns on permission sync only, not SAML sign-in or live updates.
+
+To use it in a stack built from source (`docker-compose.build.neo4j.yml`, or the API run on its own), set the same public
+key in that stack's environment, start it again (with Compose, `docker compose ... up -d`; `restart` keeps the old
+environment), and paste the file's contents on **Workspace > License**:
+
+```bash
+PIPESHUB_LICENSE_PUBLIC_KEY=MCowBQYDK2VwAyEA0ZrEl5svKHzCtKDRh2JQBkOCI4kphPYVe0w+M+RYu5U=
+```
+
+Release images ignore this variable: they accept only keys from PipesHub.
 
 ---
 

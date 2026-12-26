@@ -11,6 +11,9 @@ from app.models.blocks import (
     BlocksContainer,
 )
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+from app.services.paid_calls.caps import AiMode, OcrRoute
+from app.services.paid_calls.context import RemoteRecord, current_remote_record
+from app.services.paid_calls.remote_vlm import remote_page_reader
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -72,6 +75,20 @@ class OCRParser:
         if resolved.private:
             raise OcrRefusedInPrivateModeError()
 
+    async def _read_in_core(self, remote: RemoteRecord, content: bytes) -> dict[str, Any]:
+        """The record's pages read by the trusted core, under the plan core signed: nothing here reads the AI mode or
+        the AI models. A route this process does not run itself is refused exactly as the in-process route refuses it."""
+        caps = remote.paid.plan()
+        if caps.mode is AiMode.PRIVATE or caps.ocr.route in (OcrRoute.REFUSED, OcrRoute.CPU_LOCAL, OcrRoute.GPU_LOCAL):
+            raise OcrRefusedInPrivateModeError()
+        if caps.ocr.route is not OcrRoute.VLM:
+            raise MultimodalModelNotConfiguredError(
+                "No multimodal LLM found in configuration. VLM OCR requires a multimodal LLM. Please configure at least "
+                "one multimodal LLM.",
+                details={"required": "multimodal LLM"},
+            )
+        return await self._handler.process_document(content, remote_pages=remote_page_reader(remote))
+
     def supported_formats(self) -> list[str]:
         return ["pdf"]
 
@@ -83,8 +100,12 @@ class OCRParser:
     ) -> ParseResult:
         from app.config.constants.ai_models import OCRProvider
 
-        await self._refuse_in_private_mode(config)
-        ocr_result = await self._handler.process_document(content)
+        remote = current_remote_record()
+        if remote is not None:
+            ocr_result = await self._read_in_core(remote, content)
+        else:
+            await self._refuse_in_private_mode(config)
+            ocr_result = await self._handler.process_document(content)
 
         provider_name = getattr(self._handler, "provider", "")
 

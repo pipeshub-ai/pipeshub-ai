@@ -307,6 +307,14 @@ class TestCreateRecordGroupsForBuckets:
         s3_connector.data_entities_processor.on_new_record_groups.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_bucket_group_hides_its_console_link(self, s3_connector) -> None:
+        s3_connector.scope = ConnectorScope.TEAM.value
+        await s3_connector._create_record_groups_for_buckets(["bucket1"])
+        [(group, _permissions)] = s3_connector.data_entities_processor.on_new_record_groups.await_args.args[0]
+        assert group.web_url and group.hide_weburl is True
+        assert group.to_arango_base_record_group()["hideWeburl"] is True
+
+    @pytest.mark.asyncio
     async def test_personal_scope_user_lookup_fails(self, s3_connector):
         s3_connector.scope = ConnectorScope.PERSONAL.value
         s3_connector.created_by = "user-1"

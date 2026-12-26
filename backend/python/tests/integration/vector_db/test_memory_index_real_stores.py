@@ -15,7 +15,12 @@ import pytest
 import pytest_asyncio
 
 from tests.integration.db.conftest import cluster, env, make  # noqa: F401  (fixtures)
-from tests.support.memory_index_contract import PERSON, MemoryIndexContract, World
+from tests.support.memory_index_contract import (
+    PERSON,
+    MemoryIndexContract,
+    MemorySearchContract,
+    World,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -49,7 +54,7 @@ async def _drop_shared_collections() -> AsyncIterator[None]:
 
 
 @pytest.mark.asyncio(loop_scope="module")        # the store fixtures are module-scoped
-class TestQdrant(MemoryIndexContract):
+class TestQdrant(MemoryIndexContract, MemorySearchContract):
     backend = "qdrant"
 
     @pytest_asyncio.fixture(loop_scope="module")
@@ -59,7 +64,7 @@ class TestQdrant(MemoryIndexContract):
 
 
 @pytest.mark.asyncio(loop_scope="module")
-class TestOpenSearch(MemoryIndexContract):
+class TestOpenSearch(MemoryIndexContract, MemorySearchContract):
     backend = "opensearch"
 
     @pytest_asyncio.fixture(loop_scope="module")
@@ -69,7 +74,7 @@ class TestOpenSearch(MemoryIndexContract):
 
 
 @pytest.mark.asyncio(loop_scope="module")
-class TestRedis(MemoryIndexContract):
+class TestRedis(MemoryIndexContract, MemorySearchContract):
     backend = "redis"
 
     @pytest_asyncio.fixture(loop_scope="module")
@@ -84,10 +89,10 @@ class TestRedis(MemoryIndexContract):
         world.authority.put(world.org, world.item(PERSON, 1))
         await world.run(world.projector().catch_up(world.org, PERSON))
         present = await world.service.existing_payload_indexes(world.index.collection, dict(MEMORY_PAYLOAD_INDEXES))
-        assert {"metadata.ownerId", "metadata.itemId", "metadata.partitionKey"} <= set(present or ())
+        assert {"metadata.ownerId", "metadata.itemId", "metadata.partitionKey", "metadata.saidAt"} <= set(present or ())
 
 
-class TestPgVector(MemoryIndexContract):
+class TestPgVector(MemoryIndexContract, MemorySearchContract):
     backend = "pgvector"
 
     @pytest.fixture

@@ -11,6 +11,7 @@ from enum import Enum
 from http import HTTPStatus
 from io import BytesIO
 from logging import Logger
+from pathlib import PurePosixPath
 from typing import AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urldefrag, urljoin, urlparse, urlunparse
 
@@ -22,6 +23,7 @@ from fastapi.responses import StreamingResponse
 from PIL import Image
 from yarl import URL
 
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     FILE_MIME_TYPES,
@@ -235,13 +237,16 @@ MAX_DEPTH_LIMIT = 10
 MIN_IMAGE_SIDE_PX = 64
 MAX_IMAGES_PER_PAGE = 10
 MAX_SIZE_MB_LIMIT = 100
+# Every image type the indexer reads, from the registry, so a newly readable one is offered and switched too.
+_IMAGE_TYPES = tuple(ft for ft in file_types.FILE_TYPES if ft.route == file_types.Route.IMAGE)
 # What a crawl can store, for the file-type filter.
 WEB_FILE_TYPES = [
     ExtensionTypes.HTML, ExtensionTypes.PDF, ExtensionTypes.DOCX, ExtensionTypes.DOC, ExtensionTypes.PPTX,
     ExtensionTypes.PPT, ExtensionTypes.XLSX, ExtensionTypes.XLS, ExtensionTypes.CSV, ExtensionTypes.TXT,
-    ExtensionTypes.MD, ExtensionTypes.PNG, ExtensionTypes.JPG, ExtensionTypes.JPEG, ExtensionTypes.WEBP,
-    ExtensionTypes.SVG,
+    ExtensionTypes.MD,
+    *(ExtensionTypes(ext) for ft in _IMAGE_TYPES for ext in ft.extensions),
 ]
+_WEB_FILE_TYPE_VALUES = frozenset(t.value for t in WEB_FILE_TYPES)
 # Where sitemaps usually are when robots.txt names none.
 DEFAULT_SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml")
 SITEMAP_TIMEOUT_SECONDS = 30
@@ -308,12 +313,7 @@ DOCUMENT_MIME_TYPES = {
     MimeTypes.YAML.value,
 }
 
-IMAGE_MIME_TYPES = {
-    MimeTypes.PNG.value,
-    MimeTypes.JPEG.value,
-    MimeTypes.JPG.value,
-    MimeTypes.GIF.value,
-}
+IMAGE_MIME_TYPES = frozenset(mime for ft in _IMAGE_TYPES for mime in ft.mimes)
 
 
 def _is_crawler_file(path: str) -> bool:
@@ -3916,7 +3916,24 @@ class WebConnector(BaseConnector):
             return url
 
     def _determine_mime_type(self, url: str, content_type: str) -> Tuple[MimeTypes, Optional[str]]:
-        """Determine MIME type and extension from URL and content-type header."""
+        """Determine MIME type and extension from URL and content-type header.
+
+        A URL suffix the served type is also known by is the extension only when the file-type filter offers it
+        (``.tif`` beside ``.tiff``, ``.jpg`` beside ``.jpeg``): the filter matches extensions exactly, so an alias it
+        does not offer (``.htm``, ``.markdown``) keeps the canonical value, or Web pages would drop ``/page.htm``."""
+        mime_type, extension = self._mime_type_and_default_extension(url, content_type)
+        suffix = PurePosixPath(urlparse(url).path.lower()).suffix
+        offered = suffix.lstrip('.')
+        if offered in _WEB_FILE_TYPE_VALUES and FILE_MIME_TYPES.get(suffix) == mime_type:
+            return mime_type, offered
+        if extension not in _WEB_FILE_TYPE_VALUES:
+            # Typed by an unoffered alias in the URL alone (no content type): use the type's offered extension.
+            canonical_mime, canonical = self._mime_type_and_default_extension("", mime_type.value)
+            if canonical_mime == mime_type and canonical in _WEB_FILE_TYPE_VALUES:
+                return mime_type, canonical
+        return mime_type, extension
+
+    def _mime_type_and_default_extension(self, url: str, content_type: str) -> tuple[MimeTypes, str | None]:
         # First, try to get from content-type header
         if content_type:
             content_type_lower = content_type.lower()
@@ -3968,6 +3985,10 @@ class WebConnector(BaseConnector):
                 return MimeTypes.JPEG, 'jpeg'
             elif 'image/gif' in content_type_lower:
                 return MimeTypes.GIF, 'gif'
+            elif 'image/bmp' in content_type_lower:
+                return MimeTypes.BMP, 'bmp'
+            elif 'image/tiff' in content_type_lower:
+                return MimeTypes.TIFF, 'tiff'
             elif 'zip' in content_type_lower or 'compressed' in content_type_lower:
                 return MimeTypes.ZIP, 'zip'
 
