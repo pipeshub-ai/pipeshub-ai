@@ -23128,11 +23128,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
     async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
         """See :meth:`IGraphDBProvider.delete_merged_person`."""
-        label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
-            f"""
-            MATCH (p:{label} {{id: $id}})
-            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            """
+            MATCH (p:Person {id: $id})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS { (p)--() }
             DELETE p
             RETURN count(*) AS deleted
             """,

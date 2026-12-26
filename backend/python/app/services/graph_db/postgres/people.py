@@ -112,9 +112,6 @@ class PeopleMixin(IdentityMixin):
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
 
-    _PERSON_ROW = ('''n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email, n.doc->'createdAtTimestamp' AS "createdAtTimestamp",'''
-                   ''' n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"''')
-
     @staticmethod
     def _person_row(r: Mapping[str, Any]) -> dict[str, Any]:
         return {"id": r["id"], "sourceKey": r["sourceKey"], "email": r["email"], "createdAtTimestamp": _created(r["createdAtTimestamp"]),
@@ -127,7 +124,9 @@ class PeopleMixin(IdentityMixin):
         self._require_org(org_id)
         if not prefix:
             raise ValueError("a source key range needs a prefix")
-        rows = await self._id_rows(f"""/* pipeshub:graph.people_by_source_key_range */ SELECT {self._PERSON_ROW} FROM graph.nodes n
+        rows = await self._id_rows("""/* pipeshub:graph.people_by_source_key_range */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email,
+                n.doc->'createdAtTimestamp' AS "createdAtTimestamp", n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"
+            FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = 'person' AND starts_with(n.doc->>'sourceKey', $2) AND (n.doc->>'sourceKey') COLLATE "C" > $3
             ORDER BY (n.doc->>'sourceKey') COLLATE "C" LIMIT $4""", [current_org_id(), prefix, max(after_key or "", prefix), max(1, limit)], None)
         return [self._person_row(r) for r in rows]
@@ -138,7 +137,9 @@ class PeopleMixin(IdentityMixin):
         keys = sorted({k for k in source_keys if k})
         if not keys:
             return []
-        rows = await self._id_rows(f"""/* pipeshub:graph.people_by_source_keys */ SELECT {self._PERSON_ROW} FROM graph.nodes n
+        rows = await self._id_rows("""/* pipeshub:graph.people_by_source_keys */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email,
+                n.doc->'createdAtTimestamp' AS "createdAtTimestamp", n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"
+            FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = 'person' AND n.doc->>'sourceKey' = ANY($2::text[]) ORDER BY n.id COLLATE "C" """, [current_org_id(), keys], None)
         return [self._person_row(r) for r in rows]
 
