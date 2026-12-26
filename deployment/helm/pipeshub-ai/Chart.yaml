@@ -3,7 +3,8 @@ name: pipeshub-ai
 description: AI-powered workflow automation and integration platform
 type: application
 version: 0.2.1
-appVersion: "1.0.0"
+# The release an install runs when no image tag is given. The release-prepare workflow sets it.
+appVersion: "1.3.0"
 home: https://pipeshub.com
 icon: https://pipeshub.com/logo.svg
 sources:

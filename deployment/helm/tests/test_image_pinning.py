@@ -228,12 +228,17 @@ class CodeSandboxOff(unittest.TestCase):
         self.assertNotIn("SANDBOX_PIP_INDEX_URL", env)
         self.assertNotIn("SANDBOX_NPM_REGISTRY", env)
 
-    def test_sbx4_only_broker_mode_has_a_broker_and_the_others_say_there_is_none(self) -> None:
+    def test_sbx4_a_mode_without_sandboxes_of_its_own_says_there_is_no_broker(self) -> None:
         dind = ["--set", "sandbox.dind.enabled=true"]
-        for mode, extra in (("docker", dind), ("e2b", []), ("off", [])):
+        for mode in ("e2b", "off"):
+            with self.subTest(mode=mode):
+                env = app_env(render(*RWX, "--set", f"config.sandboxMode={mode}"))
+                self.assertEqual(env["SANDBOX_BROKER_BACKEND"], "")
+        # Sandboxes run here with no broker to end them: the operator says so, not the chart.
+        for mode, extra in (("docker", dind), ("local", ["--set", "config.sandboxAllowLocal=true"])):
             with self.subTest(mode=mode):
                 env = app_env(render(*RWX, "--set", f"config.sandboxMode={mode}", *extra))
-                self.assertEqual(env["SANDBOX_BROKER_BACKEND"], "")
+                self.assertNotIn("SANDBOX_BROKER_BACKEND", env)
         env = app_env(render(*RWX, "--set", "config.sandboxMode=broker", *dind))
         self.assertTrue(env["SANDBOX_BROKER_BACKEND"].startswith("http://"))
 

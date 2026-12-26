@@ -1283,10 +1283,25 @@ otherwise),
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
-Outside `broker` mode the chart sets `SANDBOX_BROKER_BACKEND` to an empty value, which says that there is no broker:
+In `e2b` and `off` mode the chart sets `SANDBOX_BROKER_BACKEND` to an empty value, which says that there is no broker:
 erasing an organization or a chat then skips the steps that end its sandboxes and remove its sandbox folders. With
 `extraEnvFrom` the chart leaves the variable out, because its value may come from there; add
 `SANDBOX_BROKER_BACKEND` with an empty value to `extraEnv` when it does not.
+
+In `docker` and `local` mode the chart does not set it, so erasing an organization stays at the step that ends its
+sandboxes until you say that there is no broker, with the same empty value in `extraEnv`. Nothing ends the
+organization's sandboxes for you then: in `docker` mode the policy proxy removes them once they are older than the run-time cap (see
+`config.sandboxMaxRunTimeoutS` below).
+
+A release that ran in `broker` mode before may still have sandboxes and folders, which are skipped too. With
+`sandbox.dind.enabled=true` they were in the broker pod's `dind-storage` volume, which went with the pod; delete the
+claim yourself if you set `sandbox.dind.storage.existingClaim`. With `config.dockerHost`, remove them by hand on that daemon: first the containers that still use the data volume
+(`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones too; remove each with `docker rm -f`),
+then this release's sandboxes that never used it (`docker ps -a --filter label=io.pipeshub.sandbox-broker.managed=1
+--filter label=io.pipeshub.sandbox-broker.install=<namespace>-<release>`), then the volume
+(`docker volume rm pipeshub_sandbox_data`). Use the name in `sandboxBroker.dataVolume` if you changed it. Releases that
+share the volume lose their sandboxes and folders too.
+
 In `docker` and `broker` modes, package installs in a sandbox go to
 `config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
 in your network), else to PyPI and npm. `e2b` ignores both settings and

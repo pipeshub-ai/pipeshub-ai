@@ -82,11 +82,11 @@ class SlimAndRedisByDefault(unittest.TestCase):
             "values.yaml": f"{REPO}:{APP_VERSION}-slim",
             "values-local.yaml": f"{REPO}:slim",
             "values-cloud.yaml": f"{REPO}:{APP_VERSION}-slim",
+            "values-eks.yaml": f"{REPO}:{APP_VERSION}-slim",
         }
         for preset, image in expected.items():
             with self.subTest(preset=preset):
                 self.assertEqual(app_env(docs(*PRESETS[preset]))["image"], image)
-        self.assertTrue(app_env(docs(*PRESETS["values-eks.yaml"]))["image"].endswith("-slim"))
 
     def test_the_full_image_and_a_set_tag_are_one_value_away(self) -> None:
         self.assertEqual(app_env(docs("--set", "image.variant="))["image"], f"{REPO}:{APP_VERSION}")

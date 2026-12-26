@@ -24,7 +24,7 @@ You need AWS credentials (`aws sts get-caller-identity` works) and a hostname. I
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1
 ```
 
-The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:1.3.0-slim`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
+The app image is the slim image of the release named by `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml`, for example `pipeshubai/pipeshub-ai:1.3.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:nightly`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
 
 ```bash
 PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
@@ -33,7 +33,7 @@ PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
   --image myorg/pipeshub-ai:1.2.0
 ```
 
-`--image` is `account/image` or `account/image:tag`. With no tag, the tag is `0.10.0-slim`. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
+`--image` is `account/image` or `account/image:tag`. With no tag, it is that same release, so your registry must hold that tag (`<appVersion>-slim`); name the tag to keep another one. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
 
 **Released images need one more setting.** No image published up to 1.3.0, the default included, reads the encryption
 key the way the chart sends it by default (`SECRET_KEY_FILE`). Those releases also write a log file under `/app` at
@@ -525,7 +525,7 @@ Sandbox, the Docker daemon in the sandbox-broker pod (`config.sandboxMode: broke
 kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c dind -- docker info --format '{{.ServerVersion}}'
 ```
 
-Expect a version number. The first `run_code` call pulls `pipeshubai/pipeshub-sandbox:0.8.0` into that pod's daemon.
+Expect a version number. The first `run_code` call pulls the `pipeshubai/pipeshub-sandbox` image of the same release into that pod's daemon.
 
 The broker reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
 
@@ -710,11 +710,18 @@ Set the new app and sandbox versions, then upgrade:
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
   --reset-then-reuse-values \
-  --set image.tag=0.10.0-slim \
-  --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:0.8.0 \
+  --set image.tag=1.3.0-slim \
+  --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:1.3.0 \
   ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
+
+Two installs need more than the new tags:
+
+- **Pinned by digest:** a digest wins over the tag. If you set `image.digest`, pass the new release's digest too (`image.digest=sha256:...` in another `--set`), and give the sandbox image as `pipeshubai/pipeshub-sandbox:1.3.0@sha256:...`. Both are in the release notes.
+- **Your own registry or mirror:** copy the app and the sandbox image of the new release there first. To keep the sandbox image you run, pass its full reference in `config.sandboxDockerImage`; without one the chart asks for the sandbox image of its own release.
+
+Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}'`.
 
 The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps the values `--reuse-values` keeps, described below, and also takes this chart's new defaults, which plain `--reuse-values` drops.
 
