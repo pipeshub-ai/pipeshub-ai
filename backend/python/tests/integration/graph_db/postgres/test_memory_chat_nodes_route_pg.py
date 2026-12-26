@@ -1,6 +1,6 @@
 """Memory v2 CHAT-3: the connectors routes Node's chat-node reconciliation calls, end to end on PostgreSQL.
 
-The request is what Node's adapter sends (QA-C34-6): the body is the golden file `ConnectorChatNodes` is pinned to in
+The request is what Node's adapter sends: the body is the golden file `ConnectorChatNodes` is pinned to in
 `backend/nodejs/apps/tests/modules/agent-harness/connector-chat-nodes.test.ts`, and the bearer token is signed as Node
 signs a service token (HS256 with the scoped secret, claims `orgId` and `scopes`). It passes the connectors service's
 own authentication (`install_service_auth`, the real JWT check and org binding) into the real route and a migrated

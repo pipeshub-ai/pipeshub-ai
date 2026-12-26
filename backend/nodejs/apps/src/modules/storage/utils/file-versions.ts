@@ -13,10 +13,10 @@ export const FILE_VERSIONS_DEFAULTS = { enabled: true, dryRun: true };
 /** Fewer kept versions would leave nothing to roll back to. */
 export const MIN_FILE_VERSIONS_KEEP = 2;
 
-const VENDOR_KEYS = ['s3', 'azureBlob', 'local'] as const;
+const VENDOR_KEYS = ['s3', 'azureBlob', 'gcs', 'local'] as const;
 
 function storedUrl(
-  entry: Pick<Document, 's3' | 'azureBlob' | 'local'>,
+  entry: Pick<Document, 's3' | 'azureBlob' | 'gcs' | 'local'>,
 ): string | undefined {
   for (const key of VENDOR_KEYS) {
     const info = entry[key];
@@ -28,7 +28,7 @@ function storedUrl(
 
 /** The versions of `doc` past the newest `keep` whose files can go: still stored, numbered, and not the current file. */
 export function versionsToPrune(
-  doc: Pick<Document, 'versionHistory' | 's3' | 'azureBlob' | 'local'>,
+  doc: Pick<Document, 'versionHistory' | 's3' | 'azureBlob' | 'gcs' | 'local'>,
   keep: number,
 ): DocumentVersion[] {
   const history = doc.versionHistory ?? [];
@@ -92,6 +92,7 @@ export async function pruneDocumentVersions(
       ...doc,
       s3: v.s3,
       azureBlob: v.azureBlob,
+      gcs: v.gcs,
       local: v.local,
     };
     try {

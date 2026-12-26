@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, OriginTypes
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.conditions import EdgeSpec
 from app.utils import error_class
 
@@ -125,7 +126,7 @@ def split_unseen_by_window(
 
 
 #: Edges that make a record the parent of another (a folder of its files, a page of its attachments).
-PARENT_RELATIONSHIP_TYPES: tuple[str, ...] = ("PARENT_CHILD", "ATTACHMENT")
+PARENT_RELATIONSHIP_TYPES: tuple[str, ...] = CONTAINMENT_RELATIONS
 
 _READ_BATCH = 1000
 

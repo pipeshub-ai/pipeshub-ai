@@ -445,7 +445,7 @@ take_lock() {
   own_lock "$d" || die "another backup or restore is running"
   lock="$d"
 }
-# The one-click upgrade helper takes this lock too, and so does ./install.sh --uninstall. Other install.sh runs do not.
+# The one-click upgrade helper, install.sh and rollback.sh take this lock too.
 take_upgrade_lock() {
   local d="$compose_dir/.pipeshub-upgrade.lock" updater="$compose_dir/scripts/pipeshub-updater.sh"
   if [ -f "$updater" ]; then
@@ -455,6 +455,7 @@ take_upgrade_lock() {
     printf '%s\n%s\n' "$$" "$(proc_start "$$")" >"$d/owner"
   fi
   upgrade_lock="$d"
+  [ "$(id -u)" != 0 ] || chown -R "$(stat -c '%u:%g' "$compose_dir" 2>/dev/null || stat -f '%u:%g' "$compose_dir")" "$d" 2>/dev/null || true
 }
 lock_run() { # this script's lock and a temporary folder, both removed on exit
   trap on_exit EXIT

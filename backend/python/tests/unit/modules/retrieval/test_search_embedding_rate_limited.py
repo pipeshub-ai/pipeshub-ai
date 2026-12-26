@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import botocore.exceptions
+import httpx
+import openai
 import pytest
+import requests
 
 from app.agents.chat_modes import prefetch
 from app.api.routes.search import (
@@ -146,7 +150,9 @@ async def test_the_wait_is_fixed_whatever_the_provider_says(provider: _Provider,
     assert "gateway-key" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("status", [s for s in Status if s is not Status.EMBEDDING_RATE_LIMITED])
+@pytest.mark.parametrize("status", [
+    s for s in Status if s not in {Status.EMBEDDING_RATE_LIMITED, Status.EMBEDDING_TIMED_OUT}
+])
 def test_no_other_failed_search_names_a_wait(status: Status) -> None:
     assert _failed_search_headers({"status": status.value, "retryAfter": 12}) is None
 
@@ -240,7 +246,7 @@ async def test_out_of_credit_is_still_its_own_answer(provider: _Provider) -> Non
 
 
 @pytest.mark.parametrize(("status", "error_class"), [
-    (500, "upstream_5xx"), (502, "upstream_5xx"), (503, "unavailable"), (504, "timeout"),
+    (500, "upstream_5xx"), (502, "upstream_5xx"), (503, "unavailable"),
 ])
 async def test_an_embedding_model_that_cannot_serve_the_query_is_named(
     provider: _Provider, caplog: pytest.LogCaptureFixture, status: int, error_class: str,
@@ -253,7 +259,7 @@ async def test_an_embedding_model_that_cannot_serve_the_query_is_named(
         result = await _search(provider)
 
     assert (result["status"], result["status_code"]) == (Status.EMBEDDING_UNAVAILABLE.value, 503)
-    assert result["message"] == retrieval.EMBEDDING_UNAVAILABLE_MESSAGE
+    assert result["message"] == retrieval.EMBEDDING_DOWN_MESSAGE
     assert result["searchResults"] == []
     assert "gateway-key" not in json.dumps(result)
     failure_line(caplog.records, "search.failed", error_class, logging.WARNING, "gateway-key")
@@ -267,12 +273,19 @@ async def test_an_embedding_server_that_cannot_be_reached_is_named(provider: _Pr
         result = await _search(provider)
 
     assert (result["status"], result["status_code"]) == (Status.EMBEDDING_UNAVAILABLE.value, 503)
-    assert result["message"] == retrieval.EMBEDDING_UNAVAILABLE_MESSAGE
+    assert result["message"] == retrieval.EMBEDDING_DOWN_MESSAGE
 
 
-def test_a_run_s_bounded_embedding_read_that_times_out_is_an_unavailable_model() -> None:
-    with pytest.raises(retrieval.QueryEmbeddingUnavailableError), retrieval._naming_provider_failures():
-        raise DependencyTimeout("embedding", 60.0)
+async def test_a_504_from_the_embedding_server_is_a_model_that_took_too_long(provider: _Provider) -> None:
+    provider.status = 504
+
+    assert (await _search(provider))["status"] == Status.EMBEDDING_TIMED_OUT.value
+
+
+@pytest.mark.parametrize("error", [DependencyTimeout("embedding", 60.0), VoyageAPIError("x", status_code=408)])
+def test_a_call_that_ran_out_of_time_is_named_whichever_provider_says_so(error: Exception) -> None:
+    with pytest.raises(retrieval.QueryEmbeddingTimedOutError), retrieval._naming_provider_failures():
+        raise error
 
 
 @pytest.mark.parametrize("error", [ConfigStoreUnavailable("k", read=True), RuntimeError("a bug")])
@@ -356,10 +369,57 @@ def test_chat_treats_it_as_a_search_that_failed_not_one_that_found_nothing(statu
 
 
 @pytest.mark.parametrize("message", [
-    retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE, retrieval.EMBEDDING_UNAVAILABLE_MESSAGE,
+    retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE, retrieval.EMBEDDING_TIMED_OUT_MESSAGE,
+    retrieval.EMBEDDING_DOWN_MESSAGE,
 ])
 def test_the_gateway_repeats_the_message_word_for_word(message: str) -> None:
     gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
     if not gateway.exists():
         pytest.skip("the Node sources are not in this checkout")
     assert message in gateway.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("local", [False, True])
+async def test_a_query_embedding_that_takes_too_long_answers_503_try_again(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, local: bool,
+) -> None:
+    monkeypatch.setattr(retrieval, "QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(retrieval, "LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS", 0.05)
+
+    async def never_answers(_text: str) -> None:
+        await asyncio.Event().wait()
+
+    hanging = MagicMock(aembed_query=never_answers)
+    service = search_world._service(search_world._FakeStore())
+    service.get_embedding_model_instance = AsyncMock(return_value=hanging)
+    service._cached_embedding_is_local = local
+    retrieval._user_cache.clear()
+
+    with patch.object(retrieval, "describe_search_records", AsyncMock()), patch.object(asyncio, "sleep", AsyncMock()):
+        slow = await service.search_with_filters(["quarterly plan"], "alice", search_world.ORG, limit=5)
+
+    assert (slow["status"], slow["status_code"]) == (Status.EMBEDDING_TIMED_OUT.value, 503)
+    assert slow["message"] == retrieval.EMBEDDING_TIMED_OUT_MESSAGE
+    assert slow["status"] in prefetch._SEARCH_FAILED_STATUSES
+
+    response = await search(
+        request=_route_request(), body=SearchQuery(query="q", rewriteQuery=False),
+        retrieval_service=_retrieval_answering(slow), graph_provider=MagicMock(),
+    )
+    assert response.status_code == 503
+    assert response.headers.get("retry-after") == "60"
+    assert json.loads(response.body)["message"] == retrieval.EMBEDDING_TIMED_OUT_MESSAGE
+
+
+@pytest.mark.parametrize("error", [
+    openai.APITimeoutError(request=httpx.Request("POST", "http://embeddings.test")),
+    httpx.ConnectTimeout("x"),
+    VoyageAPIError("x", status_code=504),
+    requests.exceptions.ConnectTimeout("connect timed out"),
+    requests.exceptions.ReadTimeout("read timed out"),
+    botocore.exceptions.ConnectTimeoutError(endpoint_url="http://embeddings.test"),
+    botocore.exceptions.ReadTimeoutError(endpoint_url="http://embeddings.test"),
+])
+def test_a_timeout_of_the_providers_own_client_counts_too(error: Exception) -> None:
+    with pytest.raises(retrieval.QueryEmbeddingTimedOutError), retrieval._naming_provider_failures():
+        raise error

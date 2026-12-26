@@ -41,18 +41,25 @@ ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
         TokenScopes.DOCUMENT_PARSE.value,  # indexing -> parsing
         TokenScopes.DOCUMENT_CLASSIFY.value,  # indexing -> extraction
         TokenScopes.ENTITY_USER_WRITE.value,  # Node verified-email change -> connectors graph
-        TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14)
+        TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14), project access
         TokenScopes.USER_NODE_ENSURE.value,  # query -> connectors: a new caller's graph user
         TokenScopes.MEMORY_GRAPH.value,  # Node memory reconciliation -> connectors chat-record nodes (memory v2 CHAT-3)
     }
 )
 
 
-def accepted_service_scopes() -> frozenset[str]:
-    """``ACCEPTED_SERVICE_SCOPES`` plus the scopes the edition's routes accept."""
-    from app.modules.agents.chat_extension import get_chat_extension
+# A loaded plug-in provides the scopes (a frozenset) of the routes it adds under this capability.
+# shortcut: one plug-in per process can provide it; collect a list when a second one needs to.
+PLUGIN_SERVICE_SCOPES: Final = "service_token_scopes"
 
-    return ACCEPTED_SERVICE_SCOPES | get_chat_extension().extra_service_scopes()
+
+def accepted_service_scopes() -> frozenset[str]:
+    """``ACCEPTED_SERVICE_SCOPES`` plus the scopes the edition's and the loaded plug-ins' routes accept."""
+    from app.modules.agents.chat_extension import get_chat_extension
+    from app.plugins import get_capability
+
+    of_plugins = cast("frozenset[str]", get_capability(PLUGIN_SERVICE_SCOPES) or frozenset())
+    return ACCEPTED_SERVICE_SCOPES | get_chat_extension().extra_service_scopes() | of_plugins
 
 
 def scope_value(scope: ScopeLike) -> str:

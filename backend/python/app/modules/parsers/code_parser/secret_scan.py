@@ -15,17 +15,68 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 __all__ = ["RedactionResult", "redact_secrets", "redact_secrets_bytes"]
 
 # Longer than any code file the parser accepts; past this, skip rather than scan.
 _MAX_SCAN_BYTES = 8 * 1024 * 1024
 
-_TOKEN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("private-key", re.compile(
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
-        re.DOTALL,
-    )),
+
+class _KeyBlock:
+    """A BEGIN line, anything, and the next END line, found in linear time."""
+
+    _BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+    _END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+
+    def sub(self, repl: Callable[[object], str], text: str) -> str:
+        out, at = [], 0
+        while begin := self._BEGIN.search(text, at):
+            end = self._END.search(text, begin.end())
+            if not end:
+                break  # no later BEGIN can have one either
+            out += [text[at:begin.start()], repl(None)]
+            at = end.end()
+        return "".join(out) + text[at:]
+
+
+class _Jwt:
+    """``eyJ….eyJ….…``. The first part is read once per run of token characters."""
+
+    _HEAD = re.compile(r"\beyJ[A-Za-z0-9_\-]*")
+    _REST = re.compile(r"\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")
+
+    def sub(self, repl: Callable[[object], str], text: str) -> str:
+        out, done, at = [], 0, 0
+        while head := self._HEAD.search(text, at):
+            at = head.end()
+            rest = self._REST.match(text, at) if len(head[0]) >= 13 else None
+            if rest:
+                out += [text[done:head.start()], repl(None)]
+                done = at = rest.end()
+        return "".join(out) + text[done:]
+
+
+class _OpenAiKey:
+    """``sk-…T3BlbkFJ…``, with 20 characters on each side of the mark. Each run is taken once and then looked
+    into."""
+
+    _RUN = re.compile(r"\bsk-[A-Za-z0-9_\-]+")
+
+    def sub(self, repl: Callable[[object], str], text: str) -> str:
+        def check(run: re.Match[str]) -> str:
+            body = run[0][3:]
+            mark = body.find("T3BlbkFJ", 20)
+            return repl(run) if mark >= 0 and len(body) - mark - 8 >= 20 else run[0]
+
+        return self._RUN.sub(check, text)
+
+
+_TOKEN_RULES: tuple[tuple[str, re.Pattern[str] | _KeyBlock | _Jwt | _OpenAiKey], ...] = (
+    ("private-key", _KeyBlock()),
     ("aws-access-key", re.compile(r"\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b")),
     ("github-token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{80,})\b")),
     ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b")),
@@ -34,8 +85,8 @@ _TOKEN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("stripe-key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b")),
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("anthropic-key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{40,}")),
-    ("openai-key", re.compile(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}T3BlbkFJ[A-Za-z0-9_\-]{20,}")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
+    ("openai-key", _OpenAiKey()),
+    ("jwt", _Jwt()),
 )
 
 # A literal every match of the rule contains: a file holding none of them is not run
@@ -70,7 +121,7 @@ _ASSIGNMENT = re.compile(r"""^[\s{\[,]*(?:export\s+|(?:const|let|var|final|val)\
 # `=` only as base64 padding: inside a token it is a `key=value` pair.
 _VALUE_TOKEN = re.compile(r"[A-Za-z0-9+/_\-.~]{10,}={0,2}")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
-_PLACEHOLDER = re.compile(r"(?i)changeme|example|placeholder|your[_\-]|xxxx|dummy|redacted|<[^>]*>|\$\{|%\(")
+_PLACEHOLDER = re.compile(r"(?i)changeme|example|placeholder|your[_\-]|xxxx|dummy|redacted|<[^<>]*>|\$\{|%\(")
 # What docs put where a URL's password goes: `user:password@host`.
 _URL_PLACEHOLDER = re.compile(r"(?i)^(?:pass(?:word|wd)?|pwd|pw|secret|\*+|x+|\.\.\.)$")
 

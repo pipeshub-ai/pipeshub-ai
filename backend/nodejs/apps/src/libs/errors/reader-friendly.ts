@@ -72,9 +72,18 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // a search query (a rejected key, an unknown model, input it does not take).
   "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
   // backend/python/app/modules/retrieval/retrieval_service.py
-  // (EMBEDDING_UNAVAILABLE_MESSAGE) — the 503 when the embedding model cannot
-  // serve a search query (a 5xx, no connection, or no answer in time).
+  // (EMBEDDING_TIMED_OUT_MESSAGE) — the 503 when the embedding model does not
+  // answer a search query in time.
+  'The embedding model took too long to respond, so no results are shown. Please try again in a minute.',
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_DOWN_MESSAGE) — the 503 when the embedding model cannot
+  // serve a search query (a 5xx or no connection).
   "Search can't run because the embedding model isn't available right now. Try again in a minute; if it keeps failing, an admin can check the embedding model in Workspace > AI Models.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDER_LABEL_MISSING_MESSAGE) — the 503 when the search index's
+  // manifest entry names no embedding model and search is refused until an
+  // admin restores it (or switches back, or reindexes).
+  'Search is paused because the search index is missing its embedding-model label. An admin can restore it; if the index was built with another embedding model, switch back to that model or reindex.',
   // backend/python/app/modules/retrieval/retrieval_service.py
   // (SEARCH_STORAGE_OUTAGE_MESSAGE) — the 503 when storage could not read any
   // of a search's matches.
