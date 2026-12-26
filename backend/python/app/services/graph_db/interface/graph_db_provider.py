@@ -1081,6 +1081,9 @@ class IGraphDBProvider(ABC):
     # not (ArangoDB's snapshot), a caller that must see the present reads outside its transaction.
     transaction_sees_later_commits = False
 
+    # Whether stage states are kept by organization (PostgreSQL).
+    stage_states_by_org: bool = False
+
     def serves(self, method: str) -> bool:
         """Whether this store answers the interface method named ``method``.
         True unless the store refuses it (PostgreSQL raises
