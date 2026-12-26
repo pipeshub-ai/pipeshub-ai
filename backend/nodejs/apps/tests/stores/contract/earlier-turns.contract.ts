@@ -1,0 +1,127 @@
+/**
+ * What the model is told of a chat's earlier turns, asked through the streaming handlers over a real store: only the
+ * AI service is replaced, and what it is sent is read. A chat that was handed over keeps the turns of its earlier
+ * owner; to the model they are another person's, whatever the way of asking.
+ */
+import { expect } from 'chai';
+import sinon from 'sinon';
+import type { ConversationRepository, NewMessage } from '../../../src/libs/repositories/conversation';
+import { addMessageStream, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { FakeAIBackend, FakeSSEResponse } from '../../modules/enterprise_search/controller/chat-test-harness';
+import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
+import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
+import { inOrg } from '../pg-store-harness';
+
+const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
+
+export interface EarlierTurnsFixture {
+  repo: ConversationRepository;
+  newId: () => string;
+}
+
+const ASKS = ['follow-up', 'regenerate', 'edit'] as const;
+
+export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
+  const { repo } = fx;
+  /** The records nobody here can open themself: only an agent's run read them. */
+  const [CITED, READ, OWN] = ['rec-cited', 'rec-read', 'rec-own'];
+
+  afterEach(() => sinon.restore());
+
+  const question = (content: string): NewMessage => ({ messageType: 'user_query', content, createdAt: new Date(), updatedAt: new Date() });
+
+  /** One turn: its answer read `recordId` as the agent, and cites it when `cites`. */
+  const turn = async (org: string, content: string, recordId: string, cites: boolean): Promise<NewMessage[]> => {
+    const [citation] = cites
+      ? await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId, recordName: 'n', origin: 'o' } } as never])
+      : [];
+    return [
+      question(`${content} asked`),
+      {
+        messageType: 'bot_response',
+        content: `${content} answered`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...(citation && { citations: [{ citationId: citation._id }] }),
+        sourcesRead: { recordIds: [recordId], complete: true, asAgent: true },
+      } as unknown as NewMessage,
+    ];
+  };
+
+  /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
+  const handedOver = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
+    const [first, ...rest] = [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false))];
+    const chat = (
+      await repo.openSession(
+        { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+        first!,
+      )
+    ).session;
+    await repo.appendMessages(chat._id, org, rest);
+    expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
+    await repo.appendMessages(chat._id, org, [...(await turn(org, 'plover', OWN, true)), ...(await turn(org, 'curlew', OWN, false))]);
+    const rows = await repo.appendMessages(chat._id, org, [
+      question('the last question'),
+      { messageType: 'bot_response', content: 'the last answer', createdAt: new Date(), updatedAt: new Date() },
+    ] as NewMessage[]);
+    return { chatId: chat._id, lastAnswer: rows[1]!._id };
+  };
+
+  /** What the AI service is told came before the question `user` asks. */
+  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: { chatId: string; lastAnswer: string }): Promise<Array<{ role: string; content: string }>> => {
+    accessCheckBreakers.reset();
+    const ai = new FakeAIBackend();
+    ai.install();
+    // Nobody can open any of the records.
+    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] } }));
+    ai.refuseStream(503, {});
+    const deps = turnDeps({ appConfig });
+    const handler = how === 'follow-up' ? addMessageStream(appConfig, deps) : regenerateAnswers(appConfig, deps);
+    const res = new FakeSSEResponse();
+    let refused: unknown;
+    await inOrg(
+      org,
+      () =>
+        behindGuard(realGuards(), how === 'follow-up' ? 'send' : 'regenerate', handler as never)(
+          {
+            headers: { authorization: 'Bearer token' },
+            params: { conversationId: chat.chatId, ...(how !== 'follow-up' && { messageId: chat.lastAnswer }) },
+            body: how === 'regenerate' ? {} : { query: 'the next question' },
+            query: {},
+            user: { userId: user, orgId: org, email: 'ann@example.com' },
+            context: { requestId: 'req-1' },
+          } as never,
+          res as never,
+          ((error: unknown) => (refused = error)) as never,
+        ),
+      user,
+    );
+    expect(refused, 'refused').to.equal(undefined);
+    expect(ai.streamCalls, res.body).to.have.length(1);
+    return ai.streamCalls[0]!.body.previousConversations as Array<{ role: string; content: string }>;
+  };
+
+  for (const how of ASKS)
+    describe(`by a ${how}`, () => {
+      const ask = async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const chat = await inOrg(org, () => handedOver(org, bob, ann), ann);
+        return told(how, org, ann, chat);
+      };
+
+      it("tells the model nothing of an earlier owner's answer that cites a record their agent read", async () => {
+        expect(JSON.stringify(await ask())).to.not.include('heron');
+      });
+
+      it("tells the model nothing of an earlier owner's answer whose run read a record it does not cite", async () => {
+        expect(JSON.stringify(await ask())).to.not.include('osprey');
+      });
+
+      it("tells the model the owner's own answers, with what an agent read for them", async () => {
+        const all = await ask();
+        const words = all.map((t) => t.content);
+        expect(words).to.include.members(['plover asked', 'plover answered', 'curlew asked', 'curlew answered']);
+      });
+    });
+}
