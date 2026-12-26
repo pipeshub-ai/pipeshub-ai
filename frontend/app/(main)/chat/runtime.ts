@@ -229,6 +229,7 @@ export function resolveAssistantFiltersForChatSubmit(
 
 type ComposerPicks = Pick<
   ReturnType<typeof useChatStore.getState>,
+  | 'addressProjectId'
   | 'projectScope'
   | 'projectKnowledgeScope'
   | 'projectKnowledgeScopeRestoredFor'
@@ -244,7 +245,8 @@ type ComposerPicks = Pick<
 
 /**
  * What the composer had picked when a question was sent, if its chat, agent or project was left before it could go
- * out: leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open.
+ * out: leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open. The
+ * project the address named goes with them: while a chat's own is not known, its switches are that project's.
  */
 function picksLeftBehind(
   slotId: string,
@@ -256,8 +258,11 @@ function picksLeftBehind(
   const project = projectOf(asked);
   const slot = now.slots[slotId];
   const sameAgent = !slot || (effectiveAgentIdForSlot(slot) ?? null) === agentId;
-  if (now.activeSlotId === slotId && sameAgent && (!project || projectOf(now) === project)) return undefined;
+  const { addressProjectId } = asked;
+  const samePlace = now.addressProjectId === addressProjectId && (!project || projectOf(now) === project);
+  if (now.activeSlotId === slotId && sameAgent && samePlace) return undefined;
   return {
+    addressProjectId,
     projectScope: asked.projectScope,
     projectKnowledgeScope: asked.projectKnowledgeScope,
     projectKnowledgeScopeRestoredFor: asked.projectKnowledgeScopeRestoredFor,
