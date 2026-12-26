@@ -87,8 +87,11 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
         rule: 'flow_external_write',
         conversationGrant: true,
         toolId: 'slack@default/send_message',
-        destination: { key: `sha256:${'2'.repeat(64)}` },
-      });
+        destination: { label: '#sales', key: `sha256:${'2'.repeat(64)}` },
+        sensitivity: 'private',
+        sources: [],
+        moreSources: 0,
+      }, { critical: false });
     const ask = async (run: HarnessRun): Promise<HarnessRun> => {
       await commit(run, 'ask', undefined, [explained(), askEvent()]);
       const { run: waiting } = await commit(run, 'suspend', {
@@ -400,6 +403,7 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
         history: h.backend.history ?? null,
         inputs: h.backend.inputs ?? null,
         capabilities: DURABLE_CAPABILITIES,
+        clock: h.clock,
         senderHistory: () => check,
       });
     /** The run was given the answer of another person's run. */

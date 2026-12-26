@@ -262,6 +262,7 @@ export function createContractHarness(
     inputs: backend.inputs ?? null,
     capabilities: DURABLE_CAPABILITIES,
     children: backend.childRuns ?? null,
+    clock,
     senderHistory: () => senderHistory,
   });
   const tenant = newTenant();
