@@ -433,7 +433,7 @@ class TestRemovalsDropTheConnector:
         assert await proc.forget_record_place(_placed_record("folder-ext")) is True
 
         assert [c.kwargs for c in begin.call_args_list] == [{"explicit": True}] * 2
-        assert tx.delete_edge.await_count == 2 and tx.batch_update_nodes.await_count == 1
+        assert tx.delete_inherit_permissions_relation_record.await_count == 2 and tx.batch_update_nodes.await_count == 1
         notify.assert_called_once()
 
     async def test_a_record_with_no_place_left_is_not_written_again(self, notify, events) -> None:

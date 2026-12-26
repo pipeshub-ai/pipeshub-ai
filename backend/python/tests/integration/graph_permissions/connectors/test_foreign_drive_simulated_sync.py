@@ -30,7 +30,13 @@ from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import
     DriveSyncIncomplete,
 )
 from app.core.org_context import OrgContext, bind
-from app.models.entities import FileRecord, RecordGroup, RecordGroupType, RecordType
+from app.models.entities import (
+    AppUser,
+    FileRecord,
+    RecordGroup,
+    RecordGroupType,
+    RecordType,
+)
 from app.models.permission import EntityType, Permission, PermissionType
 
 from ...graph_db.postgres.pg_support import OrgBound
@@ -994,12 +1000,16 @@ PLACED = [
 
 async def _write_placed_items(sim: Sim) -> None:
     """One drive with Alice as its member, as a sync stores it: Bob is let into the limited folder, Erin holds a grant
-    of her own on three files, Carol holds nothing."""
+    of her own on three files, Carol holds nothing. All four are linked to the connector, which the access check asks first."""
     def reads(*emails: str) -> list[Permission]:
         return [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in emails]
 
     common = {"connector_name": Connectors.GOOGLE_DRIVE_WORKSPACE, "connector_id": sim.connector_id}
     with sim.bound():
+        await sim.processor.on_new_app_users([
+            AppUser(app_name=Connectors.GOOGLE_DRIVE_WORKSPACE, connector_id=sim.connector_id, source_user_id=f"google-{email}",
+                    org_id=sim.org, email=email, full_name=email, is_active=True) for email in sim.people
+        ])
         await sim.processor.on_new_record_groups([(
             RecordGroup(org_id=sim.org, name="Drive", external_group_id="D", group_type=RecordGroupType.DRIVE, **common),
             reads(ALICE),
