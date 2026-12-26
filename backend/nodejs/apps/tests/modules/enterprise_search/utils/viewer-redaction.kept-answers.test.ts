@@ -13,6 +13,7 @@ import {
   useConversationExtensions,
 } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import {
+  ANSWER_DELETED,
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
   newReadable,
@@ -112,6 +113,15 @@ describe("the answers an asker's own failed run keeps", () => {
     hidden(await own(emptied, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
   });
 
+  it('a deleted record says so only where nothing else closes the row, and their own run read it', async () => {
+    const known = (denied: string[]) => Object.assign(settled(['r-1'], denied), { deleted: new Set(['r-2']) });
+    hidden(await own(row(), known(['r-2'])), ANSWER_DELETED, 'was deleted since');
+    const alsoLost = row({ sourcesRead: { recordIds: ['r-1', 'r-2', 'r-3'], complete: true } });
+    hidden(await own(alsoLost, known(['r-2', 'r-3'])), ANSWER_LOST, LOST.content);
+    const told = row({ sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true, told: ['r-2'] } });
+    hidden(await own(told, known(['r-2'])), ANSWER_LOST, LOST.content);
+  });
+
   it("another organisation's record id answers exactly as an unknown one", async () => {
     const naming = (id: string) => row({ sourcesRead: { recordIds: ['r-1', id], complete: true } });
     const foreign = await own(naming('r-other-org'), settled(['r-1'], ['r-other-org']));
@@ -157,6 +167,15 @@ describe("the answers an asker's own failed run keeps", () => {
       expect(texts(kept)[0]).to.equal('Carol earns 185k.');
       expect(kept).to.not.have.property('sourcesRead');
       sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
+    });
+
+    it('a deleted record says so as on a row that comes with its list, and not for one an earlier turn told the run', async () => {
+      const known = () => Object.assign(settled(['r-1'], ['r-2']), { deleted: new Set(['r-2']) });
+      hidden(await own(bare(), known()), ANSWER_DELETED, 'was deleted since');
+      for (const over of [{ told: ['r-2'] }, { asAgent: true, told: ['r-2'] }]) {
+        readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true, ...over }]]));
+        hidden(await own(bare(), known()), ANSWER_LOST, LOST.content);
+      }
     });
 
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {
