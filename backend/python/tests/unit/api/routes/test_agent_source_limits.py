@@ -199,6 +199,26 @@ def test_another_account_is_chosen_only_once_the_closed_source_is_removed(
     assert _knowledge(graph, agent) == {}
 
 
+@pytest.mark.parametrize("source", CLOSED)
+@pytest.mark.parametrize("change", ["another account", "conversion"])
+def test_a_source_left_out_of_the_answer_counts_when_the_agent_searches_as_someone_else(
+    client: TestClient, graph: InMemoryGraph, source: str, change: str,
+) -> None:
+    # Everything the source is limited to is in the trash: the editor is not shown the source, and a save puts it back.
+    graph.add_node(USERS_COLL, {"_key": "k-svc2", "userId": "u-svc2", "orgId": "org-1", "kind": "service", "isActive": True})
+    graph.add_node("records", {"_key": "f1", "orgId": "org-1", "isDeleted": True})
+    agent = _agent(graph, "sa-bound" if change == "another account" else "plain", source, {"records": ["f1"]})
+    fields = {"serviceAccountUserId": "u-svc2"} if change == "another account" else {
+        "isServiceAccount": True, "serviceAccountUserId": "u-svc2"}
+    before = copy.deepcopy(graph.nodes[AGENTS][agent])
+    with patch("app.api.routes.agent._only_an_administrator_may_bind", new_callable=AsyncMock):
+        assert _save(client, agent, source, **fields) == NOT_REBOUND
+        assert _knowledge(graph, agent) == {source: {"records": ["f1"]}}
+        assert graph.nodes[AGENTS][agent] == before
+        assert _save(client, agent, source, name="Renamed")[0] == 200      # a save that changes neither is not held up
+    assert _knowledge(graph, agent) == {source: {"records": ["f1"]}}
+
+
 @pytest.mark.parametrize("kind", SERVICE_AGENTS)
 @pytest.mark.parametrize("source", CLOSED)
 def test_a_rollback_does_not_widen_the_limit_or_bring_the_source_back(

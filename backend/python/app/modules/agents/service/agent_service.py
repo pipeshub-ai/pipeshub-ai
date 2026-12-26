@@ -642,6 +642,9 @@ class AgentService:
                     CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                     CollectionNames.AGENT_KNOWLEDGE.value,
                     CollectionNames.PERMISSION.value,
+                    # A grant written into the agent takes its lock document, which ArangoDB must know of when the transaction begins.
+                    CollectionNames.APPS.value,
+                    CollectionNames.ORGS.value,
                     CollectionNames.AGENT_HAS_TOOLSET.value,
                     CollectionNames.AGENT_TOOLSETS.value,
                     CollectionNames.TOOLSET_HAS_TOOL.value,
@@ -877,15 +880,26 @@ class AgentService:
                 [cid for cid in _parse_knowledge_sources(body.get("knowledge", [])) if cid not in on_agent],
                 graph_provider, org_key, user_id=actor.user_id, user_key=user_key,
             )
+        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
+        # save that has already written the rest.
+        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
+        if "knowledge" in body:
+            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
+            if self._hooks.keep_hidden_titles is not None:
+                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
+
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
             stored_account = str(agent.get("serviceAccountUserId") or "").strip()
             account = str(body.get("serviceAccountUserId", stored_account) or "").strip()
+            applies_anew = converting or account != stored_account
+            if "knowledge" not in body:
+                checked = [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")]
+            elif applies_anew:  # with the sources put back above: the editor was not shown them, so did not send them
+                checked = list(knowledge_sources)
+            else:
+                checked = list(_parse_knowledge_sources(body["knowledge"]))
             await _assert_service_account_knowledge(
-                await self._settled_sources(
-                    list(_parse_knowledge_sources(body.get("knowledge"))) if "knowledge" in body
-                    else [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")],
-                    keep_closed=not converting and account == stored_account,
-                ),
+                await self._settled_sources(checked, keep_closed=not applies_anew),
                 graph_provider,
                 org_key,
                 user_context["userId"],
@@ -902,14 +916,6 @@ class AgentService:
                 body.get("apiToolsetTools", agent.get("apiToolsetTools") or []), self._config,
                 org_key, service_account=api_actions_as_agent,
             )
-
-        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
-        # save that has already written the rest.
-        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
-        if "knowledge" in body:
-            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
-            if self._hooks.keep_hidden_titles is not None:
-                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
 
         account_fields = {"isServiceAccount", "serviceAccountUserId"}
         rebinding = "serviceAccountUserId" in body and _account(body) != _account(agent)

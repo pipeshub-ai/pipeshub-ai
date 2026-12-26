@@ -60,7 +60,7 @@ class Agent:
              *({"_key": key, "userId": key, "orgId": self.org, "email": f"{key}@service.example.com", "kind": "service",
                 "isActive": True} for key in (self.account, self.other_account))], USERS)
         await self.graph.batch_upsert_nodes(
-            [{"_key": self.key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p", "models": [],
+            [{"_key": self.key, "orgId": self.org, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p", "models": [],
               "isServiceAccount": service, "serviceAccountUserId": account, "createdBy": self.owner, "createdAtTimestamp": now, "updatedAtTimestamp": now,
               "isDeleted": False}], AGENTS)
         await self.graph.batch_create_edges(
