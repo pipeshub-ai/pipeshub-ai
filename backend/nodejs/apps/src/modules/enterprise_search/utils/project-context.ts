@@ -258,7 +258,7 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    tool turned off, as outside a project. Agent mode only; `chatbot.py`'s
  *    `ChatQuery` has no `tools` field so plain chat mode silently ignores it.
  *
- * Without a `project` it only keeps an asked-for strict scope, so call sites can call this
+ * Without a `project` it only keeps an asked-for strict scope, and no source for `noSources`, so call sites can call this
  * unconditionally after resolving (or not) a project link. `noSources` is `asksNoSources`'s answer.
  */
 export function applyProjectScope(
@@ -272,6 +272,13 @@ export function applyProjectScope(
       strictScope?: unknown;
     };
     if (noSources || strictScope === true) aiPayload.strictScope = true;
+    // A list left out would be filled with every source by the assistant's agent; one sent empty stays empty.
+    if (noSources)
+      aiPayload.filters = {
+        ...((aiPayload.filters ?? {}) as Record<string, unknown>),
+        apps: [],
+        kb: [],
+      };
     return;
   }
   const context = ProjectService.buildContext(project);
