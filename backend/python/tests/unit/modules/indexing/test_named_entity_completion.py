@@ -540,3 +540,52 @@ async def test_regression_guard_a_legacy_job_without_an_org_still_runs_unbound()
     await _drain_bound(graph)
 
     assert graph.calls[1:] == [("read", "legacy", None), ("clear", "legacy", None)]
+
+
+# ---- the scope each record's model calls run in -------------------------------------------------------------------------------------------
+
+async def test_each_record_is_worked_inside_the_processors_record_scope() -> None:
+    """The event processor's ``reextract_scope`` is entered around each record's model calls, and left even when the record fails."""
+    seen: list[tuple[str, str | None, str]] = []
+
+    @contextlib.asynccontextmanager
+    async def scope(org_id: str | None, record_id: str) -> Any:  # noqa: ANN401
+        seen.append(("enter", org_id, record_id))
+        try:
+            yield
+        finally:
+            seen.append(("exit", org_id, record_id))
+
+    async def one(g: Any, sink: Any, cm: Any, record_id: str, *a: Any) -> str:  # noqa: ANN401
+        seen.append(("work", None, record_id))
+        if record_id == "r2":
+            raise ConnectionError("blob store down")
+        return "gone"
+
+    graph = _graph([_row(), {**_row(), "recordId": "r2"}])
+    with patch.object(completion, "llm_mostly_free", return_value=True), patch.object(completion, "_complete_one", one):
+        await completion.complete_named_entities(graph_provider=graph, sink=MagicMock(), logger=LOG, record_scope=scope)
+    assert seen == [
+        ("enter", "o1", "r1"), ("work", None, "r1"), ("exit", "o1", "r1"),
+        ("enter", "o1", "r2"), ("work", None, "r2"), ("exit", "o1", "r2"),
+    ]
+    graph.schedule_named_entity_persist_retry.assert_awaited_once()  # r2's failure is still counted
+
+
+async def test_a_leader_pass_hands_the_processors_record_scope_to_the_records() -> None:
+    from app.events.events import EventProcessor
+
+    passed: list[Any] = []
+
+    async def drain(**kwargs: Any) -> int:  # noqa: ANN401
+        passed.append(kwargs["record_scope"])
+        return 0
+
+    processor = SimpleNamespace(sink_orchestrator=MagicMock(), reextract_scope=object())
+    container = SimpleNamespace(event_processor=lambda: processor)
+    with patch.object(completion, "complete_named_entities", drain):
+        await completion._pass_as_leader(SimpleNamespace(ttl_seconds=60, refresh=AsyncMock(return_value=True)), container, MagicMock(), LOG)
+    assert passed == [processor.reextract_scope]
+    # The processor's own scope binds nothing.
+    async with EventProcessor.reextract_scope(MagicMock(), "o1", "r1") as bound:
+        assert bound is None
