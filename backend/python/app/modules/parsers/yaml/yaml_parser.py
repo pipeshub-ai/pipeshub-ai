@@ -52,6 +52,8 @@ class _TagKeepingLoader(yaml.SafeLoader):
 # What aliases may add to a document, in units of one node or 64 characters of text. A file without aliases adds nothing.
 _MAX_ALIAS_EXPANSION = 1_000_000
 _UNIT_CHARS = 64
+# Sizes stop growing here, far over any document that fits in memory: a chain of aliases doubles them without end.
+_SIZE_CEILING = 1 << 60
 
 
 def _refuse_alias_bomb(root: yaml.Node) -> None:
@@ -72,12 +74,12 @@ def _refuse_alias_bomb(root: yaml.Node) -> None:
                 sizes[key] = 1 + len(node.value) // _UNIT_CHARS
                 written += sizes[key]
             continue
+        if not done and key in sizes:
+            continue
         children = [part for pair in node.value for part in pair] if isinstance(node, yaml.MappingNode) else node.value
         if done:
             open_nodes.discard(key)
-            sizes[key] = 1 + sum(sizes[id(child)] for child in children)
-            continue
-        if key in sizes:
+            sizes[key] = min(1 + sum(sizes[id(child)] for child in children), _SIZE_CEILING)
             continue
         if key in open_nodes:
             raise ParseError(ParseErrorCode.INVALID_INPUT, "YAML content has an alias that contains itself")

@@ -191,6 +191,12 @@ def test_aliases_of_aliases_are_refused_before_they_are_expanded() -> None:
         _in_time(lambda: YAMLParser._load_documents("\n".join(rows)))
 
 
+def test_a_long_chain_of_doubling_aliases_is_refused() -> None:
+    rows = ["a0: &a0 [x]"] + [f"a{n}: &a{n} [*a{n - 1}, *a{n - 1}]" for n in range(1, 2000)]
+    with pytest.raises(ParseError, match="aliases"):
+        _in_time(lambda: YAMLParser._load_documents("\n".join(rows)))
+
+
 def test_merge_keys_and_long_texts_are_counted_too() -> None:
     merged = ["a0: &a0 {k: 1}"] + [f"a{n}: &a{n} {{<<: [*a{n - 1}, *a{n - 1}]}}" for n in range(1, 40)]
     with pytest.raises(ParseError, match="aliases"):
