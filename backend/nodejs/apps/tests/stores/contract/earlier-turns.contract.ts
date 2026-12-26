@@ -6,7 +6,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import type { ConversationRepository, NewMessage } from '../../../src/libs/repositories/conversation';
-import { addMessageStream, forkConversation, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { addMessageStream, forkConversation, getConversationById, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
@@ -151,7 +151,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     );
     sinon.restore();
     expect(out.error, 'the copy').to.equal(undefined);
-    return { chatId: String(out.body!.id), lastAnswer: '' };
+    const chatId = String(out.body!.id);
+    const rows = await inOrg(org, () => repo.listMessages(chatId, { orgId: org }), user);
+    return { chatId, lastAnswer: rows.at(-1)!.dto._id };
   };
 
   /** What the AI service is told came before the question `user` asks. */
@@ -188,6 +190,88 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     return ai.streamCalls[0]!.body.previousConversations as Array<{ role: string; content: string }>;
   };
 
+  /** What the model is given of that turn's answer. */
+  const answersOf = (all: Array<{ content: string }>, turnName: string): string[] =>
+    all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
+
+  /** The answers `user` reads on the chat's page, none of whose records they can open. */
+  const shownTo = async (org: string, user: string, chatId: string): Promise<Array<{ content: string }>> => {
+    accessCheckBreakers.reset();
+    const ai = new FakeAIBackend();
+    ai.install();
+    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] } }));
+    const out: { body?: { conversation?: { messages?: Array<{ messageType: string; content: string }> } }; error?: unknown } = {};
+    const res = { status: () => res, json: (body: object) => ((out.body = body), res), end: () => res, setHeader: () => res };
+    await inOrg(
+      org,
+      () =>
+        behindGuard(realGuards(), 'read', getConversationById(appConfig) as never, 'chat')(
+          {
+            headers: { authorization: 'Bearer token' },
+            params: { conversationId: chatId },
+            body: {},
+            query: { page: '1', limit: '100' },
+            user: { userId: user, orgId: org, email: 'ann@example.com' },
+            context: { requestId: 'req-2' },
+          } as never,
+          res as never,
+          ((error: unknown) => (out.error = error)) as never,
+        ),
+      user,
+    );
+    sinon.restore();
+    expect(out.error, 'the page').to.equal(undefined);
+    return out.body!.conversation!.messages!.filter((m) => m.messageType === 'bot_response');
+  };
+
+  it('a model is given no answer the page leaves out; what the page shows beside is copied rows nobody is known to have said', async () => {
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const chat = await inOrg(org, () => handedOver(org, bob, ann), ann);
+    const names = ['heron', 'osprey', 'redwing', 'lark', 'martin', 'oriole', 'plover', 'curlew', 'wigeon', 'gadwall', 'pintail', 'smew', 'swift', 'dunlin'];
+    const among = (rows: Array<{ content: string }>) => names.filter((name) => answersOf(rows, name).length > 0);
+    const page = among(await shownTo(org, ann, chat.chatId));
+    const model = among(await told('follow-up', org, ann, chat));
+    expect(model).to.deep.equal(['plover', 'curlew']);
+    expect(page).to.deep.equal(['plover', 'curlew', 'pintail', 'smew', 'swift', 'dunlin']);
+  });
+
+  it('a copy of a copy still says that who said a turn is not known, and a model is not given it', async () => {
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const first = await copied(org, ann, await inOrg(org, () => handedOver(org, bob, ann), ann));
+    const second = await copied(org, ann, first);
+    for (const { chatId } of [first, second]) {
+      const rows = (await inOrg(org, () => repo.listMessages(chatId, { orgId: org }), ann)).map((row) => row.dto);
+      for (const name of ['smew', 'swift', 'dunlin'])
+        expect(rows.filter((row) => row.content === `${name} answered`).map((row) => (row.metadata as { partAuthorId?: unknown }).partAuthorId), name).to.deep.equal([null]);
+    }
+    const all = await told('follow-up', org, ann, second);
+    expect(['smew', 'swift', 'dunlin'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
+    expect(answersOf(all, 'plover')).to.have.length(1);
+  });
+
+  it('an answer someone was given while the chat was another person’s stays out of what a model is given once the chat is theirs', async () => {
+    // The harness stored it with them as the sender, and a turn that names a sender goes as a placeholder. The page shows it.
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const chat = await inOrg(
+      org,
+      async () => {
+        const opened = await repo.openSession(
+          { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', isShared: true, sharedWith: [{ userId: ann, accessLevel: 'write' }] } as never,
+          question('start'),
+        );
+        await repo.appendMessages(opened._id, org, plainTurn('avocet').map((row) => ({ ...row, senderId: ann }) as NewMessage));
+        expect(await repo.transferOwners(org, [opened._id], bob, ann)).to.deep.equal([opened._id]);
+        await repo.appendMessages(opened._id, org, plainTurn('plover'));
+        return { chatId: opened._id, lastAnswer: '' };
+      },
+      ann,
+    );
+    expect(answersOf(await shownTo(org, ann, chat.chatId), 'avocet')).to.have.length(1);
+    const all = await told('follow-up', org, ann, chat);
+    expect(answersOf(all, 'avocet')).to.deep.equal([]);
+    expect(answersOf(all, 'plover')).to.have.length(1);
+  });
+
   it("a follow-up in the owner's private copy of the chat leaves out what the page leaves out", async () => {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
     const words = (
@@ -198,10 +282,6 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(words).to.not.include.members(['heron answered']);
     expect(words).to.not.include.members(['osprey answered']);
   });
-
-  /** What the model is given of that turn's answer. */
-  const answersOf = (all: Array<{ content: string }>, turnName: string): string[] =>
-    all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
   for (const how of ASKS)
     describe(`by a ${how}`, () => {

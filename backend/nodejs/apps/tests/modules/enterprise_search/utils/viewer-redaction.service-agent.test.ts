@@ -266,6 +266,9 @@ describe("the history sent to a person's model, each answer by its own asker", (
       expect((await given({ ...copy, citations })).content).to.equal('')
       expect((await given({ ...copy, citations }, [AGENT_READ])).content).to.not.equal('')
     }
+    const notAll = { sourcesRead: { recordIds: [], complete: false } }
+    expect((await given({ ...copy, ...notAll })).content, 'one that does not say all it read').to.equal('')
+    expect((await given({ requestedBy: undefined, ...notAll })).content, 'the same, not copied').to.not.equal('')
   })
 
   it("keeps the person's own answer for what the agent read, cited or not, and one that names nobody", async () => {
