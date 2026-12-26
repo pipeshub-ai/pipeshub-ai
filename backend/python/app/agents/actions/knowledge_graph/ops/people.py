@@ -35,7 +35,9 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
 from app.agents.actions.knowledge_graph.views import _read_hint, _trunc
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.config.constants.arangodb import CollectionNames
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.qna.chat_state import remember_record_ids
+from app.modules.retrieval.context.hit_choice import choice_note, shown_records
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     list_accessible_person_records,
@@ -141,6 +143,8 @@ async def execute_find_records_by_person(
             return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
         return True, _dated(_no_match(state, asked, context), context)
 
+    choice = get_chat_extension().hit_choice(state)
+    page = replace(page, records=await shown_records(choice, page.records))
     record_ids = [r["_key"] for r in page.records if r.get("_key")]
     remember_record_ids(
         state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in page.records if r.get("_key")},
@@ -176,7 +180,7 @@ async def execute_find_records_by_person(
         lines.append(f"More records may exist: {again}")
     elif page.capped:
         lines.append(_CAPPED_NOTE)
-    elif not cursor:
+    elif not cursor and choice is None:
         lines.append(f"That is all {len(page.records)} readable, indexed record(s).")
     else:
         lines.append("That was the last page of readable, indexed records for this person.")
@@ -186,7 +190,7 @@ async def execute_find_records_by_person(
         f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
         "knowledgegraph__navigate(node_id=...) to see where a record sits."
     )
-    return True, "\n".join(lines)
+    return True, "\n".join(lines) + choice_note(choice)
 
 
 async def _caller(state: "ChatState", graph: Any, context: EntityAccessContext) -> list[dict[str, Any]]:  # noqa: ANN401

@@ -601,8 +601,10 @@ async def _execute_fetch_record(
     )
     from app.agents.agent_loop.tool_adapter import _to_tool_output
     from app.harness.knowledge.caller import caller_user_id_of
+    from app.modules.agents.chat_extension import get_chat_extension
     from app.modules.agents.qna.chat_state import remember_record_ids
     from app.modules.pipeline.parse_now import ParseNow, optional_redis
+    from app.modules.retrieval.context.hit_choice import within_choice
     from app.modules.retrieval.context.targeted import (
         focused_read_chars,
         targeted_retrieval_enabled,
@@ -716,6 +718,14 @@ async def _execute_fetch_record(
         return ToolOutput(success=True, data=NO_ROOM_NOTE), citation_ref_mapper
 
     config_service = getattr(context, "config_service", None) or getattr(context.graph_provider, "config_service", None)
+
+    async def by_turn(ids: set[str]) -> set[str] | None:
+        return await ids_by_turn_filters(context.tool_state, context.graph_provider, context.org_id, ids)
+
+    choice = get_chat_extension().hit_choice(context.tool_state)
+    if choice is not None:
+        # The records asked for are read whatever it says; what their headers name beside them follows it.
+        await choice.matches(record_ids, lambda record_id: [record_id], best=len(record_ids))
     structured_tool = create_fetch_full_record_tool(
         virtual_records,
         org_id=context.org_id,
@@ -724,9 +734,8 @@ async def _execute_fetch_record(
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
         # The turn's people and dates: the links named beside a record keep to them.
-        admit_ids=lambda ids: ids_by_turn_filters(
-            context.tool_state, context.graph_provider, context.org_id, ids,
-        ),
+        admit_ids=within_choice(choice, by_turn),
+        admit_links=within_choice(choice, by_turn, around=True),
         # A continuation reads what the first page left stored; it never starts a parse.
         parse_now=(
             ParseNow(config_service, logger, redis_provider=await optional_redis(config_service, logger))

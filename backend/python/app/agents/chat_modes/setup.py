@@ -70,6 +70,7 @@ from app.agents.chat_modes.prefetch import (
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, FETCH_TOOL, ChatProfile
 from app.core.org_context import current_org_id, spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import (
     nameable_source_ids,
     picked_source_ids,
@@ -86,7 +87,7 @@ from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.title_hits import is_named
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.services.featureflag.platform_settings import response_language
-from app.utils.chat_helpers import CitationRefMapper, ImageBudget
+from app.utils.chat_helpers import CitationRefMapper, ImageBudget, headers_shown
 from app.utils.connector_instances import (
     fetch_shared_connector_instances,
     fetch_user_connector_instances,
@@ -555,6 +556,7 @@ def start_prefetch(
             code_vector_scope=query_info.get("codeVectorScope"),
             # The turn's people: the graph context added to the hits names only what they admit.
             admit_ids=lambda ids: ids_by_turn_filters(context.tool_state, graph_provider, context.org_id, ids),
+            choice=get_chat_extension().hit_choice(context.tool_state),
         )
     )
 
@@ -598,6 +600,7 @@ def apply_prefetch(
         prefetch_result.ranked_results,
         prefetch_result.virtual_record_id_to_result,
     )
+    headers_shown(prefetch_result.final_results, prefetch_result.virtual_record_id_to_result)
     note_retrieved_by(context.tool_state, "prefetch", [
         (vrid, record.get("id"), record.get("record_name"))
         for vrid, record in prefetch_result.virtual_record_id_to_result.items()
@@ -688,7 +691,7 @@ def apply_prefetch(
         if prefetch_result.incomplete_notice else ""
     )
     context_with_candidates = (
-        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix
+        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix + prefetch_result.chosen_note
     )
     # The records' headers name their sources, as a search tool's results do.
     nameable = nameable_source_ids(context.tool_state)
@@ -1912,6 +1915,8 @@ def _apply_private_prefetch(
         notes.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
     elif prefetch_result is not None and prefetch_result.incomplete_notice:
         notes.append(search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True))
+    if prefetch_result is not None and prefetch_result.chosen_note:
+        notes.append(prefetch_result.chosen_note.strip())
     passages: list[ShownPassage] = []
     mapper = CitationRefMapper()
     fixed_tools = fixed_tool_turn(context)

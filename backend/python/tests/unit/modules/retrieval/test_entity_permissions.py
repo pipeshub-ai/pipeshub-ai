@@ -25,6 +25,7 @@ from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
     list_accessible_entity_records,
     search_entities_for_user,
+    with_more_records,
 )
 from app.services.graph_db.common.utils import PermittedEntityRows
 from app.utils.turn_memo import one_call
@@ -1738,6 +1739,7 @@ class TestNamesShownComeFromReadableRecords:
 
         assert hit.name == "Launch plan"
         assert hit.graph_filter_name == "Project Falcon"
+        assert hit.named_by == ("r-open",)
         assert graph.get_record_taxonomy_links.await_args.args[0] == ["r-open"]
 
     @pytest.mark.asyncio
@@ -1877,6 +1879,78 @@ class TestNamedEntityNamesComeFromReadableRecords:
         assert await search_entities_for_user(store, graph, _context(), "halcyon", top_k=5) == []
 
 
+class TestMoreRecordsOfAHit:
+    """A caller that chooses among a hit's records gets more than the few a hit carries."""
+
+    @staticmethod
+    def _of(entity_type: str, count: int, **links: AsyncMock) -> MagicMock:
+        rows = [_row(f"r{n}", "conf-1") for n in range(count)]
+        graph = _graph(
+            candidates=lambda refs, org, **k: {"e1": rows[k["offset"]:k["offset"] + k["limit_per_entity"]]},
+            permitted={f"r{n}" for n in range(count) if n % 2 == 0},
+        )
+        graph.get_person_nodes = AsyncMock(return_value=[{"id": "e1", "collection": "users", "name": "Ann", "email": "ann@x.io"}])
+        for name, call in links.items():
+            setattr(graph, name, call)
+        return graph
+
+    async def _hit_of(self, graph: MagicMock, entity_type: str) -> ep.EntityHit:
+        (hit,) = await search_entities_for_user(_store([_hit("e1", entity_type, 0.9, name="Ann")]), graph, _context(), "ann", top_k=5)
+        return hit
+
+    @pytest.mark.asyncio
+    async def test_the_newest_twenty_the_user_can_read(self) -> None:
+        graph = self._of("person", 90)
+        hit = await self._hit_of(graph, "person")
+        assert [r["_key"] for r in hit.records] == ["r0", "r2", "r4"]
+        wide = await with_more_records(graph, _context(), hit)
+        assert [r["_key"] for r in wide.records] == [f"r{n}" for n in range(0, 40, 2)]
+        assert (wide.name, wide.named_by, wide.more_records) == ("Ann", (), True)
+
+    @pytest.mark.asyncio
+    async def test_and_every_one_of_them_that_spells_the_name(self) -> None:
+        # Half of the readable ones spell it so, the others in another way.
+        mentions = AsyncMock(side_effect=lambda _org, ids, records: [
+            {"entityId": "e1", "recordId": r, "extractedNames": ["Ann" if int(r[1:]) % 4 == 0 else "A."]} for r in records
+        ])
+        graph = self._of("named_entity", 90, get_named_entity_mentions_in_records=mentions)
+        hit = await self._hit_of(graph, "named_entity")
+        assert (hit.name, hit.named_by) == ("Ann", ("r0", "r4"))
+        wide = await with_more_records(graph, _context(), hit)
+        assert set(wide.named_by) == {f"r{n}" for n in range(0, 40, 4)}
+
+    @pytest.mark.asyncio
+    async def test_another_spelling_found_on_the_way_is_not_the_one_shown(self) -> None:
+        mentions = AsyncMock(side_effect=lambda _org, ids, records: [
+            {"entityId": "e1", "recordId": r, "extractedNames": ["Ann" if r in ("r0", "r2", "r4", "r6") else "Annette"]} for r in records
+        ])
+        graph = self._of("named_entity", 90, get_named_entity_mentions_in_records=mentions)
+        hit = await self._hit_of(graph, "named_entity")
+        wide = await with_more_records(graph, _context(), hit)
+        assert (wide.name, wide.named_by) == ("Ann", hit.named_by)
+        assert len(wide.records) == 20
+
+    @pytest.mark.asyncio
+    async def test_a_hit_with_all_its_records_or_a_record_itself_asks_nothing(self) -> None:
+        graph = self._of("person", 3)
+        hit = await self._hit_of(graph, "person")
+        assert not hit.more_records
+        graph.get_permitted_entity_records.reset_mock()
+        assert await with_more_records(graph, _context(), hit) is hit
+        for kind in ("record", "record_group"):
+            other = ep.EntityHit("x", kind, "X", 1.0, [], more_records=True)
+            assert await with_more_records(graph, _context(), other) is other
+        graph.get_permitted_entity_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [RuntimeError("down"), TimeoutError()])
+    async def test_the_hit_stays_as_it_was_when_they_cannot_be_read(self, failure: Exception) -> None:
+        graph = self._of("person", 90)
+        hit = await self._hit_of(graph, "person")
+        graph.get_permitted_entity_records = AsyncMock(side_effect=failure)
+        assert await with_more_records(graph, _context(), hit) is hit
+
+
 class TestNamesWalkPastRecordsWithoutASpelling:
     @pytest.mark.asyncio
     async def test_an_older_readable_record_names_the_entity(self) -> None:
@@ -1907,6 +1981,7 @@ class TestNamesWalkPastRecordsWithoutASpelling:
 
         assert hit.name == "Launch plan"
         assert [r["_key"] for r in hit.records] == ["copy-0", "copy-1", "copy-2"]
+        assert hit.named_by == ("original",)
 
     @pytest.mark.asyncio
     async def test_it_is_left_out_once_every_readable_record_is_walked(self) -> None:

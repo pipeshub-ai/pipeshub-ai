@@ -728,6 +728,7 @@ async def _fetch_multiple_records_impl(
     caller_user_id: str | None = None,
     gate: RecordReadGate | None = None,
     admit_ids: AdmitIds | None = None,
+    admit_links: AdmitIds | None = None,
 ) -> dict[str, Any]:
     """
     Fetch multiple complete records at once.
@@ -860,7 +861,7 @@ async def _fetch_multiple_records_impl(
         # id, a record does not pass through the search pipeline that adds them.
         await enrich_read_records_with_address_links(
             found_records, graph_provider, org_id, user_id=user_id, connection_sources=connection_sources,
-            admit_ids=admit_ids,
+            admit_ids=admit_links or admit_ids,
         )
         await keep_record_text_inside_connection(
             found_records, graph_provider, user_id or "", org_id or "", connection_sources, admit_ids=admit_ids,
@@ -904,6 +905,7 @@ def create_fetch_full_record_tool(
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
     admit_ids: AdmitIds | None = None,
+    admit_links: AdmitIds | None = None,
 ) -> Callable:
     """
     Factory function to create the tool with runtime dependencies injected.
@@ -920,6 +922,9 @@ def create_fetch_full_record_tool(
                  its creator's
         parse_now: Asks indexing to parse a record that is not indexed and waits
                    for it; None reads what is indexed and nothing more
+        admit_links: ``admit_ids`` for the records that only link to one read or
+                   that it links to, where they are held to more than those that
+                   belong to it; None holds both the same way
     """
     @tool("fetch_full_record", args_schema=FetchFullRecordArgs)
     async def fetch_full_record_tool(record_ids: list[str], reason: str = "Fetching full record content for comprehensive answer") -> dict[str, Any]:
@@ -976,6 +981,7 @@ def create_fetch_full_record_tool(
                 parse_now=parse_now,
                 caller_user_id=caller_user_id,
                 admit_ids=admit_ids,
+                admit_links=admit_links,
             )
         except Exception as e:
             # Return error as dict

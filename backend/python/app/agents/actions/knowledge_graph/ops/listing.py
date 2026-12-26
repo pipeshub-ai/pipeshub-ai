@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.utils.chat_helpers import RecordIdShortener
 
 logger = logging.getLogger(__name__)
@@ -139,6 +140,19 @@ def _more_matches_hint(response: KnowledgeHubNodesResponse, page: int) -> str:
     return f"(Later pages may hold more matches: call again with {call}.)"
 
 
+async def _chosen(choice: HitChoice, items: list[Any], query: str | None) -> list[Any]:
+    """The items the chat extension's choice shows, in their order. The hub lists by date or name, not by how well an item
+    matches: only those the query names in full are best matches, and with none the names that may be shown decide."""
+    name = (query or "").strip().casefold()
+    named = [item for item in items if name and str(item.name or "").casefold() == name]
+    if named:
+        rest = [item for item in items if item not in named]
+        shown = {i.id for i in await choice.matches([*named, *rest], lambda item: [item.id], best=len(named))}
+        return [item for item in items if item.id in shown]
+    held = await choice.beside({item.id for item in items})
+    return items if held is None else [item for item in items if item.id in held]
+
+
 def _render_flat_text(
     response: KnowledgeHubNodesResponse,
     query: str | None,
@@ -150,7 +164,7 @@ def _render_flat_text(
 ) -> str:
     """Render list_files output in the same flat-text grammar as navigate().
 
-    ``more_matches`` is set when the items were narrowed after the page was read (the turn's people): no total is
+    ``more_matches`` is set when the items were narrowed after the page was read (the turn's people, the extension's choice): no total is
     shown, and when the page read had more after it, the next page is offered as one that may hold more matches.
 
     `shortener` is the TEMPORARY token-savings `RecordIdShortener` (see
@@ -651,9 +665,11 @@ async def execute_list_files(
             ids_by_turn_people,
             turn_people_clauses,
         )
+        from app.modules.agents.chat_extension import get_chat_extension
         from app.modules.agents.context.named_sources import nameable_source_ids
         from app.modules.agents.privacy.ledger import note_named
         from app.modules.agents.qna.chat_state import remember_record_ids
+        from app.modules.retrieval.context.hit_choice import choice_note
         nameable = nameable_source_ids(state)
         unnamed_sources = 0
         if nameable is not None and response.items:
@@ -665,17 +681,23 @@ async def execute_list_files(
             unnamed_sources = len(response.items) - len(kept)
             response.items = kept
         people_filtered = turn_people_clauses(state) is not None
-        if people_filtered:
-            # The turn's people hold for each file; the folders and sources that lead to them stay.
-            # shortcut: they are applied to the page the hub read (page numbers up to 50, at most 200 rows), not
-            # pushed into get_nodes, so the hub's total counts files outside them: it is not shown, and a next
-            # page is offered as one that may hold more matches.
+        # With no words to match nothing is a better match than another: a listing lists.
+        choice = get_chat_extension().hit_choice(state) if (planned.query or "").strip() else None
+        narrowed = people_filtered or choice is not None
+        if narrowed:
+            # shortcut: the turn's people and the extension's choice are applied to the page the hub read (page numbers up
+            # to 50, at most 200 rows), not pushed into get_nodes, so the hub's total counts files outside them: it is
+            # not shown, and a next page is offered as one that may hold more matches.
             more_pages = bool(
                 (getattr(response, "total", None) or 0) > len(response.items or [])
                 or getattr(getattr(response, "pagination", None), "hasNext", False)
             )
+        if people_filtered:
+            # The turn's people hold for each file; the folders and sources that lead to them stay.
             held = await ids_by_turn_people(state, graph_provider, org_id, [item.id for item in response.items or []])
             response.items = [item for item in response.items or [] if held is None or item.id in held]
+        if choice is not None and response.items:
+            response.items = await _chosen(choice, response.items, planned.query)
         fetchable = _record_ids_in_items(response.items)
         remember_record_ids(
             state,
@@ -695,7 +717,7 @@ async def execute_list_files(
             pagination.nextCursor = window_cursor(pagination.nextCursor, turn_window(state))
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=page,
-            more_matches=more_pages if people_filtered else None,
+            more_matches=more_pages if narrowed else None,
         )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
@@ -703,7 +725,7 @@ async def execute_list_files(
         if planned.dates and completed and len(response.items or []) < 3:
             # "No items" inside the dates is not "no items"; a failed or unfinished read looked at nothing.
             text = f"{text}\n{TURN_DATES_NOTE}"
-        return True, "\n".join(part for part in (planned.note, text, hint) if part)
+        return True, "\n".join(part for part in (planned.note, text, hint, choice_note(choice).strip()) if part)
 
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger

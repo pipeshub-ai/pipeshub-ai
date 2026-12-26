@@ -547,11 +547,11 @@ def model_call_failure_kind(exc: BaseException) -> str | None:
 
 
 def model_failure_answer(*, error_code: str | None, cut_off_text: str, cpu: bool) -> tuple[str, str] | None:
-    """The error answer for a model call that ran out of time or never reached the model, or None for any other
-    failure (``classify_error`` words those).
+    """The error answer for a model call that ran out of time, was cut off or never reached the model, or None for any
+    other failure (``classify_error`` words those).
 
-    ``error_code`` is the run's machine code (``AgentResult.error_code``, set from ``model_call_failure_kind`` by
-    the chat model's transport), ``cut_off_text`` what the failed call had already shown
+    ``error_code`` is the run's machine code (``AgentResult.error_code``, set from ``model_call_failure_kind`` or
+    ``reply_cut_off`` by the chat model's transport), ``cut_off_text`` what the failed call had already shown
     (``TerminalAnswerStreamer.cut_off_answer``), ``cpu`` whether the turn ran in the Private CPU mode.
 
     - ``model_busy``: every slot of the local model stayed busy past the call's time limit, or the model's stream broke
@@ -566,8 +566,10 @@ def model_failure_answer(*, error_code: str | None, cut_off_text: str, cpu: bool
         return MODEL_UNREACHABLE, _USER_MESSAGES[MODEL_UNREACHABLE]
     if error_code == MODEL_BUSY:
         kind = MODEL_BUSY
+    elif error_code in (MODEL_TIMEOUT, "answer_cut_off") and cut_off_text.strip():
+        kind = "answer_cut_off"
     elif error_code == MODEL_TIMEOUT:
-        kind = "answer_cut_off" if cut_off_text.strip() else MODEL_TIMEOUT
+        kind = MODEL_TIMEOUT
     else:
         return None
     if cpu:

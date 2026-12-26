@@ -87,6 +87,7 @@ from harness_core.models.transports.provider_conflicts import (
     is_reasoning_mandatory_conflict,
     refused_cache_params,
 )
+from harness_core.models.transports.reply_end import check_reply_end
 from harness_core.models.transports.tool_results import (
     relocated_images,
     relocated_message,
@@ -965,6 +966,7 @@ class OpenAITransport(LLMTransport):
         # so the same parser as _complete_responses builds the final message;
         # this is used solely when a stream dies before response.completed.
         partial: dict[int, dict[str, Any]] = {}
+        streamed: list[str] = []
 
         try:
             async for event in self._raw_response_events(kwargs):
@@ -973,6 +975,7 @@ class OpenAITransport(LLMTransport):
                 if etype in (EVT_TEXT_DELTA, EVT_REFUSAL_DELTA):
                     delta = getattr(event, "delta", "") or ""
                     if delta:
+                        streamed.append(delta)
                         yield TextDeltaEvent(delta=delta)
 
                 elif etype in (EVT_REASONING_DELTA, EVT_REASONING_SUMMARY_DELTA):
@@ -1045,6 +1048,12 @@ class OpenAITransport(LLMTransport):
             usage = TokenUsage()
             stop_reason = StopReason.TOOL_USE if salvaged else StopReason.END_TURN
 
+        check_reply_end(
+            "OpenAI API error (stream)",
+            AssistantMessage(content="".join(streamed), tool_calls=message.tool_calls),  # pyright: ignore[reportArgumentType]
+            model=self._responses_model_id(), address=getattr(self._client, "base_url", ""),
+            ended=final_response is not None, tool_choice=tool_choice,
+        )
         if stop_reason == StopReason.MAX_TOKENS:
             message.truncated = True
         yield StreamCompleteEvent(
@@ -1433,6 +1442,12 @@ class OpenAITransport(LLMTransport):
         self._check_chat_output(
             message, usage, "stream", response_id=response_id, finish_reason=finish_reason,
         )
+        # The usage follows the whole text: a server that sent it finished, and only left out the reason.
+        if finish_reason or not (usage.input_tokens or usage.output_tokens):
+            check_reply_end(
+                "OpenAI API error (stream)", message, model=resolved_model,
+                address=getattr(self._client, "base_url", ""), ended=bool(finish_reason), tool_choice=tool_choice,
+            )
         stop_reason = self._chat_stop_reason(finish_reason, bool(final_tool_calls))
         if stop_reason == StopReason.MAX_TOKENS:
             message.truncated = True

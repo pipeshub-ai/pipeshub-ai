@@ -265,7 +265,13 @@ def grant_profile_tools(registry: ToolRegistry, allowed: tuple[str, ...], *, com
                 continue
             tags = registry.tags_for_name(name)
             registry.withdraw(name)
-            registry.register_tool(CompactSchemaTool(tool, *spec), extra_tags=tuple(t for t in tags if t not in tool.tags))
+            description, properties, required = spec
+            # Inputs the chat extension gave the tool for this run (`compact_inputs`) stay offered.
+            properties = {**properties, **getattr(tool, "compact_inputs", {})}
+            registry.register_tool(
+                CompactSchemaTool(tool, description, properties, required),
+                extra_tags=tuple(t for t in tags if t not in tool.tags),
+            )
     return granted
 
 

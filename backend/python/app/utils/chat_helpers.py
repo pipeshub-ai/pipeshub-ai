@@ -2731,6 +2731,18 @@ def _named_record_ids(text: str) -> set[str]:
     return ids - {""}
 
 
+_FOLDERS_LINE = "Location: "
+_LOCATED_IN = re.compile(r"\((?:Record Group|Record) ID: ([^()\s]+)\)")
+
+
+def folders_named(text: object) -> set[str]:
+    """The folders and parents the ``Location`` line of a record's text names (``knowledge_graph.location``). Not the app
+    it is in, which is no news to anyone who can open the record."""
+    if not isinstance(text, str):
+        return set()
+    return {i for line in text.split("\n") if line.startswith(_FOLDERS_LINE) for i in _LOCATED_IN.findall(line)}
+
+
 def _says_external_parent(text: object) -> bool:
     return isinstance(text, str) and any(
         line.startswith(_EXTERNAL_PARENT_LINE) and line != f"{_EXTERNAL_PARENT_LINE}N/A"
@@ -5543,6 +5555,7 @@ def record_to_message_content(
     try:
         content = []
         context_metadata = record_header_metadata(record, hints)
+        named_records_shown(record)
         fk_text = _fk_lines_text(record)
         trailer_reserve = record_trailer_reserve(
             record, selection=include_blocks is not None, hints=hints,
@@ -6539,6 +6552,7 @@ def build_message_content_array(
             address_links_info = build_address_links_info(record)
             if address_links_info:
                 record_header_text = f"{record_header_text}{address_links_info}"
+            named_records_shown(record, result)
             if record_id_shortener is not None:
                 record_header_text = record_id_shortener.shorten_record_ids_in_text(record_header_text)
             content.append({
@@ -6764,6 +6778,31 @@ def linked_tables_shown(result: dict[str, Any]) -> None:
         ids.extend(str(rid) for rid in result.get("concept_context_record_ids") or [] if rid)
     if ids:
         note_shown(records=ids)
+
+
+def named_records_shown(record: dict[str, Any], result: dict[str, Any] | None = None) -> None:
+    """The records a record's header names beside it (its parent, children and attachments, those linked with it or named
+    in its fields, and the folders it is in) are given to the model with it, so the answer's label names them as shown."""
+    named = [
+        (result or {}).get("parent_node_relation"), *(record.get("node_relations") or []),
+        *(row for rows in (record.get("address_links") or {}).values() for row in rows or []),
+    ]
+    text = record.get("context_metadata")
+    ids = {str(rel["record_id"]) for rel in named if isinstance(rel, dict) and rel.get("record_id")}
+    ids |= _named_record_ids(text) if isinstance(text, str) else set()
+    folders = folders_named(text)
+    if ids or folders:
+        note_shown(records=ids, nodes=folders)
+
+
+def headers_shown(units: Iterable[dict[str, Any]], records: Mapping[str, Any]) -> None:
+    """``named_records_shown`` and ``linked_tables_shown`` for passages that were rendered before it was known which of
+    them the model gets."""
+    for unit in units:
+        record = records.get(unit.get("virtual_record_id") or "")
+        if isinstance(record, dict):
+            named_records_shown(record, unit)
+        linked_tables_shown(unit)
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
     from logging import Logger
 
+    from langchain_core.language_models.chat_models import BaseChatModel
     from pydantic import BaseModel
 
     from app.agent_loop_lib.core.messages import Message
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from app.modules.agents.privacy.ledger import LabelLedger
     from app.modules.agents.service.agent_service import AgentService
     from app.modules.authz.chat_content_access import ChatContentAccess
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = ["ChatExtension", "HistoryTurnRenderer", "default_chat_extension", "get_chat_extension"]
@@ -77,6 +79,11 @@ class ChatExtension:
         (a saved agent's, a project's, a connected app's) but never widen, drop or replace one: the caller keeps each as it was.
         Default: as they are."""
         return filters
+
+    def hit_choice(self, state: Mapping[str, Any]) -> HitChoice | None:
+        """A new choice for one search of the run whose tool state is `state`: which of its readable matches the model
+        is shown (`HitChoice`). Default: None, every match."""
+        return None
 
     def offers_unconnected_tools(self, chat_query: BaseModel) -> bool:
         """Whether an agent's run goes on without the toolsets and MCP servers the caller hasn't connected,
@@ -139,6 +146,12 @@ class ChatExtension:
             query, context.previous_conversations, approval_resume=approval_resume,
             conversation_id=context.conversation_id, run_id=context.run_id,
         )
+
+    async def before_goal(self, context: AgentContext, query: str, llm: BaseChatModel) -> bool:
+        """Called in every mode before the run's goal is made, and before the intent call where the mode has one: what it
+        adds to the history, that call reads. True: what `query` means is settled, so no question back is put to the
+        person. Default: nothing added, nothing settled."""
+        return False
 
     def install_run_hooks(
         self, hooks: HookRegistry, context: AgentContext, *, query: str, resume_answers: str | None,
