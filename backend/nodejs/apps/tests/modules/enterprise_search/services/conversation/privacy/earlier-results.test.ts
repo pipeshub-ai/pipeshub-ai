@@ -131,7 +131,7 @@ describe("someone else's later run, in a build whose answers carry no label", ()
         return (shown as Row[]).filter((r) => r.messageType === 'bot_response')
       }
       const carols = await read(CAROL)
-      expect(carols.map((r) => (r.answerHidden as { reason?: string } | undefined)?.reason), why).to.deep.equal([undefined, 'no_access', 'no_access'])
+      expect(carols.map((r) => (r.answerHidden as { reason?: string } | undefined)?.reason), why).to.deep.equal([undefined, 'sources_not_known', 'no_access'])
       expect(JSON.stringify(carols), why).to.not.include('4.2M')
       expect((await read(DANA)).map((r) => r.answerHidden), why).to.deep.equal([undefined, undefined, undefined])
     }
@@ -182,8 +182,8 @@ describe('an answer whose sources are not all known, in a build whose answers ca
   const danas = (content: string, more: Record<string, unknown> = {}): Row => answer(content, DANA, { provenance: undefined, ...more })
   const chat = (): Row[] => [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
 
-  it('says there is no access once it was given earlier tool results, as does what follows it: trying again changes neither', async () => {
-    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
+  it('says its sources are not known once it was given earlier tool results; what follows it says no access: trying again changes neither', async () => {
+    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'sources_not_known', 'no_access'])
   })
 
   it('says to try again while the check gives no answer, whatever it was given', async () => {

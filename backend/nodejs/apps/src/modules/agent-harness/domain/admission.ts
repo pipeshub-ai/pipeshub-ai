@@ -392,6 +392,23 @@ export interface RunAdmissionStore {
     actorId: string,
   ): Promise<LabelledTurn[]>;
   /**
+   * The ids of the runs `labelledTurns` lists, further back: at most `limit`, newest first. Their answers say what the
+   * later ones were made with. A store without it lists none, and every foreign turn stays a stub.
+   */
+  labelledRunIds?(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]>;
+  /**
+   * Whether the chat holds what no run of its own made: a message copied from another chat, one that stands for another
+   * person's turn, or an answer that names no run of this chat (one written before durable runs, or moved here). What
+   * such an answer was made with is not known here, nor what a later one took from it. A store without it says nothing
+   * of that, and every foreign turn stays a stub.
+   */
+  holdsOtherAnswers?(orgId: string, sessionId: string): Promise<boolean>;
+  /**
    * WP-64: the root run of the session a turn answers, or null. With `runId` (the inbox names it): that run, if it is a
    * root run of this org's session. Without: the session's newest root run, if it ended asking the person
    * (`needs_input`). Its gates and its own spending cap, as the answer is held to them.

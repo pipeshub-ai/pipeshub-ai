@@ -249,7 +249,7 @@ describe('the share check: an answer and everything it built on', () => {
 
     it('a parent is judged at the version it was given, from the archive, with the share that version had', async () => {
       const c = answer('c', CAROL, { direct: { records: [R] } });
-      const archived = { ver: c.labelVer, provenance: c.provenance, consent: everyoneShare(c).consent };
+      const archived = { ver: c.labelVer, provenance: c.provenance, steps: [], consent: everyoneShare(c).consent };
       // Carol regenerated it since: the live version is another one, never shared.
       const regenerated = { ...answer('c', CAROL, { direct: { records: [R] } }), labelHistory: [archived] };
       const d = answer('d', DANA, { parents: [parentOf(c)] });

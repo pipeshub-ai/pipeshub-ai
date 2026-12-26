@@ -4590,6 +4590,12 @@
     "warn": "function"
    },
    "newId": "function",
+   "othersTurns": {
+    "class": "Object",
+    "judged": "number",
+    "timeoutMs": "number",
+    "visible": "number"
+   },
    "placement": "undefined",
    "policy": {
     "class": "AdmissionPipeline",
@@ -16190,6 +16196,12 @@
    },
    "logger": "fake:logger",
    "newId": "function",
+   "othersTurns": {
+    "class": "Object",
+    "judged": "number",
+    "timeoutMs": "number",
+    "visible": "number"
+   },
    "placement": "undefined",
    "policy": {
     "class": "AdmissionPipeline",

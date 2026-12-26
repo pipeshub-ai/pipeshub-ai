@@ -1095,6 +1095,21 @@ describe('P7.3 memory service (SV)', () => {
       });
     });
 
+    for (const withActors of [true, false]) {
+      it(`a memory that may rest on reads its label does not name is served to its owner's runs only${withActors ? '' : ', also without a credential'}`, async () => {
+        const label = { complete: true, sources: [] };
+        const agent = { scope: 'agent' as const, agentKey: 'agent-1', label, unnamedReads: true };
+        const own = await seed({ ...agent, ownerId: 'alice' });
+        const others = await seed({ ...agent, ownerId: 'bob' });
+        policy = { mode: 'agent', review: 'auto' };
+        subject = pinnedTo({ ...RUN, agentKey: 'agent-1' } as HarnessRun, {
+          spec: { extensions: { 'x.pipeshub': { memory: { recalled: [own.memoryId, others.memoryId], writeScopes: [] } } } },
+        });
+        expect(await fetched(fetching(withActors))).to.deep.equal([own.memoryId]);
+        expect(served().at(-1)).to.include({ served: 1, withheld: 1 });
+      });
+    }
+
     it("a child run carries its parent's pin and its own fetch is checked again, as the person is now", async () => {
       const parent = {
         spec: {
