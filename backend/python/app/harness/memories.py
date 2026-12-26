@@ -43,6 +43,9 @@ RECALLED_EVENT = "x.pipeshub.memory.recalled"
 RUN_NOTICE = "x.pipeshub.run.notice"
 # A Node that accepts the notice below from a worker names this on its claims; an older Node refuses the code.
 MEMORY_UNAVAILABLE_NOTICE = "memory_unavailable_notice"
+# A Node that serves the pre-run memory packet's gate names this on its claims (memory v2 B1); a worker pushes none
+# under any other.
+MEMORY_PACKET = "memory_packet"
 _PATH = "/memories"
 
 
@@ -243,6 +246,7 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
 
 
 __all__ = [
+    "MEMORY_PACKET",
     "MEMORY_UNAVAILABLE_NOTICE",
     "RECALLED_EVENT",
     "NodeMemorySource",

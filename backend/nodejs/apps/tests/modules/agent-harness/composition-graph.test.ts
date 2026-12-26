@@ -130,6 +130,7 @@ const everything = (): AgentHarnessDependencies =>
     sandboxBrokerEndpoint: async () => 'http://broker',
     forks: {
       store: fake('forks.store'),
+      sources: fake('forks.sources'),
       artifacts: fake('forks.artifacts'),
       objects: fake('forks.objects'),
     },

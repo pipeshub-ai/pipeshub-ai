@@ -17,6 +17,16 @@ import {
   LOCAL_MOUNT_NAME_RULE,
   isValidLocalMountName,
 } from '../../storage/utils/local-mount-name';
+import {
+  AZURE_IDENTITY_ENDPOINT_MESSAGE,
+  isAzureIdentityEndpoint,
+} from '../../storage/utils/azure-identity.util';
+import {
+  GCS_APPLICATION_DEFAULT,
+  GCS_AUTH_METHODS,
+  GCS_KEY_INVALID_MESSAGE,
+  parseServiceAccountKey,
+} from '../../storage/utils/gcs-client.util';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
@@ -42,6 +52,7 @@ export const baseStorageSchema = z.object({
     storageTypes.LOCAL,
     storageTypes.S3,
     storageTypes.AZURE_BLOB,
+    storageTypes.GCS,
   ]),
 });
 
@@ -125,25 +136,74 @@ export const azureBlobConfigSchema = baseStorageSchema.extend({
   containerName: z
     .string()
     .min(1, { message: 'Azure container name is required' }),
+  // 'identity' signs in with a workload or managed identity and takes no key. Absent means a key.
+  azureAuthMethod: z.enum(['identity', 'accountKey']).optional(),
 });
 
-export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
-  (data) => {
-    const option1Params =
+export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.superRefine(
+  (data, ctx) => {
+    const refuse = (message: string, field: string): void => {
+      ctx.addIssue({ code: 'custom', message, path: [field] });
+    };
+    if (data.azureAuthMethod === 'identity') {
+      // Never both: a key left in the request would make it unclear which one is meant.
+      if (data.accountKey || data.azureBlobConnectionString) {
+        refuse(
+          'Do not send an account key or connection string with a managed identity',
+          data.accountKey ? 'accountKey' : 'azureBlobConnectionString',
+        );
+      } else if (!isAzureIdentityEndpoint(data)) {
+        refuse(AZURE_IDENTITY_ENDPOINT_MESSAGE, 'accountName');
+      }
+      return;
+    }
+    const connectionString =
       !!data.azureBlobConnectionString && !!data.containerName;
-    const option2Params = !!(
+    const accountKey = !!(
       data.accountName &&
       data.accountKey &&
       data.containerName
     );
-    return option1Params || option2Params;
-  },
-  {
-    message:
-      'Enter an Azure connection string, or an account name and an account key',
-    path: ['azureBlobConnectionString'],
+    if (!connectionString && !accountKey) {
+      refuse(
+        'Enter an Azure connection string, or an account name and an account key',
+        'azureBlobConnectionString',
+      );
+    }
   },
 );
+
+export const gcsConfigSchema = baseStorageSchema.extend({
+  storageType: z.literal(storageTypes.GCS),
+  gcsBucketName: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/, {
+    error: 'Enter a Google Cloud Storage bucket name',
+  }),
+  // Required, with no default: using this server's own identity is always an explicit choice.
+  gcsAuthMethod: z.enum(GCS_AUTH_METHODS),
+  gcsServiceAccountKey: z.string().optional(),
+});
+
+const refineGcsKey = (
+  data: z.infer<typeof gcsConfigSchema>,
+  ctx: z.RefinementCtx,
+): void => {
+  const key = data.gcsServiceAccountKey;
+  let message: string | null = null;
+  if (data.gcsAuthMethod === GCS_APPLICATION_DEFAULT) {
+    if (key) {
+      message =
+        'Do not send a service account key with application default credentials';
+    }
+  } else if (
+    key !== CONFIG_SECRET_PLACEHOLDER &&
+    !parseServiceAccountKey(key ?? '')
+  ) {
+    message = GCS_KEY_INVALID_MESSAGE;
+  }
+  if (message) {
+    ctx.addIssue({ code: 'custom', message, path: ['gcsServiceAccountKey'] });
+  }
+};
 
 export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
@@ -161,11 +221,15 @@ export const storageValidationSchema = z.object({
     .discriminatedUnion('storageType', [
       s3ConfigSchema,
       azureBlobConfigSchemaRefined,
+      gcsConfigSchema,
       localConfigSchema,
     ])
     .superRefine((data, ctx) => {
       if (isS3Config(data)) {
         refineS3CredentialPair(data, ctx);
+      }
+      if (data.storageType === storageTypes.GCS) {
+        refineGcsKey(data as z.infer<typeof gcsConfigSchema>, ctx);
       }
     }),
 });

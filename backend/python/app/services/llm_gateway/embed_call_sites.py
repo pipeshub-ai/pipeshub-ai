@@ -70,13 +70,19 @@ CALL_SITES: Final[dict[str, Site]] = {
     "modules/retrieval/retrieval_service.py::RetrievalService._execute_parallel_searches.embed": debit("query", "the query's dense vector"),
     "modules/retrieval/retrieval_service.py::RetrievalService._execute_parallel_searches": exempt(_SPARSE),
     "modules/retrieval/retrieval_service.py::RetrievalService._lexical_legs": exempt(_SPARSE),
+    "modules/retrieval/retrieval_service.py::_embed_within.all_sparse": exempt(_SPARSE),
     # other callers of the key
     "agents/agent_loop/skills/semantic_index.py::SemanticSkillIndex._embed_one": debit("query", "a skill lookup"),
     "agents/agent_loop/skills/semantic_index.py::SemanticSkillIndex._embed_query": debit("query", "a skill lookup"),
     "agents/agent_loop/skills/semantic_index.py::SemanticSkillIndex.rebuild": debit("index", "the skill catalog's embeddings"),
     "modules/memory_index/host.py::ConfiguredMemoryEmbedder.embed": debit("index", "the memory passages the projector stores"),
-    "modules/memory_index/host.py::MemoryIndexHost._projector": debit("index", "the memory index's vector-size probe"),
+    "modules/memory_index/host.py::ConfiguredMemoryEmbedder.embed_query": debit("query", "a memory search's question"),
+    "modules/memory_index/host.py::MemoryIndexHost._build": debit("index", "the memory index's vector-size probe"),
     "modules/memory_index/projector.py::MemoryProjector._write": exempt(_SPARSE),
+    "modules/memory_index/search.py::MemorySearch._lexical_query": exempt(_SPARSE),
+    "modules/memory_index/search.py::MemorySearch._dense_query": exempt(
+        "the memory embedder's embed_query (ConfiguredMemoryEmbedder.embed_query, listed above) makes and charges the call"
+    ),
     "api/routes/health.py::_embed_with_timeout": debit("index", "an admin's health check"),
     "api/routes/health.py::verify_embedding_health": debit("query", "an admin's health check"),
     "api/routes/health.py::_probe_image_embedding": exempt(
@@ -87,6 +93,11 @@ CALL_SITES: Final[dict[str, Site]] = {
         "so the client's own per-text sends are not charged again"
     ),
     "services/llm_gateway/embedding_gateway.py::EmbeddingGateway._query": debit("query", "the vector-size probe"),
+    # a collection whose manifest entry lost its model: its stored chunks re-embedded to tell which model built them
+    "services/vector_db/embed_probe.py::probe_collection": debit(
+        "index", "up to 128 stored chunks, once per query-service start or admin repair run, for an entry that names no model"
+    ),
+    "services/vector_db/manifest_repair.py::_apply": debit("index", "one text, to learn the vector size an admin's repair writes"),
 }
 
 def _build_extra() -> dict[str, Site]:

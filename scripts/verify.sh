@@ -125,6 +125,14 @@ run shell "installer unit tests" \
   'exists deployment/docker-compose/tests/installer_test.sh' \
   bash deployment/docker-compose/tests/installer_test.sh
 
+run shell "installer upgrade and day-2 tests" \
+  'exists deployment/docker-compose/tests/installer_day2_test.sh' \
+  bash deployment/docker-compose/tests/installer_day2_test.sh
+
+run shell "oldest supported Docker Compose reads the compose files" \
+  'exists deployment/docker-compose/tests/compose_floor_test.sh && COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh --available' \
+  env COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh
+
 run shell "fault soak guard tests" \
   'exists deployment/docker-compose/tests/pg_fault_soak_guard_test.sh' \
   bash deployment/docker-compose/tests/pg_fault_soak_guard_test.sh
@@ -172,6 +180,10 @@ run shell "platform template tests" \
 run shell "document-store move script tests" \
   'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
   bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
+
+run shell "schema upgrade callers stop the app first" \
+  'exists deployment/docker-compose/tests/migrate_callers_test.sh' \
+  bash deployment/docker-compose/tests/migrate_callers_test.sh
 
 run shell "document-store move script tests (bash 3.2, as on macOS)" \
   '[[ -n "${BASH32:-}" && -x "${BASH32:-}" ]] || { echo "set BASH32 to a bash 3.2 binary to run"; false; }' \

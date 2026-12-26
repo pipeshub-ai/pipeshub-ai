@@ -183,7 +183,7 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       'agent-harness-triggers',
       'agent-harness-triggers',
     ]);
-    // QA-P3-1b: the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
+    // the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
     // the change was applied (manualCommit), and Redis keeps bringing a change back for about an hour.
     expect(deps.memoryParts!.consumer(3)).to.equal(consumer);
     const [, , clientId, groupId, tuning] = createConsumer.secondCall.args;
@@ -332,10 +332,12 @@ describe('EnterpriseSearchAgentContainer: live streams and erasure, with and wit
     redisProviders.resetRedisProviderRegistry();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // As above: the recordIndexed subscriber initialize started would go on warning into later files' log assertions.
+    setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
     sinon.restore();
     redisProviders.resetRedisProviderRegistry();
-    setInstance(undefined);
   });
 
   /** What the container hands the harness, with the harness's infrastructure on and its services left stopped. */

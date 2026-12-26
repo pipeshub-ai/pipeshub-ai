@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'util';
+import { mailReloadFailed } from '../utils/mailReloadFailed';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -8,6 +9,10 @@ import {
   replaceConfig,
   updateConfig,
 } from '../../../libs/secrets/updateConfig';
+import {
+  oneSignInChangeAtATime,
+  signInChangeStored,
+} from '../../auth/utils/signInChanges';
 import { configCipher } from '../../../libs/secrets/configCipher';
 import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 import {
@@ -35,8 +40,17 @@ import {
 import {
   AZURE_CHECK_FAILED_MESSAGE,
   AZURE_CHECK_UNAVAILABLE_MESSAGE,
+  AZURE_SIGN_IN_BLOCKED_MESSAGE,
   checkAzureBlobAccess,
+  AZURE_IDENTITY_CHECK_FAILED_MESSAGE,
+  AZURE_IDENTITY_UNAVAILABLE_MESSAGE,
 } from '../../storage/utils/azure-health-check.util';
+import {
+  checkGcsAccess,
+  gcsCheckMessage,
+} from '../../storage/utils/gcs-health-check.util';
+import { AZURE_IDENTITY_AUTH } from '../../storage/utils/azure-identity.util';
+import { GCS_SERVICE_ACCOUNT_KEY } from '../../storage/utils/gcs-client.util';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
@@ -78,7 +92,7 @@ import {
   secretKeyConfigured,
   secretKeyRing,
 } from '../../../libs/encryptor/secret-key-ring';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
+import { readMicrosoftSettings } from '../utils/microsoftSettings';
 import { loadConfigurationManagerConfig } from '../config/config';
 import {
   readMembership,
@@ -98,6 +112,8 @@ import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
+  KAFKA_CONFIG_FROM_ENV,
+  kafkaConfigFromEnv,
   DefaultStorageConfig,
   resolveFrontendPublicUrl,
 } from '../../tokens_manager/services/cm.service';
@@ -224,6 +240,12 @@ import {
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import { correctedEndpoint } from '../utils/ai-model-health';
+import {
+  KEYLESS_TAKES_NO_KEY,
+  sendsUnusedSecret,
+  signsInWithServerIdentity,
+  withoutUnusedSecret,
+} from '../utils/model-sign-in';
 import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import {
   currentOrgContext,
@@ -476,38 +498,65 @@ export const createStorageConfig =
         }
 
         case storageTypes.AZURE_BLOB.toLowerCase(): {
+          const azure = config as Record<
+            | 'azureAuthMethod'
+            | 'azureBlobConnectionString'
+            | 'endpointProtocol'
+            | 'accountName'
+            | 'accountKey'
+            | 'endpointSuffix'
+            | 'containerName',
+            string
+          >;
           // Checked before anything is stored: a key Azure refuses never replaces one that works.
+          const usesIdentity = azure.azureAuthMethod === AZURE_IDENTITY_AUTH;
           const azureCheck = await checkAzureBlobAccess(
-            config.azureBlobConnectionString
+            usesIdentity
               ? {
-                  azureBlobConnectionString: config.azureBlobConnectionString,
-                  containerName: config.containerName,
+                  authMethod: AZURE_IDENTITY_AUTH,
+                  endpointProtocol: azure.endpointProtocol || 'https',
+                  accountName: azure.accountName,
+                  endpointSuffix: azure.endpointSuffix || 'core.windows.net',
+                  containerName: azure.containerName,
                 }
-              : {
-                  endpointProtocol: config.endpointProtocol || 'https',
-                  accountName: config.accountName,
-                  accountKey: config.accountKey,
-                  endpointSuffix: config.endpointSuffix || 'core.windows.net',
-                  containerName: config.containerName,
-                },
+              : azure.azureBlobConnectionString
+                ? {
+                    azureBlobConnectionString: azure.azureBlobConnectionString,
+                    containerName: azure.containerName,
+                  }
+                : {
+                    endpointProtocol: azure.endpointProtocol || 'https',
+                    accountName: azure.accountName,
+                    accountKey: azure.accountKey,
+                    endpointSuffix: azure.endpointSuffix || 'core.windows.net',
+                    containerName: azure.containerName,
+                  },
           );
           if (azureCheck !== 'accepted') {
             // Answered here, as the S3 check's refusal is: the check's WARN line is the
             // failure's record, so the error middleware does not log it a second time.
-            const refused = azureCheck === 'refused';
+            const refused = azureCheck !== 'unavailable';
+            const refusedMessage =
+              azureCheck === 'noIdentity'
+                ? AZURE_IDENTITY_UNAVAILABLE_MESSAGE
+                : azureCheck === 'signInBlocked'
+                  ? AZURE_SIGN_IN_BLOCKED_MESSAGE
+                  : usesIdentity
+                    ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
+                    : AZURE_CHECK_FAILED_MESSAGE;
             markRequestError(res, refused ? 'bad_request' : 'unavailable');
             res.status(refused ? 400 : 503).json({
               error: {
                 code: refused ? 'HTTP_BAD_REQUEST' : 'HTTP_SERVICE_UNAVAILABLE',
                 message: refused
-                  ? AZURE_CHECK_FAILED_MESSAGE
+                  ? refusedMessage
                   : AZURE_CHECK_UNAVAILABLE_MESSAGE,
                 requestId: req.context?.requestId,
               },
             });
             return;
           }
-          if (config.azureBlobConnectionString) {
+          if (azure.azureBlobConnectionString) {
             const encryptedAzureBlobConnectionString =
               EncryptionService.getInstance(
                 configManagerConfig.algorithm,
@@ -515,8 +564,8 @@ export const createStorageConfig =
               ).encrypt(
                 // The container is stored with it: the adapter needs both.
                 JSON.stringify({
-                  azureBlobConnectionString: config.azureBlobConnectionString,
-                  containerName: config.containerName,
+                  azureBlobConnectionString: azure.azureBlobConnectionString,
+                  containerName: azure.containerName,
                 }),
               );
 
@@ -543,11 +592,13 @@ export const createStorageConfig =
             );
           } else {
             const azureBlobConfig = {
-              endpointProtocol: config.endpointProtocol || 'https',
-              accountName: config.accountName,
-              accountKey: config.accountKey,
-              endpointSuffix: config.endpointSuffix || 'core.windows.net',
-              containerName: config.containerName,
+              endpointProtocol: azure.endpointProtocol || 'https',
+              accountName: azure.accountName,
+              ...(usesIdentity
+                ? { authMethod: AZURE_IDENTITY_AUTH }
+                : { accountKey: azure.accountKey }),
+              endpointSuffix: azure.endpointSuffix || 'core.windows.net',
+              containerName: azure.containerName,
             };
             const encryptedAzureBlobConfig = EncryptionService.getInstance(
               configManagerConfig.algorithm,
@@ -576,6 +627,51 @@ export const createStorageConfig =
               },
             );
           }
+          break;
+        }
+
+        case storageTypes.GCS.toLowerCase(): {
+          const gcsConfig = {
+            bucketName: config.gcsBucketName as string,
+            authMethod: config.gcsAuthMethod as string,
+            ...(config.gcsAuthMethod === GCS_SERVICE_ACCOUNT_KEY && {
+              serviceAccountKey: config.gcsServiceAccountKey as string,
+            }),
+          };
+          const gcsCheck = await checkGcsAccess(gcsConfig);
+          if (gcsCheck !== 'accepted') {
+            const unavailable =
+              gcsCheck === 'unavailable' || gcsCheck === 'metadataUnanswered';
+            markRequestError(res, unavailable ? 'unavailable' : 'bad_request');
+            res.status(unavailable ? 503 : 400).json({
+              error: {
+                code: unavailable
+                  ? 'HTTP_SERVICE_UNAVAILABLE'
+                  : 'HTTP_BAD_REQUEST',
+                message: gcsCheckMessage[gcsCheck],
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
+          }
+          const stored = {
+            storageType: storageTypes.GCS,
+            gcs: encryption.encrypt(JSON.stringify(gcsConfig)),
+          };
+          if (restore.keptStoredCredential) {
+            await swapStoredStorageSettings(
+              keyValueStoreService,
+              restore.storedRaw,
+              stored,
+            );
+            break;
+          }
+          await replaceConfig(
+            keyValueStoreService,
+            configCipher(),
+            configPaths.storageService,
+            stored,
+          );
           break;
         }
 
@@ -646,6 +742,7 @@ export const getStorageConfig =
       const knownType = [
         storageTypes.S3,
         storageTypes.AZURE_BLOB,
+        storageTypes.GCS,
         storageTypes.LOCAL,
       ].includes(String(storageType));
       if (userId && knownType) {
@@ -725,6 +822,23 @@ export const getStorageConfig =
         } else {
           throw new BadRequestError('Storage config not found');
         }
+      }
+
+      if (storageType === storageTypes.GCS) {
+        const stored = decodeStoredStorageSettings(parsedConfig, (cipherText) =>
+          EncryptionService.getInstance(
+            configManagerConfig.algorithm,
+            configManagerConfig.secretKey,
+          ).decrypt(cipherText),
+        );
+        if (stored?.storageType !== 'gcs') {
+          throw new BadRequestError('Storage config not found');
+        }
+        res
+          .status(200)
+          .json({ storageType, ...stored.gcs })
+          .end();
+        return;
       }
 
       if (storageType === storageTypes.LOCAL) {
@@ -821,28 +935,32 @@ export const createSmtpConfig =
         throw new BadRequestError(SMTP_SETTINGS_PROBLEM_MESSAGES[problem]);
       }
 
-      if (replacing) {
-        // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
-        // value someone saved meanwhile is theirs, a 409.
-        await updateConfig<Record<string, unknown>>(
-          keyValueStoreService,
-          cipher,
-          configPaths.smtp,
-          (current) => {
-            if (current !== null) throw new ConfigConflict(configPaths.smtp);
-            return smtpConfig;
-          },
-          { maxAttempts: 1 },
-        );
-      } else {
-        await compareAndSetConfig(
-          keyValueStoreService,
-          cipher,
-          configPaths.smtp,
-          existingRaw,
-          smtpConfig,
-        );
-      }
+      // Stored in turn with the changes that read these settings. The trial against the mail server stays outside:
+      // it can take long, and the write is refused anyway if the settings changed meanwhile.
+      await oneSignInChangeAtATime(async () => {
+        if (replacing) {
+          // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
+          // value someone saved meanwhile is theirs, a 409.
+          await updateConfig<Record<string, unknown>>(
+            keyValueStoreService,
+            cipher,
+            configPaths.smtp,
+            (current) => {
+              if (current !== null) throw new ConfigConflict(configPaths.smtp);
+              return smtpConfig;
+            },
+            { maxAttempts: 1 },
+          );
+        } else {
+          await compareAndSetConfig(
+            keyValueStoreService,
+            cipher,
+            configPaths.smtp,
+            existingRaw,
+            smtpConfig,
+          );
+        }
+      });
       // What is stored after this write is what is compared, so no second read is needed.
       const changed = !isDeepStrictEqual(
         existing,
@@ -872,6 +990,8 @@ export const createSmtpConfig =
     }
   };
 
+const MAIL_RELOAD_TIMEOUT_MS = 10_000;
+
 /** The mail service caches SMTP settings at startup; tell it to read them again. */
 const reloadMailSmtpConfig = async (
   user: NonNullable<AuthenticatedUserRequest['user']>,
@@ -885,6 +1005,9 @@ const reloadMailSmtpConfig = async (
       Authorization: `Bearer ${await generateFetchConfigAuthToken(user, scopedJwtSecret)}`,
       'Content-Type': 'application/json',
     },
+    timeout: MAIL_RELOAD_TIMEOUT_MS,
+  }).catch((error: unknown) => {
+    throw mailReloadFailed(error);
   });
   if (response.status != 200) {
     throw new BadRequestError('Error setting smtp config');
@@ -973,6 +1096,8 @@ export const deleteSmtpConfig =
       // explicit replacement is the recovery.
       await getParsedSmtpConfig(keyValueStoreService);
       await keyValueStoreService.delete(configPaths.smtp);
+      // Stored: a slow reload must not hold up the next sign-in or mail change.
+      signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,
@@ -1027,6 +1152,8 @@ export const setSmtpConfigEnabled =
         configPaths.smtp,
         (current) => ({ ...(current ?? existing), enabled }),
       );
+      // Stored: a slow reload must not hold up the next sign-in or mail change.
+      signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,
@@ -1764,7 +1891,13 @@ export const getEffectivePlatformFeatureFlags =
         res
           .status(200)
           .json({
-            featureFlags: withoutHarnessFlags(featureFlags),
+            featureFlags: {
+              ...withoutHarnessFlags(featureFlags),
+              // Publications that exist can be listed and revoked whatever the switch says; the page needs to know.
+              ...(featureFlags.ENABLE_KNOWLEDGE_PUBLICATIONS === true
+                ? { ENABLE_KNOWLEDGE_PUBLICATIONS: true }
+                : {}),
+            },
             agentHarness: null,
             harnessReconcile: false,
             continuePrivately: false,
@@ -1863,13 +1996,7 @@ async function readMicrosoftAuthConfig(
       ).decrypt(encrypted),
     ) as Record<string, unknown>;
   };
-  const microsoft = await read(configPaths.auth.microsoft);
-  if (!microsoft?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
-    const azureAd = await read(configPaths.auth.azureAD);
-    if (azureAd?.clientId)
-      return { path: configPaths.auth.azureAD, config: azureAd };
-  }
-  return { path: configPaths.auth.microsoft, config: microsoft };
+  return readMicrosoftSettings(read);
 }
 
 export const getMicrosoftAuthConfig =
@@ -2154,6 +2281,12 @@ export const createKafkaConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
+      // The next start would undo the change, and the Python services would never see it.
+      if (kafkaConfigFromEnv()) {
+        throw new BadRequestError(
+          `Kafka is configured by the environment (${KAFKA_CONFIG_FROM_ENV}=true): change it there`,
+        );
+      }
       const { brokers, sasl } = req.body;
       await replaceConfig(
         keyValueStoreService,
@@ -3437,6 +3570,11 @@ export const createAIModelsConfig =
             entry.provider,
             entry.configuration,
           );
+          const configuration = entry.configuration as
+            Record<string, unknown> | undefined;
+          if (sendsUnusedSecret(configuration ?? {})) {
+            throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
+          }
         }
       }
 
@@ -4146,6 +4284,9 @@ export const addAIModelProvider =
       }
 
       assertLocalityDeclarable(locality, modelType, provider, configuration);
+      if (sendsUnusedSecret(configuration as Record<string, unknown>)) {
+        throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
+      }
 
       const healthCheckPayload: Record<string, unknown> = {
         provider,
@@ -4406,9 +4547,15 @@ export const updateAIModelProvider =
         return;
       }
 
+      if (sendsUnusedSecret(incoming, stored)) {
+        throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
+      }
+      // A switch to the server's identity drops the stored secret: nothing would send it again.
+      const authMethod = incoming.authMethod ?? stored?.authMethod;
+
       // Saved credentials are restored below, so a new destination must come
       // with credentials typed again or they would be sent to it.
-      const savedConfiguration: Record<string, unknown> = stored ?? {};
+      const savedConfiguration = withoutUnusedSecret(stored ?? {}, authMethod);
       const destinationChanged = aiModelDestinationChanged(
         incoming,
         savedConfiguration,
@@ -4459,9 +4606,11 @@ export const updateAIModelProvider =
         saved: Record<string, unknown>,
       ): Record<string, unknown> =>
         destinationChanged ? withoutForwardingCredentials(saved) : saved;
-      const mergedConfiguration = mergeAiModelCredentials(
-        configuration,
-        restorable(targetModel.configuration as Record<string, unknown>),
+      const mergedConfiguration = withoutUnusedSecret(
+        mergeAiModelCredentials(
+          configuration,
+          restorable(savedConfiguration),
+        ) as Record<string, unknown>,
       );
 
       // Checked as the stored type and provider: those are what the save keeps.
@@ -4516,7 +4665,7 @@ export const updateAIModelProvider =
         targetModelType === 'embedding' &&
         activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
         isRateLimitOnlyUpdate(targetModel, {
-          configuration: mergedConfiguration as Record<string, unknown>,
+          configuration: mergedConfiguration,
           isDefault,
           isMultimodal,
           isReasoning,
@@ -4603,6 +4752,7 @@ export const updateAIModelProvider =
       let movedDuringCheck = false as boolean;
       let activeChangedDuringSave = false as boolean;
       let localityRemoved = false as boolean;
+      let signInChangedDuringCheck = false as boolean;
       const changed = await watchSetting(
         keyValueStoreService,
         configPaths.aiModels,
@@ -4613,6 +4763,7 @@ export const updateAIModelProvider =
         ]).mutate((latest) => {
           movedDuringCheck = false;
           activeChangedDuringSave = false;
+          signInChangedDuringCheck = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
             throw new AiModelsWriteAborted();
@@ -4630,10 +4781,23 @@ export const updateAIModelProvider =
             activeChangedDuringSave = true;
             throw new AiModelsWriteAborted();
           }
+          // The check, and the secret dropped below, follow the sign-in read before it: after a switch in
+          // between, this save could drop a newer key, or leave a model on the server's identity unchecked.
+          if (
+            signsInWithServerIdentity(
+              current.model.configuration as
+                Record<string, unknown> | undefined,
+            ) !== signsInWithServerIdentity(stored)
+          ) {
+            signInChangedDuringCheck = true;
+            throw new AiModelsWriteAborted();
+          }
           // A credential rotation can land during the health check; keep its keys.
-          const latestSaved =
+          const latestSaved = withoutUnusedSecret(
             (current.model.configuration as
-              Record<string, unknown> | undefined) ?? {};
+              Record<string, unknown> | undefined) ?? {},
+            authMethod,
+          );
           // Another save can also move the model during the check. Its stored
           // credentials belong to that endpoint, which this check never used,
           // so compare against the latest document, not the earlier read.
@@ -4655,30 +4819,42 @@ export const updateAIModelProvider =
           const moved = destinationChanged || latestDestinationChanged;
           forwardingCredentialsCleared =
             moved && hasForwardingCredentials(latestSaved);
-          current.model.configuration = mergeAiModelCredentials(
-            correctedTo
-              ? { ...configuration, endpoint: correctedTo }
-              : configuration,
-            moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
+          current.model.configuration = withoutUnusedSecret(
+            mergeAiModelCredentials(
+              correctedTo
+                ? { ...configuration, endpoint: correctedTo }
+                : configuration,
+              moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
+            ) as Record<string, unknown>,
           );
-          // A connection sends one key to one endpoint: a member saved with /v1 alone would make the next
-          // rotation refuse the whole connection, so that member takes a connection of its own instead.
-          if (correctedTo && current.model.connectionId) {
+          // A connection shares one key and one endpoint. A member saved with /v1 alone, or that now signs in
+          // differently from another, would make the next rotation refuse them all, so it takes its own.
+          if (current.model.connectionId) {
             const connectionId: unknown = current.model.connectionId;
-            const correctedConfiguration = current.model.configuration;
-            const siblingElsewhere = AI_MODEL_TYPES.some((type) =>
-              (latest[type] ?? []).some(
-                (entry) =>
-                  entry.connectionId === connectionId &&
-                  entry.modelKey !== modelKey &&
-                  aiModelDestinationsDiffer(
-                    correctedConfiguration,
-                    (entry.configuration as
-                      Record<string, unknown> | undefined) ?? {},
-                  ),
-              ),
+            const saved = current.model.configuration as Record<
+              string,
+              unknown
+            >;
+            const apart = AI_MODEL_TYPES.some((type) =>
+              (latest[type] ?? []).some((entry) => {
+                if (
+                  entry.connectionId !== connectionId ||
+                  entry.modelKey === modelKey
+                ) {
+                  return false;
+                }
+                const other =
+                  (entry.configuration as
+                    Record<string, unknown> | undefined) ?? {};
+                return (
+                  signsInWithServerIdentity(saved) !==
+                    signsInWithServerIdentity(other) ||
+                  (Boolean(correctedTo) &&
+                    aiModelDestinationsDiffer(saved, other))
+                );
+              }),
             );
-            if (siblingElsewhere) {
+            if (apart) {
               current.model.connectionId = randomUUID();
             }
           }
@@ -4721,6 +4897,19 @@ export const updateAIModelProvider =
             status: 'error',
             message:
               'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
+          });
+          return;
+        }
+        if (error instanceof AiModelsWriteAborted && signInChangedDuringCheck) {
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.sign_in_changed.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              "This model's authentication method was changed while it was being checked. Reload it and try again.",
           });
           return;
         }
