@@ -23,6 +23,28 @@ export function buildChatHref(options: {
   return qs ? `/chat/?${qs}` : '/chat/';
 }
 
+const CHAT_HREF_PARAMS = new Set(['agentId', 'projectId', 'conversationId', 'messageId']);
+
+/**
+ * The chat page's address (`search`, as `window.location.search`) with its project set, replaced or removed
+ * (`null`). Every other param (`orgId`, a panel's) stays. An agent's chat keeps its agent and gets no project.
+ */
+export function chatHrefWithProject(search: string, projectId: string | null): string {
+  const current = new URLSearchParams(search);
+  const href = buildChatHref({
+    agentId: current.get('agentId'),
+    projectId,
+    conversationId: current.get('conversationId'),
+    messageId: current.get('messageId'),
+  });
+  const q = new URLSearchParams(href.split('?')[1] ?? '');
+  current.forEach((value, key) => {
+    if (!CHAT_HREF_PARAMS.has(key)) q.append(key, value);
+  });
+  const qs = q.toString();
+  return qs ? `/chat/?${qs}` : '/chat/';
+}
+
 /**
  * New chat inside an agent: clear the visible slot (background streams keep running),
  * sync URL. `router.replace` + replaceState avoids a no-op when the URL is unchanged.

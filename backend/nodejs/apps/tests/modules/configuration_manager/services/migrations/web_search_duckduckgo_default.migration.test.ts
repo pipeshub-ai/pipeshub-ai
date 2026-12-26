@@ -105,7 +105,8 @@ describe('WebSearchDuckDuckGoDefaultMigration', () => {
 
     expect(result.seeded).to.equal(false);
     expect(savedConfig(kv)).to.deep.equal(before);
-    expect(kv.compareAndSet.called).to.equal(false);
+    // Only the done-flag is written; the stored settings are not.
+    expect(kv.compareAndSet.calledWith(configPaths.webSearch)).to.equal(false);
     expect(kv.values[FLAG]).to.equal('true');
   });
 

@@ -10,6 +10,7 @@ bolt://localhost:17687 and http://localhost:18529); an unset one is skipped.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 from typing import TYPE_CHECKING, NoReturn
@@ -23,11 +24,13 @@ from app.services.graph_db.arango.arango_http_provider import (
     NODE_COLLECTIONS,
     ArangoHTTPProvider,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support import it_backends
 
 if TYPE_CHECKING:
     import logging
+    from collections.abc import AsyncIterator
 
     import pytest
 
@@ -50,6 +53,7 @@ async def connect_neo4j(logger: logging.Logger, monkeypatch: pytest.MonkeyPatch)
         raise ConnectionError("Neo4jProvider.connect returned False")
     if not await _neo4j_schema_present(provider):
         await provider.ensure_schema()
+        await provider._await_indexes_online()      # a start does not wait for its indexes; the cases that read a plan need them online
     return provider
 
 
@@ -100,7 +104,7 @@ async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
     """
     client = provider.http_client
     session = await client._get_session()
-    for name, schema in [*NODE_COLLECTIONS, *EDGE_COLLECTIONS]:
+    for name, schema in [*NODE_COLLECTIONS, *EDGE_COLLECTIONS, *((n, None) for n in MEMORY_NODE_COLLECTIONS)]:
         async with session.get(f"{client.base_url}/_db/{client.database}/_api/collection/{name}/properties") as resp:
             if resp.status != 200:
                 return False
@@ -113,6 +117,22 @@ async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
     if ("_from", "_to", "edgeType") not in unique:
         return False
     return await client.has_graph(GraphNames.KNOWLEDGE_GRAPH.value)
+
+
+async def write_org(graph: IGraphDBProvider, org: str) -> None:
+    """The organization's document, as every install has it. On ArangoDB a grant into a node without a connector takes it as its lock."""
+    assert await graph.batch_upsert_nodes(
+        [{"_key": org, "name": org, "accountType": "enterprise", "isActive": True}], CollectionNames.ORGS.value)
+
+
+@contextlib.asynccontextmanager
+async def org_document(graph: IGraphDBProvider, org: str) -> AsyncIterator[None]:
+    """``write_org`` for the length of a test."""
+    await write_org(graph, org)
+    try:
+        yield
+    finally:
+        await graph.delete_nodes_and_edges([org], CollectionNames.ORGS.value)
 
 
 def backend_unavailable(backend: str, error: BaseException) -> NoReturn:

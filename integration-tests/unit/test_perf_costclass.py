@@ -723,6 +723,98 @@ def test_bench_compose_pins_every_container() -> None:
     assert "pipeshub-ai-replica" not in doc["services"]  # a replica run is not built, so nothing pretends to it
 
 
+_RESET = object()
+
+
+class _Override:
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+
+def _compose_file(path: Path) -> dict:
+    """A compose file with its merge tags kept: ``!reset`` as a marker, ``!override`` as a wrapped value."""
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.add_constructor("!reset", lambda _ld, _node: _RESET)
+    Loader.add_constructor("!override", lambda ld, node: _Override(
+        ld.construct_sequence(node, deep=True) if isinstance(node, yaml.SequenceNode)
+        else ld.construct_mapping(node, deep=True) if isinstance(node, yaml.MappingNode) else ld.construct_scalar(node)))
+    return yaml.load(path.read_text(), Loader=Loader)
+
+
+def _merged(base: object, layer: object) -> object:
+    """``layer`` over ``base`` as Compose merges files: maps merge key by key, ``!reset`` removes, anything else
+    (``!override`` too) replaces."""
+    if isinstance(layer, _Override):
+        return layer.value
+    if not (isinstance(base, dict) and isinstance(layer, dict)):
+        return layer
+    out = dict(base)
+    for key, value in layer.items():
+        if value is _RESET:
+            out.pop(key, None)
+        else:
+            out[key] = _merged(out.get(key), value)
+    return out
+
+
+def _services(path: Path) -> dict[str, dict]:
+    """The file's services, each with what it ``extends`` merged under it."""
+    services = dict(_compose_file(path)["services"])
+    for name, svc in services.items():
+        if isinstance(svc.get("extends"), dict):
+            ext = svc["extends"]
+            parent = _services((path.parent / ext["file"]).resolve())[ext["service"]] if "file" in ext else services[ext["service"]]
+            services[name] = _merged(parent, {k: v for k, v in svc.items() if k != "extends"})
+    return services
+
+
+def _limits(svc: dict) -> dict:
+    return ((svc.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+
+
+def _pids_capped(svc: dict) -> bool:
+    return int(svc.get("pids_limit") or _limits(svc).get("pids") or 0) > 0  # Compose reads -1 as unlimited
+
+
+def bench_stack_problems(bench: Path) -> list[str]:
+    """What Compose refuses, or what the overlay loses, once it is layered over the integration file and the base file
+    that file extends: ``cpus`` beside deploy limits that do not carry the same value ("can't set distinct values on
+    'cpus' and 'deploy.resources.limits.cpus'"), and a service the integration stack caps left with no process cap."""
+    stack = _services(bench.parent / "docker-compose.integration.neo4j.yml")
+    layered = _services_over(stack, bench)
+    problems = []
+    for name, svc in layered.items():
+        if "cpus" in svc and _limits(svc) and str(_limits(svc).get("cpus")) != str(svc["cpus"]):
+            problems.append(f"{name}: cpus beside deploy.resources.limits")
+        if _pids_capped(stack.get(name) or {}) and not _pids_capped(svc):
+            problems.append(f"{name}: no process cap")
+    return problems
+
+
+def _services_over(stack: dict[str, dict], overlay: Path) -> dict[str, dict]:
+    layer = _compose_file(overlay)["services"]
+    return {name: _merged(stack.get(name, {}), svc) for name, svc in layer.items()}
+
+
+def test_bench_compose_layers_into_a_stack_compose_accepts() -> None:
+    """The overlay alone looks fine; Compose judges it merged. perf-costclass.yml never runs on a pull request, so the
+    nightly found the refused stack (Redis and MongoDB set cpus beside the base file's deploy limits) a month late."""
+    assert bench_stack_problems(_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml") == []
+
+
+@pytest.mark.parametrize("cap", ["", "    pids_limit: -1\n"])
+def test_the_bench_stack_check_names_cpus_beside_deploy_limits_and_a_lost_process_cap(tmp_path: Path, cap: str) -> None:
+    integration = _ROOT / "deployment/docker-compose/integration"
+    (tmp_path / "docker-compose.integration.neo4j.yml").write_text(
+        (integration / "docker-compose.integration.neo4j.yml").read_text().replace("../docker-compose.yml", str(integration.parent / "docker-compose.yml")))
+    (tmp_path / "docker-compose.bench.yml").write_text(
+        "services:\n  redis:\n    cpus: 1\n  mongodb:\n    deploy: !reset null\n    cpus: 2\n" + cap)
+    assert bench_stack_problems(tmp_path / "docker-compose.bench.yml") == [
+        "redis: cpus beside deploy.resources.limits", "mongodb: no process cap"]
+
+
 # -- fake provider ----------------------------------------------------------------------------------
 
 

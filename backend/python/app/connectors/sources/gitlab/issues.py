@@ -41,6 +41,7 @@ from app.utils.time_conversion import datetime_to_epoch_ms, parse_timestamp, str
 from app.ee.permission_sync.gitlab import GitLabIssuesPermissionsMixin
 
 from app.models.blocks import wire_block_group_parent_children
+from app.utils.error_class import log_skipped_part
 
 from .common.utils import parse_item_id_from_url
 from .deleted_work_items import listed_iids
@@ -107,12 +108,20 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             created_before=created_before,
         )
         if not issues_res.success:
-            self.logger.error("Error fetching issues for project %s: %s", project_id, issues_res.error)
-            c.note_failed_read(f"issues of project {project_id}", issues_res)
+            self.logger.warning("Error fetching issues for project %s: %s", project_id, issues_res.error)
+            if getattr(issues_res, "status_code", None) == 403:
+                # The project read succeeded this run and its issues are not turned off, so the account
+                # cannot read them: what was synced stays and the admin hears of it every run.
+                c.note_sync_problem(
+                    f"the connected account cannot read the issues of project {project_id} (it needs Guest or "
+                    "higher, or the feature is private); its content is kept as last synced"
+                )
+            else:
+                c.note_failed_read(f"issues of project {project_id}", issues_res)
             return
 
         all_issues = issues_res.data or []
-        self.logger.info("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
+        self.logger.debug("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
 
         # The sweep owns checkpoint advancement. The listing is sorted
         # ``updated asc``, so committing a later batch's timestamp after an
@@ -339,7 +348,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 external_record_id=str(issue.id),
             )
         except Exception as e:
-            self.logger.error("Error processing issue/task/incident to ticket: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing issue/task/incident to ticket: %s", e)
             return None
 
     # ------------------------------------------------------------------
@@ -367,7 +376,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             try:
                 await c.data_entities_processor.on_new_records(batch_sent)
             except Exception as e:
-                self.logger.error("Error processing batch of records: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Error processing batch of records: %s", e)
                 return False
             for record_update in batch:
                 if record_update.record.record_type not in (
@@ -389,7 +398,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 else:
                     watermarks[group_id] = max(watermarks.get(group_id, 0), last_sync_time)
 
-        self.logger.info("Processed %s records", len(batch_records))
+        self.logger.debug("Processed %s records", len(batch_records))
         return True
 
     # ------------------------------------------------------------------

@@ -16,8 +16,13 @@ T = TypeVar("T")
 
 # Process-wide ceiling on in-flight indexing LLM calls. Fan-out is three levels deep
 # (records x tables x row batches), so without this the provider sees hundreds of
-# concurrent requests. This is the knob to turn down when a provider starts 429ing.
-MAX_CONCURRENT_INDEXING_LLM_CALLS = env_int("MAX_CONCURRENT_INDEXING_LLM_CALLS", 24, lo=1)
+# concurrent requests. Indexing usually shares the model key with chat, so the default is
+# low enough that a busy index leaves the provider's rate limit room for chat answers.
+# INDEXING_LLM_MAX_CONCURRENCY sets it; MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+DEFAULT_INDEXING_LLM_MAX_CONCURRENCY = 4
+MAX_CONCURRENT_INDEXING_LLM_CALLS = env_int("INDEXING_LLM_MAX_CONCURRENCY", None, lo=1) or env_int(
+    "MAX_CONCURRENT_INDEXING_LLM_CALLS", DEFAULT_INDEXING_LLM_MAX_CONCURRENCY, lo=1
+)
 
 # Per-level caps. These bound task *creation* and keep tail latency sane: a document
 # finishes its tables a few at a time rather than leaving all of them 2% done.

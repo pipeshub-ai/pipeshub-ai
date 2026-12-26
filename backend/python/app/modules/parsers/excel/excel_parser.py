@@ -1,5 +1,4 @@
 import asyncio
-import functools
 import itertools
 import json
 import logging
@@ -7,12 +6,11 @@ import re
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage
 from lxml import etree
 from openpyxl.cell.cell import Cell, MergedCell
 from openpyxl.utils import get_column_letter
@@ -21,7 +19,6 @@ from openpyxl.worksheet.worksheet import Worksheet
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import DocumentProcessingError
-from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -41,9 +38,6 @@ from app.modules.parsers.excel.limits import (
 )
 from app.modules.parsers.excel.prompt_template import (
     ExcelHeaderDetection,
-    TableHeaders,
-    excel_header_detection_prompt,
-    excel_header_generation_prompt,
     sheet_summary_prompt,
     table_summary_prompt,
 )
@@ -68,31 +62,26 @@ from app.modules.parsers.plain_table_layout import (
     table_row_cap,
     table_summary_lead,
 )
-from app.modules.pipeline.ai_mode import indexing_mode
-from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
-from app.services.paid_cache.access import cached_model_call
-from app.services.paid_cache.keys import (
-    KIND_EXCEL_HEADERS,
-    KIND_TABLE_SUMMARY,
-)
+from app.services.paid_calls.accessors import indexing_table_model, mode_is_private
+from app.services.paid_calls.interface import TablePurpose
+from app.services.paid_calls.table_sites import table_call
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
 from app.services.resource_governor.kinds import ParseKind
-from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
-from app.utils.is_truncated import is_truncated
-from app.utils.llm import get_llm_for_role
-from app.utils.opik import get_llm_invoke_config
 from app.utils.spool import SpoolHandle
-from app.utils.streaming import (
-    invoke_with_structured_output_and_reflection,
-)
 from app.utils.table_enrichment import (
+    STOPS_THE_RECORD,
     PlainRowText,
     RetryBudget,
     describe_row_dicts,
@@ -166,8 +155,9 @@ _TEXT_WEIGHT = 2
 # prompts only need the shape of a value; the row-text prompt keeps long prose in full.
 _PROMPT_SAMPLE_CHARS = 2000
 _PROMPT_ROW_VALUE_CHARS = 20000
-# Copies of a row-text prompt's text alive at once: cut values, json, numbered rows, joined text, messages.
-_PROMPT_COPIES = 5
+# Copies of a row-text prompt's text alive at once: cut values, json, numbered rows, joined text, messages, and the
+# template variable the table call holds while its site builds the messages.
+_PROMPT_COPIES = 6
 
 
 def _cut_for_prompt(value: object, limit: int) -> object:
@@ -479,7 +469,16 @@ def _lowercase_preserving_quoted_literals(format_str: str) -> str:
     return "".join(part if part.startswith('"') else part.lower() for part in parts)
 
 
-def format_excel_datetime(dt_value: datetime | time | str | int | float | None, number_format: str) -> str | int | float | None:
+def _duration(value: timedelta) -> str:
+    """A length of time (a cell under ``[h]:mm``) as hours, minutes and, when there are any, seconds: ``30:15``."""
+    seconds = round(abs(value.total_seconds()))
+    shown = f"{seconds // 3600}:{seconds // 60 % 60:02}" + (f":{seconds % 60:02}" if seconds % 60 else "")
+    return f"-{shown}" if value < timedelta() else shown
+
+
+def format_excel_datetime(
+    dt_value: datetime | time | timedelta | str | int | float | None, number_format: str,
+) -> str | int | float | None:
     """
     Apply Excel number format to datetime value using whitelist-based approach.
 
@@ -500,7 +499,10 @@ def format_excel_datetime(dt_value: datetime | time | str | int | float | None, 
         Formatted string if datetime with valid format, otherwise original value
     """
     # Early returns for non-datetime values. openpyxl represents time-only
-    # cells (e.g. number_format "h:mm:ss") as datetime.time, not datetime.datetime.
+    # cells (e.g. number_format "h:mm:ss") as datetime.time, not datetime.datetime,
+    # and lengths of time ("[h]:mm") as timedelta.
+    if isinstance(dt_value, timedelta):
+        return _duration(dt_value)
     if not isinstance(dt_value, (datetime, time)):
         return dt_value
 
@@ -568,7 +570,7 @@ def shown_value(cell: Cell | MergedCell | ModelMergedCell, *, percent: bool = Tr
     value = cell.value
     if not hasattr(cell, "number_format"):
         return value
-    if isinstance(value, (datetime, time)):
+    if isinstance(value, (datetime, time, timedelta)):
         return format_excel_datetime(value, cell.number_format)
     return _percent(value, cell.number_format or "") if percent else value
 
@@ -602,14 +604,12 @@ class ExcelParser:
             plain = await tables_without_model(config)
             llm = None
             if not plain:
-                llm, _ = await get_llm_for_role(
-                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await indexing_table_model(self.config_service)
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
             # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
-            private = (await indexing_mode()).private
+            private = await mode_is_private()
             if llm is None:
                 blocks_containers = await document_parser.create_blocks_plain(private=private)
             else:
@@ -639,7 +639,7 @@ class ExcelParser:
         becomes the compact model it sends back, never an openpyxl workbook.
         A workbook the worker cannot hold raises ``ParseError(EXCEL_TOO_LARGE)``.
         """
-        self.logger.info("Loading workbook from binary data")
+        self.logger.debug("Loading workbook from binary data")
         self.file_binary = file_binary
         self._load(file_binary, len(file_binary) if file_binary else 0)
 
@@ -647,7 +647,7 @@ class ExcelParser:
         """``load_workbook_from_binary`` for a record's spool file: the load job carries the path and the worker opens
         the file read-only, so neither this process nor the job holds the workbook's bytes. The caller keeps the
         handle until this returns. Blocks the calling thread."""
-        self.logger.info("Loading workbook from the spool file")
+        self.logger.debug("Loading workbook from the spool file")
         self._load(handle.path if handle.size else b"", handle.size)
 
     def _load(self, source: bytes | str, size: int) -> None:
@@ -693,19 +693,19 @@ class ExcelParser:
         """Create blocks from loaded workbook (involves LLM calls).
 
         This is the second phase - involves LLM calls for table summaries and row descriptions.
-        Must call load_workbook_from_binary() first. ``private_mode`` (a Private AI mode) makes a table cut at
-        ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` say so in its summary and its ``row_cap`` entry, as the plain path does,
-        and shows a percentage as the sheet does; without it the output is the cloud's, unchanged.
+        Must call load_workbook_from_binary() first. A table cut at ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` gets a ``row_cap``
+        entry, from which the record's note is made. ``private_mode`` (a Private AI mode) also says so in the table's
+        summary, as the plain path does, and shows a percentage as the sheet does.
         """
-        self.logger.info("Starting block creation from workbook with LLM")
+        self.logger.debug("Starting block creation from workbook with LLM")
         self._private_mode = private_mode
         try:
             result = await self.get_blocks_from_workbook(llm)
-            self.logger.info(f"Block creation completed. Generated {len(result.blocks)} blocks and {len(result.block_groups)} block groups")
+            self.logger.debug(f"Block creation completed. Generated {len(result.blocks)} blocks and {len(result.block_groups)} block groups")
             return result
         finally:
             if self.workbook:
-                self.logger.info("Closing workbook")
+                self.logger.debug("Closing workbook")
                 self.workbook.close()
 
     async def parse_workbook(self, content: bytes) -> BlocksContainer:
@@ -740,12 +740,12 @@ class ExcelParser:
         ``private`` (a Private AI mode) reads each sheet by its layout and its cells as shown
         (``_process_sheet``); without it the output is the cloud's, unchanged.
         """
-        self.logger.info("Starting lightweight (no-LLM) block creation from workbook")
+        self.logger.debug("Starting lightweight (no-LLM) block creation from workbook")
         try:
             return await asyncio.to_thread(self._build_basic_block_container, max_rows, max_table_rows, private)
         finally:
             if self.workbook:
-                self.logger.info("Closing workbook")
+                self.logger.debug("Closing workbook")
                 self.workbook.close()
 
     def _build_basic_block_container(
@@ -907,7 +907,7 @@ class ExcelParser:
         before (the cloud's chat attachments).
         """
         try:
-            self.logger.info(f"Processing sheet: {sheet.title}")
+            self.logger.debug(f"Processing sheet: {sheet.title}")
             sheet_data: dict[str, Any] = {"headers": [], "data": [], "caption": "", "key_value": False}
 
             # The table starts at the first row with a value: empty rows above it are layout, not its header. Its
@@ -924,7 +924,7 @@ class ExcelParser:
             sheet_data["headers"] = list(layout.headers) if head else []
             sheet_data["caption"] = layout.caption
             sheet_data["key_value"] = layout.key_value
-            self.logger.info(
+            self.logger.debug(
                 "Extracted %d headers from row %d", len(sheet_data["headers"]),
                 head[layout.header_start][0] if head else 1,
             )
@@ -1009,17 +1009,17 @@ class ExcelParser:
                 sheet_data["data"].append(row_data)
 
             sheet_data["rows_indexed"], sheet_data["rows_total"] = kept, kept + past_cap
-            self.logger.info(f"Processed {len(sheet_data['data'])} data rows from sheet: {sheet.title}")
+            self.logger.debug(f"Processed {len(sheet_data['data'])} data rows from sheet: {sheet.title}")
             return sheet_data
 
         except Exception as e:
-            self.logger.error(f"Error processing sheet {sheet.title}: {e}", exc_info=True)
+            self.logger.debug(f"Error processing sheet {sheet.title}: {error_text(e)}")
             raise
 
     async def find_tables(self, sheet: Worksheet, llm: BaseChatModel) -> list[dict[str, Any]]:
         """Find and process all tables in a sheet with LLM-based header detection/generation"""
         try:
-            self.logger.info(f"Finding tables in sheet: {sheet.title}")
+            self.logger.debug(f"Finding tables in sheet: {sheet.title}")
             tables = []
             visited_ranges: list[tuple[int, int, int, int]] = []
 
@@ -1057,11 +1057,11 @@ class ExcelParser:
                     effective_max_col = max(c for _, c in non_empty_positions)
 
             if not non_empty_positions:
-                self.logger.info(f"Sheet '{sheet.title}' has no data, skipping")
+                self.logger.debug(f"Sheet '{sheet.title}' has no data, skipping")
                 return []
 
             if effective_max_row < sheet.max_row or effective_max_col < sheet.max_column:
-                self.logger.info(
+                self.logger.debug(
                     f"Sheet '{sheet.title}': effective dimensions {effective_max_row}\u00d7{effective_max_col} "
                     f"(openpyxl reported {sheet.max_row}\u00d7{sheet.max_column})"
                 )
@@ -1076,7 +1076,7 @@ class ExcelParser:
 
             async def get_table(start_row: int, start_col: int) -> dict[str, Any]:
                 """Extract a table starting from (start_row, start_col) with intelligent header detection."""
-                self.logger.info(f"Extracting table starting at row={start_row}, col={start_col}")
+                self.logger.debug(f"Extracting table starting at row={start_row}, col={start_col}")
                 # Step 1: Find table boundaries (max_row, max_col)
                 max_col = start_col
                 for col in range(start_col, effective_max_col + 1):
@@ -1202,7 +1202,7 @@ class ExcelParser:
 
                     # Pad if too short
                     if len(headers) < column_count:
-                        self.logger.info(f"Padding headers from {len(headers)} to {column_count}")
+                        self.logger.debug(f"Padding headers from {len(headers)} to {column_count}")
                         for i in range(len(headers) + 1, column_count + 1):
                             headers.append(f"Column_{i}")
 
@@ -1213,7 +1213,7 @@ class ExcelParser:
 
                     # Each row is keyed by its headers: a repeated one (Name, Name) would keep only the last value.
                     headers = deduplicate_headers(headers)
-                    self.logger.info(f"Normalized headers ({len(headers)} total): {headers}")
+                    self.logger.debug(f"Normalized headers ({len(headers)} total): {headers}")
 
                 # Handle empty headers case
                 if not headers or all(h is None for h in headers):
@@ -1286,7 +1286,7 @@ class ExcelParser:
 
                     # O(1) set lookup instead of sheet.cell() creation
                     if (row, col) in non_empty_positions:
-                        self.logger.info(f"Found potential table start at ({row}, {col})")
+                        self.logger.debug(f"Found potential table start at ({row}, {col})")
                         table = await get_table(row, col)
                         if table["data"]:  # Only add if table has data
                             tables.append(table)
@@ -1294,7 +1294,7 @@ class ExcelParser:
                             visited_ranges.append(
                                 (table["start_row"], full_end_row, table["start_col"], table["end_col"])
                             )
-                            self.logger.info(f"Table added with {len(table['data'])} rows and {len(table['headers'])} columns")
+                            self.logger.debug(f"Table added with {len(table['data'])} rows and {len(table['headers'])} columns")
 
                             if table["start_col"] == 1 and table["end_col"] >= effective_max_col:
                                 row = full_end_row + 1
@@ -1309,11 +1309,11 @@ class ExcelParser:
                     row += 1
                     continue
 
-            self.logger.info(f"Found {len(tables)} tables in sheet: {sheet.title}")
+            self.logger.debug(f"Found {len(tables)} tables in sheet: {sheet.title}")
             return tables
 
         except Exception as e:
-            self.logger.error(f"Error finding tables in sheet {sheet.title}: {e}", exc_info=True)
+            self.logger.debug(f"Error finding tables in sheet {sheet.title}: {error_text(e)}")
             raise
 
     def _process_cell(self, cell: Cell | MergedCell, header: str | None, row: int, col: int) -> dict[str, Any]:
@@ -1368,7 +1368,7 @@ class ExcelParser:
                 },
             }
         except Exception as e:
-            self.logger.error(f"Error processing cell at ({row}, {col}): {e}", exc_info=True)
+            self.logger.debug(f"Error processing cell at ({row}, {col}): {error_text(e)}")
             raise
 
     def _count_empty_values(self, row: dict[str, Any]) -> int:
@@ -1451,7 +1451,7 @@ class ExcelParser:
         Returns:
             ExcelHeaderDetection with has_headers, num_header_rows, confidence, and reasoning
         """
-        self.logger.info(f"Detecting headers with LLM for {len(first_rows)} rows")
+        self.logger.debug(f"Detecting headers with LLM for {len(first_rows)} rows")
         try:
             # Handle edge case: no rows available
             if not first_rows:
@@ -1473,26 +1473,13 @@ class ExcelParser:
 
             rows_text = "\n".join(rows_text_lines)
 
-            self.logger.info("Calling LLM for header detection")
-            messages = excel_header_detection_prompt.format_messages(
-                rows_text=rows_text
-            )
-
-            # Use centralized utility with reflection
-            parsed_response = await cached_model_call(
-                KIND_EXCEL_HEADERS,
-                llm=llm,
-                template=excel_header_detection_prompt,
-                rendered=rows_text,
-                params={"flow": "detect"},
-                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, ExcelHeaderDetection),
-                encode=lambda detected: detected.model_dump(),
-                decode=ExcelHeaderDetection.model_validate,
-                config_service=self.config_service,
+            self.logger.debug("Calling LLM for header detection")
+            parsed_response = await table_call(
+                llm, TablePurpose.EXCEL_HEADER_DETECTION, {"rows_text": rows_text}, config_service=self.config_service,
             )
 
             if parsed_response is not None:
-                self.logger.info(f"LLM header detection successful: {parsed_response.reasoning}")
+                self.logger.debug(f"LLM header detection successful: {parsed_response.reasoning}")
                 # Validate num_header_rows is sensible
                 if parsed_response.num_header_rows < 0:
                     parsed_response.num_header_rows = 0
@@ -1515,10 +1502,10 @@ class ExcelParser:
                 reasoning="LLM call failed, defaulting to no headers"
             )
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
-            self.logger.warning(f"Error in Excel header detection: {e}, defaulting to no headers")
+            self.logger.warning(f"Error in Excel header detection: {error_text(e)}, defaulting to no headers")
             return ExcelHeaderDetection(
                 has_headers=False,
                 num_header_rows=0,
@@ -1544,7 +1531,7 @@ class ExcelParser:
         Returns:
             List of generated header names (always exactly column_count items)
         """
-        self.logger.info(f"Generating headers with LLM for {column_count} columns using {len(sample_rows)} sample rows")
+        self.logger.debug(f"Generating headers with LLM for {column_count} columns using {len(sample_rows)} sample rows")
 
         try:
             # Format sample data for display
@@ -1558,41 +1545,31 @@ class ExcelParser:
             # Format as JSON string for prompt
             sample_data_str = json.dumps(formatted_samples, indent=2, ensure_ascii=False)
 
-            # Initial messages
-            messages = excel_header_generation_prompt.format_messages(
-                sample_data=sample_data_str,
-                column_count=column_count,
-                sample_count=len(formatted_samples),
-            )
-
-            # Retry loop for count mismatches
+            # Retry loop for count mismatches: each retry carries the earlier wrong answers (``prior``), and core rebuilds
+            # the conversation from them
+            prior: list[list[str]] = []
             for attempt in range(MAX_HEADER_COUNT_RETRIES + 1):
                 if attempt > 0:
                     self.logger.info(f"Retry attempt {attempt}/{MAX_HEADER_COUNT_RETRIES} for header generation")
                 else:
-                    self.logger.info("Calling LLM for header generation (initial attempt)")
+                    self.logger.debug("Calling LLM for header generation (initial attempt)")
 
-                # Use centralized utility with reflection for parse errors
-                parsed_response = await cached_model_call(
-                    KIND_EXCEL_HEADERS,
-                    llm=llm,
-                    template=excel_header_generation_prompt,
-                    rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
-                    params={"flow": "generate", "columns": column_count},
-                    call=functools.partial(invoke_with_structured_output_and_reflection, llm, messages, TableHeaders),
-                    encode=lambda generated: generated.model_dump(),
-                    decode=TableHeaders.model_validate,
-                    cacheable=lambda generated: len(generated.headers) == column_count,
-                    config_service=self.config_service,
+                variables: dict[str, Any] = {
+                    "sample_data": sample_data_str, "column_count": column_count, "sample_count": len(formatted_samples),
+                }
+                if prior:
+                    variables["prior"] = prior
+                parsed_response = await table_call(
+                    llm, TablePurpose.EXCEL_HEADER_GENERATION, variables, config_service=self.config_service,
                 )
 
                 if parsed_response is not None and parsed_response.headers:
                     generated_headers = parsed_response.headers
-                    self.logger.info(f"LLM generated {len(generated_headers)} headers (expected {column_count})")
+                    self.logger.debug(f"LLM generated {len(generated_headers)} headers (expected {column_count})")
 
                     # Validate header count matches column count
                     if len(generated_headers) == column_count:
-                        self.logger.info(f"Successfully generated headers matching expected column count ({column_count})")
+                        self.logger.debug(f"Successfully generated headers matching expected column count ({column_count})")
                         return generated_headers
                     else:
                         self.logger.warning(
@@ -1600,37 +1577,10 @@ class ExcelParser:
                             f"Headers: {generated_headers}"
                         )
 
-                        # If we have retries left, add reflection message for count correction
+                        # If we have retries left, ask again with this wrong answer in the conversation
                         if attempt < MAX_HEADER_COUNT_RETRIES:
-                            self.logger.info("Adding reflection message to correct header count")
-
-                            # Convert messages to list if not already
-                            messages_list = list(messages)
-
-                            # Add the failed response to context
-                            failed_response = json.dumps({"headers": generated_headers}, indent=2, ensure_ascii=False)
-                            messages_list.append(AIMessage(content=failed_response))
-
-                            # Add reflection prompt
-                            reflection_prompt = f"""Your previous response contained {len(generated_headers)} headers, but I need EXACTLY {column_count} headers.
-
-Previous headers you provided: {generated_headers}
-
-ERROR: You returned {len(generated_headers)} headers but the data has {column_count} columns.
-
-Please correct your response:
-- Analyze the sample data again carefully
-- Count that there are {column_count} columns in the data
-- Generate EXACTLY {column_count} headers, one for each column
-- Verify your count before responding
-
-Respond with ONLY a JSON object with EXACTLY {column_count} headers:
-{{
-    "headers": ["Header1", "Header2", ..., "Header{column_count}"]
-}}"""
-
-                            messages_list.append(HumanMessage(content=reflection_prompt))
-                            messages = messages_list
+                            self.logger.debug("Adding reflection message to correct header count")
+                            prior = [*prior, list(generated_headers)]
                             continue  # Try again
                         else:
                             # Out of retries, try smart fallback
@@ -1644,11 +1594,12 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             self.logger.warning(f"Using generic fallback headers for {column_count} columns")
             return [f"Column_{i}" for i in range(1, column_count + 1)]
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
-            self.logger.error(f"Error in Excel header generation: {e}", exc_info=True)
-            self.logger.warning(f"Using generic fallback headers for {column_count} columns")
+            # Generic headers stand in: an LLM outage is a WARNING, a refused model key follows the model-key gate.
+            log_failure(self.logger, "excel.header_generation_failed", e, include_error_text=False, fallback="generic_headers",
+                        columns=column_count)
             return [f"Column_{i}" for i in range(1, column_count + 1)]
 
 
@@ -1665,7 +1616,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         Returns:
             List of concatenated header strings
         """
-        self.logger.info(f"Using simple concatenation for {len(multirow_headers)} header rows")
+        self.logger.debug(f"Using simple concatenation for {len(multirow_headers)} header rows")
         consolidated = []
 
         for col_idx in range(column_count):
@@ -1690,23 +1641,13 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         return consolidated
 
-    async def _call_llm(self, messages: list[Any]) -> AIMessage:
-        """Through the LLM gateway: its cap, the provider's breaker and its 429 retries."""
-        return await get_llm_gateway().invoke(  # type: ignore[no-any-return]
-            self.llm,
-            messages,
-            provider=provider_key(self.llm),
-            call_site="table_summary",
-            config=get_llm_invoke_config(self.llm),
-        )
-
     async def get_tables_in_sheet(self, sheet_name: str, llm: BaseChatModel) -> list[dict[str, Any]]:
         """Get all tables in a specific sheet with LLM-based header detection/generation
 
         Note: Header detection and generation is now handled in find_tables() method,
         so this method simply returns the tables with properly detected/generated headers.
         """
-        self.logger.info(f"Getting tables in sheet: {sheet_name}")
+        self.logger.debug(f"Getting tables in sheet: {sheet_name}")
         try:
             if not self.workbook:
                 raise DocumentProcessingError(
@@ -1722,16 +1663,16 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             # find_tables now handles header detection/generation internally
             tables = await self.find_tables(sheet, llm)
 
-            self.logger.info(f"Retrieved {len(tables)} tables from sheet: {sheet_name}")
+            self.logger.debug(f"Retrieved {len(tables)} tables from sheet: {sheet_name}")
             return tables
 
         except Exception as e:
-            self.logger.error(f"Error getting tables in sheet {sheet_name}: {e}", exc_info=True)
+            self.logger.debug(f"Error getting tables in sheet {sheet_name}: {error_text(e)}")
             raise
 
     async def get_table_summary(self, table: dict[str, Any]) -> str:
         """Get a natural language summary of a specific table"""
-        self.logger.info(f"Getting summary for table with {len(table['headers'])} columns and {len(table['data'])} rows")
+        self.logger.debug(f"Getting summary for table with {len(table['headers'])} columns and {len(table['data'])} rows")
         try:
             # Prepare sample data
             sample_data = [
@@ -1747,39 +1688,22 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             ]
 
             # Get summary from LLM with retry
-            messages = self.table_summary_prompt.format_messages(
-                headers=[_cut_for_prompt(h, _PROMPT_SAMPLE_CHARS) for h in table["headers"]], sample_data=json.dumps(sample_data, indent=2, ensure_ascii=False)
-            )
-            truncated = False
-
-            async def paid_summary() -> str:
-                nonlocal truncated
-                response = await self._call_llm(messages)
-                truncated = is_truncated(response)
-                # Gemini and similar return content as a list of blocks, not a string.
-                text = coerce_message_content_to_text(response.content)
-                if '</think>' in text:
-                    text = text.split('</think>')[-1]
-                return text
-
-            summary = await cached_model_call(
-                KIND_TABLE_SUMMARY,
-                llm=self.llm,
-                template=self.table_summary_prompt,
-                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
-                call=paid_summary,
-                encode=lambda text: text,
-                decode=str,
-                cacheable=lambda text: bool(text.strip()) and not truncated,
+            summary = await table_call(
+                self.llm, TablePurpose.EXCEL_SUMMARY,
+                {"headers": str([_cut_for_prompt(h, _PROMPT_SAMPLE_CHARS) for h in table["headers"]]),
+                 "sample_data": json.dumps(sample_data, indent=2, ensure_ascii=False)},
                 config_service=self.config_service,
             )
-            self.logger.info("Table summary generated")
+            self.logger.debug("Table summary generated")
             return summary or ""
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
-            log_failure(self.logger, "table_summary.failed", e, include_error_text=False, parser="excel")
+            log_failure(
+                self.logger, "table_summary.failed", e, include_error_text=False,
+                level=model_key_level(classify_error(e)), parser="excel",
+            )
             return fallback_table_summary(table["headers"], len(table["data"]))
 
     @contextmanager
@@ -1834,7 +1758,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         text for that row alone (a short batch is split and retried first), never another row's
         description.
         """
-        self.logger.info(f"Converting {len(rows)} rows to natural language text")
+        self.logger.debug(f"Converting {len(rows)} rows to natural language text")
         try:
             # A batch of wide rows is a lot of cells: build the dicts row by row and hand the event
             # loop back between rows. (The prompt guard that follows is a synchronous context manager
@@ -1863,10 +1787,10 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                 # The output budget's refusal ends the load; it is not a model failure.
                 propagate=(ParseError,),
             )
-            self.logger.info(f"Generated natural language descriptions for {len(descriptions)} rows")
+            self.logger.debug(f"Generated natural language descriptions for {len(descriptions)} rows")
             return descriptions
         except Exception as e:
-            self.logger.error(f"Error converting rows to natural language text: {e}", exc_info=True)
+            self.logger.debug(f"Error converting rows to natural language text: {error_text(e)}")
             raise
 
     async def process_sheet_with_summaries(
@@ -1878,7 +1802,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             sheet_name: Name of the sheet to process
             cumulative_row_count: List with single element [count] to track cumulative rows across all tables
         """
-        self.logger.info(f"Processing sheet with summaries: {sheet_name}")
+        self.logger.debug(f"Processing sheet with summaries: {sheet_name}")
         self.llm = llm
 
         if not self.workbook:
@@ -1891,7 +1815,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         # Get threshold from environment variable (default: 1000)
         threshold = max_table_rows_for_llm()
-        self.logger.info(f"Using LLM threshold for row processing: {threshold} (cumulative count: {cumulative_row_count[0]})")
+        self.logger.debug(f"Using LLM threshold for row processing: {threshold} (cumulative count: {cumulative_row_count[0]})")
 
         # Get tables in the sheet
         tables = await self.get_tables_in_sheet(sheet_name, llm)
@@ -1912,14 +1836,14 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         # Process each table
         processed_tables = []
         for table_idx, table in enumerate(tables, 1):
-            self.logger.info(f"Processing table {table_idx}/{len(tables)} in sheet {sheet_name}")
+            self.logger.debug(f"Processing table {table_idx}/{len(tables)} in sheet {sheet_name}")
             # Get table summary (always use LLM)
             table_summary = await self.get_table_summary(table)
 
             # Add current table rows to cumulative count
             table_row_count = len(table["data"])
             cumulative_row_count[0] += table_row_count
-            self.logger.info(f"Table has {table_row_count} rows, cumulative count: {cumulative_row_count[0]}")
+            self.logger.debug(f"Table has {table_row_count} rows, cumulative count: {cumulative_row_count[0]}")
 
             # Check if cumulative count exceeds threshold
             use_llm_for_rows = cumulative_row_count[0] <= threshold
@@ -1927,7 +1851,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             processed_rows = []
 
             if use_llm_for_rows:
-                self.logger.info(f"Using LLM for row processing (under threshold of {threshold})")
+                self.logger.debug(f"Using LLM for row processing (under threshold of {threshold})")
                 # Process rows in batches (INDEXING_TABLE_ROW_BATCH_SIZE, default 50) in parallel using LLM
                 batch_size = table_row_batch_size()
 
@@ -1957,20 +1881,29 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                 self._output.charge_text(*kept)
                 batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]
 
-                self.logger.info(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
+                self.logger.debug(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
                 table_retry_budget = RetryBudget.for_batches(len(batches))
 
                 # Limit parallel processing to at most 10 concurrent batches
                 semaphore = asyncio.Semaphore(10)
+                # Set by a batch that stops the record: its slot goes to a queued batch before the others are cancelled.
+                stopped = asyncio.Event()
 
                 async def limited_get_rows_text(
                     batch: list[Any],
                     _sem: asyncio.Semaphore = semaphore,
+                    _stopped: asyncio.Event = stopped,
                     _ts: str = table_summary,
                     _budget: RetryBudget = table_retry_budget,
                 ) -> list[str]:
                     async with _sem:
-                        texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
+                        if _stopped.is_set():
+                            return []
+                        try:
+                            texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
+                        except STOPS_THE_RECORD:
+                            _stopped.set()
+                            raise
                     # charged as the batch arrives, before the other batches' texts are gathered
                     self._output.charge_text(*texts)
                     return texts
@@ -1991,12 +1924,12 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     # Wait for them: no task is pending, and no call completes, once the error leaves.
                     await asyncio.gather(*[task for _, task in batch_tasks], return_exceptions=True)
                     raise
-                self.logger.info(f"Completed processing {len(batch_tasks)} batches with LLM")
+                self.logger.debug(f"Completed processing {len(batch_tasks)} batches with LLM")
                 for (batch, _), texts in zip(batch_tasks, task_results):
                     for j, text in zip(batch, texts):
                         row_texts[j] = text
                 if len(pending) < len(table_rows):
-                    self.logger.info(
+                    self.logger.debug(
                         "Table rows: %d kept from the stored version, %d described",
                         len(table_rows) - len(pending), len(pending),
                     )
@@ -2017,7 +1950,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                             }
                         )
             else:
-                self.logger.info(f"Using simple format for row processing (exceeded threshold of {threshold})")
+                self.logger.debug(f"Using simple format for row processing (exceeded threshold of {threshold})")
                 note_rows_over_budget(len(table["data"]))
                 # Use simple format for rows (skip LLM)
                 for row in table["data"]:
@@ -2054,11 +1987,11 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     },
                 }
             )
-            self.logger.info(f"Completed processing table {table_idx} with {len(processed_rows)} rows")
+            self.logger.debug(f"Completed processing table {table_idx} with {len(processed_rows)} rows")
 
         self._output.release_cells(table_cells)
         self._output.release(table_structures)
-        self.logger.info(f"Completed processing sheet {sheet_name} with {len(processed_tables)} tables")
+        self.logger.debug(f"Completed processing sheet {sheet_name} with {len(processed_tables)} tables")
         return {"sheet_name": sheet_name, "tables": processed_tables}
 
     async def get_blocks_from_workbook(self, llm: BaseChatModel) -> BlocksContainer:
@@ -2066,7 +1999,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         Mirrors the CSV blocks structure, but nests tables under sheet groups.
         """
-        self.logger.info("Building blocks from workbook")
+        self.logger.debug("Building blocks from workbook")
         blocks: list[Block] = []
         block_groups: list[BlockGroup] = []
 
@@ -2075,9 +2008,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         # Iterate sheets and build hierarchy
         assert self.workbook is not None, "Workbook must be loaded before calling get_blocks_from_workbook"
-        self.logger.info(f"Processing {len(self.workbook.sheetnames)} sheets: {self.workbook.sheetnames}")
+        self.logger.debug(f"Processing {len(self.workbook.sheetnames)} sheets: {self.workbook.sheetnames}")
         for sheet_idx, sheet_name in enumerate(self.workbook.sheetnames, 1):
-            self.logger.info(f"Processing sheet {sheet_idx}/{len(self.workbook.sheetnames)}: {sheet_name}")
+            self.logger.debug(f"Processing sheet {sheet_idx}/{len(self.workbook.sheetnames)}: {sheet_name}")
             sheet_result = await self.process_sheet_with_summaries(llm, sheet_name, cumulative_row_count)
             if sheet_result is None:
                 continue
@@ -2138,8 +2071,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     format=DataFormat.JSON,
                 )
                 indexed, total = table.get("rows_indexed", 0), table.get("rows_total", 0)
-                if getattr(self, "_private_mode", False) and total > indexed:
-                    table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
+                if total > indexed:
+                    if getattr(self, "_private_mode", False):
+                        table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
                     table_group.data[ROW_CAP_KEY] = {"indexed": indexed, "total": total, "where": f"sheet {sheet_name}"}
                 block_groups.append(table_group)
                 sheet_table_group_indices.append(table_group_index)

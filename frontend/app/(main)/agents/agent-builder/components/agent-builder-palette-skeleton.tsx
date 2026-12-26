@@ -1,16 +1,21 @@
 'use client';
 
 import { Box, Flex } from '@radix-ui/themes';
+import { SkeletonBar, SkeletonGlyph } from '@/app/components/ui/list-skeleton';
+import { SrLabel } from '@/app/components/data-display/page-skeletons';
 
 const ROW_MIN_HEIGHT = 44;
+const LABEL_WIDTHS = ['60%', '45%', '70%', '52%'];
 
 export function AgentBuilderPaletteSkeletonList({ count = 5 }: { count?: number }) {
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <Box aria-busy="true" style={{ display: 'flex', flexDirection: 'column', gap: 6, position: 'relative' }}>
+      <SrLabel />
       {Array.from({ length: count }, (_, i) => (
         <Flex
           key={i}
           align="center"
+          aria-hidden="true"
           style={{
             gap: 10,
             minHeight: ROW_MIN_HEIGHT,
@@ -20,25 +25,8 @@ export function AgentBuilderPaletteSkeletonList({ count = 5 }: { count?: number 
             background: 'var(--olive-2)',
           }}
         >
-          <Box
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--slate-4)',
-              flexShrink: 0,
-              animation: 'shimmer-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-            }}
-          />
-          <Box
-            style={{
-              flex: 1,
-              height: 14,
-              borderRadius: 'var(--radius-1)',
-              backgroundColor: 'var(--slate-4)',
-              animation: 'shimmer-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-            }}
-          />
+          <SkeletonGlyph size={36} />
+          <SkeletonBar width={LABEL_WIDTHS[i % LABEL_WIDTHS.length]} />
         </Flex>
       ))}
     </Box>

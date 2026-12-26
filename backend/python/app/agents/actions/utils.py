@@ -12,6 +12,8 @@ import contextvars
 import logging
 from typing import Coroutine, TypeVar
 
+from app.utils.error_class import error_text
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -66,7 +68,7 @@ def run_async(coro: Coroutine[None, None, T]) -> T:
                     asyncio.set_event_loop(None)
 
     except Exception as e:
-        logger.error(f"Error running async operation: {e}")
+        logger.error(f"Error running async operation: {error_text(e)}")
         raise
 
 

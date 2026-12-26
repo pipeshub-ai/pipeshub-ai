@@ -286,7 +286,7 @@ class TestTestConnectionAndAccess:
     async def test_exception(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(side_effect=Exception("timeout"))
-        with pytest.raises(ConnectorInitError, match="timeout"):
+        with pytest.raises(ConnectorInitError, match="could not check access"):
             await connector.test_connection_and_access()
 
 

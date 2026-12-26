@@ -14,7 +14,7 @@ export function EmptyBadge({ style }: { style?: React.CSSProperties }) {
         alignItems: 'center',
         height: 18,
         padding: '0 7px',
-        fontSize: 11,
+        fontSize: 12,
         lineHeight: '16px',
         fontWeight: 500,
         // gray-11: gray-a10 is under AA's 4.5:1 for 11 px text in dark.

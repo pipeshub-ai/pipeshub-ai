@@ -52,6 +52,20 @@ class PinnedItem:
 
 
 @dataclass(frozen=True)
+class ResolvedNote:
+    """A note the host names by reference (fold version 9): journaled as ``context.noted`` with its key, refs and
+    hash, never its text, and resolved through the kernel's ``NoteResolver`` on every compile. The host's ``hash``
+    says what the note holds; a key is journaled again only when it changes. Among the notes a run shows (its own
+    and, outside a shared or answers-only view, earlier runs'), the latest of a key is shown and earlier ones read as
+    replaced; another participant's note is never shown or resolved. A note the ``context.noted`` contract refuses
+    is dropped from the request with a marker; one with no refs is no note."""
+
+    key: str
+    refs: tuple[str, ...]
+    hash: str
+
+
+@dataclass(frozen=True)
 class HostBands:
     """The host's part of a request: everything the journal does not hold."""
 
@@ -64,6 +78,9 @@ class HostBands:
     # each text this run has not journaled yet as a note, before the run's input at its start and after the history
     # later, so no request ends with text the next one drops (``harness_core.context.notes``).
     notes: tuple[str, ...] = ()
+    # Notes journaled as references and resolved on each compile (``harness_core.context.notes``). A run pinned below
+    # fold version 9 gets their text in the tail instead: an older worker could not fold the event.
+    resolved_notes: tuple[ResolvedNote, ...] = ()
     # How the current run's own input renders (PipesHub: the goal step's goal). A function of
     # the journal, so the message is the same bytes on every turn and attempt.
     input_text: str | None = None
@@ -114,6 +131,8 @@ class HistoryItem:
     user_input: bool = False
     # Where the own input sits in ``messages`` when it is not the last (a summary's merged item).
     input_at: int | None = None
+    # A journaled resolved note: its key and hash, so the compiler knows which notes the context still holds.
+    note: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)

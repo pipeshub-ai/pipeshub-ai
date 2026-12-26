@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -47,6 +48,7 @@ from app.agents.agent_loop.tool_approvals import (
 )
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
@@ -83,6 +85,10 @@ class _Store:
         self.ttls[key] = ttl_seconds
         return True
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the rule write fail too.
+        return await self.set_config(key, mutate(copy.deepcopy(self.values.get(key))), **kwargs)
+
     async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
         if key in self.values:
             return False
@@ -92,6 +98,8 @@ class _Store:
 
     def pending(self) -> list[dict[str, Any]]:
         return [v for k, v in self.values.items() if "/tool-approvals/pending/" in k]
+
+bridge_cas_class(_Store)
 
 
 _ASK, _ALLOW, _BLOCK = "ask", "allow", "block"
@@ -965,6 +973,19 @@ class TestAnsweringTheCard:
         assert "expired" in _result_of(answered.sent[0]).content
         (started,) = answered.events.of(EventType.TOOL_CALL_START, "c1")
         assert started["approval_answer"] == "expired"
+
+    async def test_a_card_a_record_redaction_expired_runs_nothing_and_shows_none_of_its_arguments(self) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        await approvals.expire_claims(store, [approval_id])  # type: ignore[arg-type]
+
+        answered = await _answer(store, mcp, approval_id, "allow")
+
+        assert mcp.calls == []
+        (started,) = answered.events.of(EventType.TOOL_CALL_START, "c1")
+        assert started["approval_answer"] == "expired"
+        assert started["args"] == {} and "args_summary" not in started
+        assert "Login is broken" not in json.dumps(started, default=str)
 
     async def test_someone_else_answering_runs_nothing(self) -> None:
         store, mcp = _Store(), _Server()

@@ -14,7 +14,11 @@ import pytest
 
 from app.agent_loop_lib.core.context import CancellationToken
 from app.agents.agent_loop.cancellation import kv_backed as kv_backed_module
-from app.agents.agent_loop.cancellation.kv_backed import KVBackedRunCancellationRegistry
+from app.agents.agent_loop.cancellation.kv_backed import (
+    KVBackedRunCancellationRegistry,
+    allow_runs_of_user,
+    stop_runs_of_user,
+)
 from app.agents.agent_loop.cancellation.registry import RunOwner
 from app.utils import logging_fields
 from tests.support.eventually import until
@@ -351,6 +355,93 @@ class TestCrossProcessCancel:
             assert await until(lambda: writes.count(kv_backed_module._live_key("run-1")) > 1)
         finally:
             await owner_registry.unregister("run-1")
+
+
+class TestStopOfAPerson:
+    async def test_every_run_of_the_person_stops_and_nobody_elses(self) -> None:
+        store = _FakeKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        owners = {
+            "run-1": _owner(), "run-2": _owner(conversation_id="conv-2"),
+            "other-person": _owner(user_id="user-2"), "other-org": _owner(org_id="org-2"),
+        }
+        tokens = {run: CancellationToken() for run in owners}
+        for run, owner in owners.items():
+            await registry.register(run, tokens[run], owner)
+        try:
+            await stop_runs_of_user(store, "org-1", "user-1")
+            for run in ("run-1", "run-2"):
+                await asyncio.wait_for(tokens[run].wait(), timeout=2.0)
+            await asyncio.sleep(0.05)
+            assert not tokens["other-person"].is_cancelled and not tokens["other-org"].is_cancelled
+        finally:
+            for run in owners:
+                await registry.unregister(run)
+
+    async def test_a_run_started_after_the_stop_was_taken_back_goes_on(self) -> None:
+        store = _FakeKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        await stop_runs_of_user(store, "org-1", "user-1")
+        await allow_runs_of_user(store, "org-1", "user-1")
+        token = CancellationToken()
+        await registry.register("run-1", token, _owner())
+        try:
+            await asyncio.sleep(0.05)
+            assert not token.is_cancelled
+        finally:
+            await registry.unregister("run-1")
+
+
+class _BatchingKVStore(_FakeKVStore):
+    """Counts single-key and many-key reads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.single_reads = 0
+        self.batch_sizes: list[int] = []
+
+    async def get_key(self, key: str) -> str | None:
+        self.single_reads += 1
+        return await super().get_key(key)
+
+    async def get_keys(self, keys: list[str]) -> dict[str, str | None]:
+        self.batch_sizes.append(len(keys))
+        return {key: self.data.get(key) for key in keys}
+
+
+class TestBatchedPolls:
+    async def test_the_runs_of_one_process_are_polled_with_one_read_a_tick(self) -> None:
+        store = _BatchingKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        tokens = {run: CancellationToken() for run in ("run-1", "run-2", "run-3")}
+        for run, token in tokens.items():
+            await registry.register(run, token, _owner())
+        try:
+            assert await until(lambda: len(store.batch_sizes) >= 3)
+            assert store.single_reads == 0
+            # one key per run and one for the person they all belong to
+            assert max(store.batch_sizes) == 4
+
+            assert await KVBackedRunCancellationRegistry(store).cancel("run-2", _owner()) == "cancelled"
+            await asyncio.wait_for(tokens["run-2"].wait(), timeout=2.0)
+            assert not tokens["run-1"].is_cancelled and not tokens["run-3"].is_cancelled
+        finally:
+            for run in tokens:
+                await registry.unregister(run)
+
+    async def test_a_failed_batch_read_reaches_every_watcher_and_they_keep_polling(self) -> None:
+        store = _BatchingKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        store.get_keys = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
+        tokens = {run: CancellationToken() for run in ("run-1", "run-2")}
+        for run, token in tokens.items():
+            await registry.register(run, token, _owner())
+        try:
+            assert await until(lambda: store.get_keys.await_count >= 3)
+            assert all(not task.done() for task in registry._watchers.values())
+        finally:
+            for run in tokens:
+                await registry.unregister(run)
 
 
 class TestUnregister:

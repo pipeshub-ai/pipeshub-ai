@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.config.providers.in_memory_store import InMemoryKeyValueStore, KeyData
+from tests.support.edition_defaults import compare_and_set_value
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +253,25 @@ class TestUpdateValue:
 
 
 # =========================================================================
+# compare_and_set
+# =========================================================================
+class TestCompareAndSet:
+    @pytest.mark.asyncio
+    async def test_a_swap_keeps_the_key_s_expiry(self, store) -> None:
+        """A swap changes the value, not how long the key lives, as Redis KEEPTTL does."""
+        await store.create_key("/ttl", {"n": 1}, ttl=100)
+        await store.create_key("/plain", {"n": 1})
+        expiry = store.store["/ttl"].expiry
+
+        assert await compare_and_set_value(store, "/ttl", {"n": 1}, {"n": 2}) is True
+        assert await compare_and_set_value(store, "/plain", {"n": 1}, {"n": 2}) is True
+
+        assert store.store["/ttl"].expiry == expiry
+        assert store.store["/plain"].expiry is None
+        assert await store.get_key("/ttl") == {"n": 2}
+
+
+# =========================================================================
 # get_key
 # =========================================================================
 class TestGetKey:
@@ -287,6 +307,23 @@ class TestGetKey:
         with patch.object(store, "_cleanup_expired_keys"):
             result = await store.get_key("/exp2")
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_a_read_checks_only_the_keys_written_with_a_ttl(self, store) -> None:
+        """A read once checked every stored key for expiry: 10,000 reads of a store of 3,000 keys took 30 million checks."""
+        for i in range(100):
+            await store.create_key(f"/plain/{i}", i)
+        await store.create_key("/ttl/live", "v", ttl=3600)
+        await store.create_key("/ttl/dead", "v", ttl=3600)
+        await store.create_key("/ttl/rewritten", "v", ttl=3600)
+        await store.update_value("/ttl/rewritten", "v2")  # no TTL any more: never expires
+        store.store["/ttl/dead"].expiry = time.time() - 10
+        with patch.object(KeyData, "is_expired", autospec=True, side_effect=KeyData.is_expired) as checks:
+            assert await store.get_key("/plain/7") == 7
+        assert checks.call_count == 3  # the two keys still set to expire and the key read, not the 100 plain ones
+        assert "/ttl/dead" not in store.store
+        assert await store.get_key("/ttl/live") == "v"
+        assert await store.get_key("/ttl/rewritten") == "v2"
 
 
 # =========================================================================

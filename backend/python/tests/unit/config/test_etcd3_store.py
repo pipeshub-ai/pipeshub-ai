@@ -1072,6 +1072,34 @@ _FAILING_CALLS = [
 ]
 
 
+class _Writes(_LoggedInClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.puts: list[str] = []
+
+    def put(self, key: str, value: bytes, **_kwargs: object) -> None:
+        self.puts.append(key)
+
+
+async def test_a_heartbeat_is_a_put_made_only_while_the_store_watches_every_key() -> None:
+    """Only a write reaches etcd's watch; a store watching its own keys alone would not see it come back."""
+    from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
+
+    client = _Writes()
+    store = Etcd3DistributedKeyValueStore(
+        serializer=lambda v: json.dumps(v).encode(), deserializer=lambda b: json.loads(b.decode()),
+        host="etcd.test", port=2379, username="pipeshub", password="etcd-throwaway-test-password",
+    )
+    with patch("app.config.providers.etcd.etcd3_connection_manager.etcd3.client", side_effect=[client]):
+        await store.publish_heartbeat("/system/heartbeat")
+        await store.subscribe_changes(lambda _key: None, keys=["/own"])
+        await store.publish_heartbeat("/system/heartbeat")
+        assert client.puts == []
+        await store.subscribe_changes(lambda _key: None)
+        await store.publish_heartbeat("/system/heartbeat")
+    assert client.puts == ["/system/heartbeat"]
+
+
 def _warnings_or_worse(records: list[logging.LogRecord]) -> list[str]:
     return [f"{r.levelname} {r.getMessage()}" for r in records if r.levelno >= logging.WARNING]
 

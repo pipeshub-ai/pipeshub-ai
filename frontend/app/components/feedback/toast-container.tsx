@@ -7,12 +7,14 @@ import {
   useToastStore,
   selectToasts,
   type Toast as ToastType,
+  type ToastCloseReason,
   type ToastPlacement,
 } from '@/lib/store/toast-store';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { Toast, TOAST_WIDTH } from './toast';
 import {
+  TOAST_CLEAR_EDGE,
   TOAST_EDGE,
   TOAST_RIGHT,
   toastBottom,
@@ -30,19 +32,20 @@ interface ToastRegionProps {
   /** `status` is polite; `alert` interrupts, for errors. */
   role: 'status' | 'alert';
   toast: ToastType | null;
-  placement: ToastPlacement;
+  placement: Exclude<ToastPlacement, 'clear'>;
   /** Toast cards other hosts put in the corner; a bottom toast sits above them. */
   stacked: CornerStack;
   pointerAt: PointerAt;
   onHoverChange: (hovered: boolean) => void;
-  onDismiss: (id: string) => void;
+  onDismiss: (id: string, reason?: ToastCloseReason) => void;
 }
 
 /**
  * A live region, mounted for as long as the app is, so a screen reader is
  * already listening when a toast arrives. It is the toast's own size and lets
- * clicks through wherever there is no toast. It stays in its corner whatever
- * the page shows: open panels and the chat composer do not move it.
+ * clicks through wherever there is no toast. It stays in its place whatever
+ * the page shows: open panels and the chat composer do not move it. A `clear`
+ * toast's place is further in, past where pages and panels keep their buttons.
  *
  * Pointing at a card or focusing it pauses its clock, so Undo and View can be
  * reached. A card that comes up under the resting pointer, as over the button
@@ -52,6 +55,11 @@ interface ToastRegionProps {
  */
 function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange, onDismiss }: ToastRegionProps) {
   const isTop = placement === 'top';
+  const isClear = toast?.placement === 'clear';
+  const top = isClear
+    ? `calc(${TOAST_CLEAR_EDGE} + env(safe-area-inset-top, 0px))`
+    : `max(${TOAST_EDGE}, env(safe-area-inset-top, 0px))`;
+  const bottom = isClear ? `max(${TOAST_CLEAR_EDGE}, ${toastBottom(stacked)})` : toastBottom(stacked);
   const regionRef = useRef<HTMLDivElement>(null);
   const cameUpUnderPointer = useRef(false);
   const toastId = toast?.id;
@@ -88,7 +96,7 @@ function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange
       }}
       style={{
         position: 'fixed',
-        ...(isTop ? { top: `max(${TOAST_EDGE}, env(safe-area-inset-top, 0px))` } : { bottom: toastBottom(stacked) }),
+        ...(isTop ? { top } : { bottom }),
         right: TOAST_RIGHT,
         width: TOAST_WIDTH,
         maxWidth: `calc(100vw - 2 * ${TOAST_EDGE})`,
@@ -104,7 +112,8 @@ function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange
           toast={toast}
           onDismiss={onDismiss}
           style={{
-            pointerEvents: 'auto',
+            // A card that is leaving takes no clicks: its action would run after the toast ended.
+            pointerEvents: toast.isExiting ? 'none' : 'auto',
             animation: toast.isExiting ? 'none' : 'toastSlideIn var(--motion-surface) var(--motion-ease)',
           }}
         />
@@ -157,14 +166,15 @@ export function ToastContainer() {
 
   // Bottom right; the top edge for a caller that asks, and on a phone, where side panels fill the screen with their
   // actions in the footer.
-  const placement: ToastPlacement = isMobile || current?.placement === 'top' ? 'top' : 'bottom';
+  const placement: ToastRegionProps['placement'] = isMobile || current?.placement === 'top' ? 'top' : 'bottom';
   const isError = current?.variant === 'error';
   const shared = {
     placement,
     stacked,
     pointerAt,
     onHoverChange: setHovered,
-    onDismiss: removeToast,
+    // The close button and a press on the card say `close`; the action button says `action`.
+    onDismiss: (id: string, reason: ToastCloseReason = 'close') => removeToast(id, reason),
   };
 
   // The portal sits outside the app's Theme, so it brings one: the same appearance; accent and gray come from the defaults.

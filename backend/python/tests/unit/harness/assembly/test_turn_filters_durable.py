@@ -76,6 +76,7 @@ async def test_the_agent_loop_state_holds_them() -> None:
 
 def test_this_worker_advertises_the_feature() -> None:
     assert "turn_filters" in PIPESHUB_FEATURES
+    assert "turn_dates" in PIPESHUB_FEATURES
 
 
 async def test_the_assistant_chat_prefetch_holds_them() -> None:

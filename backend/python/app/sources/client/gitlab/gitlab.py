@@ -1,6 +1,7 @@
 import contextlib
 import ipaddress
 import logging
+import math
 import os
 import threading
 import time
@@ -108,7 +109,12 @@ def read_rate_limit_headers(status: int | None, headers: Mapping[str, str], now:
             reset_in = max(0.0, float(raw_reset) - now)
         except ValueError:
             reset_in = None
+        # "inf" and "nan" parse as floats; neither is a time anyone can wait for.
+        if reset_in is not None and not math.isfinite(reset_in):
+            reset_in = None
     retry_after = parse_retry_after(headers.get("Retry-After"))
+    if retry_after is not None and not math.isfinite(retry_after):
+        retry_after = None
     limited = status == 429 or (status == 403 and (retry_after is not None or remaining == 0))
     wait: float | None = None
     if limited:

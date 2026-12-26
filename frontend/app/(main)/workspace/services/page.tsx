@@ -33,6 +33,7 @@ import { serviceRowExtras } from '@/config';
 import { ServiceReason } from './service-reason';
 import { buildInfraServices, type Deployment, type ServiceMeta } from './infra-services';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { appLocale } from '@/lib/utils/app-locale';
 
 // ========================================
 // Service metadata
@@ -40,7 +41,11 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 
 const LOGO_SIZE = 22;
 
-function buildAppServices(t: TFunction, appServices: AppServices | null): ServiceMeta[] {
+function buildAppServices(
+  t: TFunction,
+  appServices: AppServices | null,
+  reasons: Record<string, string>,
+): ServiceMeta[] {
   const services: ServiceMeta[] = [
     { key: 'query', icon: 'search', label: t('workspace.services.app.query.label'), description: t('workspace.services.app.query.description') },
     { key: 'connector', icon: 'hub', label: t('workspace.services.app.connector.label'), description: t('workspace.services.app.connector.description') },
@@ -56,7 +61,7 @@ function buildAppServices(t: TFunction, appServices: AppServices | null): Servic
     services.push({ key: 'extraction', icon: 'data_object', label: t('workspace.services.app.extraction.label'), description: t('workspace.services.app.extraction.description') });
   }
   for (const extra of serviceRowExtras) {
-    const row = extra(t, appServices);
+    const row = extra(t, appServices, reasons);
     if (row) services.push(row);
   }
 
@@ -189,6 +194,7 @@ export default function ServicesPage() {
   const [localInfra, setLocalInfra] = useState(infraServices);
   const [localApp, setLocalApp] = useState(appServices);
   const [extraApp, setExtraApp] = useState<Record<string, ServiceStatus> | null>(null);
+  const [extraReasons, setExtraReasons] = useState<Record<string, string>>({});
   const [localServiceNames, setLocalServiceNames] = useState<Record<string, string> | null>(null);
   const [localDeployment, setLocalDeployment] = useState<Deployment | null>(null);
   const [localLastChecked, setLocalLastChecked] = useState(lastChecked);
@@ -208,7 +214,10 @@ export default function ServicesPage() {
     () => (localApp || extraApp ? ({ ...extraApp, ...localApp } as AppServices) : null),
     [localApp, extraApp],
   );
-  const appServiceList = useMemo(() => buildAppServices(t, appStatuses), [t, appStatuses]);
+  const appServiceList = useMemo(
+    () => buildAppServices(t, appStatuses, extraReasons),
+    [t, appStatuses, extraReasons],
+  );
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -229,13 +238,18 @@ export default function ServicesPage() {
   const fetchExtraServices = useCallback(async () => {
     const request = ++extraRequest.current;
     let services: Record<string, ServiceStatus> | null = null;
+    let reasons: Record<string, string> = {};
     try {
       const { data } = await apiClient.get('/api/v1/health/services/extra', { suppressErrorToast: true });
       services = data?.services ?? null;
+      reasons = data?.reasons ?? {};
     } catch {
       services = null;
     }
-    if (request === extraRequest.current) setExtraApp(services);
+    if (request === extraRequest.current) {
+      setExtraApp(services);
+      setExtraReasons(reasons);
+    }
   }, []);
 
   const fetchHealth = useCallback(async (showToast = false) => {
@@ -299,7 +313,7 @@ export default function ServicesPage() {
   }
 
   const lastCheckedLabel = localLastChecked
-    ? t('workspace.services.lastChecked', { time: new Date(localLastChecked).toLocaleTimeString() })
+    ? t('workspace.services.lastChecked', { time: new Date(localLastChecked).toLocaleTimeString(appLocale()) })
     : null;
 
   return (

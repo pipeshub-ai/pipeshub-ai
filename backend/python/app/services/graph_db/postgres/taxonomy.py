@@ -9,6 +9,7 @@ strings. Every statement is a literal with bound parameters; a collection name i
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +17,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import OrgMismatch, current_org_id
 from app.models.entities import EntityType
 from app.services.graph_db.common.utils import PERSON_ENTITY_TYPE
-from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _doc, _j, _node
+from app.services.graph_db.postgres.base import PgBase, _doc, _j, _node
 from app.services.graph_db.postgres.entity_access import _TARGETS
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
@@ -99,11 +100,16 @@ class TaxonomyMixin(PgBase):
         keys = sorted({str(k) for k in record_keys or [] if k})
         if not keys:
             return []
+        org = current_org_id()
         edges, colls = set(TAXONOMY_EDGE_COLLECTIONS.values()), set(TAXONOMY_COLLECTIONS)
         if include_departments:
             edges.add(_DEPT_EDGE)
             colls.add(_DEPTS)
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_taxonomy_links */ SELECT e.from_id, n.coll, n.id,
+
+        async def read(tx: Tx) -> list:
+            # in a savepoint of the caller's transaction: a failed read must not abort it, a delete goes on without the links
+            async with tx.savepoint("taxonomy_links") if transaction else contextlib.nullcontext():
+                return await tx.fetch("""/* pipeshub:graph.get_record_taxonomy_links */ SELECT e.from_id, n.coll, n.id,
               n.doc->>'normalizedName' IS NOT NULL AS canonical, e.doc->>'migratedFrom' IS NOT NULL AS migrated,
               jsonb_build_object('name', n.doc->'name', 'departmentName', n.doc->'departmentName', 'extractedName', e.doc->'extractedName',
                                  'extractedNames', e.doc->'extractedNames') AS v
@@ -111,7 +117,8 @@ class TaxonomyMixin(PgBase):
             JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id
             WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_coll = 'records' AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($4::text[])
-            ORDER BY e.from_id, n.coll, n.id, e.coll, e.ekey""", current_org_id(), keys, sorted(edges), sorted(colls)), transaction)
+            ORDER BY e.from_id, n.coll, n.id, e.coll, e.ekey""", org, keys, sorted(edges), sorted(colls))
+        rows = await self._q(read, transaction)
         out = []
         for r in rows:
             v = _doc(r["v"])
@@ -196,7 +203,7 @@ class TaxonomyMixin(PgBase):
         are not written here, and a field set to None is not stored."""
         if not is_taxonomy_collection(collection):
             raise ValueError(f"{collection!r} is not a taxonomy collection")
-        _VALIDATOR.validate_node(collection, node)
+        self._validator.validate_node(collection, node)
         if not (node.get("id") or node.get("_key")):
             raise ValueError("taxonomy node needs an id")
         org = current_org_id()
@@ -213,7 +220,7 @@ class TaxonomyMixin(PgBase):
         if parent_collection is None:
             raise ValueError(f"{child_collection!r} is not a subcategory level")
         doc = {"createdAtTimestamp": get_epoch_timestamp_in_ms()}
-        _VALIDATOR.validate_edge(_C.INTER_CATEGORY_RELATIONS.value, doc)
+        self._validator.validate_edge(_C.INTER_CATEGORY_RELATIONS.value, doc)
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.ensure_taxonomy_hierarchy_edge */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT c.org_id, 'interCategoryRelations', c.coll, c.id, p.coll, p.id, '', $6::jsonb FROM graph.nodes c
             JOIN graph.nodes p ON p.org_id = c.org_id AND p.coll = $4 AND p.id = $5
@@ -233,7 +240,7 @@ class TaxonomyMixin(PgBase):
         if not key or not pairs:
             return
         shown, forms = [d for d, _ in pairs], [n for _, n in pairs]
-        _VALIDATOR.validate_node_update(collection, {"aliases": shown, "normalizedAliases": forms})
+        self._validator.validate_node_update(collection, {"aliases": shown, "normalizedAliases": forms})
         # The lists are computed from the row the UPDATE locks (re-read when a concurrent writer changed it first), so no writer drops another's
         # alias; nothing in the statement may be a materialized CTE, which the re-read would not recompute. The WHERE skips a node whose aligned
         # lists already hold every spelling and fit the cap.

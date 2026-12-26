@@ -19,12 +19,13 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
 from app.agent_loop_lib.tools.base import ParameterType, ToolParameter
 from app.agents.actions.util.blob_staging import DEFAULT_MAX_STAGE_BYTES
+from app.modules.retrieval.selection_scope import connection_sources_of
 from app.services.artifact_registry.models import Actor, artifact_owner
 from app.services.record_content import (
     AttachmentFailure,
@@ -36,8 +37,16 @@ from app.services.record_content import (
     RecordTooLargeError,
     ResolvedRecordContent,
 )
+from app.services.record_content.models import (
+    GRAPH_CALLER_BUGS,
+    graph_did_not_answer,
+)
 from app.utils.error_class import is_stamped, log_failure
-from app.utils.record_access import knowledge_user_id_of
+from app.utils.http_client_events import aiohttp_tracing
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
 _audit_logger = logging.getLogger("pipeshub.attachment_audit")
@@ -116,6 +125,25 @@ class AttachmentBundle:
             fail_msgs = "; ".join(f"{f.ref}: {f.error}" for f in self.failures)
             parts.append(f"{len(self.failures)} failed: {fail_msgs}")
         return ". ".join(parts)
+
+
+async def _reader_of(state: dict[str, Any], graph: IGraphDBProvider, actor: Actor, ref: str) -> Actor:
+    """Whom `ref` is read as: `actor`, or in a service agent's run the person asking, for their own upload to this
+    chat."""
+    if not read_as_agent(state):
+        return actor
+    # At use: the knowledge ops load the agent stack.
+    from app.agents.actions.knowledge_graph.ops.scope import askers_own_uploads
+
+    try:
+        theirs = await askers_own_uploads(state, graph, actor.org_id, [ref])
+    except GRAPH_CALLER_BUGS:
+        raise
+    except Exception as exc:
+        raise graph_did_not_answer(f"Could not check access to record {ref}") from exc
+    if ref not in theirs:
+        return actor
+    return actor.model_copy(update={"user_id": str(state["user_id"])})
 
 
 async def resolve_attachments(
@@ -206,7 +234,8 @@ async def resolve_attachments(
         run_id=state.get("run_id"), acl_version=state.get("acl_version"),
         conversation_id=state.get("conversation_id"),
     )
-    # Knowledge records are read as the run's user; the chat's artifacts as their owner.
+    # Knowledge records are read as the run's user; the chat's artifacts as their owner, and so are the files the
+    # person asking a service agent uploaded to this chat (``_reader_of``).
     artifact_actor = artifact_owner(state)
 
     # Build the artifact registry only when blob_store is available — it is
@@ -223,18 +252,23 @@ async def resolve_attachments(
         graph_provider=graph_provider,
         config_service=config_service,
         artifact_registry=artifact_registry,
+        connection_sources=connection_sources_of(state.get("filters")),
     )
 
     per_ref_max = max_single_bytes or max_total_bytes
     sem = asyncio.Semaphore(_MAX_CONCURRENT)
+    as_asker: set[str] = set()
 
     async def _resolve_one(
         ref: str, session: aiohttp.ClientSession
     ) -> ResolvedRecordContent | AttachmentFailure:
         async with sem:
             try:
+                reader = await _reader_of(state, graph_provider, actor, ref)
+                if reader is not actor:
+                    as_asker.add(ref)
                 return await resolver.resolve(
-                    actor=actor,
+                    actor=reader,
                     ref=ref,
                     conversation_id=conversation_id,
                     max_bytes=per_ref_max,
@@ -258,14 +292,14 @@ async def resolve_attachments(
                 logger.exception("Unexpected error resolving attachment ref=%r", ref)
                 return AttachmentFailure(ref=ref, error=f"Unexpected error: {exc}", error_type=type(exc).__name__)
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as session:
         results = await asyncio.gather(
             *(_resolve_one(r, session) for r in unique_refs),
             return_exceptions=False,
         )
 
     running_total = 0
-    for result in results:
+    for ref, result in zip(unique_refs, results, strict=True):
         if isinstance(result, AttachmentFailure):
             bundle.failures.append(result)
         elif isinstance(result, ResolvedRecordContent):
@@ -281,6 +315,12 @@ async def resolve_attachments(
                 ))
             else:
                 bundle.resolved.append(result)
+                if ref in as_asker:
+                    # Named among what the run read once it is read, so the answer shows only to who may open the file.
+                    # A file that could not be opened gave the answer nothing.
+                    from app.modules.agents.qna.chat_state import remember_record_ids
+
+                    remember_record_ids(state, [ref])
                 running_total += result.size_bytes
 
     bundle.total_bytes = running_total

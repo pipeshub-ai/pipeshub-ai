@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 REBIND = "a statement may not change the unit's org, role or settings"
 TXN = "transaction control statements are not allowed inside a unit; use tx.savepoint()"
+PREPARE = "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
 # (text, refusal, writes graph.nodes/edges, names the graph schema, writes when fetched, site)
 CASES = [
     ("/* pipeshub:kg.read */ SELECT 1 FROM graph.nodes WHERE org_id = $1", None, False, True, None, "kg.read"),
@@ -30,6 +31,11 @@ CASES = [
     ("/* pipeshub:p.w */ INSERT INTO graph.edges (a) VALUES ($1) RETURNING a", None, True, True, True, "p.w"),
     ("/* pipeshub:p.l */ SELECT * FROM graph.nodes FOR UPDATE", None, False, True, None, "p.l"),
     ("SELECT 'graph.nodes'", None, False, False, None, "untagged"),
+    ("PREPARE leak AS SELECT 'secret'", PREPARE, False, False, None, "untagged"),     # the pooler's reset keeps named statements
+    ("SELECT 1; execute leak", PREPARE, False, False, None, "untagged"),
+    ("/* pipeshub:p.d */ DEALLOCATE ALL", PREPARE, False, False, None, "p.d"),
+    ("PREPARE TRANSACTION 'x'", TXN, False, False, None, "untagged"),
+    ("SELECT 'prepare' AS s", None, False, False, None, "untagged"),
 ]
 
 

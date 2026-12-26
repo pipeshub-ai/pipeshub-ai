@@ -1,3 +1,5 @@
+import logging
+
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.retrieval.retrieval_service import RetrievalService
@@ -60,7 +62,7 @@ class AiConfigEventService(BaseEventService):
             return True
 
         except Exception as e:
-            error_class.log_failure(self.logger, "ai_config.refresh_failed", e)
+            error_class.log_failure(self.logger, "ai_config.refresh_failed", e, level=logging.WARNING)  # message.end is the ERROR if dead-lettered
             raise
 
     async def __handle_embedding_configured(self, payload: dict) -> bool:
@@ -82,5 +84,5 @@ class AiConfigEventService(BaseEventService):
             return True
 
         except Exception as e:
-            error_class.log_failure(self.logger, "ai_config.refresh_failed", e)
+            error_class.log_failure(self.logger, "ai_config.refresh_failed", e, level=logging.WARNING)  # message.end is the ERROR if dead-lettered
             raise

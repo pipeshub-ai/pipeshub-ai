@@ -142,16 +142,22 @@ EDITED = {
         # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
         # permit or memory charge.
         "admission_wait_in", "assign:NOT_ADMITTED", "ParseAdmissionTimeout.waits_for_capacity",
+        # The dispatch budget only: a light backlog leaves heavy its share of the room. No memory gate, permit or charge
+        # (test_fair_scheduling_limits.py::test_light_backlog_queued_first_leaves_room_for_heavy).
+        "_reserve_bounded_share",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
         # The memory-only look before the first full sample (policy.startup_brake): reads the probe and writes the registry, drains nothing.
         "ResourceGovernor._startup_brake_once", "assign:STARTUP_BRAKE_STEPS",
+        # Committed memory: each reading goes to the ledger, and the gates are woken to read it (reads and a wake, nothing drained).
+        "ResourceGovernor._observe_committed",
         # Adaptive record concurrency: all of it is behind ``record_sources`` (None = static, today's limits; the golden test pins the
         # limits), and ``stats`` gains one read-only section, ``records``.
         "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",
         "ResourceGovernor.watch_lease_wait", "ResourceGovernor._apply_record_policy", "ResourceGovernor._publish_policy",
         "ResourceGovernor._record_stats", "ResourceGovernor._warm_start", "ResourceGovernor.gate",
+        "ResourceGovernor._resident_lane_workers",  # new; returns 0 with PARSE_LANES off and opens no lanes (test_the_resident_lane_workers_count_is_zero_with_lanes_off)
         "ResourceGovernor._record_active",  # whether the record tick answers throttles; false without record_sources, so the shared ramp keeps them
         "ResourceGovernor.try_acquire_heavy_parse_slots", "ResourceGovernor.heavy_working_set",
         # PIPESHUB_CAPACITY_PROFILE=auto only: __init__ (inputs and the container link), _sample_once (one step on the shared limits), stats (one extra key). Flag off: the branches are not taken.
@@ -170,6 +176,8 @@ EDITED = {
         # (_sample_once, report_memory_incident) and shown in admission_explain: no limit, state or
         # admission outcome changes. Reason: load notifications must not miss an entry a delayed read skipped.
         "ResourceGovernor._count_brake_entries",
+        # The pod memory guard's view of the probe this governor already owns: a read, no limit or admission change.
+        "ResourceGovernor.memory_view",
         # Read-only: how long the oldest queued event has waited, registered by a consumer and shown as stats()["waiting"] (absent until
         # a source registers). No limit, state or admission outcome changes.
         "ResourceGovernor.add_waiting_source", "ResourceGovernor._waiting_stats",
@@ -346,3 +354,23 @@ def test_queued_reason_pins() -> None:
     )
     big = BigAdmissionTimeout("big", 30.0)
     assert big.queued_reason == WAITING_FOR_PARSING_CAPACITY and big.counts_toward_backstop is False
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "yes"])
+def test_the_resident_lane_workers_count_is_zero_with_lanes_off(value: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The allowlisted ``_resident_lane_workers`` adds nothing with the lanes off: zero, and the lane budget is not even touched."""
+    from types import SimpleNamespace
+
+    from app.services.resource_governor.controller import ResourceGovernor
+
+    if value is None:
+        monkeypatch.delenv("PARSE_LANES", raising=False)
+    else:
+        monkeypatch.setenv("PARSE_LANES", value)
+
+    class Untouched(SimpleNamespace):
+        @property
+        def lanes(self) -> object:
+            raise AssertionError("the lane budget was opened with PARSE_LANES off")
+
+    assert ResourceGovernor._resident_lane_workers(Untouched()) == 0

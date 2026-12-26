@@ -1,3 +1,5 @@
+from typing import Any
+
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -11,6 +13,35 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
+
+
+class ConnectorStub:
+    """A connector that can be set up but does not sync yet.
+
+    The setup routes ask every connector class these questions; the answers are ``BaseConnector``'s defaults.
+    """
+
+    @classmethod
+    def auth_config_problems(cls, _auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
+        return []
+
+    @classmethod
+    def auth_save_problem(
+        cls, _auth_config: dict[str, Any], _stored: dict[str, Any] | None, *, public_only: bool = True,
+    ) -> str | None:
+        return None
+
+    @classmethod
+    def sync_filter_problems(cls, _sync_values: dict[str, Any]) -> list[str]:
+        return []
+
+    @classmethod
+    def config_action_items(cls, _auth_config: dict[str, Any]) -> None:
+        return None
+
+    @classmethod
+    def supports_connection_check(cls) -> bool:
+        return False
 
 
 @ConnectorBuilder("Slack")\
@@ -119,7 +150,7 @@ class SlackConnector:
         .with_agent_support(True)
     )\
     .build_decorator()
-class CalendarConnector:
+class CalendarConnector(ConnectorStub):
     """Calendar connector built with the builder pattern"""
 
     def __init__(self) -> None:
@@ -194,7 +225,7 @@ class CalendarConnector:
         .with_agent_support(True)
     )\
     .build_decorator()
-class MeetConnector:
+class MeetConnector(ConnectorStub):
     """Meet connector built with the builder pattern"""
 
     def __init__(self) -> None:
@@ -269,7 +300,7 @@ class MeetConnector:
         .with_agent_support(True)
     )\
     .build_decorator()
-class DocsConnector:
+class DocsConnector(ConnectorStub):
     """Docs connector built with the builder pattern"""
 
     def __init__(self) -> None:
@@ -411,7 +442,7 @@ class SheetsConnector:
         .with_agent_support(True)
     )\
     .build_decorator()
-class FormsConnector:
+class FormsConnector(ConnectorStub):
     """Forms connector built with the builder pattern"""
 
     def __init__(self) -> None:
@@ -483,7 +514,7 @@ class FormsConnector:
         .with_agent_support(True)
     )\
     .build_decorator()
-class SlidesConnector:
+class SlidesConnector(ConnectorStub):
     """Slides connector built with the builder pattern"""
 
     def __init__(self) -> None:
@@ -531,7 +562,7 @@ class SlidesConnector:
         .with_agent_support(True)
     )\
     .build_decorator()
-class AirtableConnector:
+class AirtableConnector(ConnectorStub):
     """Airtable connector built with the builder pattern"""
 
     def __init__(self) -> None:

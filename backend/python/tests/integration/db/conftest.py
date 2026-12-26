@@ -9,6 +9,7 @@ adds the test tables through ``kernel.apply_rls``.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import random
 import shutil
@@ -182,6 +183,7 @@ async def make(env: Env) -> AsyncIterator[Callable[..., Awaitable[KernelDB]]]:
         db = KernelDB(DbConfig(service=svc, dsn=env.dsn(svc, port), **kw))
         await db.start()
         started.append(db)
+        await asyncio.gather(*db._ending)  # a test sees only its own units, not the end of the read ``start`` made
         return db
 
     yield build

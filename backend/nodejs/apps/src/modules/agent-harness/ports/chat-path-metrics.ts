@@ -6,17 +6,25 @@ import type { BudgetUsage } from '../domain/budget-ledger';
  * series, so a rollout or a rollback can be judged by error rate, answer
  * rate, latency, cost per turn and resumes.
  */
-export type ChatPath = 'legacy' | 'durable';
+export const CHAT_PATHS = ['legacy', 'durable'] as const;
+export type ChatPath = (typeof CHAT_PATHS)[number];
 
 /** An agent's chat, or the built-in assistant's (`/chat/stream` modes). */
-export type ChatSurface = 'agent' | 'assistant';
+export const CHAT_SURFACES = ['agent', 'assistant'] as const;
+export type ChatSurface = (typeof CHAT_SURFACES)[number];
 
 /**
  * How one turn ended. `disconnected` is legacy's only: the browser went away
  * mid-stream (a durable run carries on without it and ends as one of the others).
  */
-export type ChatTurnOutcome =
-  'answered' | 'needs_input' | 'cancelled' | 'failed' | 'disconnected';
+export const CHAT_TURN_OUTCOMES = [
+  'answered',
+  'needs_input',
+  'cancelled',
+  'failed',
+  'disconnected',
+] as const;
+export type ChatTurnOutcome = (typeof CHAT_TURN_OUTCOMES)[number];
 
 /** How a worker came to hold a durable run: first claim, or a resume after a lost lease. */
 export type ClaimSource = 'queued' | 'expired_lease';

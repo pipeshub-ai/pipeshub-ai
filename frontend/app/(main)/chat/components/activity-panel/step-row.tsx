@@ -29,6 +29,7 @@ import { useRunTimeline } from '../../hooks/use-run-timeline';
 import { extractToolsetLabel, toolActivityLabel, toolSubject } from '../../utils/tool-display';
 import { completedOutcome, partOfTool, stepItems, stepSubject, toolOfPart, type StepItem } from './activity-steps';
 import { useStepDetail } from './use-step-detail';
+import { Fold } from '@/app/components/ui/fold';
 
 function Icon({ name, size = 16, color }: { name: string; size?: number; color?: string }) {
   return (
@@ -272,7 +273,7 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
           </Flex>
         </button>
       </h4>
-      {open ? (
+      <Fold open={open}>
         <Flex id={bodyId} direction="column" gap="2" data-testid="activity-tool-body" style={{ padding: '0 var(--space-2) var(--space-2) var(--space-6)' }}>
           {why ? (
             <Text size="1" color="gray" data-testid="activity-tool-why">
@@ -312,7 +313,7 @@ export function StepRow({ tool: line, run, nested = false, recovered = false }: 
             </Box>
           ) : null}
         </Flex>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -361,7 +362,7 @@ function GroupRow({ tools, run, recovered }: { tools: ActivityTool[]; run: Durab
           ) : null}
         </button>
       </h4>
-      {open ? (
+      <Fold open={open}>
         <Box id={bodyId} style={{ padding: '0 var(--space-2) var(--space-2) var(--space-6)' }}>
           <VirtualRows
             items={tools}
@@ -375,7 +376,7 @@ function GroupRow({ tools, run, recovered }: { tools: ActivityTool[]; run: Durab
             )}
           />
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

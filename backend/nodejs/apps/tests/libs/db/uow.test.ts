@@ -6,6 +6,7 @@ import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '..
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { FakePool, pgError } from './fake-pool'
+import { onPlatformEvent } from '../../../src/libs/platform-events'
 import {
   ConnectionLost, DbFenced, DbReadOnly, DbTimeout, DeadlockDetected, FailedTransaction, LockNotAvailable,
   PermissionDenied, PgRuntime, PoolTimeout, WriteIsolationRefused, PrologueFailed, QueryCatalog, SerializationFailure, SessionRoleLeak,
@@ -243,6 +244,28 @@ describe('libs/db unit of work', () => {
       expect(c.v).to.equal(1)
     })
 
+    for (const [name, opts, inSavepoint] of [
+      ['a read unit', {}, false], ['a write unit', { write: true }, false], ['a savepoint', { write: true }, true],
+    ] as const) {
+      it(`a unit that catches a reply timeout still fails, sends nothing more and drops the connection (${name})`, async () => {
+        // node-pg rejects a timed-out query but keeps the connection: a late reply could leave the transaction usable for COMMIT
+        const pool = new FakePool((t) => { if (t.startsWith('/* pipeshub:a.slow')) throw new Error('Query read timeout'); return {} })
+        const e = await inOrg('o', () => rtFor(pool).withUow(opts, async (tx) => {
+          const slow = () => tx.query('/* pipeshub:a.slow */ SELECT 1')
+          try {
+            await (inSavepoint ? tx.savepoint('s', slow) : slow())
+          } catch (x) {
+            if (!(x instanceof ConnectionLost)) throw x  // a body that swallows the loss
+          }
+          return 'ok'
+        })).catch((x) => x)
+        expect(e).to.be.instanceOf(ConnectionLost)
+        const after = pool.calls.slice(pool.calls.findIndex((c) => c.text.startsWith('/* pipeshub:a.slow')) + 1).map((c) => c.text)
+        expect(after).to.deep.equal([])
+        expect(pool.released).to.deep.equal([true])
+      })
+    }
+
     it('destroys the connection when ROLLBACK itself fails', async () => {
       const pool = new FakePool((t) => { if (t === 'ROLLBACK') throw new Error('boom'); if (t.startsWith('/* pipeshub:a.b')) throw pgError('23505'); return {} })
       const e = await inOrg('o', () => rtFor(pool).withUow({}, body({ v: 0 }))).catch((x) => x)
@@ -403,6 +426,20 @@ describe('libs/db unit of work', () => {
         'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'SAVEPOINT s2', 'ROLLBACK TO SAVEPOINT s2', 'RELEASE SAVEPOINT s2',
         'SAVEPOINT s3', 'RELEASE SAVEPOINT s3',
       ])
+    })
+
+    it('announces the pool size when a connection is handed out, for a pool that has counts', async () => {
+      const sampled: unknown[] = []
+      const off = onPlatformEvent('db.pool.sampled', (payload) => { sampled.push(payload) })
+      try {
+        await inOrg('o', () => rtFor(new FakePool()).withUow({}, async () => 1))
+        expect(sampled).to.deep.equal([])
+        const pool = Object.assign(new FakePool(), { totalCount: 7, idleCount: 2, waitingCount: 1 })
+        await inOrg('o', () => rtFor(pool).withUow({}, async () => 1))
+        expect(sampled).to.deep.equal([{ total: 7, idle: 2, waiting: 1 }])
+      } finally {
+        off()
+      }
     })
 
     it('refuses a unit started inside a unit, whatever the org, before taking a connection', async () => {

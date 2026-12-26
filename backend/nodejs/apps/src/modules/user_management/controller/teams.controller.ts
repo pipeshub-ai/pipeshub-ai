@@ -33,6 +33,15 @@ import {
   userRefusal,
   UserAuditReason,
 } from '../utils/user-audit';
+import {
+  TEAM_MEMBER_ADDED,
+  TEAM_MEMBER_REMOVED,
+  TEAM_ROLE_CHANGED,
+  notifyAccess,
+  TEAM_DELETED,
+} from '../../notification/registry/access-events';
+import { resolveTeamUserIds } from '../../projects/utils/team-membership';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
 
 /** What the team service's refusal status means (the 400s are input errors and are not audited). */
 const TEAM_REFUSALS: Readonly<Partial<Record<number, UserAuditReason>>> = {
@@ -327,6 +336,7 @@ export class TeamsController {
       if (updated !== undefined) {
         await enrichTeamsProfilePictures(orgId, [updated], this.logger);
       }
+      this.notifyTeamUpdate(req, teamId, updated?.name);
       res.status(HTTP_STATUS.OK).json(teamData);
     } catch (error: any) {
       auditUserRefusal('team.update', error, {
@@ -361,10 +371,15 @@ export class TeamsController {
           'Content-Type': 'application/json',
         },
       };
+      // Read first: a deleted team has no members to read.
+      const members = await resolveTeamUserIds(req, this.config, [teamId]);
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
       if (isSuccess(aiResponse.statusCode)) {
         await this.cleanupDeletedTeam(String(orgId), teamId);
+        notifyAccess(TEAM_DELETED, orgId, members, userId, {
+          subjectId: teamId,
+        });
       }
       handleAIServiceResponse(
         aiResponse,
@@ -528,6 +543,25 @@ export class TeamsController {
    * The success lines of a team PUT, in the order the team service writes:
    * name and description, removals, role changes, additions.
    */
+  private notifyTeamUpdate(
+    req: AuthenticatedUserRequest,
+    teamId: string,
+    name: unknown,
+  ): void {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const team = {
+      subjectId: teamId,
+      name: typeof name === 'string' ? name : undefined,
+    };
+    for (const [type, userIds] of [
+      [TEAM_MEMBER_ADDED, userIdsOf(body.addUserRoles)],
+      [TEAM_MEMBER_REMOVED, asArray(body.removeUserIds)],
+      [TEAM_ROLE_CHANGED, userIdsOf(body.updateUserRoles)],
+    ] as const) {
+      notifyAccess(type, getCurrentOrgId(), userIds, req.user?.userId, team);
+    }
+  }
+
   private auditTeamUpdate(teamId: string, body: Record<string, unknown>): void {
     // An empty description is a change too.
     if (body.name !== undefined || body.description !== undefined) {

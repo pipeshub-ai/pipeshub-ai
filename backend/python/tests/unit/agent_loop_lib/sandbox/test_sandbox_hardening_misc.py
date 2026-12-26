@@ -41,6 +41,14 @@ def fake_e2b_module(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "e2b_code_interpreter", mod)
 
 
+def test_an_e2b_sandbox_has_no_network_unless_asked(fake_e2b_module) -> None:
+    from app.agent_loop_lib.sandbox.coding.e2b import E2BCodingSandbox
+
+    assert E2BCodingSandbox().capabilities.supports_network is False
+    assert E2BCodingSandbox.describe_capabilities().supports_network is False
+    assert E2BCodingSandbox(allow_internet_access=True).capabilities.supports_network is True
+
+
 class TestInstallCommandsQuoteSpecs:
     async def test_e2b_quotes_each_spec(self, fake_e2b_module) -> None:
         from app.agent_loop_lib.sandbox.coding.e2b import E2BCodingSandbox

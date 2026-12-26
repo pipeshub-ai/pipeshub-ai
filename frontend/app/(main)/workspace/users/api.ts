@@ -1,6 +1,7 @@
 import { apiClient } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { isUntoldFailure } from '@/lib/api/error-description';
+import { searchByName } from '@/lib/api/refused-search';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { toLookupUserIds } from '@/lib/utils/user-ids';
 import { USER_ROLES } from '../constants';
@@ -83,10 +84,17 @@ export interface InviteUsersResult {
   reinvited?: number;
   restored?: number;
   alreadyActive?: number;
+  /** Addresses not invited because the license has no free seat for them. */
+  refused?: string[];
 }
 
-/** What an address already is in the workspace: has signed in, or has a pending invite. */
-export type InviteAddressStatus = 'member' | 'invited';
+/**
+ * What an address already is in the workspace: has signed in, has a pending invite, was removed (an invite brings the
+ * account back), or was removed and is being permanently deleted (an invite is refused).
+ */
+export type InviteAddressStatus = 'member' | 'invited' | 'removed' | 'erasing';
+
+const INVITE_ADDRESS_STATUSES: readonly unknown[] = ['member', 'invited', 'removed', 'erasing'] satisfies InviteAddressStatus[];
 
 const INVITE_CHECK_BATCH = 500;
 
@@ -102,6 +110,7 @@ export const UsersApi = {
     search?: string;
     hasLoggedIn?: string;
     isBlocked?: string;
+    isDisabled?: string;
     groupIds?: string;
     /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
     joinedFrom?: string;
@@ -112,14 +121,16 @@ export const UsersApi = {
     /** `'true'` also returns service accounts, which are left out by default. */
     includeServiceAccounts?: string;
   }, options?: { suppressErrorToast?: boolean }): Promise<{ users: User[]; totalCount: number }> {
-    const { data } = await apiClient.get<UsersListResponse>(
-      BASE_URL,
-      { params, ...options }
-    );
-    return {
-      users: data.users ?? [],
-      totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
-    };
+    return searchByName(params?.search, { users: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<UsersListResponse>(
+        BASE_URL,
+        { params, ...quiet, ...options }
+      );
+      return {
+        users: data.users ?? [],
+        totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
+      };
+    });
   },
 
   /**
@@ -181,6 +192,7 @@ export const UsersApi = {
     search?: string;
     hasLoggedIn?: string;
     isBlocked?: string;
+    isDisabled?: string;
     groupIds?: string;
     /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
     joinedFrom?: string;
@@ -198,8 +210,8 @@ export const UsersApi = {
    * Get a single user by ID.
    * GET /api/v1/users/:id
    */
-  async getUser(id: string): Promise<User> {
-    const { data } = await apiClient.get<User>(`${BASE_URL}/${id}`);
+  async getUser(id: string, options?: { suppressErrorToast?: boolean }): Promise<User> {
+    const { data } = await apiClient.get<User>(`${BASE_URL}/${id}`, options);
     return data;
   },
 
@@ -209,7 +221,7 @@ export const UsersApi = {
    */
   async findListedUser(id: string): Promise<User | null> {
     try {
-      const { email } = await UsersApi.getUser(id);
+      const { email } = await UsersApi.getUser(id, { suppressErrorToast: true });
       if (!email) return null;
       const { users } = await UsersApi.listUsers({ search: email, limit: 25 }, { suppressErrorToast: true });
       return users.find((u) => u.userId === id) ?? null;
@@ -270,13 +282,14 @@ export const UsersApi = {
       reinvited: count(data?.reinvited),
       restored: count(data?.restored),
       alreadyActive: count(data?.alreadyActive),
+      refused: Array.isArray(data?.refused) ? data.refused : undefined,
     };
   },
 
   /**
-   * Which of these addresses already belong to the workspace, so the invite form
-   * can warn before anything is sent. Addresses that would get a fresh invite
-   * are left out. Sends nothing.
+   * Which of these addresses already have an account in the workspace, removed
+   * ones included, so the invite form can warn before anything is sent.
+   * Addresses that would get a new account are left out. Sends nothing.
    * POST /api/v1/users/bulk/invite/check
    */
   async checkInviteStatus(emails: string[]): Promise<Record<string, InviteAddressStatus>> {
@@ -293,8 +306,8 @@ export const UsersApi = {
       );
       for (const item of data?.existing ?? []) {
         if (typeof item.email !== 'string') continue;
-        if (item.status === 'member' || item.status === 'invited') {
-          found[item.email.toLowerCase()] = item.status;
+        if (INVITE_ADDRESS_STATUSES.includes(item.status)) {
+          found[item.email.toLowerCase()] = item.status as InviteAddressStatus;
         }
       }
     }

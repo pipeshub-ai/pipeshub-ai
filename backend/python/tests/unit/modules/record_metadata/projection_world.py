@@ -51,6 +51,10 @@ class FakeConfig:
         self.store[key] = copy.deepcopy(value)
         return True
 
+    async def update_config(self, key: str, mutate: Any, **_: Any) -> bool:  # noqa: ANN401
+        """As ConfigurationService.update_config: the current value is read first (a failed read raises)."""
+        return await self.set_config(key, mutate(await self.get_config(key)))
+
 
 class FakeGraph:
     """Records and tickets documents; ``set_record_properties`` is the engines' statement, in Python.

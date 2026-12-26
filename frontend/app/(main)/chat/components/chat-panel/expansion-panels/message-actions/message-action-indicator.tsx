@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Flex, Box, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useTranslation } from 'react-i18next';
 import type { ActiveMessageAction } from '@/chat/types';
@@ -131,7 +132,7 @@ export function MessageActionIndicator({
       </Flex>
 
       {/* Expanded textarea for Edit Query */}
-      {action.type === 'editQuery' && isExpanded && (
+      <Fold open={action.type === 'editQuery' && isExpanded}>
         <textarea
           ref={textareaRef}
           value={editText}
@@ -159,7 +160,7 @@ export function MessageActionIndicator({
             overflow: editText.split('\n').length > 5 ? 'auto' : 'hidden',
           }}
         />
-      )}
+      </Fold>
     </Flex>
   );
 }

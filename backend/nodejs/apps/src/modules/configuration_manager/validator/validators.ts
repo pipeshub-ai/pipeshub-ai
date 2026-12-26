@@ -17,11 +17,22 @@ import {
   LOCAL_MOUNT_NAME_RULE,
   isValidLocalMountName,
 } from '../../storage/utils/local-mount-name';
+import {
+  AZURE_IDENTITY_ENDPOINT_MESSAGE,
+  isAzureIdentityEndpoint,
+} from '../../storage/utils/azure-identity.util';
+import {
+  GCS_APPLICATION_DEFAULT,
+  GCS_AUTH_METHODS,
+  GCS_KEY_INVALID_MESSAGE,
+  parseServiceAccountKey,
+} from '../../storage/utils/gcs-client.util';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
   integerCheck,
   urlCheck,
+  webUrlCheck,
 } from '../../../libs/utils/zod-formats';
 import {
   DATA_RETENTION_BOUNDS,
@@ -41,6 +52,7 @@ export const baseStorageSchema = z.object({
     storageTypes.LOCAL,
     storageTypes.S3,
     storageTypes.AZURE_BLOB,
+    storageTypes.GCS,
   ]),
 });
 
@@ -50,6 +62,17 @@ const slackBotConfigBodySchema = z.object({
   signingSecret: z.string().trim().min(1, { message: 'Signing secret is required' }),
   agentId: z.string().trim().optional().or(z.literal('')),
 });
+
+/** The placeholder stands for a stored secret: a new bot has none, so its secrets are given. */
+const newBotSecret = (required: string): z.ZodType<string, string> =>
+  z
+    .string()
+    .trim()
+    .min(1, required)
+    .refine(
+      (secret) => secret !== CONFIG_SECRET_PLACEHOLDER,
+      'Enter the real value: a new Slack Bot has no saved one to keep',
+    );
 
 export const s3ConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.S3),
@@ -113,25 +136,74 @@ export const azureBlobConfigSchema = baseStorageSchema.extend({
   containerName: z
     .string()
     .min(1, { message: 'Azure container name is required' }),
+  // 'identity' signs in with a workload or managed identity and takes no key. Absent means a key.
+  azureAuthMethod: z.enum(['identity', 'accountKey']).optional(),
 });
 
-export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
-  (data) => {
-    const option1Params =
+export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.superRefine(
+  (data, ctx) => {
+    const refuse = (message: string, field: string): void => {
+      ctx.addIssue({ code: 'custom', message, path: [field] });
+    };
+    if (data.azureAuthMethod === 'identity') {
+      // Never both: a key left in the request would make it unclear which one is meant.
+      if (data.accountKey || data.azureBlobConnectionString) {
+        refuse(
+          'Do not send an account key or connection string with a managed identity',
+          data.accountKey ? 'accountKey' : 'azureBlobConnectionString',
+        );
+      } else if (!isAzureIdentityEndpoint(data)) {
+        refuse(AZURE_IDENTITY_ENDPOINT_MESSAGE, 'accountName');
+      }
+      return;
+    }
+    const connectionString =
       !!data.azureBlobConnectionString && !!data.containerName;
-    const option2Params = !!(
+    const accountKey = !!(
       data.accountName &&
       data.accountKey &&
       data.containerName
     );
-    return option1Params || option2Params;
-  },
-  {
-    message:
-      'You must provide either a (connection string OR all of these parameters: accountName, accountKey), and containerName',
-    path: ['body'],
+    if (!connectionString && !accountKey) {
+      refuse(
+        'Enter an Azure connection string, or an account name and an account key',
+        'azureBlobConnectionString',
+      );
+    }
   },
 );
+
+export const gcsConfigSchema = baseStorageSchema.extend({
+  storageType: z.literal(storageTypes.GCS),
+  gcsBucketName: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/, {
+    error: 'Enter a Google Cloud Storage bucket name',
+  }),
+  // Required, with no default: using this server's own identity is always an explicit choice.
+  gcsAuthMethod: z.enum(GCS_AUTH_METHODS),
+  gcsServiceAccountKey: z.string().optional(),
+});
+
+const refineGcsKey = (
+  data: z.infer<typeof gcsConfigSchema>,
+  ctx: z.RefinementCtx,
+): void => {
+  const key = data.gcsServiceAccountKey;
+  let message: string | null = null;
+  if (data.gcsAuthMethod === GCS_APPLICATION_DEFAULT) {
+    if (key) {
+      message =
+        'Do not send a service account key with application default credentials';
+    }
+  } else if (
+    key !== CONFIG_SECRET_PLACEHOLDER &&
+    !parseServiceAccountKey(key ?? '')
+  ) {
+    message = GCS_KEY_INVALID_MESSAGE;
+  }
+  if (message) {
+    ctx.addIssue({ code: 'custom', message, path: ['gcsServiceAccountKey'] });
+  }
+};
 
 export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
@@ -148,24 +220,44 @@ export const storageValidationSchema = z.object({
   body: z
     .discriminatedUnion('storageType', [
       s3ConfigSchema,
-      azureBlobConfigSchema,
+      azureBlobConfigSchemaRefined,
+      gcsConfigSchema,
       localConfigSchema,
     ])
     .superRefine((data, ctx) => {
       if (isS3Config(data)) {
         refineS3CredentialPair(data, ctx);
       }
+      if (data.storageType === storageTypes.GCS) {
+        refineGcsKey(data as z.infer<typeof gcsConfigSchema>, ctx);
+      }
     }),
 });
+
+/** `name@host` or `Display Name <name@host>`, as a From header takes it; the host may be a local name. */
+const isSender = (value: string): boolean =>
+  /^(?:[^<>]*<[^\s@<>]+@[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+)$/.test(value.trim());
 
 export const smtpConfigSchema = z.object({
   body: z
     .object({
       host: z.string().trim().min(1, { message: 'SMTP host is required' }),
-      port: z.number().min(1, { message: 'SMTP port is required' }),
+      port: z
+        .number()
+        .min(1, 'SMTP port is required')
+        .max(65535, 'SMTP port must be 65535 or lower')
+        .check(integerCheck('SMTP port must be a whole number')),
       username: z.string().optional(),
       password: z.string().optional(),
-      fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
+      // The settings form sends the placeholder back for an unchanged sender.
+      fromEmail: z
+        .string()
+        .min(1, 'SMTP from is required')
+        .refine(
+          (from) =>
+            from === '' || from === CONFIG_SECRET_PLACEHOLDER || isSender(from),
+          'SMTP from must be an email address',
+        ),
     })
     .transform((body, ctx) => {
       // The settings form sends the placeholder back for an unchanged host;
@@ -188,10 +280,16 @@ export const smtpEnabledSchema = z.object({
   }),
 });
 
+// Blank means the same as left out: the sign-in address is built from this value.
+const microsoftTenantIdSchema = z
+  .string()
+  .default('common')
+  .transform((id) => id.trim() || 'common');
+
 export const azureAdConfigSchema = z.object({
   body: z.object({
     clientId: z.string().min(1, { message: 'Azure client ID is required' }),
-    tenantId: z.string().optional().default('common'),
+    tenantId: microsoftTenantIdSchema,
     enableJit: z.boolean().optional().default(true),
   }),
 });
@@ -212,7 +310,7 @@ export const githubAuthConfigSchema = z.object({
 
 export const microsoftConfigSchema = z.object({
   clientId: z.string().min(1, { message: 'Microsoft client ID is required' }),
-  tenantId: z.string().optional().default('common'),
+  tenantId: microsoftTenantIdSchema,
   enableJit: z.boolean().optional().default(false),
 });
 
@@ -402,7 +500,10 @@ export const platformSettingsSchema = z.object({
 
 
 export const createSlackBotConfigSchema = z.object({
-  body: slackBotConfigBodySchema,
+  body: slackBotConfigBodySchema.extend({
+    botToken: newBotSecret('Bot token is required'),
+    signingSecret: newBotSecret('Signing secret is required'),
+  }),
 });
 
 export const updateSlackBotConfigSchema = z.object({
@@ -570,49 +671,21 @@ export const onedriveCredentialsSchema = microsoftConnectorCredentialsSchema;
 //     ),
 // });
 
+const WEB_ADDRESS_RULE =
+  'Enter a web address that starts with http:// or https://';
+
 export const urlSchema = z.object({
   body: z.object({
-    url: z.string().check(urlCheck()),
+    url: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)),
   }),
 });
 
 export const publicUrlSchema = z.object({
   body: z.object({
-    frontendUrl: z.string().check(urlCheck()).optional(),
-    connectorUrl: z.string().check(urlCheck()).optional(),
+    frontendUrl: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)).optional(),
+    connectorUrl: z.string().check(webUrlCheck(WEB_ADDRESS_RULE)).optional(),
   }),
 });
-
-export const metricsCollectionToggleSchema = z.object({
-  body: z
-    .object({
-      enableMetricCollection: z.boolean(),
-    })
-    .transform((data) => {
-      return {
-        enableMetricCollection: data.enableMetricCollection.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionPushIntervalSchema = z.object({
-  body: z
-    .object({
-      pushIntervalMs: z.number(),
-    })
-    .transform((data) => {
-      return {
-        pushIntervalMs: data.pushIntervalMs.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionRemoteServerSchema = z.object({
-  body: z.object({
-    serverUrl: z.string().check(urlCheck()),
-  }),
-});
-
 
 // Enum definitions. `AI_MODEL_TYPES` is the single list; Zod wants a mutable tuple.
 export const modelType = z.enum(
@@ -706,6 +779,14 @@ const refuseRateLimitUnlessEmbedding = (
   }
 };
 
+export const MODEL_FRIENDLY_NAME_MAX = 100;
+const modelFriendlyNameSchema = z
+  .string()
+  .max(
+    MODEL_FRIENDLY_NAME_MAX,
+    `The display name can have at most ${MODEL_FRIENDLY_NAME_MAX} characters.`,
+  );
+
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
     model: z
@@ -714,8 +795,7 @@ export const configurationSchema = z.object({
       .describe(
         "Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')",
       ),
-    modelFriendlyName: z
-      .string()
+    modelFriendlyName: modelFriendlyNameSchema
       .optional()
       .describe(
         'Friendly name for the model (only allowed when model contains a single model name, not comma-separated)',
@@ -802,17 +882,18 @@ export const updateProviderRequestSchema = z
   body: z.object({
     provider: providerType,
     configuration: configurationSchema,
+      // Left out, the stored value stays: no default here, or "not sent" would read as "false".
       isMultimodal: z
         .boolean()
-        .default(false)
+        .optional()
         .describe('Whether the model supports multimodal input'),
       isReasoning: z
         .boolean()
-        .default(false)
+        .optional()
         .describe('Whether the model supports reasoning'),
       isDefault: z
         .boolean()
-        .default(false)
+        .optional()
         .describe('Whether this should be the default model'),
       locality: z
         .enum(['local'])
@@ -849,7 +930,7 @@ export const discoverModelsRequestSchema = z.object({
 
 const batchModelSchema = z.object({
   model: z.string().min(1),
-  modelFriendlyName: z.string().optional(),
+  modelFriendlyName: modelFriendlyNameSchema.optional(),
   isMultimodal: z.boolean().default(false),
   isReasoning: z.boolean().default(false),
   contextLength: z.number().optional().nullable(),
@@ -1210,6 +1291,57 @@ export const identityPolicySchema = z.object({
   body: identityPolicyBodySchema,
 });
 
+/** What a header template may name (`ALLOWED_PLACEHOLDERS` of the Python forwarding settings, which drop the rest). */
+const IDENTITY_PLACEHOLDERS = [
+  'SUBJECT',
+  'EMAIL',
+  'GROUP_IDS',
+  'ORG_ID',
+  'WORKLOAD',
+  'REQUEST_ID',
+  'CONVERSATION_ID',
+  'AGENT_ID',
+];
+/** Headers a template never sets (`FORBIDDEN_HEADER_NAMES` there): the request's framing, destination or credential. */
+const RESERVED_IDENTITY_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'host',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'te',
+  'trailer',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+]);
+
+/** Why the forwarder would not send `template` under `name` as written, or null. */
+const headerTemplateProblem = (
+  name: string,
+  template: string,
+): string | null => {
+  // The masked value of a stored template: it stays as it is.
+  if (template === CONFIG_SECRET_PLACEHOLDER) return null;
+  if (RESERVED_IDENTITY_HEADERS.has(name.toLowerCase()))
+    return `The header ${name} is reserved and cannot be set by a template.`;
+  if (/\p{Cc}/u.test(template))
+    return `The template for ${name} cannot contain line breaks or control characters.`;
+  const placeholder = /\{\{\s*([A-Za-z_]+)\s*\}\}/g;
+  for (const [text, key = ''] of template.matchAll(placeholder)) {
+    if (!IDENTITY_PLACEHOLDERS.includes(key))
+      return `${text} in ${name} is not a known placeholder. Use ${IDENTITY_PLACEHOLDERS.map((p) => `{{${p}}}`).join(', ')}.`;
+  }
+  return template.replace(placeholder, '').includes('{{')
+    ? `The template for ${name} has a placeholder that is not closed or not a name.`
+    : null;
+};
+
 export const connectionIdentityForwardingSchema = z.object({
   params: z.object({ connectionId: z.string().min(1) }),
   body: z
@@ -1234,10 +1366,24 @@ export const connectionIdentityForwardingSchema = z.object({
         .default({}),
       jwtAudience: z.string().trim().max(256).optional(),
       serviceAuth: z.enum(['apiKey', 'jwt']).default('apiKey'),
-      // Absent keeps the stored key; an empty string clears it.
+      // Absent keeps the stored key; an empty string clears it. The request sanitiser trims every string first, so a key
+      // of only spaces arrives here empty and clears the key too (the dialog sends none for a blank field).
       serviceApiKey: z.string().max(512).optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine(({ mode, headerTemplates }, ctx) => {
+      // Any other mode sends none of them, so one stored earlier must not block its save.
+      if (mode !== 'template') return;
+      for (const [name, template] of Object.entries(headerTemplates)) {
+        const message = headerTemplateProblem(name, template);
+        if (message !== null)
+          ctx.addIssue({
+            code: 'custom',
+            message,
+            path: ['headerTemplates', name],
+          });
+      }
+    }),
 });
 
 export const identityPreviewSchema = z.object({

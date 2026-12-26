@@ -17,6 +17,7 @@ from pydantic.alias_generators import to_camel
 
 from app.config.configuration_service import ConfigurationService
 from app.utils import error_class
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +239,7 @@ async def _toolset_readiness(
             return toolset, await config_service.get_config(get_toolset_config_path(lookup_key, credential_owner))
         except Exception as exc:
             logger.warning(
-                "Failed to load config for toolset '%s' (lookup_key='%s'): %s", toolset.get("name", ""), lookup_key, exc,
+                "Failed to load config for toolset '%s' (lookup_key='%s'): %s", toolset.get("name", ""), lookup_key, error_text(exc),
             )
             return toolset, None
 
@@ -326,7 +327,7 @@ async def _mcp_readiness(
             )
             return server, instance, effective_auth
         except Exception as exc:
-            logger.warning("Failed to load MCP server config for instance '%s': %s", instance_id, exc)
+            logger.warning("Failed to load MCP server config for instance '%s': %s", instance_id, error_text(exc))
             return server, None, None
 
     results = await asyncio.gather(*[_fetch(s) for s in named_servers])

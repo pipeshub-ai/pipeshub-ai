@@ -2,9 +2,9 @@ import { NotFoundError } from '../../../errors/http.errors';
 import {
   getConversationRepository,
   type HarnessSessionRow,
+  type DurableRunState,
   type MessageDto,
   type NewMessage,
-  type RunStateChange,
 } from '../../conversation';
 import type { Tx } from '../../uow';
 import type { IMessage } from '../../../../modules/enterprise_search/types/conversation.interfaces';
@@ -14,7 +14,8 @@ import type {
   AccountedConversation,
   ConversationHistory,
 } from '../../../../modules/agent-harness/domain/session-import';
-import { accountedLedger, asHistory } from './mongo';
+import { idOf } from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
+import { asStoredHistory, harnessLedgerAfter } from './mongo';
 
 /** What the harness accounts for in a session read with its harness fields. */
 export const accountedOfRow = (
@@ -44,48 +45,29 @@ export async function lockAccounted(
 
 /**
  * Appends `messages` to the session (already locked or bound in `tx`, as `accounted` says it stood) and applies
- * `state` to it, accounted in the session's ledger as the MongoDB writer accounts it (`appendAccounted`): extended
- * over the messages when nothing else wrote since the harness last did, else marked diverged; a session with no
- * ledger is left for its next admission to re-import. The messages' seq follow the session's counter, allocated
- * under its row lock.
+ * `state` to it, accounted in the session's ledger as the MongoDB writer accounts it: extended over the messages when
+ * nothing else wrote since the harness last did, else marked diverged; a session with no ledger is left for its next
+ * admission to re-import.
  */
 export async function appendAccountedPg(
   ref: ConversationRef,
   tx: Tx,
   accounted: AccountedConversation,
   messages: ReadonlyArray<IMessage | NewMessage>,
-  state?: RunStateChange,
+  state?: DurableRunState,
 ): Promise<MessageDto[]> {
-  const repo = getConversationRepository();
-  const stored = await repo.appendMessages(
-    ref.sessionId,
-    ref.orgId,
+  const stored = await getConversationRepository().appendDurableRows(
+    ref,
     messages as NewMessage[],
+    {
+      accounted,
+      ledgerAfter: harnessLedgerAfter,
+      ...(state !== undefined ? { state } : {}),
+    },
     tx,
   );
-  const ledger = accounted.ledger
-    ? accountedLedger(
-        accounted.ledger,
-        accounted.lastSeq,
-        // As a read of them gives them: the ledger digests what a later import reads.
-        stored.map((message) =>
-          asHistory(message as unknown as IMessage & { seq: number }),
-        ),
-      )
-    : null;
-  if (state !== undefined) {
-    const saved = await repo.recordRunState(ref.sessionId, state, tx);
-    if (saved === null) {
-      throw new NotFoundError('Chat session not found while saving the run');
-    }
-  }
-  if (ledger !== null) {
-    await repo.setHarnessFields(
-      ref.sessionId,
-      ref.orgId,
-      { harnessLedger: ledger },
-      tx,
-    );
+  if (stored === null) {
+    throw new NotFoundError('Chat session not found while saving the run');
   }
   return stored;
 }
@@ -93,25 +75,26 @@ export async function appendAccountedPg(
 /** The conversation as history on PostgreSQL, read through the conversation repository in the admission's unit. */
 export class PgHarnessHistorySource implements HistorySource<Tx> {
   async read(
-    ref: ConversationRef,
+    ref: ConversationRef & { ownerId?: string },
     tx: Tx,
     accounted?: AccountedConversation,
   ): Promise<ConversationHistory> {
     const repo = getConversationRepository();
-    const known =
-      accounted ??
-      accountedOfRow(
-        await repo.findHarnessSession(ref.sessionId, ref.orgId, {}, tx),
-      );
+    const row =
+      accounted === undefined
+        ? await repo.findHarnessSession(ref.sessionId, ref.orgId, {}, tx)
+        : null;
+    const known = accounted ?? accountedOfRow(row);
+    const ownerId = ref.ownerId ?? idOf(row?.session.userId);
     // UX2: the labels say what the imported history read; only the import's label is derived from them.
     const rows = await repo.listMessages(
       ref.sessionId,
-      { orgId: ref.orgId, withLabels: true },
+      { orgId: ref.orgId, withLabels: true, withSenders: true },
       tx,
     );
     return {
-      messages: rows.map((row) =>
-        asHistory(row.dto as unknown as IMessage & { seq: number }),
+      messages: rows.map(({ dto }) =>
+        asStoredHistory(dto as unknown as IMessage & { seq: number }, ownerId),
       ),
       ...known,
     };

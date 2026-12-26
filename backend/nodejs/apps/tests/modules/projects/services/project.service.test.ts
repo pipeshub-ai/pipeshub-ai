@@ -5,9 +5,12 @@ import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { getProjectRepository } from '../../../../src/libs/repositories/project';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
+import { setNotificationRepository } from '../../../../src/libs/repositories/notification';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { testAcl } from '../../enterprise_search/helpers/test-extensions';
@@ -183,6 +186,41 @@ describe('ProjectService', () => {
     });
   });
 
+  describe('a save compared with what was read, when another save lands in between', () => {
+    /** What the store holds at each read; every save but the last of these meets a newer version. */
+    const stored = (...states: Array<Record<string, unknown>>) => {
+      const docs = states.map((state, i) => {
+        const doc = new Project({ orgId: ORG_ID, userId: OWNER_ID, name: 'P', ...state });
+        const save = sinon.stub(doc, 'save');
+        if (i < states.length - 1) save.rejects(new mongoose.Error.VersionError(doc, 0, ['tools']));
+        else save.resolves(doc);
+        return doc;
+      });
+      const find = sinon.stub(Project, 'findOne');
+      docs.forEach((doc, i) => find.onCall(i).resolves(doc as never));
+      return { docs, find };
+    };
+    const save = () => new MongoProjectRepository().update(OWNER_ID, { tools: ['b'] }, { tools: ['a'] });
+
+    it('is tried again when the other one changed something else', async () => {
+      const { find } = stored({ tools: ['a'] }, { tools: ['a'], knowledgeScope: { kb: ['kb-1'] } });
+
+      const saved = await save();
+
+      expect(find.callCount).to.equal(2);
+      expect(saved?.tools).to.deep.equal(['b']);
+      expect(saved?.knowledgeScope?.kb).to.deep.equal(['kb-1']);
+    });
+
+    it('is refused when the other one changed the same list', async () => {
+      const { docs } = stored({ tools: ['a'] }, { tools: ['theirs'] });
+
+      await expectRejection(save(), ConflictError, /changed while you were saving/);
+
+      expect((docs[1]!.save as sinon.SinonStub).called).to.equal(false);
+    });
+  });
+
   describe('assertAccess', () => {
     it('throws BadRequestError for a malformed project id', async () => {
       await expectRejection(
@@ -292,27 +330,29 @@ describe('ProjectService', () => {
       return stub.firstCall.args[0][0].$match;
     }
 
-    it('counts only the chats the caller can open: their own and project-shared ones', async () => {
+    it('counts only the chats the caller can open: their own and project-shared ones, not archived ones', async () => {
       const projectId = new mongoose.Types.ObjectId();
       stubFindChain([
         { _id: projectId, orgId: new mongoose.Types.ObjectId(ORG_ID), userId: new mongoose.Types.ObjectId(OWNER_ID), members: [], visibility: 'private' },
       ]);
       sinon.stub(Project, 'countDocuments').resolves(1);
       const org = new mongoose.Types.ObjectId(ORG_ID);
+      // Every chat carries `isArchived` (the schema writes false); an archived one is in Archived chats, not counted.
       const chats = [
-        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: false, title: 'mine' },
-        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, projectVisibility: 'project', title: 'shared to the project' },
-        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, projectVisibility: 'private', title: 'someone else\'s own' },
-        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: true, title: 'deleted' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: false, isArchived: false, title: 'mine' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, isArchived: false, projectVisibility: 'project', title: 'shared to the project' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, isArchived: false, projectVisibility: 'private', title: 'someone else\'s own' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: true, isArchived: false, title: 'deleted' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: false, isArchived: true, title: 'archived' },
       ];
       // The count as the store runs it: the `$match` over the chats, grouped by project.
       sinon.stub(ChatSession, 'aggregate').callsFake((async (pipeline: Array<{ $match: Record<string, unknown> }>) => {
         const matched = chats.filter((chat) => matchesFilter(chat as never, pipeline[0]!.$match as never))
         return matched.length > 0 ? [{ _id: projectId, count: matched.length }] : []
       }) as never);
-      // The project list's own list scope (`shareRows: 'extendedOnly'`): owned chats and those of projects the caller sees.
+      // The project list's own list scope: owned chats, those shared by name and those of projects the caller sees.
       const visibleConversations = {
-        access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [String(projectId)] },
+        access: { kind: 'any' as const, owned: true, shareRows: true, projectIds: [String(projectId)] },
       };
 
       const { projects } = await ProjectService.list(ORG_ID, MEMBER_ID, {
@@ -624,6 +664,41 @@ describe('ProjectService', () => {
       expect(project.save.called).to.equal(true);
     });
 
+    // An editor who can't open a source is sent it without a name, and sends it back so.
+    it('keeps the saved name of a source sent back without one, and saves the new source with its own', async () => {
+      const project = makeProjectDoc({
+        appliedFilters: {
+          kb: [{ id: 'kb-board', name: 'Board Only', nodeType: 'app', connector: 'KB' }],
+        },
+      });
+      sinon.stub(Project, 'findOne').resolves(project);
+      const updated = await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), {
+        appliedFilters: {
+          kb: [
+            { id: 'kb-board', name: '', nodeType: 'app', connector: 'KB', unavailable: true } as any,
+            { id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' },
+          ],
+        },
+      });
+      expect(updated.appliedFilters?.kb).to.deep.equal([
+        { id: 'kb-board', name: 'Board Only', nodeType: 'app', connector: 'KB' },
+        { id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' },
+      ]);
+    });
+
+    it('refuses a new source sent without a name, saving nothing', async () => {
+      const project = makeProjectDoc();
+      sinon.stub(Project, 'findOne').resolves(project);
+      await expectRejection(
+        ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), {
+          appliedFilters: { kb: [{ id: 'kb-new', name: '', nodeType: 'app', connector: 'KB' }] },
+        }),
+        BadRequestError,
+        /needs a name/,
+      );
+      expect(project.save.called).to.equal(false);
+    });
+
     it('throws ForbiddenError when a non-owner editor tries to change visibility', async () => {
       const project = makeProjectDoc({
         members: [
@@ -663,7 +738,7 @@ describe('ProjectService', () => {
         color: '#ff8800',
         instructions: 'Cite sources.',
         knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] },
-        appliedFilters: { departments: ['eng'] },
+        appliedFilters: { apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }] },
         tools: ['web-search'],
       };
 
@@ -890,6 +965,8 @@ describe('ProjectService', () => {
         new mongoose.Types.ObjectId().toString(),
       ];
       stubFind(ids);
+      // the chats a project's deletion marks deleted, read for their change rows
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: new mongoose.Types.ObjectId() }]) } as never);
       const chats = sinon
         .stub(ChatSession, 'updateMany')
         .resolves({ modifiedCount: 1 } as any);
@@ -1007,9 +1084,11 @@ describe('ProjectService', () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
-      // The project's live chats, read before the delete for the access-version bump.
+      // The chats the write took, read back by its own stamp for the access-version bump.
       const reads = sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: chatId }]) } as never);
       const bumps = stubAclBumps();
+      // The project-wide write changed that one chat.
+      bumps.chat.onFirstCall().returns(Promise.resolve({ modifiedCount: 1 }));
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
@@ -1019,13 +1098,26 @@ describe('ProjectService', () => {
         orgId: new mongoose.Types.ObjectId(ORG_ID),
         projectId: new mongoose.Types.ObjectId(project._id),
         isDeleted: { $ne: true },
+        // only the chats it read
+        _id: { $in: [new mongoose.Types.ObjectId(String(chatId))] },
       });
       const update = softDelete?.args[1] as { $set: Record<string, unknown> };
       expect(update.$set).to.include({ isDeleted: true });
       expect(String(update.$set.deletedBy)).to.equal(OWNER_ID);
       expect(update.$set.lastActivityAt).to.be.a('number');
-      // The access versions move after the change: the project's chats (read before the delete), then the project.
-      expect(reads.calledBefore(softDelete!)).to.equal(true);
+      // Read back by the write's own stamp: what this delete took, not what another writer changed.
+      const stamp = update.$set.deletedAt;
+      expect(stamp).to.be.a('number');
+      // The write first reads the live chats it takes (each gets its change row); the read-back is the last read.
+      expect(reads.lastCall.calledAfter(softDelete!)).to.equal(true);
+      expect(reads.lastCall.args[0]).to.deep.equal({
+        orgId: new mongoose.Types.ObjectId(ORG_ID),
+        projectId: new mongoose.Types.ObjectId(project._id),
+        isDeleted: true,
+        deletedBy: new mongoose.Types.ObjectId(OWNER_ID),
+        deletedAt: stamp,
+      });
+      // The access versions move after the change: the chats the write took, then the project.
       expect(chatBump?.args).to.deep.equal(BUMP(chatId));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
       expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
@@ -1174,8 +1266,22 @@ describe('ProjectService', () => {
 
   describe('upsertMembers', () => {
     let bumps: ReturnType<typeof stubAclBumps>;
+    /** Who was told they were added. */
+    let noticesFor: unknown[];
     beforeEach(() => {
       bumps = stubAclBumps();
+      noticesFor = [];
+      setUserRepository({ getAny: async () => ({ fullName: 'Asha' }) } as never);
+      setNotificationRepository({
+        insertNew: async (rows: Array<{ assignedTo: unknown }>) => {
+          noticesFor.push(...rows.map((row) => row.assignedTo));
+          return { inserted: [], duplicates: 0, refused: [] };
+        },
+      } as never);
+    });
+    afterEach(() => {
+      setUserRepository();
+      setNotificationRepository();
     });
 
     it('stores a team id as the graph id string, not an ObjectId', async () => {
@@ -1265,6 +1371,7 @@ describe('ProjectService', () => {
       );
       expect(added?.role).to.equal('viewer');
       expect(added?.addedBy.toString()).to.equal(OWNER_ID);
+      expect(noticesFor).to.deep.equal([OUTSIDER_ID]);
     });
 
     it('adds a team member distinctly from a user member sharing the same principalId', async () => {

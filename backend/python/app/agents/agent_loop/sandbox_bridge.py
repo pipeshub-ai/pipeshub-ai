@@ -99,6 +99,7 @@ from app.agents.actions.util.attachments import resolve_attachments
 from app.agents.agent_loop.artifact_provenance import (
     note_staged_inputs,
     note_unlabelled_workspace,
+    record_output_provenance,
     run_code_provenance,
 )
 from app.agents.agent_loop.protocol.formatter import ArtifactSSEPayload
@@ -123,6 +124,7 @@ from app.services.artifact_registry.access import (
 )
 from app.utils.conversation_tasks import register_task
 from app.utils.env_flags import SANDBOX_ALLOW_NETWORK, env_flag
+from app.utils.error_class import error_text
 from app.utils.log_redaction import redact_secrets_in_text
 from harness_core.mime import mime_for
 
@@ -365,9 +367,8 @@ async def build_coding_sandbox_manager(
     # container joins the egress bridge), so coupling them would break
     # `install_packages` for everyone who disables code egress.
     if settings.backend == "e2b":
-        settings.backend_options.setdefault("e2b", {}).setdefault(
-            "allow_internet_access", network_enabled,
-        )
+        # Set, not defaulted: the loader fills it from the env, and the value resolved for this request wins.
+        settings.backend_options.setdefault("e2b", {})["allow_internet_access"] = network_enabled
 
     # PipesHub's own Docker defaults, applied only where the settings loader
     # left a gap so an explicitly configured value always wins.
@@ -816,6 +817,12 @@ async def _capture_code_artifact(context: "AgentContext", registry: Any, ctx: To
         return
     ctx.metadata["code_artifact_id"] = metadata.artifact_id
     ctx.metadata["code_artifact_version"] = metadata.version
+    # The program can quote what the model read before writing it. Recorded, so that a later turn that reads it back
+    # to change its output knows what the new version was made from.
+    await record_output_provenance(
+        registry, metadata.artifact_id, metadata.version,
+        await run_code_provenance(context, registry, task_id=ctx.tool_path),
+    )
 
 
 async def _resolve_input_artifacts(
@@ -910,7 +917,7 @@ async def _resolve_input_artifacts(
             )
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             logger.warning(
-                "_resolve_input_artifacts: ref %r not found or access denied: %s", ref, exc,
+                "_resolve_input_artifacts: ref %r not found or access denied: %s", ref, error_text(exc),
             )
             _try_upload(ref)
             continue

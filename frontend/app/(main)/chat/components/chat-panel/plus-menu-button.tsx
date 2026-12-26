@@ -10,13 +10,16 @@ import { DEFAULT_AGENT_CAPABILITIES } from '@/chat/types';
 import type { HarnessSwitchLock } from '@/chat/assistant-harness';
 import type { TurnGateKey, TurnGatesChoice } from '@/chat/run-gates';
 
+/** Whether the "+" menu holds a filter the person chose: a search switch off, or Actions off. */
 export function hasNonDefaultSearchCapabilities(
   internalSearch: boolean,
   webSearch: boolean,
+  actions?: boolean,
 ): boolean {
   return (
     internalSearch !== DEFAULT_AGENT_CAPABILITIES.internalSearch ||
-    webSearch !== DEFAULT_AGENT_CAPABILITIES.webSearch
+    webSearch !== DEFAULT_AGENT_CAPABILITIES.webSearch ||
+    actions === false
   );
 }
 
@@ -68,12 +71,23 @@ export interface PlusMenuCapabilities {
    * person chose, so it does not mark the + button as filtered.
    */
   webSearchNotSetUp?: boolean;
+  /**
+   * The Actions switch, covering the agent's toolsets and MCP servers: shown only where the chat can use them.
+   * `available: false` means the agent has neither attached, so the switch is disabled.
+   */
+  actions?: ToolSwitch;
   /** The "New agent harness" switch (CTL-7); absent where the org's agent harness is off. */
   harness?: HarnessSwitch;
   /** "Work on a repository" (WP-26); absent where the chat is not on the agent harness or not the viewer's. */
   repository?: RepositoryMenuEntry;
   /** This message's run gates (G-03..G-05); absent where the chat is not on the agent harness or not the viewer's. */
   gates?: GatesMenuEntry;
+}
+
+export interface ToolSwitch {
+  on: boolean;
+  available: boolean;
+  onToggle: (on: boolean) => void;
 }
 
 export interface GatesMenuEntry {
@@ -226,6 +240,7 @@ function PlusMenuRow({
       gap="3"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      className="focus-ring-inset"
       role={onClick ? 'menuitem' : undefined}
       tabIndex={onClick && !disabled ? 0 : undefined}
       aria-disabled={disabled || undefined}
@@ -246,7 +261,6 @@ function PlusMenuRow({
         padding: '0 var(--space-2)',
         borderRadius: 'var(--radius-1)',
         backgroundColor: hovered && !disabled ? 'var(--olive-3)' : undefined,
-        outline: 'none',
         cursor: disabled ? 'not-allowed' : onClick ? 'pointer' : 'default',
         opacity: disabled ? 0.5 : 1,
       }}
@@ -255,6 +269,9 @@ function PlusMenuRow({
     </Flex>
   );
 }
+
+/** Set by the mobile sheet: its switch rows are touch-sized (44px), the desktop menu's stay 32px. */
+const TouchSizedRows = React.createContext(false);
 
 function PlusMenuToggleRow({
   label,
@@ -277,9 +294,11 @@ function PlusMenuToggleRow({
   badge?: React.ReactNode;
   onCheckedChange: (checked: boolean) => void;
 }) {
+  const touchSized = React.useContext(TouchSizedRows);
   const row = (
     <PlusMenuRow
       disabled={disabled}
+      tall={touchSized}
       onClick={() => onCheckedChange(!checked)}
     >
       <Flex align="center" gap="2" style={{ minWidth: 0 }}>
@@ -311,6 +330,7 @@ export function PlusMenuContent({
   onToggleWebSearch,
   agentHasInternalSearch,
   agentHasWebSearch,
+  actions,
   harness,
   repository,
   gates,
@@ -348,6 +368,18 @@ export function PlusMenuContent({
         disabledTooltip={notConfiguredLabel}
         onCheckedChange={onToggleWebSearch}
       />
+      {actions ? (
+        <PlusMenuToggleRow
+          label={t('chat.agentCapabilities.actions', { defaultValue: 'Actions' })}
+          checked={actions.on}
+          disabled={!actions.available}
+          disabledTooltip={notConfiguredLabel}
+          tooltip={t('chat.agentCapabilities.actionsTooltip', {
+            defaultValue: 'Actions: let the agent use its connected apps and MCP servers',
+          })}
+          onCheckedChange={actions.onToggle}
+        />
+      ) : null}
       {gates ? <GatesRows {...gates} /> : null}
       {harness ? <HarnessSwitchRow {...harness} /> : null}
     </Flex>
@@ -406,6 +438,7 @@ export function PlusMenuButton({
   const showFilterBadge = hasNonDefaultSearchCapabilities(
     capabilities.internalSearch,
     capabilities.webSearch || Boolean(capabilities.webSearchNotSetUp),
+    capabilities.actions ? capabilities.actions.on || !capabilities.actions.available : undefined,
   );
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
@@ -453,10 +486,9 @@ export function PlusMenuButton({
           width: capabilities.repository || capabilities.gates ? 280 : 216,
           maxWidth: 'calc(100vw - 32px)',
           padding: 6,
-          // Same surface as the settings row menus: frosted, one olive-3 border, no ring shadow
-          backgroundColor: 'var(--frost-bg-strong)',
-          backdropFilter: 'var(--frost-filter)',
-          WebkitBackdropFilter: 'var(--frost-filter)',
+          // Solid, not frosted: the menu opens over the composer, and its animated placeholder showed
+          // through the frost. One olive-3 border, no ring shadow, as the settings row menus.
+          backgroundColor: 'var(--color-panel-solid)',
           border: '1px solid var(--olive-3)',
           borderRadius: 'var(--radius-1)',
           boxShadow: 'none',
@@ -495,14 +527,16 @@ export function PlusMenuSheet({
       onOpenChange={onOpenChange}
       title={t('chat.plusMenu.title', { defaultValue: 'Add & capabilities' })}
     >
-      <PlusMenuContent
-        onAttachFiles={() => {
-          onOpenChange(false);
-          onAttachFiles();
-        }}
-        {...capabilities}
-        repository={closingOnSelect(capabilities.repository, () => onOpenChange(false))}
-      />
+      <TouchSizedRows.Provider value>
+        <PlusMenuContent
+          onAttachFiles={() => {
+            onOpenChange(false);
+            onAttachFiles();
+          }}
+          {...capabilities}
+          repository={closingOnSelect(capabilities.repository, () => onOpenChange(false))}
+        />
+      </TouchSizedRows.Provider>
     </MobileBottomSheet>
   );
 }

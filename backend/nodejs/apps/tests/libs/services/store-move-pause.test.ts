@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { OutageLevel } from '../../../src/libs/utils/outage-level';
 import { createMockLogger } from '../../helpers/mock-logger';
 import { DocStoreReadOnlyError } from '../../../src/libs/repositories/errors';
 
@@ -84,6 +85,7 @@ describe('background writers pause while the document store is moved (F3)', () =
       groupId: 'g',
       logger: createMockLogger(),
       ackRedis: { xack },
+      outage: new OutageLevel(),
       drainPending: sinon.stub().resolves(),
       xreadGroupGrouped: sinon.stub().resolves([['s', [['1-0', ['key', 'k', 'value', '{"n":1}']]]]]),
     });

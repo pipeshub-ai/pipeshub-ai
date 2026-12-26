@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
+    dates_note,
     load_entity_access_context,
     remember_entities,
 )
@@ -53,6 +54,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     first_readable_offsets,
     list_accessible_entity_records,
+    readable_names,
     spellings_on,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
@@ -60,6 +62,7 @@ from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
 )
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -81,6 +84,8 @@ NO_RECORDS_MSG = "No readable records mention that entity."
 NAMED_ENTITIES_DISABLED_MSG = "Named-entity lookup is not enabled."
 TOO_SLOW_MSG = "Listing the records took too long; try again, or pass fewer entity ids."
 _NAME_SECONDS = 2.0
+# The newest readable records a subject's name is looked up on, with the one sure to link each id.
+_NAME_RECORDS = 50
 _ORGANIZATION_KINDS = frozenset(k.value for k in kind_family(EntityKind.ORGANIZATION))
 # Tried in this order for an id no search in the request typed: ids are unique only within
 # a collection, so one id is listed as one type, never as the union of several.
@@ -156,7 +161,8 @@ async def execute_find_co_mentioned_entities(
     deadline = time.monotonic() + DEADLINE_SECONDS
     readable = _Readable()
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the records read, so names, counts and examples come from records inside them.
+        context = await load_entity_access_context(state, turn_dates=True)
         org_id = context.org_id
         # An id from an earlier answer may have been merged since: list the node it moved to.
         redirects = await graph.resolve_named_entity_redirects(org_id, ids) or {}
@@ -170,7 +176,7 @@ async def execute_find_co_mentioned_entities(
         if not readable.records:
             # The same reply for an unknown id, one the user cannot reach, one with no
             # readable records and one whose scan ran out first: none may be told apart.
-            return True, NO_RECORDS_MSG
+            return True, " ".join(filter(None, (NO_RECORDS_MSG, dates_note(context))))
         rows = await asyncio.wait_for(
             graph.get_named_entity_mentions_from_records(org_id, [r["_key"] for r in readable.records]),
             max(deadline - time.monotonic(), 1.0),
@@ -180,12 +186,20 @@ async def execute_find_co_mentioned_entities(
     except EntityAccessError:
         logger.warning("find_co_mentioned_entities failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
-    names = {i: n for i in ids if (n := (remembered.get(i) or {}).get("name"))}
+    # A named entity is spelled by the mention rows; any other name remembered from an earlier call is shown only for an
+    # id that gave a readable record here, as such a record spells it.
+    names = await readable_names(
+        graph, org_id,
+        {i: n for i, t in types.items()
+         if t != NAMED_ENTITY_TYPE and i in readable.first_record and (n := (remembered.get(i) or {}).get("name"))},
+        types, [*readable.first_record.values(), *(r["_key"] for r in readable.records[:_NAME_RECORDS])],
+    )
     names.update(await _organization_names(graph, context, [i for i in ids if i not in names], readable))
-    return True, await _render(
+    text = await _render(
         state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener,
         [names[i] for i in ids if i in names],
     )
+    return True, "\n".join(filter(None, (text, dates_note(context))))
 
 
 async def _organization_names(
@@ -202,7 +216,7 @@ async def _organization_names(
     tasks: list[asyncio.Task] = []
     try:
         tasks.extend(spawn_in_request(graph.get_record_organizations(r, context.org_id)) for r in records)
-        async with asyncio.timeout(_NAME_SECONDS):
+        async with asyncio.timeout(extra_s(_NAME_SECONDS)):
             linked = await asyncio.gather(*tasks)
     except Exception:
         # Only the heading and the self-rows depend on them: the listing stands without them.
@@ -268,7 +282,7 @@ async def _render(
     bounded = min(max(1, asked), _MAX_LIMIT)
     ranked = sorted(mentioned_in, key=lambda e: (-len(mentioned_in[e]), spelled[e].casefold(), e))[:bounded]
     # A named entity is spelled as its readable records spell it; another type has no
-    # mention rows, so it takes the name search_entities showed the user.
+    # mention rows, so it takes the name ``readable_names`` allows.
     subject_name = next((named[i] for i in ids if i in named), None) or next(iter(subject_names or []), None)
     subject = f'"{subject_name}"' if subject_name else "that entity"
     # The cap is shared across ids, so with several the sample is not the newest overall.

@@ -28,10 +28,6 @@ export const SERVER_APPLIED_DEFAULTS: ReadonlySet<string> = new Set([
   'PUT /configurationManager/ai-models/identity-policy: onMissingIdentity',
   'PUT /configurationManager/ai-models/identity-policy: queryEmbeddingIdentity',
   'PUT /configurationManager/ai-models/identity-policy: serviceIdentityPrefix',
-  // updateProviderRequestSchema: `.default(false)`.
-  'PUT /configurationManager/ai-models/providers/{modelType}/{modelKey}: isMultimodal',
-  'PUT /configurationManager/ai-models/providers/{modelType}/{modelKey}: isReasoning',
-  'PUT /configurationManager/ai-models/providers/{modelType}/{modelKey}: isDefault',
   // updateWebSearchProviderSchema: `.default(false)`.
   'PUT /configurationManager/web-search/providers/{providerKey}: isDefault',
 ]);

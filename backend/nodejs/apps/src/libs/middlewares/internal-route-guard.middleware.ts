@@ -2,6 +2,7 @@ import { RequestHandler } from 'express';
 import { BlockList, isIP } from 'node:net';
 import { EDITION_INTERNAL_ROUTE_NAMESPACES } from '../../edition';
 import { Logger } from '../services/logger.service';
+import { pathForLog } from './access-log.middleware';
 
 export type InternalRouteMode = 'log' | 'deny';
 
@@ -84,16 +85,29 @@ const normalize = (addr: string): string => {
   return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
 };
 
-// Unrelated public addresses: a trusted entry must not match more than one range of them.
-const SENTINELS_V4 = ['8.8.8.8', '198.51.100.1'];
-const SENTINEL_V6 = '2001:4860:4860::8888';
+// A trusted entry must lie wholly inside private address space: RFC 1918, carrier-grade NAT, or unique-local IPv6.
+// The allowed ranges are aligned, so an entry is inside one when its address is and its prefix is as long or longer.
+const PRIVATE_RANGES: ReadonlyArray<
+  readonly [string, number, 'ipv4' | 'ipv6']
+> = [
+  ['10.0.0.0', 8, 'ipv4'],
+  ['172.16.0.0', 12, 'ipv4'],
+  ['192.168.0.0', 16, 'ipv4'],
+  ['100.64.0.0', 10, 'ipv4'],
+  ['fc00::', 7, 'ipv6'],
+];
 
-const matchesTooMuch = (one: BlockList): boolean => {
-  const direct = SENTINELS_V4.filter((ip) => one.check(ip, 'ipv4')).length;
-  const mapped = SENTINELS_V4.some((ip) => one.check(`::ffff:${ip}`, 'ipv6'));
-  const v6 = one.check(SENTINEL_V6, 'ipv6');
-  return direct >= 2 || mapped || (v6 && direct > 0);
-};
+const isWhollyPrivate = (
+  addr: string,
+  prefix: number,
+  family: 4 | 6,
+): boolean =>
+  PRIVATE_RANGES.some(([net, bits, fam]) => {
+    if (fam !== (family === 4 ? 'ipv4' : 'ipv6') || prefix < bits) return false;
+    const one = new BlockList();
+    one.addSubnet(net, bits, fam);
+    return one.check(addr, fam);
+  });
 
 /** Parses a comma-separated CIDR list. Malformed entries are skipped with a warning and never widen access. */
 export const parseTrustedCidrs = (
@@ -129,11 +143,9 @@ export const parseTrustedCidrs = (
       });
       continue;
     }
-    const one = new BlockList();
-    one.addSubnet(addr, prefix, family === 4 ? 'ipv4' : 'ipv6');
-    if (matchesTooMuch(one)) {
+    if (!isWhollyPrivate(addr, prefix, family as 4 | 6)) {
       logger?.warn(
-        'Ignored an INTERNAL_ROUTES_TRUSTED_CIDRS entry that matches public addresses',
+        'Ignored an INTERNAL_ROUTES_TRUSTED_CIDRS entry that is not wholly private address space',
         { entry },
       );
       continue;
@@ -141,6 +153,73 @@ export const parseTrustedCidrs = (
     list.addSubnet(addr, prefix, family === 4 ? 'ipv4' : 'ipv6');
   }
   return list;
+};
+
+/** An `/internal` segment anywhere in a trusted-path entry, the rule the Helm chart checks entries by too. */
+const INTERNAL_SEGMENT = /\/internal(\/|$)/i;
+
+/**
+ * Parses a comma-separated list of internal paths a trusted (non-loopback) peer may reach. Each must start with "/"
+ * and name an `/internal/` segment; one ending in "/" is a prefix, any other is that exact path. Anything else is skipped with a warning and never widens
+ * access. Returns undefined only when the variable is unset (no restriction, earlier behaviour); a variable that is
+ * set but empty or wholly malformed yields an empty list, which admits a trusted peer on no path at all.
+ */
+export const parseTrustedPaths = (
+  raw: string | undefined,
+  logger?: Logger,
+): string[] | undefined => {
+  if (raw === undefined) return undefined;
+  const out: string[] = [];
+  for (const entry of raw
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean)) {
+    if (
+      !entry.startsWith('/') ||
+      !INTERNAL_SEGMENT.test(entry) ||
+      /(\.\.|%|\\|\/\/)/.test(entry)
+    ) {
+      logger?.warn('Ignored a malformed INTERNAL_ROUTES_TRUSTED_PATHS entry', {
+        entry,
+      });
+      continue;
+    }
+    out.push(entry);
+  }
+  if (out.length === 0) {
+    logger?.warn(
+      'INTERNAL_ROUTES_TRUSTED_PATHS is set but lists no usable prefix; trusted peers reach no internal route',
+    );
+  }
+  return out;
+};
+
+/** A path a list admits: it starts with a listed prefix (an entry ending in "/") or is a listed exact path, and cannot step out. */
+const underPrefix = (path: string, entries: readonly string[]): boolean =>
+  !/(\.\.|%|\\|\/\/)/.test(path) &&
+  entries.some((p) => (p.endsWith('/') ? path.startsWith(p) : path === p));
+
+/**
+ * The route a request belongs to, for throttling its log line: the path up to and including the segment after
+ * `/internal/`, with id-like segments (a digit or 16+ characters) collapsed to ':id', so one family logs once per interval
+ * however many records it serves.
+ */
+const routeFamily = (path: string): string => {
+  const at = path.toLowerCase().indexOf('/internal/');
+  if (at < 0) return path.slice(0, 120);
+  const head = path.slice(0, at + '/internal'.length);
+  const rest = path
+    .slice(at + '/internal/'.length)
+    .split('/')
+    .slice(0, 1)
+    .map((seg) => (/\d/.test(seg) || seg.length >= 16 ? ':id' : seg));
+  return [head, ...rest].join('/').slice(0, 200);
+};
+
+/** The peer's address family for the log throttle: an IPv4-mapped IPv6 peer counts as IPv4. */
+const addressFamily = (addr: string | undefined): string => {
+  const family = addr === undefined ? 0 : isIP(normalize(addr));
+  return family === 4 ? 'ipv4' : family === 6 ? 'ipv6' : 'unknown';
 };
 
 const isInList = (list: BlockList, addr: string | undefined): boolean => {
@@ -172,18 +251,22 @@ export const createInternalRouteGuard = (
   logger: Logger,
   mode: InternalRouteMode,
   trusted: BlockList = new BlockList(),
+  trustedPaths?: readonly string[],
 ): RequestHandler => {
   const lastLogged = new Map<string, number>();
 
-  const shouldLog = (path: string): boolean => {
+  // Keyed by route family and by who sent it (forwarded, trusted, address family), so trusted traffic (parsing pods)
+  // never hides a public or forwarded request, nor an IPv4 peer an IPv6 one.
+  const shouldLog = (path: string, source: string): boolean => {
+    const key = `${routeFamily(path)}|${source}`;
     const now = Date.now();
-    const last = lastLogged.get(path);
+    const last = lastLogged.get(key);
     if (last !== undefined && now - last < LOG_INTERVAL_MS) return false;
     if (lastLogged.size >= MAX_TRACKED_PATHS) {
       // Drop the oldest entry; a flood of distinct paths cannot grow the map.
       lastLogged.delete(lastLogged.keys().next().value as string);
     }
-    lastLogged.set(path, now);
+    lastLogged.set(key, now);
     return true;
   };
 
@@ -200,13 +283,32 @@ export const createInternalRouteGuard = (
     );
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a mocked or torn-down request may lack a socket
     const peer = req.socket?.remoteAddress;
-    if (!forwarded && (isInList(loopback, peer) || isInList(trusted, peer))) {
+    if (!forwarded && isInList(loopback, peer)) {
+      next();
+      return;
+    }
+    // A listed peer reaches only the listed path prefixes. Only an unset prefix list (undefined) leaves every internal
+    // route open to it (earlier behaviour); a list that is set, even an empty one, admits it on exactly its prefixes.
+    const trustedPeer = !forwarded && isInList(trusted, peer);
+    if (
+      trustedPeer &&
+      (trustedPaths === undefined || underPrefix(req.path, trustedPaths))
+    ) {
       next();
       return;
     }
 
-    const reason = forwarded ? 'forwarded_header' : 'untrusted_socket_address';
-    if (shouldLog(req.path)) {
+    const reason = forwarded
+      ? 'forwarded_header'
+      : trustedPeer
+        ? 'path_not_trusted'
+        : 'untrusted_socket_address';
+    if (
+      shouldLog(
+        req.path,
+        `${forwarded ? 'forwarded' : 'direct'}|${trustedPeer ? 'trusted' : 'untrusted'}|${addressFamily(peer)}`,
+      )
+    ) {
       logger.warn(
         mode === 'deny'
           ? 'Refused public request to internal route'
@@ -216,7 +318,8 @@ export const createInternalRouteGuard = (
             mode === 'deny'
               ? 'internal_route_public_refused'
               : 'internal_route_public_observed',
-          path: req.path,
+          // Before routing: non-id segments (an email in /users/internal/<email>) are logged as a marker, never as sent.
+          path: pathForLog(req),
           reason,
         },
       );
@@ -229,4 +332,24 @@ export const createInternalRouteGuard = (
     }
     next();
   };
+};
+
+/** The guard as configured by the environment (mode, trusted CIDRs, trusted paths); the one place that reads them. */
+export const createInternalRouteGuardFromEnv = (
+  logger: Logger,
+  env: NodeJS.ProcessEnv,
+): RequestHandler => {
+  const trusted = parseTrustedCidrs(env.INTERNAL_ROUTES_TRUSTED_CIDRS, logger);
+  const paths = parseTrustedPaths(env.INTERNAL_ROUTES_TRUSTED_PATHS, logger);
+  if (trusted.rules.length > 0 && paths === undefined) {
+    logger.warn(
+      'INTERNAL_ROUTES_TRUSTED_CIDRS is set without INTERNAL_ROUTES_TRUSTED_PATHS: every peer in those ranges reaches every internal route; set the paths to the ones they need',
+    );
+  }
+  return createInternalRouteGuard(
+    logger,
+    resolveInternalRouteMode(env.INTERNAL_ROUTES_PUBLIC_ACCESS, logger),
+    trusted,
+    paths,
+  );
 };

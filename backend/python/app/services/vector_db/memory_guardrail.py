@@ -22,22 +22,15 @@ import math
 import os
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.periodic import run_periodic
 from app.services.vector_db.qdrant.memory_sizing import (
     MIN_INDEX_BYTES_TO_WARN,
     RECOMMEND_SEGMENT_CAP,
     STATUS_INSUFFICIENT,
+    STATUS_LAYOUT_COLD,
     STATUS_OK,
     STATUS_UNKNOWN,
-)
-from app.telemetry.modules.vector_memory_metrics import (
-    VECTOR_DB_MEMORY_AVAILABLE,
-    VECTOR_DB_MEMORY_INDEX,
-    VECTOR_DB_MEMORY_INSUFFICIENT,
-    VECTOR_DB_MEMORY_NEEDED,
-    VECTOR_DB_MEMORY_POINTS,
-    VECTOR_DB_MEMORY_WRITE_INSUFFICIENT,
-    VECTOR_DB_MEMORY_WRITE_NEEDED,
 )
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
@@ -66,6 +59,15 @@ JOB_NAME = "vector_db_memory"
 LIMIT_ENV = "QDRANT_MEMORY_LIMIT"
 HELM_LIMIT_VALUE = "qdrant.resources.limits.memory"
 SIZING_DOC = "docs/deployment/vector-db-sizing.md"
+# Says when the autotuner acts rather than promising it will: an operator may have placed the copy cold, turned the
+# autotuner off or to plan, or run a Qdrant older than 1.19, which has no tiers.
+AUTOTUNE_FIX = (
+    "on Qdrant 1.19+ with QDRANT_MEMORY_LIMIT set, VECTOR_STORAGE_AUTOTUNE=auto (the default; plan only logs) and "
+    "no VECTOR_MEMORY_* tier or preset chosen, the layout autotuner pins a TurboQuant or binary copy and caches the "
+    "graph once they fit; to place "
+    "them yourself on 1.19+, set VECTOR_MEMORY_QUANTIZED=pinned, VECTOR_MEMORY_HNSW=cached and "
+    "VECTOR_STORAGE_RECONCILE_ENABLED=true"
+)
 SEGMENT_CAP_ENV = "QDRANT_MAX_SEGMENT_SIZE_KB"
 
 _GIB = 1024**3
@@ -106,6 +108,7 @@ class MemoryGuardrail:
         # The same for writing (search plus the page cache of the largest merge), announced on its own.
         self._write_state: str | None = None
         self._unknown_hinted = False
+        self._cold_warned = False
         self._failing = False
         self.unsupported = False
 
@@ -135,7 +138,7 @@ class MemoryGuardrail:
             recommendation=report.recommendation,
         )
         self._observe_writing(report)
-
+        self._observe_layout(report)
         if report.status == STATUS_INSUFFICIENT:
             if self._state != STATUS_INSUFFICIENT:
                 log_event(
@@ -144,6 +147,7 @@ class MemoryGuardrail:
                     needed_bytes=report.needed_bytes,
                     available_bytes=report.available_bytes,
                     available_source=report.available_source,
+                    base_bytes=report.base_bytes,
                     needed_gib=_gib(report.needed_bytes),
                     available_gib=_gib(report.available_bytes),
                     points=report.points,
@@ -152,7 +156,7 @@ class MemoryGuardrail:
                     docs=SIZING_DOC,
                 )
             self._state = STATUS_INSUFFICIENT
-        elif report.status == STATUS_OK:
+        elif report.status in (STATUS_OK, STATUS_LAYOUT_COLD):
             if self._state == STATUS_INSUFFICIENT:
                 log_event(
                     self._logger, "vector_db.memory_recovered",
@@ -175,6 +179,26 @@ class MemoryGuardrail:
                     docs=SIZING_DOC,
                 )
                 self._unknown_hinted = True
+
+    def _observe_layout(self, report: VectorDBMemoryReport) -> None:
+        """One WARNING when a collection's quantized copy or graph is first seen cold (the first report runs at
+        start-up), one INFO when none is any more."""
+        cold = [fp for fp in report.collections if fp.cold_hot_path]
+        if cold and not self._cold_warned:
+            log_event(
+                self._logger, "vector_db.layout_cold_hot_path", level=logging.WARNING,
+                store=self._store,
+                collections=",".join(f"{fp.name}:{'+'.join(fp.cold_hot_path)}" for fp in cold),
+                cold_bytes=report.cold_hot_path_bytes,
+                cold_gib=_gib(report.cold_hot_path_bytes),
+                needed_gib=_gib(report.needed_bytes),
+                available_gib=_gib(report.available_bytes),
+                fix=AUTOTUNE_FIX,
+                docs=SIZING_DOC,
+            )
+        elif not cold and self._cold_warned:
+            log_event(self._logger, "vector_db.layout_hot_path_warm", store=self._store)
+        self._cold_warned = bool(cold)
 
     def _observe_writing(self, report: VectorDBMemoryReport) -> None:
         """Warn once when indexing would not fit (search fits or not), and say when it does again."""
@@ -214,25 +238,18 @@ class MemoryGuardrail:
         self._failing = True
 
     def _export(self, report: VectorDBMemoryReport) -> None:
-        VECTOR_DB_MEMORY_NEEDED.set(self._store, value=float(report.needed_bytes))
-        VECTOR_DB_MEMORY_INDEX.set(self._store, value=float(report.index_bytes))
-        VECTOR_DB_MEMORY_POINTS.set(self._store, value=float(report.points))
-        VECTOR_DB_MEMORY_INSUFFICIENT.set(
-            self._store, value=1.0 if report.status == STATUS_INSUFFICIENT else 0.0
+        platform_events.emit(
+            "vector_db.memory.reported",
+            store=self._store,
+            needed_bytes=report.needed_bytes,
+            index_bytes=report.index_bytes,
+            points=report.points,
+            insufficient=report.status == STATUS_INSUFFICIENT,
+            available_bytes=report.available_bytes,
+            available_source=report.available_source,
+            write_needed_bytes=report.write_needed_bytes,
+            write_insufficient=report.write_status == STATUS_INSUFFICIENT,
         )
-        if report.write_needed_bytes is not None:
-            VECTOR_DB_MEMORY_WRITE_NEEDED.set(self._store, value=float(report.write_needed_bytes))
-        VECTOR_DB_MEMORY_WRITE_INSUFFICIENT.set(
-            self._store, value=1.0 if report.write_status == STATUS_INSUFFICIENT else 0.0
-        )
-        # The source can change between reports (a limit set, a telemetry read
-        # failing), so drop the old series rather than leave two.
-        VECTOR_DB_MEMORY_AVAILABLE.clear()
-        if report.available_bytes is not None:
-            VECTOR_DB_MEMORY_AVAILABLE.set(
-                self._store, report.available_source or "unknown", value=float(report.available_bytes)
-            )
-
 
 async def check_once(
     guard: MemoryGuardrail,

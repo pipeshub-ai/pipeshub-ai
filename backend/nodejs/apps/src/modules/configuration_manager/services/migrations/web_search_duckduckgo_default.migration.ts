@@ -6,10 +6,11 @@ import { getOrgRepository } from '../../../../libs/repositories/org';
 import { configPaths } from '../../paths/paths';
 import { loadConfigurationManagerConfig } from '../../config/config';
 import { canSearch, WebSearchConfig } from '../../types/web-search.types';
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
+import { NO_CHANGE, updateConfig } from '../../../../libs/secrets/updateConfig';
 
 const MIGRATION_FLAG_DONE = 'true';
 const DUCKDUCKGO_PROVIDER = 'duckduckgo';
-const CAS_MAX_ATTEMPTS = 5;
 
 export interface WebSearchDuckDuckGoDefaultResult {
   seeded: boolean;
@@ -60,7 +61,8 @@ export class WebSearchDuckDuckGoDefaultMigration {
       if ((await getOrgRepository().count()) > 0) {
         result.seeded = await this.seedDefault();
       }
-      await this.kvStore.set<string>(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.webSearchDuckDuckGoDefaultMigration,
         MIGRATION_FLAG_DONE,
       );
@@ -93,45 +95,41 @@ export async function seedDuckDuckGoDefault(
     config.algorithm,
     config.secretKey,
   );
-
-  for (let attempt = 1; attempt <= CAS_MAX_ATTEMPTS; attempt++) {
-    const encrypted = await store.get<string>(configPaths.webSearch);
-    // A value that cannot be read throws here and is left as it is: seeding
-    // over it would replace every stored provider.
-    const stored: WebSearchConfig =
-      encrypted !== null && encrypted !== ''
-        ? (JSON.parse(encryption.decrypt(encrypted)) as WebSearchConfig)
-        : { providers: [] };
-    const providers = Array.isArray(stored.providers) ? stored.providers : [];
-
-    if (providers.some((p) => p.isDefault && canSearch(p.provider))) {
-      return false;
-    }
-
-    for (const provider of providers) {
-      provider.isDefault = false;
-    }
-    const existing = providers.find((p) => p.provider === DUCKDUCKGO_PROVIDER);
-    if (existing) {
-      existing.isDefault = true;
-    } else {
-      providers.push({
-        provider: DUCKDUCKGO_PROVIDER,
-        configuration: {},
-        providerKey: randomUUID(),
-        isDefault: true,
-      });
-    }
-
-    const saved = await store.compareAndSet<string>(
-      configPaths.webSearch,
-      encrypted ?? null,
-      encryption.encrypt(JSON.stringify({ ...stored, providers })),
-    );
-    if (saved) {
-      return true;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
-  }
-  throw new Error('Web search settings kept changing; will retry on next boot');
+  let seeded = false;
+  // A value that cannot be read throws (503) and is left as it is: seeding
+  // over it would replace every stored provider. A lost race is read again.
+  await updateConfig<WebSearchConfig>(
+    store,
+    encryption,
+    configPaths.webSearch,
+    (stored) => {
+      seeded = false;
+      const current = stored ?? { providers: [] };
+      const providers = Array.isArray(current.providers)
+        ? current.providers
+        : [];
+      if (providers.some((p) => p.isDefault && canSearch(p.provider))) {
+        return NO_CHANGE;
+      }
+      for (const provider of providers) {
+        provider.isDefault = false;
+      }
+      const existing = providers.find(
+        (p) => p.provider === DUCKDUCKGO_PROVIDER,
+      );
+      if (existing) {
+        existing.isDefault = true;
+      } else {
+        providers.push({
+          provider: DUCKDUCKGO_PROVIDER,
+          configuration: {},
+          providerKey: randomUUID(),
+          isDefault: true,
+        });
+      }
+      seeded = true;
+      return { ...current, providers };
+    },
+  );
+  return seeded;
 }

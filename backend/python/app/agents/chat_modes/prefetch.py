@@ -16,7 +16,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
 from app.modules.retrieval.context.renderer import render_knowledge
@@ -31,6 +33,7 @@ from app.modules.retrieval.context.targeted import (
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
@@ -65,10 +68,13 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.SEARCH_INDEX_UNAVAILABLE.value,
     Status.EMBEDDING_OUT_OF_CREDIT.value,
     Status.EMBEDDING_RATE_LIMITED.value,
+    Status.EMBEDDING_REFUSED.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
     # A record filter that ran out of time: what it found so far is not the answer.
     Status.SEARCH_TIMED_OUT.value,
+    # Storage could not read any of the matches.
+    Status.STORAGE_UNAVAILABLE.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
@@ -186,6 +192,10 @@ async def prefetch_retrieval(
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
             evidence_for=query,
         )
+    except (ConfigStoreUnavailable, SecretUnavailable):
+        # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
+        # without the knowledge it was asked to search, or retrying a search that cannot run.
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
         # The turn carries on without it. No error text: a search error can quote the query.
         log_failure(logger, "prefetch.failed", exc, include_error_text=False)
@@ -249,6 +259,9 @@ async def prefetch_retrieval(
         evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = knowledge.virtual_record_id_to_result
+    if knowledge.storage_incomplete and not incomplete_notice:
+        # A record of the page could not be read for the answer: the model is told, as for a partial page.
+        incomplete_notice = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
     if not knowledge.ranked:
         return PrefetchResult(
             formatted_context="",

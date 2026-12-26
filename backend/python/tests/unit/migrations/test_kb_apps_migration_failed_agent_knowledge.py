@@ -15,6 +15,7 @@ def _service(results: dict[str, dict]) -> KBAppsMigrationService:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=None)
     config.set_config = AsyncMock()
+    config.update_config = AsyncMock()
     return KBAppsMigrationService(graph, config, logging.getLogger("test.kb_apps"))
 
 
@@ -26,7 +27,7 @@ async def test_a_failed_write_leaves_the_step_unmarked() -> None:
 
     assert await svc._migrate_agent_hub_knowledge_all_orgs([{"_key": "org-1"}, {"_key": "org-2"}]) == 2
 
-    svc.config_service.set_config.assert_not_awaited()
+    svc.config_service.update_config.assert_not_awaited()
 
 
 async def test_a_clean_run_still_marks_the_step_done() -> None:
@@ -34,4 +35,4 @@ async def test_a_clean_run_still_marks_the_step_done() -> None:
 
     await svc._migrate_agent_hub_knowledge_all_orgs([{"_key": "org-1"}])
 
-    svc.config_service.set_config.assert_awaited_once()
+    svc.config_service.update_config.assert_awaited_once()

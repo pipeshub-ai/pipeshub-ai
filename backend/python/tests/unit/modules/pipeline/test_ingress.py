@@ -46,7 +46,7 @@ async def test_the_revision_and_content_facts_describe_the_record() -> None:
     assert (view.rev, view.text_digest, view.text_chars, view.tier) == ("abc", facts.text_digest, 5, ParseTier.LIGHT)
     assert kwargs == {
         "priority": Priority.INTERACTIVE, "trigger": "newRecord", "force": False,
-        "keep_claim_on_publish_failure": True, "defer": frozenset(),
+        "keep_claim_on_publish_failure": True, "defer": frozenset(), "record_events": False,
     }
 
 
@@ -86,6 +86,26 @@ async def test_a_forced_event_forces_the_stages_it_dispatches() -> None:
     ingress.clear_forced("rec-1")
     await ingress.on_indexed(_record(), trigger="reindexRecord")
     assert coordinator.on_external_done.await_args.kwargs["force"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_event_that_asks_for_its_outcome_marks_the_stage_jobs_it_dispatches() -> None:
+    ingress, coordinator, _ = _ingress({"contentRev": "abc"})
+    ingress.mark_record_events("rec-1")
+    await ingress.on_indexed(_record(), trigger="newRecord")
+    assert coordinator.on_external_done.await_args.kwargs["record_events"] is True
+    ingress.clear_record_events("rec-1")
+    await ingress.on_indexed(_record(), trigger="newRecord")
+    assert coordinator.on_external_done.await_args.kwargs["record_events"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_same_bytes_redrive_that_asks_for_its_outcome_marks_the_stage_jobs() -> None:
+    ingress, coordinator, _ = _ingress(None)
+    coordinator.stage_names = MagicMock(return_value=["classify"])
+    coordinator.redrive_revision = AsyncMock(return_value=["job"])
+    await ingress.redrive_unchanged("vr-1", "abc", record_events=True)
+    assert coordinator.redrive_revision.await_args.kwargs["record_events"] is True
 
 
 @pytest.mark.asyncio

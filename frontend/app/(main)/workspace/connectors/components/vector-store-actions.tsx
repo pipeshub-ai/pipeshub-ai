@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useToastStore } from '@/lib/store/toast-store';
 import { ConnectorsApi } from '../api';
+import { missingSetupOf } from '@/lib/api/setup-required';
 
 // ========================================
 // Types
@@ -125,7 +126,9 @@ export function VectorStoreActions() {
               : 'Records are being re-embedded in the background. This can take a while.',
           ),
         });
-      } catch {
+      } catch (error) {
+        // An open dialog blocks every click on the setup card.
+        if (missingSetupOf(error)) closeDialog();
         // apiClient surfaces the server message (409 when a job is already
         // running); keep the dialog open so the operator can retry.
       } finally {
@@ -251,7 +254,7 @@ export function VectorStoreActions() {
 
               <Flex gap="3" justify="end">
                 <Dialog.Close>
-                  <Button variant="soft" color="gray" disabled={isRunning}>
+                  <Button variant="outline" color="gray" disabled={isRunning}>
                     {t('common.cancel', 'Cancel')}
                   </Button>
                 </Dialog.Close>

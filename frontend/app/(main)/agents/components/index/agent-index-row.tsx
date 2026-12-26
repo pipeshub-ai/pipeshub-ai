@@ -21,8 +21,8 @@ export const agentIndexGrid = (phone: boolean) =>
   phone
     ? { columns: 'minmax(160px, 1fr) 110px var(--space-7)', minWidth: 160 + 110 + 40 + 16 }
     : {
-        columns: 'minmax(160px, calc(var(--space-9) * 10)) 110px 96px minmax(var(--space-7), 1fr)',
-        minWidth: 160 + 110 + 96 + 40 + 16,
+        columns: 'minmax(160px, calc(var(--space-9) * 10)) 110px 120px minmax(var(--space-7), 1fr)',
+        minWidth: 160 + 110 + 120 + 40 + 16,
       };
 
 export const agentKeyOf = (agent: AgentListRecord): string => agent.id || agent._key;

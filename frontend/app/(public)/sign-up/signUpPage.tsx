@@ -2,15 +2,16 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box, Checkbox } from '@radix-ui/themes';
+import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore, GuestGuard } from '@/config';
+import { useAuthStore, GuestGuard, useSignUpNotice } from '@/config';
 import { isValidEmail, validatePassword } from '@/lib/utils/validators';
 import { toast } from '@/lib/store/toast-store';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { getOrgExists } from '@/lib/api/org-exists-public';
+import type { OrgExistsAnswer } from './sign-up-notice';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { apiErrorStatus } from '@/lib/api/caught-api-error';
+import { apiErrorBody, apiErrorStatus } from '@/lib/api/caught-api-error';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import { useLanguageStore, type Language } from '@/lib/store/language-store';
@@ -20,8 +21,6 @@ import FormPanel from '../components/form-panel';
 import AuthTitleSection from '../components/auth-title-section';
 import { PasswordField } from '../forms/form-components';
 import { AuthApi } from '../api';
-
-const TELEMETRY_DOCS_URL = 'https://docs.pipeshub.com/security-and-privacy#telemetry';
 
 const LANGUAGES = Object.values(SUPPORTED_LANGUAGES) as { value: Language; menuName: string }[];
 
@@ -39,6 +38,7 @@ export default function SignUpPage() {
 
   const [orgAllowsSignUp, setOrgAllowsSignUp] = useState(false);
 
+  const [setupToken, setSetupToken] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [registeredName, setRegisteredName] = useState('');
@@ -49,27 +49,26 @@ export default function SignUpPage() {
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({}); 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
-  const [showTelemetryNotice, setShowTelemetryNotice] = useState(false);
-  const [contactOptOut, setContactOptOut] = useState(false);
+  const [orgAnswer, setOrgAnswer] = useState<OrgExistsAnswer>(undefined);
+  const notice = useSignUpNotice(orgAnswer, loading);
 
   useEffect(() => {
     if (!isHydrated) return;
     let cancelled = false;
 
     void getOrgExists()
-      .then(({ exists, telemetry }) => {
+      .then((answer) => {
         if (cancelled) return;
-        if (exists) {
+        if (answer.exists) {
           router.replace('/login');
           return;
         }
-        setShowTelemetryNotice(telemetry === true);
+        setOrgAnswer(answer);
         setOrgAllowsSignUp(true);
       })
       .catch(() => {
         if (cancelled) return;
-        // Unknown is treated as collecting (the edition default), so the disclosure is never skipped.
-        setShowTelemetryNotice(true);
+        setOrgAnswer(null);
         setOrgAllowsSignUp(true);
       });
 
@@ -81,6 +80,7 @@ export default function SignUpPage() {
   function validate(): boolean {
     const next: Record<string, string> = {};
 
+    if (!setupToken.trim()) next.setupToken = t('auth.signUp.errors.setupTokenRequired');
     if (!firstName.trim()) next.firstName = t('auth.signUp.errors.firstNameRequired');
     if (!lastName.trim()) next.lastName = t('auth.signUp.errors.lastNameRequired');
     if (!registeredName.trim()) next.registeredName = t('auth.signUp.errors.orgNameRequired');
@@ -128,13 +128,19 @@ export default function SignUpPage() {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         registeredName: registeredName.trim(),
-        contactOptOut: showTelemetryNotice && contactOptOut,
+        setupToken: setupToken.trim(),
+        contactOptOut: notice.contactOptOut,
       });
     } catch (err: unknown) {
       const msg = getUserFacingErrorMessage(err, t('auth.signUp.failToast'));
 
       toast.dismiss(toastId);
       toast.error(msg);
+
+      const reason = (apiErrorBody(err) as { error?: { reasonCode?: unknown } } | undefined)?.error?.reasonCode;
+      if (typeof reason === 'string' && reason.startsWith('setup_token_')) {
+        setErrors((prev) => ({ ...prev, setupToken: t('auth.signUp.errors.setupTokenInvalid') }));
+      }
 
       // 409 is the conflict status; the English check is the fallback for a duplicate refused with another one.
       if (
@@ -160,7 +166,8 @@ export default function SignUpPage() {
       else void fetchAndSetCurrentUser();
       toast.dismiss(toastId);
       toast.success(t('auth.signUp.successToast'));
-      router.push('/onboarding');
+      // Setup happens when an action needs it, not in a wizard up front.
+      router.push('/');
     } catch {
       // The account exists; only the automatic sign-in failed.
       toast.dismiss(toastId);
@@ -174,7 +181,7 @@ export default function SignUpPage() {
   }
 
   const isFormFilled =
-    firstName.trim() && lastName.trim() && registeredName.trim() && email.trim() && password && confirmPassword;
+    setupToken.trim() && firstName.trim() && lastName.trim() && registeredName.trim() && email.trim() && password && confirmPassword;
 
   return (
     <>
@@ -199,6 +206,49 @@ export default function SignUpPage() {
 
             <form onSubmit={handleFormSubmit}>
               <Flex direction="column" gap="4">
+                {/* Setup token */}
+                <Flex direction="column" gap="1">
+                  <Text
+                    as="label"
+                    htmlFor="signup-setup-token"
+                    size="2"
+                    style={{ color: 'var(--gray-12)', fontWeight: 500, lineHeight: '20px' }}
+                  >
+                    {t('auth.signUp.setupTokenLabel')}
+                  </Text>
+                  <TextField.Root
+                    id="signup-setup-token"
+                    type="text"
+                    value={setupToken}
+                    onChange={(e) => {
+                      setSetupToken(e.target.value);
+                      setErrors((prev) => ({ ...prev, setupToken: '' }));
+                    }}
+                    placeholder={t('auth.signUp.setupTokenPlaceholder')}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    autoFocus
+                    required
+                    disabled={loading}
+                    size="3"
+                    aria-describedby="signup-setup-token-hint"
+                    color={errors.setupToken ? 'red' : undefined}
+                    style={{
+                      width: '100%',
+                      outline: errors.setupToken ? '1px solid var(--red-8)' : undefined,
+                    }}
+                  />
+                  <Text id="signup-setup-token-hint" size="1" style={{ color: 'var(--gray-11)' }}>
+                    {t('auth.signUp.setupTokenHint')}
+                  </Text>
+                  {errors.setupToken && (
+                    <Text size="1" role="alert" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
+                      {errors.setupToken}
+                    </Text>
+                  )}
+                </Flex>
+
                 {/* First Name */}
                 <Flex direction="column" gap="1">
                   <Text
@@ -223,7 +273,6 @@ export default function SignUpPage() {
                     }}
                     placeholder={t('auth.signUp.firstNamePlaceholder')}
                     autoComplete="given-name"
-                    autoFocus
                     required
                     disabled={loading}
                     size="3"
@@ -418,43 +467,14 @@ export default function SignUpPage() {
                   </Select.Root>
                 </Flex>
 
-                {showTelemetryNotice && (
-                  <Flex direction="column" gap="2">
-                    <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '18px' }}>
-                      {t('auth.signUp.telemetryNotice')}
-                    </Text>
-                    <Flex align="center" gap="3" wrap="wrap">
-                      <Text as="label" size="1" style={{ color: 'var(--gray-12)', cursor: 'pointer' }}>
-                        <Flex align="center" gap="2">
-                          <Checkbox
-                            checked={contactOptOut}
-                            onCheckedChange={(c) => setContactOptOut(c === true)}
-                            disabled={loading}
-                          />
-                          {t('auth.signUp.telemetryOptOut')}
-                        </Flex>
-                      </Text>
-                      <Text size="1">
-                        <a href={TELEMETRY_DOCS_URL} target="_blank" rel="noopener noreferrer">
-                          {t('auth.signUp.telemetryLearnMore')}
-                        </a>
-                      </Text>
-                    </Flex>
-                  </Flex>
-                )}
+                {notice.node}
 
                 {/* Submit */}
                 <Button
                   type="submit"
                   size="3"
                   disabled={loading || !isFormFilled}
-                  style={{
-                    width: '100%',
-                    backgroundColor: isFormFilled && !loading ? 'var(--accent-9)' : undefined,
-                    color: isFormFilled && !loading ? 'white' : undefined,
-                    fontWeight: 500,
-                    cursor: loading ? 'wait' : 'pointer',
-                  }}
+                  style={{ width: '100%', fontWeight: 500 }}
                 >
                   {loading ? <Spinner size="2" /> : t('auth.signUp.continueButton')}
                 </Button>
@@ -526,12 +546,7 @@ export default function SignUpPage() {
               type="button"
               size="2"
               disabled={loading}
-              style={{
-                backgroundColor: 'var(--accent-9)',
-                color: 'white',
-                cursor: loading ? 'wait' : 'pointer',
-                fontWeight: 500,
-              }}
+              style={{ fontWeight: 500 }}
               onClick={() => void handleConfirmSignUp()}
             >
               {loading ? <Spinner size="2" /> : t('auth.signUp.confirmDialog.signUpButton')}

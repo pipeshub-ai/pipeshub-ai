@@ -127,12 +127,13 @@ describe('Team connectors page: list', () => {
     expect(screen.getByText("People's own OAuth apps")).toBeTruthy();
   });
 
-  it('still lists the catalog when only the configured list fails', async () => {
-    api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
+  it('says it could not load, instead of offering setup again, when only the configured list fails', async () => {
+    api.getActiveConnectors.mockRejectedValueOnce({ type: 'SERVER_ERROR', message: 'down' });
     renderInTheme(<TeamConnectorsPage />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByTestId('connector-card-Jira')).toBeTruthy();
-    expect(toasts()).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   it('reports a failure when neither list loads', async () => {
@@ -141,7 +142,9 @@ describe('Team connectors page: list', () => {
     renderInTheme(<TeamConnectorsPage />);
 
     await waitFor(() => expect(toasts().map((t) => t.title)).toContain('Failed to load connectors'));
-    expect(await screen.findByText('No connectors found')).toBeTruthy();
+    // Not "No connectors found": that is not known
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByText('No connectors found')).toBeNull();
   });
 
   it("puts the server's reason and reference under the failure's title", async () => {
@@ -380,7 +383,7 @@ describe('Team connectors page: reads it can reuse', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Refresh all/ }));
 
-    await waitFor(() => expect(api.getActiveConnectors).toHaveBeenCalledWith('team'));
+    await waitFor(() => expect(api.getActiveConnectors).toHaveBeenCalledWith('team', 1, 100, undefined));
   });
 
   it('shares one list request between the page and its demo check', async () => {

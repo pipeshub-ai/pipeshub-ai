@@ -18,6 +18,7 @@ from app.api.middlewares.caller_role import nodejs_endpoint
 from app.config.constants.service import TokenScopes, config_node_constants
 from app.services.featureflag.platform_settings import is_agent_harness_on
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ class SyncTransport(Protocol):
 class _Httpx:
     async def post(self, url: str, *, json: dict[str, object], headers: dict[str, str]) -> int:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
-            return (await client.post(url, json=json, headers=headers)).status_code
+            return (await client.post(url, json=json, headers=inject_request_headers(headers))).status_code
 
 
 class _Config(Protocol):

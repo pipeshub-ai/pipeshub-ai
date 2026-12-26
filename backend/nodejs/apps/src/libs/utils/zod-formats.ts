@@ -58,8 +58,11 @@ const DATETIME_WITH_OFFSET = new RegExp(
   `^${DATE}T${TIME}(Z|([+-]\\d{2}:?\\d{2}))$`,
 );
 
+export const isDatetimeWithOffset = (value: string): boolean =>
+  DATETIME_WITH_OFFSET.test(value);
+
 export const datetimeWithOffsetCheck = (message?: string): Check =>
-  formatCheck((v) => DATETIME_WITH_OFFSET.test(v), 'datetime', message);
+  formatCheck(isDatetimeWithOffset, 'datetime', message);
 
 /**
  * `z.number().int()` as zod 3 had it: any whole number the engine can hold is

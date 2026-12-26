@@ -44,6 +44,7 @@ import {
 } from '../../../src/libs/repositories/agent-harness/workspace/pg';
 import { inPgDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE } from '../../support/edition-stores';
 import type { Tx } from '../../../src/libs/repositories/uow';
 import { AuditedJournalStore } from '../../../src/modules/agent-harness/application/audited-journal-store';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
@@ -75,6 +76,11 @@ import {
 } from './support/harness-pg';
 
 const repo = () => getConversationRepository();
+
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
 
 for (const bin of pgBins()) {
   pgSuite(
@@ -145,10 +151,12 @@ for (const bin of pgBins()) {
           seed: (conversation) =>
             inOrg(conversation.orgId, async () => {
               const { orgId, ownerId } = conversation;
+              const owners = conversation.handedOver ?? [];
+              const first = owners[0]?.from ?? ownerId;
               const session = await repo().createSession({
                 orgId,
-                userId: ownerId,
-                initiator: ownerId,
+                userId: first,
+                initiator: first,
                 title: conversation.title,
                 lastActivityAt: 1,
                 status: 'Complete',
@@ -158,6 +166,7 @@ for (const bin of pgBins()) {
                   ? { sessionType: 'agent' as const, agentKey: conversation.agentKey }
                   : { sessionType: 'chat' as const }),
                 ...(conversation.durable === true ? { harnessVersion: 'durable-v1' as const } : {}),
+                ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
               });
               if (conversation.shares.length > 0) {
                 await repo().setSharing({ kind: session.sessionType ?? 'chat', ...(conversation.agentKey !== undefined ? { agentKey: conversation.agentKey } : {}) } as never, session._id, {
@@ -165,7 +174,9 @@ for (const bin of pgBins()) {
                   sharedWith: conversation.shares.map(([userId, accessLevel]) => ({ userId, accessLevel })),
                 });
               }
-              for (const message of conversation.messages) {
+              for (const [i, message] of conversation.messages.entries()) {
+                const at = owners.findIndex((h) => h.seq === i);
+                if (at >= 0) await repo().transferOwners(orgId, [session._id], owners[at]!.from, owners[at + 1]?.from ?? ownerId);
                 const citations = message.citations?.length
                   ? await repo().createCitations(message.citations.map((data) => ({ ...data })) as never)
                   : [];
@@ -180,11 +191,19 @@ for (const bin of pgBins()) {
                   } as unknown as NewMessage,
                 ]);
               }
+              // Handed over after its last message.
+              const last = owners.findIndex((h) => h.seq === conversation.messages.length);
+              if (last >= 0) await repo().transferOwners(orgId, [session._id], owners[last]!.from, owners[last + 1]?.from ?? ownerId);
               return session._id;
             }),
+          memoryOff: async (sessionId) => {
+            const orgId = await orgOf(sessionId);
+            if (orgId === null) return false;
+            return (await inOrg(orgId, () => repo().findHarnessSession(sessionId, orgId)))?.memoryOff === true;
+          },
           unshare: async (sessionId, userId) => {
             await stack.admin((c) =>
-              c.query(`DELETE FROM conversation.chat_session_members WHERE session_id = $1 AND user_id = $2`, [
+              c.query(`DELETE FROM ${SHARE_ROW_TABLE} WHERE session_id = $1 AND user_id = $2`, [
                 sessionId,
                 userId,
               ]),
@@ -214,11 +233,14 @@ for (const bin of pgBins()) {
               repo().listMessages(sessionId, { orgId, withCitations: true, withLabels: true }),
             );
             return rows.map(({ dto }): StoredMessage => ({
+              ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
+              ...partAuthorOf(dto.metadata),
               messageType: dto.messageType,
               content: dto.content,
               senderId: dto.senderId ?? null,
               foreignTurn: dto.foreignTurn === true,
               copied: dto.copied === true,
+              ...(dto.appliedFilters ? { appliedFilters: dto.appliedFilters as Record<string, unknown> } : {}),
               // Read with citations, a link's `citationId` is the citation row (null when it is gone), as Mongo populates it.
               citations: ((dto.citations ?? []) as unknown as Array<{ citationId: Record<string, unknown> | null }>).map(
                 (link) => ({
@@ -245,7 +267,7 @@ for (const bin of pgBins()) {
 
       describe('the SS3 contract', () => {
         after(pgAuditLinksIdle);
-        describeSessionForkContract('postgres', pgForkBackend);
+        describeSessionForkContract('postgres', pgForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
       });
 
       const forks = scopedStore(new PgHarnessSessionForkStore());

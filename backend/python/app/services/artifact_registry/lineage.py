@@ -144,7 +144,10 @@ class LineageTracker:
         )
 
     async def provenance_of(self, artifact_id: str) -> list[ArtifactProvenance]:
-        doc: dict[str, object] = await self._graph_provider.get_document(artifact_id, _ARTIFACTS) or {}
+        # A failed read raises: an empty provenance would let a copy lose what a record redaction finds it by.
+        doc: dict[str, object] = await self._graph_provider.get_document(
+            artifact_id, _ARTIFACTS, raise_on_error=True,
+        ) or {}
         return _parse_provenance(artifact_id, doc.get("provenance"))
 
     async def sources_of(

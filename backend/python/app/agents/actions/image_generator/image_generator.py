@@ -45,7 +45,7 @@ from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import upload_bytes_artifact
 from app.services.artifact_registry.models import artifact_owner_id
 from app.utils.conversation_tasks import register_task
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.llm import get_image_generation_config
 
 logger = logging.getLogger(__name__)
@@ -335,7 +335,7 @@ class ImageGenerator:
         except NotImplementedError as e:
             logger.warning(
                 "[generate_image] provider=%s does not support image editing: %s",
-                adapter.provider, e,
+                adapter.provider, error_text(e),
             )
             return self._result(False, {
                 "success": False,

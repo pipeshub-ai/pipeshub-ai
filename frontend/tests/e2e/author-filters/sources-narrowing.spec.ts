@@ -8,10 +8,9 @@
  * It runs in light and dark at 1440 and 375 px (SN_THEME, SN_WIDTH), and writes screenshots to SN_SHOTS when set.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { createRequire } from 'node:module';
+import { injectAxe } from './support/axe';
 import { json, ME, serveChatShell } from './support/chat-shell';
 
-const AXE_PATH = createRequire(__filename).resolve('axe-core/axe.min.js');
 
 const THEME = (process.env.SN_THEME ?? 'light') as 'light' | 'dark';
 const WIDTH = Number(process.env.SN_WIDTH ?? 1440);
@@ -154,7 +153,7 @@ test.describe('Sources tab narrowing', () => {
     expect(seen.requests.filter((r) => /POST .*\/(search|messages?|stream)/.test(r))).toEqual([]);
     await shot(page, 'js2-narrowed');
 
-    await page.addScriptTag({ path: AXE_PATH });
+    await injectAxe(page);
     const serious = await page.evaluate(async () => {
       const axe = (window as unknown as { axe: { run: (ctx: unknown) => Promise<{ violations: { id: string; impact: string; nodes: { target: string[] }[] }[] }> } }).axe;
       const root = document.querySelector('[data-testid="sources-narrowing-note"]')?.parentElement ?? document.body;
@@ -165,8 +164,9 @@ test.describe('Sources tab narrowing', () => {
     });
     expect(serious).toEqual([]);
 
-    // The Sources tab sits in place of the answer; back on the Answer tab, the answer reads as it did.
-    await page.getByRole('tab', { name: /Answer/ }).first().click();
+    // Where the answer has its own Answer tab (a narrow chat), Sources sits in place of it: go back to it. Beside it, it never left.
+    const answerTab = page.getByRole('tab', { name: /Answer/ });
+    if ((await answerTab.count()) > 0) await answerTab.first().click();
     await expect(answer(page)).toHaveText(answerBefore);
   });
 

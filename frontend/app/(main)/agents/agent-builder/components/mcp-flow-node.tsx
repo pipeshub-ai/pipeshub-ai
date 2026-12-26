@@ -14,6 +14,7 @@ import { McpLiveServersContext, mcpLiveView, toolsMissingFromServer } from '../m
 import { McpStatusBadge } from '../../../workspace/mcp-servers/connection-state';
 import { McpServerIcon } from '../../../workspace/mcp-servers/components';
 import { McpAgentApprovalsNotice } from '@/config';
+import { selectMcpEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 /**
  * One attached MCP server instance. With "All tools" on, the agent gets whatever the server
@@ -37,6 +38,7 @@ export function McpFlowNode({
 }) {
   const { t } = useTranslation();
   const { setNodes } = useReactFlow();
+  const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const chrome = useMemo(() => getFlowNodeChrome(data.type), [data.type]);
 
   const cfg = (data.config || {}) as Record<string, unknown>;
@@ -189,7 +191,7 @@ export function McpFlowNode({
         <Box px="3" py="3" style={{ background: FLOW_NODE_PANEL_BG }}>
           {live.kind === 'unavailable' ? (
             <Text as="div" size="1" mb="2" style={{ color: 'var(--red-11)' }}>
-              {t('agentBuilder.mcpServerUnavailableHint')}
+              {mcpEnabled ? t('agentBuilder.mcpServerUnavailableHint') : t('slashCommands.builtin.mcp.reason.off')}
             </Text>
           ) : null}
           <Flex align="center" justify="between" gap="2" mb="2">

@@ -5,6 +5,7 @@ import { MongoExpiredSessionError } from 'mongodb'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
@@ -164,6 +165,7 @@ const compare = (candidate: unknown, bound: unknown, test: (order: number) => bo
 /** The `$type` names a query can state (often to match a partial index), for the values the store holds. */
 const BSON_TYPES: Record<string, (value: unknown) => boolean> = {
   object: isPlainObject,
+  null: (value) => value === null,
   string: (value) => typeof value === 'string',
   date: (value) => value instanceof Date,
   objectId: isObjectId,
@@ -188,7 +190,13 @@ const satisfiesElemMatch = (element: unknown, sub: Filter): boolean => {
 
 const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknown[]): boolean => {
   const isOperator = isPlainObject(condition) && Object.keys(condition).some((key) => key.startsWith('$'))
-  if (!isOperator) return candidates.some((candidate) => equals(candidate, condition))
+  if (!isOperator)
+    return (
+      candidates.some((candidate) => equals(candidate, condition)) ||
+      // as the server does: an array field equals a whole array, and null matches a missing field
+      raw.some((value) => Array.isArray(value) && Array.isArray(condition) && JSON.stringify(value) === JSON.stringify(condition)) ||
+      (condition === null && raw.every((value) => value === undefined || value === null))
+    )
   return Object.entries(condition).every(([operator, argument]) => {
     switch (operator) {
       case '$eq':
@@ -290,6 +298,13 @@ const evalExpr = (expr: unknown, doc: Doc): unknown => {
     case '$concatArrays':
       if (!args.every(Array.isArray)) throw new Error('$concatArrays only supports arrays')
       return (args as unknown[][]).flat()
+    case '$replaceAll': {
+      const { input, find, replacement } = raw as { input: unknown; find: unknown; replacement: unknown }
+      const [text, what, by] = [input, find, replacement].map((item) => evalExpr(item, doc))
+      if (text === null || text === undefined) return null
+      if (typeof text !== 'string' || typeof what !== 'string' || typeof by !== 'string') throw new Error('$replaceAll only supports strings')
+      return text.split(what).join(by)
+    }
     case '$add':
       if (!args.every((a) => typeof a === 'number')) throw new Error('$add only supports numbers')
       return (args as number[]).reduce((sum, a) => sum + a, 0)
@@ -451,6 +466,20 @@ interface UpdateResult {
   matchedCount: number
   modifiedCount: number
 }
+
+/**
+ * Stored metadata in the two forms a repository meets: a real `lean()` row and an aggregate give an object, a
+ * document's `toObject()` a Map. This store's lean rows are `toObject()`, so a test that needs the object asks for it.
+ */
+export const METADATA_FORMS = ['object', 'map'] as const
+export const holdMetadataAs = (doc: SessionDoc, form: (typeof METADATA_FORMS)[number]): void => {
+  if (form === 'map') return
+  const read = doc.toObject.bind(doc) as (options?: object) => Doc
+  Object.assign(doc, { toObject: (options?: object) => read({ ...options, flattenMaps: true }) })
+}
+/** The answer as text, with what a Map holds written out: JSON alone writes `{}` and would hide it. */
+export const textOf = (body: unknown): string =>
+  JSON.stringify(body, (_key, value: unknown) => (value instanceof Map ? Object.fromEntries(value) : value))
 
 export const plain = (doc: { toObject(): unknown }): Doc => doc.toObject() as Doc
 
@@ -680,6 +709,8 @@ export class InMemoryChatStore {
   readonly citations: Array<InstanceType<typeof Citation>> = []
   /** One entry per write the controller performed, so a test can prove nothing was written. */
   readonly writes: string[] = []
+  /** The change rows conversation writes appended to the outbox, as their envelopes' payloads. */
+  readonly changeRows: Array<Record<string, unknown>> = []
   /** Every inbox notification the controller created. */
   readonly notifications: Doc[] = []
 
@@ -805,6 +836,12 @@ export class InMemoryChatStore {
       assertSessionUsable(options)
       return Promise.resolve({ acknowledged: true, matchedCount: 1, modifiedCount: 1 })
     }
+    // Every conversation write appends its change row to the outbox (`change-rows/mongo.ts`); this store keeps it too.
+    sinon.stub(OutboxEvent, 'insertMany').callsFake(((docs: Array<{ value: string }>, options?: SessionOption) => {
+      assertSessionUsable(options)
+      for (const doc of docs) store.changeRows.push((JSON.parse(doc.value) as { payload: Record<string, unknown> }).payload)
+      return Promise.resolve(docs)
+    }) as never)
     for (const collection of [ChatSession.collection, Citation.collection]) {
       sinon.stub(collection, 'insertOne').callsFake(((_doc: unknown, options?: SessionOption) => acknowledge(options)) as never)
     }
@@ -1258,6 +1295,12 @@ export const settle = async (rounds = 5): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve))
   }
+}
+
+/** Waits until the AI service got its `count`th streaming request: a turn first checks the history it sends. */
+export const streamCalled = async (ai: FakeAIBackend, count: number): Promise<void> => {
+  for (let i = 0; i < 1000 && ai.streamCalls.length < count; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  await settle()
 }
 
 export const oid = (): Types.ObjectId => new mongoose.Types.ObjectId()

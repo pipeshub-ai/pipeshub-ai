@@ -5,7 +5,7 @@ Repo paths are ``bytes`` (raw, as git stores them). Shas are lowercase hex ``str
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -26,6 +26,9 @@ class KeptEntry:
     path: bytes
     sha: str
     mode: int
+    # The id of the record stored at this path, when ``RepoIndex.classify`` found one (the full-sync coverage rule notes it
+    # kept). Not part of the entry's identity.
+    record_id: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

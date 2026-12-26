@@ -38,6 +38,7 @@ from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor import DownstreamFeedback
 from app.services.resource_governor.feedback import set_default_downstream_feedback
 from app.services.resource_governor.models import ParseTier, Pool
+from tests.support.service_tokens import SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -331,7 +332,7 @@ class TestHeldPools:
 
 async def _docling_429(coordinator: BackpressureCoordinator) -> None:
     """A real DoclingClient meets one ``429 Retry-After: 30`` and gives up (its own wait is not under test)."""
-    client = DoclingClient(service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0,
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0,
                            backpressure_coordinator=coordinator)
     client.max_backpressure_attempts = 0
     client._make_client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]

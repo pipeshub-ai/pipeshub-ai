@@ -24,7 +24,7 @@ async def test_a_change_in_one_service_invalidates_the_cache_of_another(
         await asyncio.sleep(1.0)  # both watch threads have their LISTEN in place
         assert await a.set_config(key, {"v": 1})
         assert await b.get_config(key, use_cache=True) == {"v": 1}  # now cached in b
-        assert await a.set_config(key, {"v": 2})
+        await a.update_config(key, lambda _current: {"v": 2})  # an existing secret changes only through update_config
         for _ in range(60):
             if await b.get_config(key, use_cache=True) == {"v": 2}:
                 break

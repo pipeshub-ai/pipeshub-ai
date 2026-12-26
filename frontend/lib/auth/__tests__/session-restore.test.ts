@@ -23,13 +23,21 @@ function tokenFor(userId: string, secondsFromNow = 3600): string {
   return `header.${btoa(JSON.stringify(claims)).replace(/=+$/, '')}.signature`;
 }
 
-/** A fresh page load: the store module runs its restore as it loads. */
+/** A fresh page load: the store module runs its restore as it loads. Returns once the server gave its first answer. */
 async function loadPage() {
+  // The page that was open before is gone, its next attempt with it.
+  vi.clearAllTimers();
   vi.resetModules();
   const store = await import('@/lib/store/auth-store');
-  await vi.waitFor(() => expect(store.useAuthStore.getState().isHydrated).toBe(true));
+  await vi.waitFor(() => {
+    const { isHydrated, sessionCheck } = store.useAuthStore.getState();
+    expect(isHydrated || sessionCheck !== null).toBe(true);
+  });
   return store.useAuthStore;
 }
+
+/** What the guards read: still asking, so neither the page nor the sign-in page is shown. */
+const STILL_ASKING = { accessToken: null, isAuthenticated: false, isHydrated: false };
 
 const vault = { token: null as string | null, read: vi.fn(), write: vi.fn(), clear: vi.fn() };
 const sent = (i = 0) => fetchMock.mock.calls[i][1] as RequestInit & { headers: Record<string, string> };
@@ -39,6 +47,8 @@ const nothingSecretStored = (...secrets: string[]) => {
 };
 
 beforeEach(() => {
+  // A restore without a verdict asks again later: dropped with the fake timers, so it cannot reach the next test.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   storage.clear();
   electron.on = false;
   fetchMock.mockReset();
@@ -55,6 +65,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  window.history.replaceState(null, '', '/');
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -90,7 +102,8 @@ describe('a reload on the web', () => {
   it.each([429, 503])('a restore answered %s (no verdict) keeps the signed-in mark', async (status) => {
     storage.set('pipeshub_signed_in', 'user-a:o1');
     fetchMock.mockResolvedValueOnce(jsonResponse(status, {}));
-    await loadPage();
+    const auth = await loadPage();
+    expect(auth.getState()).toMatchObject(STILL_ASKING);
     expect(storage.get('pipeshub_signed_in')).toBe('user-a:o1');
   });
 
@@ -108,11 +121,11 @@ describe('a reload on the web', () => {
     expect(storage.get('pipeshub_signed_in')).toBeUndefined();
   });
 
-  it('a server that cannot be reached keeps the mark, to try again on the next load', async () => {
+  it('a server that cannot be reached keeps the mark and is asked again', async () => {
     storage.set('pipeshub_signed_in', 'user-a:o1');
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const auth = await loadPage();
-    expect(auth.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true });
+    expect(auth.getState()).toMatchObject(STILL_ASKING);
     expect(storage.get('pipeshub_signed_in')).toBe('user-a:o1');
   });
 
@@ -129,7 +142,7 @@ describe('a reload on the web', () => {
     );
     fetchMock.mockResolvedValueOnce(cutOff);
     const first = await loadPage();
-    expect(first.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true });
+    expect(first.getState()).toMatchObject(STILL_ASKING);
     expect(storage.get('pipeshub_signed_in')).toBe('user-a:o1');
 
     const access = tokenFor('user-a');
@@ -154,6 +167,211 @@ describe('a reload on the web', () => {
     expect(storage.get('pipeshub_signed_in')).toBe('user-a:o1');
     nothingSecretStored(access);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('the server gives no verdict while the page loads', () => {
+  const MARK = 'pipeshub_signed_in';
+  const answers = (status: number, headers: Record<string, string> = {}) => async () => jsonResponse(status, {}, headers);
+
+  beforeEach(() => {
+    storage.set(MARK, 'user-a:o1');
+  });
+
+  it.each([408, 429, 500, 502, 503, 504])('one %s keeps the session: the next answer opens the page', async (status) => {
+    const access = tokenFor('user-a');
+    fetchMock.mockImplementationOnce(answers(status)).mockResolvedValueOnce(jsonResponse(200, { accessToken: access }));
+    const auth = await loadPage();
+    const sentToSignIn = vi.fn();
+    auth.subscribe((s) => { if (s.isHydrated && !s.isAuthenticated) sentToSignIn(); });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() =>
+      expect(auth.getState()).toMatchObject({ accessToken: access, isAuthenticated: true, isHydrated: true, sessionCheck: null }),
+    );
+    expect(sentToSignIn).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits as long as Retry-After says, and says that it is reconnecting', async () => {
+    fetchMock
+      .mockImplementationOnce(answers(429, { 'Retry-After': '20' }))
+      .mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('user-a') }));
+    const auth = await loadPage();
+    expect(auth.getState()).toMatchObject({ ...STILL_ASKING, sessionCheck: 'slow' });
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(auth.getState().isAuthenticated).toBe(true));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops after the cycle without a sign-out or a request storm, then asks again on its own', async () => {
+    fetchMock.mockImplementation(answers(503));
+    const auth = await loadPage();
+    await vi.advanceTimersByTimeAsync(51_000);
+    expect(auth.getState()).toMatchObject({ ...STILL_ASKING, sessionCheck: 'stopped' });
+    expect(storage.get(MARK)).toBe('user-a:o1');
+    const asked = fetchMock.mock.calls.length;
+    expect(asked).toBeLessThanOrEqual(11);
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('user-a') }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() =>
+      expect(auth.getState()).toMatchObject({ isAuthenticated: true, isHydrated: true, sessionCheck: null }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a server that stays down is asked a bounded number of times', async () => {
+    fetchMock.mockImplementation(answers(503));
+    const auth = await loadPage();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    const asked = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(asked);
+    expect(auth.getState()).toMatchObject({ ...STILL_ASKING, sessionCheck: 'stopped' });
+  });
+
+  it('"Try again" asks at once, and only after it stopped', async () => {
+    fetchMock.mockImplementation(answers(429, { 'Retry-After': '60' }));
+    const auth = await loadPage();
+    expect(auth.getState().sessionCheck).toBe('stopped');
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('user-a') }));
+    auth.getState().retrySessionCheck();
+    expect(auth.getState().sessionCheck).toBe('slow');
+    auth.getState().retrySessionCheck();
+    await vi.waitFor(() => expect(auth.getState().isAuthenticated).toBe(true));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refusal after the wait ends the session', async () => {
+    fetchMock.mockImplementationOnce(answers(503)).mockImplementationOnce(answers(401));
+    const auth = await loadPage();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() =>
+      expect(auth.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true, sessionCheck: null }),
+    );
+    expect(storage.has(MARK)).toBe(false);
+  });
+
+  it('a sign-out during the wait settles at once and nothing more is asked', async () => {
+    fetchMock.mockImplementation(answers(503));
+    const auth = await loadPage();
+    auth.getState().logout();
+    expect(auth.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true, sessionCheck: null });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('another account that signs in during the wait is the one restored', async () => {
+    fetchMock.mockImplementationOnce(answers(503));
+    const auth = await loadPage();
+    storage.set(MARK, 'user-b:o1');
+    const theirs = tokenFor('user-b');
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: theirs }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(auth.getState().accessToken).toBe(theirs));
+    expect(storage.get(MARK)).toBe('user-b:o1');
+  });
+
+  it('the token of the account that was replaced while its refresh was out is dropped', async () => {
+    let answer: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    vi.resetModules();
+    const auth = (await import('@/lib/store/auth-store')).useAuthStore;
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    storage.set(MARK, 'user-b:o1');
+    const theirs = tokenFor('user-b');
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: theirs }));
+    const held: Array<string | null> = [];
+    auth.subscribe((s) => held.push(s.accessToken));
+    answer(jsonResponse(200, { accessToken: tokenFor('user-a') }));
+    await vi.waitFor(() => expect(auth.getState().isAuthenticated).toBe(true));
+    expect(held.filter(Boolean).every((token) => token === theirs)).toBe(true);
+  });
+
+  it.each(['/login/', '/sign-up', '/auth/sign-in/samlSso/success'])('the sign-in page %s asks once and shows its form', async (page) => {
+    window.history.replaceState(null, '', page);
+    fetchMock.mockImplementation(answers(503));
+    const auth = await loadPage();
+    expect(auth.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true, sessionCheck: null });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(storage.get(MARK)).toBe('user-a:o1');
+  });
+
+  it('a sign-out on the desktop while the refresh is out drops the late token', async () => {
+    storage.delete(MARK);
+    electron.on = true;
+    vault.token = 'desktop-refresh';
+    let answer: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    vi.resetModules();
+    const auth = (await import('@/lib/store/auth-store')).useAuthStore;
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    auth.getState().logout();
+    answer(jsonResponse(200, { accessToken: tokenFor('user-a'), refreshToken: 'renewed' }));
+    await vi.waitFor(() => expect(auth.getState().isHydrated).toBe(true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(auth.getState()).toMatchObject({ accessToken: null, isAuthenticated: false });
+    expect(vault.token).toBeNull();
+    expect(vault.write).not.toHaveBeenCalledWith('renewed');
+  });
+
+  it('a first attempt that hangs says so after 5 s, and Log out works meanwhile', async () => {
+    fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+    vi.resetModules();
+    const auth = (await import('@/lib/store/auth-store')).useAuthStore;
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(auth.getState().sessionCheck).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(auth.getState()).toMatchObject({ ...STILL_ASKING, sessionCheck: 'slow' });
+    auth.getState().logout();
+    expect(auth.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true, sessionCheck: null });
+  });
+
+  it('a refusal keeps the page for the same person only', async () => {
+    window.history.replaceState(null, '', '/workspace/users?page=2');
+    fetchMock.mockImplementation(answers(401));
+    const auth = await loadPage();
+    const { peekReturnTo } = await import('@/lib/auth/post-sign-in-return');
+    expect(peekReturnTo()).toBe('/workspace/users?page=2');
+    auth.getState().setTokens(tokenFor('user-b'));
+    expect(peekReturnTo()).toBeNull();
+  });
+
+  it('a refusal keeps no page when the mark does not name an account', async () => {
+    storage.set(MARK, 'signed-in');
+    window.history.replaceState(null, '', '/workspace/users?page=2');
+    fetchMock.mockImplementation(answers(401));
+    await loadPage();
+    const { peekReturnTo } = await import('@/lib/auth/post-sign-in-return');
+    expect(peekReturnTo()).toBeNull();
+  });
+
+  it('a sign-out during the wait keeps no page, also when a guard then notes the open one', async () => {
+    window.history.replaceState(null, '', '/chat/?conversationId=c1');
+    fetchMock.mockImplementation(answers(503));
+    const auth = await loadPage();
+    const { peekReturnTo, rememberReturnTo } = await import('@/lib/auth/post-sign-in-return');
+    auth.getState().logout();
+    rememberReturnTo('/chat/?conversationId=c1');
+    expect(peekReturnTo()).toBeNull();
+  });
+
+  it('an older build’s tokens are asked for again too', async () => {
+    storage.delete(MARK);
+    storage.set('jwt_refresh_token', 'legacy-refresh');
+    fetchMock
+      .mockImplementationOnce(answers(503))
+      .mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('user-a') }));
+    const auth = await loadPage();
+    expect(auth.getState()).toMatchObject(STILL_ASKING);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(auth.getState().isAuthenticated).toBe(true));
+    expect(storage.has('jwt_refresh_token')).toBe(false);
   });
 });
 

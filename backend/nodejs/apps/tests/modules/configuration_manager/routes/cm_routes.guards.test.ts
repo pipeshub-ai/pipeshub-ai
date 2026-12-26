@@ -145,6 +145,15 @@ describe('Configuration manager routes: who may call them', () => {
     expect(open).to.deep.equal([]);
   });
 
+  it('asks a token for config:read before it lists who is linked to which Slack account', () => {
+    const route = routes.find((r) => r.id === 'GET /slack-bot/identity-links')!;
+    const scopes = route.handlers.flatMap(
+      (h) => (h as { requiredScopes?: readonly string[] }).requiredScopes ?? [],
+    );
+
+    expect(scopes).to.deep.equal(['config:read']);
+  });
+
   it('requires an admin on every user route except the listed member routes', () => {
     const missingAdmin = routes
       .filter((r) => !isInternal(r) && !isPublic(r) && !memberMayCall(r))

@@ -1,0 +1,94 @@
+name: sql-tables-real-db
+
+# The SQL table parser and the function and operator check against real PostgreSQL and MariaDB servers: whatever a
+# server reads from a query text, the parser must have read the same way or refused, and a function or operator that
+# is not the database's own must not run. Any skip fails the job.
+
+on:
+  pull_request:
+    branches:
+      - 'main'
+    paths:
+      - 'backend/python/app/utils/sql_tables.py'
+      - 'backend/python/app/utils/execute_query.py'
+      - 'backend/python/app/utils/sql_call_check.py'
+      - 'backend/python/app/utils/sql_limited_run.py'
+      - 'backend/python/app/utils/sql_table_guard.py'
+      - 'backend/python/app/sources/client/postgres/postgres.py'
+      - 'backend/python/app/sources/client/mariadb/mariadb.py'
+      - 'backend/python/tests/integration/sql_tables/**'
+      - '.github/workflows/sql-tables-real-db.yml'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'backend/python/app/utils/sql_tables.py'
+      - 'backend/python/app/utils/execute_query.py'
+      - 'backend/python/app/utils/sql_call_check.py'
+      - 'backend/python/app/utils/sql_limited_run.py'
+      - 'backend/python/app/utils/sql_table_guard.py'
+      - 'backend/python/app/sources/client/postgres/postgres.py'
+      - 'backend/python/app/sources/client/mariadb/mariadb.py'
+      - 'backend/python/tests/integration/sql_tables/**'
+      - '.github/workflows/sql-tables-real-db.yml'
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sql-tables-real-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
+        ports:
+          - 18432:5432
+        env:
+          POSTGRES_PASSWORD: pw
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+        ports:
+          - 18306:3306
+        env:
+          MARIADB_ROOT_PASSWORD: pw
+        options: >-
+          --health-cmd "healthcheck.sh --connect" --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      SQLDB_PG_DSN: postgresql://postgres:pw@127.0.0.1:18432/postgres
+      SQLDB_MARIADB_HOST: 127.0.0.1
+      SQLDB_MARIADB_PORT: '18306'
+      SQLDB_MARIADB_PASSWORD: pw
+      REPORT: ${{ github.workspace }}/sql-tables-real-db.xml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          python -m venv .venv
+          PYTHON=.venv/bin/python requirements/install.sh dev --project . --editable
+      - name: Run the real-database tests
+        run: |
+          cd backend/python
+          PYTHONPATH=. .venv/bin/python -m pytest tests/integration/sql_tables -m integration -v -rs --timeout=300 --junitxml="$REPORT"
+      - name: Fail if anything skipped
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(os.environ["REPORT"]).getroot().iter("testcase"))
+          skipped = sum(1 for c in cases for s in c.findall("skipped"))
+          if len(cases) < 95 or skipped:
+              print(f"::error::{len(cases)} collected, {skipped} skipped")
+              sys.exit(1)
+          PY

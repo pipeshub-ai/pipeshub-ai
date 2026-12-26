@@ -165,7 +165,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         {edge.confidence === 'INFERRED' ? <Text size="1" color="gray">{t('graph.edge.inferredNote')}</Text> : null}
         {readLines && from.recordId && edge.line ? (
           <Flex direction="column" gap="1">
-            <Text size="2" weight="bold" color="gray">{t('graph.code.atLine', { n: edge.line })}</Text>
+            <Text size="2" weight="medium" color="gray">{t('graph.code.atLine', { n: edge.line })}</Text>
             <CodePreview recordId={from.recordId} from={Math.max(1, edge.line - AROUND)} to={edge.line + AROUND} highlight={edge.line} read={readLines} />
           </Flex>
         ) : null}
@@ -174,7 +174,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
   }
 
   const node = selection ? model.nodes[selection] : undefined;
-  if (!node) return <Text color="gray">{selectionGone ? t('graph.ui.selectionGone') : t('graph.ui.nothingSelected')}</Text>;
+  if (!node) return <Text size="2" color="gray">{selectionGone ? t('graph.ui.selectionGone') : t('graph.ui.nothingSelected')}</Text>;
   const groups = groupsOf(model, node.id).sort(
     (a, b) => SIDES.indexOf(a.side) - SIDES.indexOf(b.side) || FAMILIES.indexOf(a.family) - FAMILIES.indexOf(b.family),
   );
@@ -231,7 +231,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
       {why ? <Text size="2">{why.map((step) => step.label || step.kind || t('graph.knowledge.step', { defaultValue: 'Step' })).join(' → ')}</Text> : null}
       {groups.length ? (
         <Flex direction="column" gap="1">
-          <Text size="2" weight="bold" color="gray">{t(knowledge ? 'graph.knowledge.links' : 'graph.ui.relationships')}</Text>
+          <Text size="2" weight="medium" color="gray">{t(knowledge ? 'graph.knowledge.links' : 'graph.ui.relationships')}</Text>
           {knowledge ? null : <Text size="1" color="gray">{t('graph.ui.relationshipsHint')}</Text>}
           {groups.map((g) => {
             const key = groupKey(g.anchor, g.side, g.family);
@@ -239,8 +239,8 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
             const row = (
               <>
                 {line(FAMILY_HUE[g.family])}
-                <Text style={{ flex: 1, textAlign: 'start' }}>{knowledge ? t(`graph.knowledge.group.${g.side}`) : t(groupTitleKey(g.family, g.side))}</Text>
-                <Text weight="bold" style={{ fontVariantNumeric: 'tabular-nums' }}>{count}</Text>
+                <Text size="2" style={{ flex: 1, textAlign: 'start' }}>{knowledge ? t(`graph.knowledge.group.${g.side}`) : t(groupTitleKey(g.family, g.side))}</Text>
+                <Text size="2" weight="medium" style={{ fontVariantNumeric: 'tabular-nums' }}>{count}</Text>
               </>
             );
             return (
@@ -266,7 +266,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
       ) : null}
       {readLines && node.recordId && node.line ? (
         <Flex direction="column" gap="1">
-          <Text size="2" weight="bold" color="gray">{t('graph.code.title')}</Text>
+          <Text size="2" weight="medium" color="gray">{t('graph.code.title')}</Text>
           <CodePreview
             recordId={node.recordId}
             from={node.line}

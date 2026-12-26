@@ -493,6 +493,29 @@ class TestDispatchIsBoundedPerTier:
         # One permit: the per-tier floor of two keeps the gate fed.
         assert consumer._start_processing_task.await_count == 2
 
+    async def test_light_backlog_queued_first_leaves_room_for_heavy(self, logger) -> None:
+        """A connector's light records arrive before the PDFs and park at a full
+        light gate (slow source downloads). Light used to take all 64, which
+        blocked heavy work with its gate idle."""
+        consumer = _redis_consumer(logger)
+        consumer.governor = make_test_governor()
+        for index in range(100):
+            await consumer._IndexingRedisStreamsConsumer__enqueue_message(
+                "record-events", f"l{index}-0", _redis_fields(index, "gitlab")
+            )
+        await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
+        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 60
+        assert not concurrency.dispatch_budget(consumer).blocked
+
+        for index in range(20):
+            await consumer._IndexingRedisStreamsConsumer__enqueue_message(
+                "record-events", f"h{index}-0", _redis_fields(200 + index, "kb", "pdf")
+            )
+        await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
+
+        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 4
+        assert consumer.gate_waiters.count() == 64
+
     async def test_both_tiers_at_their_ceilings_stops_dispatch(self, logger):
         consumer = _redis_consumer(logger)
         consumer.governor = make_test_governor()
@@ -586,7 +609,7 @@ class TestBackpressureSignalsArePerTier:
         with caplog.at_level(logging.WARNING, logger=logger.name):
             consumer._IndexingKafkaConsumer__apply_backpressure()
 
-        logged_line(caplog.records, logging.WARNING, "heavy 4/4, light 60/64, total 64/64")
+        logged_line(caplog.records, logging.WARNING, "heavy 4/4, light 60/60, total 64/64")
         for token in tokens:
             token.release()
 

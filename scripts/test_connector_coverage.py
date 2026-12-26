@@ -88,5 +88,15 @@ class TestHeldOutSuites(unittest.TestCase):
             with mock.patch.object(cov, "INTEGRATION", Path(tmp)):
                 self.assertEqual(cov.tested_connectors(), {"postgres"})
 
+    def test_a_held_out_live_suite_counts_only_with_a_simulator_suite_beside_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, markers in (("zendesk", ("zendesk", "zendesk_sim")), ("google_drive_individual", ("google_drive_individual",))):
+                (Path(tmp) / name).mkdir()
+                for marker in markers:
+                    (Path(tmp) / name / f"{marker}_test.py").write_text(f"@pytest.mark.integration\n@pytest.mark.{marker}\n")
+            with mock.patch.object(cov, "INTEGRATION", Path(tmp)):
+                self.assertEqual(cov.tested_connectors(), {"zendesk"})
+
+
 if __name__ == "__main__":
     unittest.main()

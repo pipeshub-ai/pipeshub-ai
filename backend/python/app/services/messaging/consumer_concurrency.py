@@ -146,9 +146,8 @@ _MIN_PENDING_PER_TIER = 8
 # Tiers whose queued tasks park for the length of a heavy-parse queue. Their
 # read-ahead is held to their own gate depth: a heavy record dispatched past
 # that only holds a broker entry for minutes while counting against the total
-# every other tier needs. Light waiters are admitted in milliseconds, so the
-# total is the only bound they need -- reserving less for them would cut
-# read-ahead for the one tier that actually turns over.
+# every other tier needs. Light waiters usually turn over in seconds, so they
+# take the total less the bounded tiers' ceilings (``_reserve_bounded_share``).
 _READ_AHEAD_BOUNDED_TIERS: frozenset[ParseTier] = frozenset({ParseTier.HEAVY})
 
 
@@ -1589,6 +1588,30 @@ def _class_ceiling(governor: "ResourceGovernor | None", cls: CostClass, total_ce
     return max(min(_MIN_PENDING_PER_TIER, total_ceiling), min(total_ceiling, derived))
 
 
+def _reserve_bounded_share(
+    tiers: "dict[ParseTier | CostClass, TierBudget]", total_ceiling: int
+) -> "dict[ParseTier | CostClass, TierBudget]":
+    """Keep each bounded tier's ceiling free of the tiers that may take the total.
+
+    A tier may start a task only while the total has room, so light records
+    that fill the whole total block heavy work even with its gate idle: light
+    records hold their index slot while their file downloads from the source,
+    and a slow source keeps a full light queue for minutes.
+    """
+    bounded = [budget.ceiling for budget in tiers.values() if budget.ceiling < total_ceiling]
+    if not bounded or len(bounded) == len(tiers):
+        return tiers
+    room = max(1, total_ceiling - sum(bounded))
+    # Light and ``small`` (classes) both take the total, so they share ``room``; each alone would refill it.
+    shared = sum(budget.waiters for budget in tiers.values() if budget.ceiling >= total_ceiling)
+    return {
+        tier: budget
+        if budget.ceiling < total_ceiling
+        else TierBudget(budget.waiters, max(0, room - (shared - budget.waiters)))
+        for tier, budget in tiers.items()
+    }
+
+
 def dispatch_budget(host: ConcurrencyHost, *, tiered: bool = True) -> DispatchBudget:
     """The budget for this turn of the consume loop.
 
@@ -1623,6 +1646,8 @@ def dispatch_budget(host: ConcurrencyHost, *, tiered: bool = True) -> DispatchBu
         )
         for tier in present
     }
+    if tiered and _lane(host) is None:
+        tiers = _reserve_bounded_share(tiers, total_ceiling)
     return DispatchBudget(
         total_ceiling=total_ceiling,
         total_waiters=sum(waiters.values()),

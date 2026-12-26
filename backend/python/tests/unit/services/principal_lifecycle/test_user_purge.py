@@ -171,7 +171,7 @@ async def test_records_stop_naming_the_purged_uploader(dirs: list) -> None:
 async def test_dry_run_counts_only(dirs: list) -> None:
     g, kv = _world(), FakeKv({})
     result = await _purge(_deps(g, kv), dry_run=True)
-    assert result == {"state": "dryRun", "counts": {"personalConnectors": 0, "kbs": 1, "agents": 0, "templates": 0}}
+    assert result == {"state": "dryRun", "counts": {"personalConnectors": 0, "kbs": 1, "agents": 0, "templates": 0, "teams": 0}}
     assert "uk" in g.docs["users"] and g.docs["apps"]["kb-1"]["createdBy"] == "u1"
     assert dirs == [] and g.calls == []
 
@@ -214,7 +214,7 @@ async def test_delete_data_dry_run_counts_only(dirs: list) -> None:
     deps.delete_kb = AsyncMock()
     result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=True, delete_data=True)
     assert result["counts"] == {
-        "personalConnectors": 0, "kbs": 1, "agents": 1, "templates": 0,
+        "personalConnectors": 0, "kbs": 1, "agents": 1, "templates": 0, "teams": 0,
         "kbsDeleted": 1, "agentsDeleted": 1, "templatesDeleted": 1,
     }
     deps.delete_kb.assert_not_awaited()
@@ -262,6 +262,130 @@ async def test_result_written_even_on_failure(dirs: list) -> None:
 
 async def test_unstored_answer_raises(dirs: list) -> None:
     kv = FakeKv({})
-    kv.set_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    kv.compare_and_set_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await _purge(_deps(_world(), kv))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_answer_names_the_request_it_answers(dirs: list, fail: bool) -> None:
+    g, kv = _world(), FakeKv({})
+    if fail:
+        g.delete_nodes_and_edges = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+    result = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1766)
+    assert result["requestedAt"] == 1766
+    assert kv.keys[user_result_key(ORG, "u1")]["requestedAt"] == 1766
+
+
+async def test_answer_without_a_named_request_names_none(dirs: list) -> None:
+    kv = FakeKv({})
+    await _purge(_deps(_world(), kv))
+    assert "requestedAt" not in kv.keys[user_result_key(ORG, "u1")]
+
+
+async def test_a_late_answer_to_an_earlier_request_leaves_the_later_answer(dirs: list) -> None:
+    later = {"state": "busy", "requestedAt": 2000, "at": 5}
+    kv = FakeKv({user_result_key(ORG, "u1"): later})
+    await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1000)
+    assert kv.keys[user_result_key(ORG, "u1")] == later
+
+
+async def test_an_answer_that_names_no_request_leaves_one_that_does(dirs: list) -> None:
+    named = {"state": "busy", "requestedAt": 2000, "at": 5}
+    kv = FakeKv({user_result_key(ORG, "u1"): named})
+    await _purge(_deps(_world(), kv))
+    assert kv.keys[user_result_key(ORG, "u1")] == named
+
+
+@pytest.mark.parametrize(("other", "stands"), [(2000, True), (500, False)])
+async def test_an_answer_written_between_the_read_and_the_write_is_seen(dirs: list, other: int, stands: bool) -> None:
+    key = user_result_key(ORG, "u1")
+    raced = {"state": "busy", "requestedAt": other, "at": 5}
+
+    class RacedKv(FakeKv):
+        raced = False
+
+        async def get_config(self, k: str, **kw: object) -> object:
+            value = await super().get_config(k, **kw)
+            if k == key and not self.raced:
+                self.raced = True
+                self.keys[key] = raced
+            return value
+
+    kv = RacedKv({})
+    await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1000)
+    assert kv.keys[key]["requestedAt"] == (2000 if stands else 1000)
+
+
+async def test_an_answer_replaces_the_answer_to_an_earlier_request(dirs: list) -> None:
+    kv = FakeKv({user_result_key(ORG, "u1"): {"state": "failed", "requestedAt": 1000, "at": 5}})
+    await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2000)
+    assert kv.keys[user_result_key(ORG, "u1")]["requestedAt"] == 2000
+
+
+async def test_an_answer_is_not_written_over_a_stored_one_it_could_not_read(dirs: list) -> None:
+    kv = FakeKv({})
+    kv.get_config = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+    kv.compare_and_set_config = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2000)
+    kv.compare_and_set_config.assert_not_awaited()
+
+
+async def test_a_team_the_user_alone_owned_still_has_an_owner_after_the_purge(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    g.put("teams", "t1", orgId=ORG, name="Design")
+    g.link("permission", "users", "uk", "teams", "t1", role="OWNER")
+    result = await _purge(_deps(g, kv))
+    assert result["state"] == "done" and result["counts"]["teams"] == 1
+    assert g.edge("permission", "users", "uk", "teams", "t1") is None
+    assert g.edge("permission", "users", "hk", "teams", "t1")["role"] == "OWNER"
+
+
+async def test_a_chat_file_still_says_whose_it_was_once_the_account_is_gone(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    upload = {"orgId": ORG, "recordType": "FILE", "connectorName": "ATTACHMENTS"}
+    g.put("records", "sent", **upload)
+    g.put("records", "named", **upload, uploaderUserId="someone")
+    g.put("records", "elsewhere", **{**upload, "orgId": "org-2"})
+    g.put("records", "read-only", **upload)
+    for key in ("sent", "named", "elsewhere"):
+        g.link("permission", "users", "uk", "records", key, role="OWNER")
+    g.link("permission", "users", "uk", "records", "read-only", role="READER")
+
+    result = await _purge(_deps(g, kv))
+
+    assert result["state"] == "done" and "uk" not in g.docs["users"]
+    named = {key: doc.get("uploaderUserId") for key, doc in g.docs["records"].items()}
+    assert named == {"rec-shared": None, "sent": "u1", "named": "someone", "elsewhere": None, "read-only": None}
+
+
+@pytest.mark.parametrize(
+    ("passed_on", "stay"), [(["c-passed"], {"made-passed"}), ([], set()), (None, {"made-passed", "made-own"})],
+)
+async def test_a_file_made_in_a_chat_that_passed_on_stays_and_names_its_maker(
+    dirs: list, passed_on: list[str] | None, stay: set[str],
+) -> None:
+    g, blobs = _world(), _Blobs()
+    for key, chat in (("made-passed", "c-passed"), ("made-own", "c-own")):
+        g.put("records", key, orgId=ORG, recordType="ARTIFACT", externalRecordId=f"doc-{key}")
+        g.put("artifacts", key, orgId=ORG, conversationId=chat)
+        g.link("permission", "users", "uk", "records", key, role="OWNER")
+
+    result = await purge_user(
+        _deps(g, FakeKv({}), blobs), ORG, "u1", "uk", "admin1", dry_run=False, passed_on_chats=passed_on,
+    )
+
+    assert result["state"] == "done" and "uk" not in g.docs["users"]
+    made = {key: doc.get("uploaderUserId") for key, doc in g.docs["records"].items() if key.startswith("made-")}
+    assert made == dict.fromkeys(stay, "u1")
+    # `art-1` was made in no chat: it always goes.
+    assert set(blobs.purged) == {"doc-1", *(f"doc-{key}" for key in {"made-passed", "made-own"} - stay)}
+
+
+async def test_a_purge_that_can_not_name_the_uploader_keeps_the_account_for_the_next_try(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    g.get_nodes_by_field_in = AsyncMock(side_effect=ConnectionError("graph down"))
+    result = await _purge(_deps(g, kv))
+    assert (result["state"], result["error"]) == ("failed", "chatFileUploader")
+    assert g.docs["users"]["uk"]

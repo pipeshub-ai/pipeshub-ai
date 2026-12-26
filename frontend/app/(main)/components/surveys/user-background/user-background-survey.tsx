@@ -192,14 +192,7 @@ export function UserBackgroundSurvey() {
           <Button
             onClick={handleSave}
             disabled={!selectedRole || submitting}
-            style={{
-              width: '100%',
-              height: '34px',
-              backgroundColor:
-                !selectedRole || submitting ? 'var(--gray-4)' : 'var(--accent-9)',
-              color: !selectedRole || submitting ? 'var(--gray-11)' : 'white',
-              cursor: !selectedRole || submitting ? 'not-allowed' : 'pointer',
-            }}
+            style={{ width: '100%' }}
           >
             {submitting ? (
               <Flex align="center" gap="2">

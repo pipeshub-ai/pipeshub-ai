@@ -3,6 +3,7 @@
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { AGENT_STRATEGIES, AGENT_STRATEGY_ICONS } from '@/chat/components/agent-strategy-dropdown';
@@ -54,7 +55,9 @@ export function AgentStrategyModeSwitcher({
       <Flex
         align="center"
         gap="2"
-        onClick={disabled ? undefined : onClick}
+        {...pressable(onClick, { disabled })}
+        aria-expanded={isPanelOpen}
+        aria-label={t(`chat.agentStrategy.modes.${activeStrategy}.short`)}
         style={{
           height: '32px',
           borderRadius: 'var(--radius-2)',

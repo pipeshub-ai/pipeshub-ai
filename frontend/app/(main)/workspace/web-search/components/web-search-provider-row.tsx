@@ -49,7 +49,7 @@ export function WebSearchProviderRow({
   const renderBadge = () => {
     if (isDefault) {
       return (
-        <Badge color="blue" variant="soft" size="1">
+        <Badge color="gray" variant="soft" size="1">
           {t('workspace.webSearch.badges.default')}
         </Badge>
       );
@@ -62,7 +62,7 @@ export function WebSearchProviderRow({
       );
     }
     return (
-      <Badge color={isConfigured ? 'green' : 'orange'} variant="soft" size="1">
+      <Badge color={isConfigured ? 'green' : 'gray'} variant="soft" size="1">
         {isConfigured ? t('workspace.webSearch.badges.configured') : t('workspace.webSearch.badges.notConfigured')}
       </Badge>
     );
@@ -91,8 +91,8 @@ export function WebSearchProviderRow({
         align="center"
         justify="center"
         style={{
-          width: 'var(--space-9)',
-          height: 'var(--space-9)',
+          width: 36,
+          height: 36,
           borderRadius: 'var(--radius-2)',
           backgroundColor: 'var(--slate-3)',
           flexShrink: 0,
@@ -127,7 +127,7 @@ export function WebSearchProviderRow({
             whiteSpace: 'nowrap',
           }}
         >
-          {meta.description}
+          {t(meta.descriptionKey)}
         </Text>
         {meta.warningKey && (
           <Flex align="start" gap="1" style={{ marginTop: 4 }}>

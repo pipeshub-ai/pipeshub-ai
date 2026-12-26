@@ -1,5 +1,6 @@
 import { ENGINE_KIND_PATTERN } from '../domain/coding-engines';
 import { orgSchedulesOn } from '../config';
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import {
   createHash,
   randomBytes,
@@ -1238,6 +1239,18 @@ export class ScheduleService {
     if (schedule?.trigger.kind !== 'webhook') throw badToken();
     const now = await this.store.now();
     if (!this.authentic(schedule, delivery, now)) throw badToken();
+    // The route has no sign-in: the schedule names the organisation the rest runs in.
+    return forEnumeratedOrg(schedule.orgId, 'schedule-webhook', () =>
+      this.accept(schedule, delivery, now),
+    );
+  }
+
+  /** A webhook delivery whose caller proved it holds the schedule's secret. */
+  private async accept(
+    schedule: AgentSchedule,
+    delivery: WebhookDelivery,
+    now: number,
+  ): Promise<{ firing: FiringView | null; ignored?: 'paused' | 'duplicate' }> {
     await this.assertEnabled(schedule.orgId);
     // After the credential: an unauthenticated caller learns nothing of the store. A webhook made before the
     // store lost transactions must not reach a slot claim that needs them.

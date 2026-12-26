@@ -22,6 +22,7 @@ type Spec = { paths: Record<string, Record<string, { security?: { oauth2?: strin
 
 function servedRoutes(): string[] {
   const container: any = {
+    isBound: () => false,
     get: sinon.stub().callsFake((key: string) =>
       key === 'AuthMiddleware'
         ? { authenticate: (_req: unknown, _res: unknown, next: () => void) => next() }

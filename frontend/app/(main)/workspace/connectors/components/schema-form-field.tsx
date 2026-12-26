@@ -794,7 +794,7 @@ function JsonInput({
                 : { ...focusStyle })
             : {}),
           fontFamily: 'monospace',
-          fontSize: 13,
+          fontSize: 14,
           opacity: disabled ? 0.6 : 1,
         }}
       />

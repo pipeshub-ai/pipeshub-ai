@@ -169,7 +169,6 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     '/platform/settings',
     '/prompts/system',
     '/mcp/access',
-    '/metricsCollection/serverUrl',
     '/aiModelsConfig',
     '/ai-mode',
   ],
@@ -192,7 +191,6 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     'POST /platform/settings',
     'PUT /prompts/system',
     'PUT /mcp/access',
-    'PATCH /metricsCollection/serverUrl',
     'POST /aiModelsConfig',
     'PUT /ai-models/roles',
     'POST /ai-models/discover',
@@ -210,6 +208,14 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     'POST /web-search/providers',
     'PUT /web-search/providers/:providerKey',
   ],
+  fieldRoutes: {},
+};
+
+// The Data Collection settings routes, which the usage telemetry plug-in serves
+// in front of the configuration router.
+export const DATA_COLLECTION_ROUTER_SPEC: IdentityControlSpec = {
+  prefixes: ['/metricsCollection/serverUrl'],
+  routes: ['PATCH /metricsCollection/serverUrl'],
   fieldRoutes: {},
 };
 

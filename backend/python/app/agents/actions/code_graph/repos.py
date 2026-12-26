@@ -22,6 +22,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
 from app.modules.code_graph.connectors import (
+    CODE_GROUP_SUFFIX,
     NORMALIZED_CODE_TYPES,
     normalize_connector_type,
 )
@@ -48,11 +49,6 @@ __all__ = [
     "resolve_code_repo",
     "suggest_code_repos",
 ]
-
-# Every git connector files code under `<repo id>-code-repository`
-# (github_teams/projects.py, gitlab/projects.py); the plain GitHub and
-# GitLab Personal connectors reuse those syncs.
-_CODE_GROUP_SUFFIX = "-code-repository"
 
 # Code groups are permissioned as a whole (RECORD_GROUP_LEVEL, inherited), so
 # a handful of files answers "can this caller read the repo".
@@ -136,7 +132,7 @@ async def _candidates(
             ) or []
         )
         if g.get("orgId") == org_id and g.get("_key") and g.get("connectorId") in connectors
-        and str(g.get("externalGroupId") or "").endswith(_CODE_GROUP_SUFFIX)
+        and str(g.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)
     ]
     names = await repo_names(graph_provider, org_id, (g["_key"] for g in groups))
     return [

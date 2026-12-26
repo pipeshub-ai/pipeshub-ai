@@ -18,20 +18,20 @@ import { getRendererType } from '../utils';
 import type { FilePreviewRendererProps } from '../types';
 import { ErrorBoundary, ErrorFallback } from '@/app/components/ui/error-boundary';
 
-function FilePreviewRendererInner({ fileUrl, fileName, fileType, fileBlob, rangeTransport, pagination, highlightBox, highlightPage, citations, activeCitationId, citationClickVersion, onHighlightClick, webUrl, previewRenderable }: FilePreviewRendererProps) {
+function FilePreviewRendererInner({ fileUrl, fileName, fileType, fileBlob, rangeSource, pagination, highlightBox, highlightPage, citations, activeCitationId, citationClickVersion, onHighlightClick, webUrl, previewRenderable }: FilePreviewRendererProps) {
   const rendererType = getRendererType(fileType || '', fileName);
 
   // Callers skip the stream for non-previewable records, so there is no content to
   // hand a renderer. Without this the type-matched renderer reports "File URL not
   // available" instead of the fallback panel with its "Open in Browser" link.
-  if (previewRenderable === false && !fileUrl?.trim() && !fileBlob && !rangeTransport) {
+  if (previewRenderable === false && !fileUrl?.trim() && !fileBlob && !rangeSource) {
     return <UnknownPreview fileUrl={fileUrl} fileName={fileName} fileType={fileType} webUrl={webUrl} previewRenderable={previewRenderable} />;
   }
 
   switch (rendererType) {
     case 'pdf':
       // PDFs support pagination
-      return <PDFRenderer fileUrl={fileUrl} fileName={fileName} rangeTransport={rangeTransport} pagination={pagination} highlightBox={highlightBox} highlightPage={highlightPage} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
+      return <PDFRenderer fileUrl={fileUrl} fileName={fileName} rangeSource={rangeSource} pagination={pagination} highlightBox={highlightBox} highlightPage={highlightPage} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
     case 'image':
       return <ImageRenderer fileUrl={fileUrl} fileName={fileName} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
     case 'markdown':
@@ -57,7 +57,7 @@ function FilePreviewRendererInner({ fileUrl, fileName, fileType, fileBlob, range
 export function FilePreviewRenderer(props: FilePreviewRendererProps) {
   return (
     <ErrorBoundary
-      resetKeys={[props.fileUrl, props.fileName, props.rangeTransport]}
+      resetKeys={[props.fileUrl, props.fileName, props.rangeSource]}
       fallback={(error, reset) => <ErrorFallback error={error} reset={reset} compact />}
     >
       <div data-preview-renderer style={{ display: 'contents' }}>

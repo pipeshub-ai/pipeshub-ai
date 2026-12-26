@@ -275,13 +275,13 @@ class TestTheWalkReturnsDates:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["_get_virtual_ids_for_connector", "_get_kb_virtual_ids"])
-    async def test_arango_live_reads_still_dedupe_in_the_query(self, method: str) -> None:
+    async def test_arango_live_reads_still_return_each_distinct_pair_once_from_the_query(self, method: str) -> None:
         provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
         provider.execute_query = AsyncMock(return_value=[{"virtualRecordId": "v", "recordId": "a"}])  # type: ignore[method-assign]
         args = ("u", "o", "c", None) if method == "_get_virtual_ids_for_connector" else ("u", "o", None, None)
         assert await getattr(provider, method)(*args, time_range=SPAN) == {"v": "a"}
         query = provider.execute_query.await_args.args[0]
-        assert "COLLECT virtualRecordId = pair.virtualRecordId INTO groups" in query
+        assert "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}" in query  # the smallest id per virtual id is taken in Python
         assert "created: record" not in query
 
 

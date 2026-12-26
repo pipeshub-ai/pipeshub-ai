@@ -11,6 +11,7 @@ from typing import Optional
 from app.agents.constants.mcp_server_constants import normalize_mcp_type
 from app.agents.mcp.mcp_server_decorator import get_registered_templates
 from app.agents.mcp.models import MCPServerTemplate
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ class MCPRegistry:
             try:
                 importlib.import_module(module_name)
             except Exception as e:
-                logger.error(f"Failed to import MCP server template module {module_name}: {e}", exc_info=True)
+                logger.error(f"Failed to import MCP server template module {module_name}: {error_text(e)}", exc_info=True)
 
         self._templates = get_registered_templates()
         self._discovered = True

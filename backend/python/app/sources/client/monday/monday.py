@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError  # type: ignore
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.graphql.client import GraphQLClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 # Try to import official Monday SDK
 try:
@@ -318,7 +319,7 @@ class MondayClient(IClient):
             try:
                 sdk_client = config.create_sdk_client()
             except Exception as e:
-                logging.warning(f"Failed to create official Monday SDK client, falling back to GraphQL only. Error: {e}")
+                logging.warning(f"Failed to create official Monday SDK client, falling back to GraphQL only. Error: {error_text(e)}")
                 pass  # Fall back to GraphQL only
 
         return cls(
@@ -393,7 +394,7 @@ class MondayClient(IClient):
                 try:
                     sdk_client = OfficialMondayClient(token=token)  # pyright: ignore[reportOptionalCall]
                 except Exception as e:
-                    logger.warning(f"Failed to create official Monday SDK client, falling back to GraphQL only. Error: {e}")
+                    logger.warning(f"Failed to create official Monday SDK client, falling back to GraphQL only. Error: {error_text(e)}")
                     pass
 
             return cls(
@@ -403,10 +404,10 @@ class MondayClient(IClient):
             )
 
         except ValidationError as e:
-            logger.error(f"Invalid Monday.com connector configuration: {e}")
+            logger.error(f"Invalid Monday.com connector configuration: {error_text(e)}")
             raise ValueError("Invalid Monday.com connector configuration") from e
         except Exception as e:
-            logger.error(f"Failed to build Monday.com client from services: {str(e)}")
+            logger.error(f"Failed to build Monday.com client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -444,7 +445,7 @@ class MondayClient(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get Monday.com connector config: {e}")
+            logger.error(f"Failed to get Monday.com connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get Monday.com connector configuration "
                 f"for instance {connector_instance_id}"

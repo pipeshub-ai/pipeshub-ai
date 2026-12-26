@@ -11,13 +11,17 @@ describe('password validation', () => {
     ['abcdefg1!', 'uppercase'],
     ['Abcdefgh!', 'number'],
     ['Abcdefg1', 'symbol'],
+    ['Abcdef1 ', 'symbol'],
+    // 73 bytes, and 72 characters that are more bytes than that.
+    ['Aa1!' + 'x'.repeat(69), 'tooLong'],
+    ['Aa1!' + 'x'.repeat(67) + 'ä', 'tooLong'],
   ])('returns a stable code for %s', (password, code) => {
     expect(validatePassword(password)).toBe(code);
   });
 
-  it('preserves the eight-character boundary and existing symbol policy', () => {
+  it('accepts eight characters, 72 bytes, and any character but a letter A-Z, a digit or a space as the symbol', () => {
     expect(validatePassword('Abcdef1!')).toBeNull();
-    expect(validatePassword('Abcdef1 ')).toBeNull();
+    expect(validatePassword('Aa1!' + 'x'.repeat(68))).toBeNull();
     expect(validatePassword('Abcdef1ä')).toBeNull();
   });
 

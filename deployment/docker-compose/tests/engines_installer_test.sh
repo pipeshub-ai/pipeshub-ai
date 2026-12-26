@@ -251,7 +251,7 @@ if [[ "$1" == compose ]]; then
   done
   set -- "${args[@]}"
   case "$1" in
-    version) [[ "${2:-}" == --short ]] && echo "2.29.0" || echo "Docker Compose version v2.29.0"; exit 0 ;;
+    version) [[ "${2:-}" == --short ]] && echo "2.29.1" || echo "Docker Compose version v2.29.1"; exit 0 ;;
     ps)
       svc="${*: -1}"
       [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
@@ -273,7 +273,7 @@ if [[ "$1" == compose ]]; then
       svc="$1"; shift
       # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
       if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
-        awk -v s="$svc" '$1 == s' "$STATE/running" | grep -q . || { echo "service \"$svc\" is not running" >&2; exit 1; }
+        awk -v s="$svc" '$1 == s' "$STATE/running" | grep . >/dev/null || { echo "service \"$svc\" is not running" >&2; exit 1; }
         [[ -z "${DOCTOR_EXEC_FAILS:-}" ]] || { echo "exec failed" >&2; exit "$DOCTOR_EXEC_FAILS"; }
         shift; pargs=()
         for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
@@ -757,7 +757,7 @@ contains "with how to start it" "$OUT" "start it with ./install.sh, then re-run 
 
 echo "== EN-12 the helpers =="
 (
-  for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
+  for fn in image_can pg_only_override no_broker_override engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
       _unquote get_existing_val env_unquoted env_assignments; do
     eval "$(extract_fn "$fn" "$INSTALLER")"
   done
@@ -1237,6 +1237,15 @@ eq "exits 0" "$RC" "0"
 lacks "the previous pin is neither read nor launched" "$(cat "$DOCKER_LOG")" "sha256:0ld"
 contains "the allowlist comes from the image the new pin names" "$(cat "$DOCKER_LOG")" \
   "docker run --rm -i --pull=never --network none --entrypoint python $APP_IMAGE"
+# A pin saved as `export KEY=` is the pin: the launch replaces it instead of writing a second line beside it.
+new_install pin-exported repo
+upgrade_ready
+echo "export PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.3.0@sha256:0ld" >>"$WORK/.env"
+run_install --upgrade --no-pull
+eq "an --upgrade over an exported pin exits 0" "$RC" "0"
+eq "and leaves one pin line, not the old one" \
+  "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$WORK/.env"):$(grep -c 'sha256:0ld' "$WORK/.env")" "1:0"
+eq "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$WORK/.env" 2>/dev/null)" "ok"
 
 echo "== EN-29 a stopped data store is guarded too =="
 new_install stopped-store repo
@@ -1311,6 +1320,8 @@ for from in 1 2 3; do
   cp "$WORK/.env" "$TMP_ROOT/env.before"
   : >"$DOCKER_LOG"
   RUN_ENV=("FAIL_PS_FROM=pipeshub-ai@$from")
+  # The health wait after the restart looks the app up too. When that fails the run would end 1 (not healthy).
+  (( from < 3 )) || RUN_ENV+=(PIPESHUB_ALLOW_UNHEALTHY=1)
   run_install --enable-engines
   RUN_ENV=()
   if (( from < 3 )); then
@@ -1738,7 +1749,7 @@ RUN_ENV=(PIPESHUB_COMPOSE_OVERRIDES=missing-override.yml)
 run_install --doctor
 eq "--doctor with a missing override file exits 2" "$RC" "2"
 contains "naming the file" "$OUT" "missing-override.yml not found"
-run_install --stop
+run_install --upgrade
 eq "without --doctor the same failure still exits 1" "$RC" "1"
 RUN_ENV=()
 run_install --help

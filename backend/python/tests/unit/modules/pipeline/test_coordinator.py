@@ -188,6 +188,25 @@ async def test_re_running_an_upstream_re_claims_a_finished_successor_and_carries
     assert jobs[-1].priority is Priority.INTERACTIVE
 
 
+@pytest.mark.asyncio
+async def test_a_request_that_asks_for_its_outcome_carries_the_flag_down_the_stages_it_leads_to() -> None:
+    registry = StageRegistry()
+    registry.register_external("embed")
+    registry.register(_stage("classify", "embed"))
+    registry.register(_stage("summary-embed", "classify"))
+    h = _Harness(registry)
+    await h.coordinator.on_external_done("embed", _view(rev="other"), priority=Priority.BULK, trigger="newRecord")
+    await h.coordinator.on_external_done("embed", _view(), priority=Priority.BULK, trigger="newRecord", record_events=True)
+    plain, asked = (StageJob.model_validate(p) for p in h.producer.jobs("pipeline.classify"))
+    assert (plain.rev, plain.record_events, asked.rev, asked.record_events) == ("other", False, REV, True)
+    h.states.states[asked.state_key] = h.states.states[asked.state_key].model_copy(update={"status": ProgressStatus.COMPLETED})
+    await h.coordinator.on_stage_done(asked, StageResult(outcome=StageOutcome.COMPLETED, record_view=_view()))
+    [successor] = [StageJob.model_validate(p) for p in h.producer.jobs("pipeline.summary-embed")]
+    assert successor.record_events is True
+    # Not kept in the stage state: a job the sweep publishes again does not carry it.
+    assert h.states.states[asked.state_key].to_job().record_events is False
+
+
 @pytest.mark.parametrize("outcome", [StageOutcome.STALE, StageOutcome.RETRY, StageOutcome.PAUSED, StageOutcome.FAILED])
 @pytest.mark.asyncio
 async def test_only_a_finished_stage_dispatches_successors(outcome: StageOutcome) -> None:  # UNIT-CO-05
@@ -387,6 +406,18 @@ async def test_redrive_revision_rebuilds_the_job_from_the_external_prerequisite(
     assert dispatched == [f"{VRID}:{REV}:classify@1"]
     job = StageJob.model_validate(h.producer.jobs("pipeline.classify")[-1])
     assert (job.text_digest, job.force, job.priority) == ("t-9", True, Priority.INTERACTIVE)
+
+
+@pytest.mark.asyncio
+async def test_redrive_revision_carries_the_record_events_flag_onto_the_job() -> None:
+    h = _Harness(_classify_after_embed())
+    await h.coordinator.on_external_done("embed", _view(), priority=Priority.BULK, trigger="newRecord")
+    key = stage_state_key(VRID, REV, "classify")
+    h.states.states[key] = h.states.states[key].model_copy(update={"status": ProgressStatus.FAILED})
+    await h.coordinator.redrive_revision(
+        VRID, REV, ["classify"], priority=Priority.BULK, force=False, only_unfinished=True, record_events=True
+    )
+    assert StageJob.model_validate(h.producer.jobs("pipeline.classify")[-1]).record_events is True
 
 
 @pytest.mark.asyncio
@@ -890,11 +921,14 @@ async def test_an_unfinished_stage_that_no_longer_applies_ends_skipped_and_is_no
     h.complete("embed")
     for stage in ("classify", "entities"):
         job = StageJob.for_view(_view(), stage=stage, stage_version=1, priority=Priority.BULK, trigger="t", force=False)
-        h.states.put(StageState.from_job(job, status, h.clock()))
+        kept = {"paused_output": "{}", "paused_fingerprint": "fp"}
+        h.states.put(StageState.from_job(job, status, h.clock()).model_copy(update=kept))
 
     dispatched = await ingress.redrive_unchanged(VRID, REV, {"extractionStatus": "COMPLETED"})
 
     assert h.status("classify") is ProgressStatus.SKIPPED
+    skipped = h.states.states[stage_state_key(VRID, REV, "classify")]
+    assert (skipped.paused_output, skipped.paused_fingerprint) == (None, None), "a skip drops what a pause kept"
     assert dispatched == [f"{stage_state_key(VRID, REV, 'entities')}@1"]
     assert [t for t, *_ in h.producer.sent] == ["pipeline.entities"]
     assert h.headlines.writes and h.headlines.writes[-1][2] is ProgressStatus.SKIPPED

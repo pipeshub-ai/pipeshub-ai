@@ -1,8 +1,4 @@
-import {
-  CrawlingScheduleType,
-  CrawlingStatus,
-  FileFormatType,
-} from './enums';
+import { CrawlingScheduleType, CrawlingStatus, FileFormatType } from './enums';
 import { Types, Document } from 'mongoose';
 import {
   ICustomCrawlingSchedule,
@@ -32,6 +28,8 @@ export interface CrawlingJobData {
   userId: string;
   timestamp: Date;
   metadata?: Record<string, any>;
+  /** The request that scheduled the crawl; each run names it as `caused_by_request_id`. */
+  requestId?: string;
 }
 
 export interface ScheduleJobOptions {

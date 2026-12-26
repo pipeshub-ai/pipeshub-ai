@@ -156,7 +156,10 @@ def manager() -> MagicMock:
 
 @pytest.fixture
 def skills_client(monkeypatch, manager) -> TestClient:
-    store = MagicMock(sharings=AsyncMock(return_value={}), labels=AsyncMock(return_value={}))
+    # No sharing read: the owner check leaves the skill to the (mocked) manager.
+    store = MagicMock(
+        sharings=AsyncMock(return_value={}), labels=AsyncMock(return_value={}), sharing=AsyncMock(return_value=None),
+    )
     ctx = {"graph_provider": AsyncMock(), "store": store, "rights": MagicMock(), "userKey": "k1"}
     monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, ctx)))
     monkeypatch.setattr(skills, "sync_builtin_skills", AsyncMock())

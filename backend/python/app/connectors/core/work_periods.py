@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from fastapi.responses import StreamingResponse
 
-from app.config.constants.arangodb import MimeTypes, OriginTypes
+from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
 from app.models.blocks import BlockGroup, BlocksContainer, DataFormat, GroupType
 from app.models.entities import ProjectRecord, Record, RecordGroupType, RecordType
 from app.models.work_state import StateCategory
@@ -151,12 +151,15 @@ async def save_work_periods(
     connector_id: str,
     group_external_id: str,
     group_type: RecordGroupType,
+    indexing_off: bool = False,
 ) -> WorkPeriodSaveStats:
     """Write each period as a record in the container ``group_external_id``.
 
     No grants are passed: the record inherits the container, as its tickets do.
-    ``indexing_status`` is set on a record that is written (AUTO_INDEX_OFF when
-    the connector's indexing filter leaves records out).
+    ``indexing_off`` says the connector's indexing filter leaves the container's
+    tickets out: a record written is then AUTO_INDEX_OFF, as they are, so it is
+    not searchable until a user indexes it. The save keeps a stored outcome
+    (COMPLETED) of an unchanged period, as it does for any record.
     """
     stats = WorkPeriodSaveStats()
     new_records: list[tuple[Record, list]] = []
@@ -183,6 +186,8 @@ async def save_work_periods(
             group_external_id=group_external_id,
             group_type=group_type,
         )
+        if indexing_off:
+            record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         if existing is None:
             new_records.append((record, []))
             stats.new += 1

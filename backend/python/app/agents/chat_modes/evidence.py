@@ -26,9 +26,16 @@ from app.ai_mode.tokens import estimate_tokens
 from app.modules.retrieval.context.evidence import TEXT_CUT_KEY
 from app.modules.retrieval.context.ranking import overlap_scores
 from app.modules.retrieval.context.units import unit_children
+from app.utils.citations import (
+    canonicalize_loose_ref_links,
+    extract_tiny_ref,
+    is_citation_label,
+    ref_number,
+    split_ref_groups,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from app.utils.chat_helpers import CitationRefMapper
 
@@ -217,76 +224,96 @@ _LINK_RE: Final = re.compile(
 )
 _BRACKET_REF_RE: Final = re.compile(r"\[\s*(ref\d+)\s*\]")
 _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
+
+
+def _ids_in(written: str) -> int:
+    """How many citation ids a removed link or bare URL names, read as the finished answer's normalization reads them
+    (`cited_ref_ids`), so a form it accepts counts and one it rejects does not."""
+    from app.utils.citations import cited_ref_ids
+
+    return cited_ref_ids(written)
+
 # Anything a markdown renderer (GFM autolinks included) could turn into a link: any scheme, `www.` and `mailto:`,
 # in any case, with the parentheses or angle brackets around it.
 _BARE_URL_RE: Final = re.compile(
     r"(?:(\()|(<))?(?P<url>\b(?:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>\"'`\])]*)(?(1)\))(?(2)>)",
     re.IGNORECASE,
 )
-_LABELS: Final = frozenset({"source", "sources", "src", "ref", "cite", "citation", ""})
 # Link words that are only a citation number say nothing once the link is gone.
-_NUMBER_ONLY_RE: Final = re.compile(r"[\d\s,;.]*")
+_AROUND_A_NUMBER: Final = " \t\n,;."
 _SLOT: Final = "\x00"
 
 
 def accept_turn_citations(
     text: str, mapper: CitationRefMapper, passages: Iterable[ShownPassage] = (),
 ) -> tuple[str, int, int]:
+    """`accepted_turn_citations` without the count of citation ids removed."""
+    return accepted_turn_citations(text, mapper, passages)[:3]
+
+
+def accepted_turn_citations(
+    text: str, mapper: CitationRefMapper, passages: Iterable[ShownPassage] = (),
+) -> tuple[str, int, int, int]:
     """``text`` with only citations of this turn's evidence: a link whose target is one of the turn's ids, or one of
     its block links, stays; any other link keeps its words and loses its target (words that are only a label or a
     number go too); a bracketed or bare id outside the set and a bare URL outside it are removed. A kept link to one
-    of ``passages`` that holds several blocks then points at the block its claim came from. Returns the text and the
-    counts kept and removed."""
+    of ``passages`` that holds several blocks then points at the block its claim came from. Returns the text, the
+    counts kept and removed, and how many of those removed named a citation id (``refN``, ``https://refN.xyz``)."""
     ref_to_url = mapper.ref_to_url
     passages = list(passages)
     # The blocks a passage of several blocks shows are cited by their own links too, as the passage's ref is.
     urls = set(ref_to_url.values()) | {url for passage in passages for url, _ in passage.blocks}
     kept_links: list[str] = []
-    kept = removed = 0
+    kept = removed = removed_refs = 0
 
     def keep(link_text: str) -> str:
         kept_links.append(link_text)
         return f"{_SLOT}{len(kept_links) - 1}{_SLOT}"
 
     def link(match: re.Match[str]) -> str:
-        nonlocal kept, removed
+        nonlocal kept, removed, removed_refs
         space, bang, words, target = match.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
         if target in ref_to_url or target in urls:
             kept += 1
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
-        dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
+        removed_refs += _ids_in(match.group(0))
+        dropped = _only_cites(words, target)
         return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
-        nonlocal kept, removed
+        nonlocal kept, removed, removed_refs
         if match.group(1) in ref_to_url:
             kept += 1
             return keep(f"[source]({match.group(1)})")
         removed += 1
+        removed_refs += 1
         return ""
 
     def bare(match: re.Match[str]) -> str:
-        nonlocal removed
+        nonlocal removed, removed_refs
         if match.group(1) in ref_to_url:
             return match.group(0)
         removed += 1
+        removed_refs += 1
         return ""
 
     def bare_url(match: re.Match[str]) -> str:
-        nonlocal removed
+        nonlocal removed, removed_refs
         if match.group("url") in urls:
             return match.group(0)
         removed += 1
+        removed_refs += bool(extract_tiny_ref(match.group("url").rstrip(".,;:!?)")))  # not ref8.xyz.example
         return ""
 
-    # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.
-    text = _LINK_RE.sub(link, text.replace(_SLOT, ""))
+    # Kept links are set aside while the rest is searched, so nothing outside them can pass as one. A loosely
+    # written id (`REF1`, `ref 1`) is read as the id the answer will show, as the presenter reads it.
+    text = _LINK_RE.sub(link, split_ref_groups(canonicalize_loose_ref_links(text.replace(_SLOT, ""))))
     text = _BRACKET_REF_RE.sub(bracket, text)
     text = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, text))
     text = re.sub(f"{_SLOT}(\\d+){_SLOT}", lambda m: kept_links[int(m.group(1))], text)
-    return _cite_blocks(text, passages, ref_to_url), kept, removed
+    return _cite_blocks(text, passages, ref_to_url), kept, removed, removed_refs
 
 
 # A fenced code block's opening line: up to three spaces, then three or more backticks or tildes.
@@ -294,6 +321,8 @@ _FENCE_RE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
 _BACKTICKS_RE: Final = re.compile(r"`+")
 # A link of an earlier turn's answer that is a citation: to a record's page, or to a citation id.
 _RECORD_LINK_RE: Final = re.compile(r"/record/[^/\s]+(?:/preview)?(?:[#?]|$)|^ref\d+$")
+# Citation numbers with only blanks between them. Never three digits: "10 000" is a figure.
+_NUMBER_LIST_RE: Final = re.compile(r"\d{1,2}(?:\s+\d{1,2})+")
 # What may stand between two citations of one run: blanks and one comma or semicolon (ASCII or full-width, and the
 # ideographic comma). A full stop ends a sentence, so it never joins a run.
 _BETWEEN_CITATIONS_RE: Final = re.compile(r"[ \t]*[,;\uff0c\u3001\uff1b]?[ \t]*")
@@ -341,7 +370,35 @@ def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
-def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
+def _only_cites(words: str, target: str, badges: Collection[str] = ()) -> bool:
+    """Whether a link's words only name its source: a label, a number, or several short numbers ("1 2") on a citation's
+    link. On any other link such a list is the answer's own ("open 24 7")."""
+    words = words.strip(_AROUND_A_NUMBER)
+    # Of a group of sources, the number of any of them.
+    numbers = [ref_number(source) for source in re.split(r"[,;]", target)]
+    if is_citation_label(words, (*(numbers if all(numbers) else ()), *badges)):
+        return True
+    # The whole target first: a record's address may hold a comma of its own.
+    return _NUMBER_LIST_RE.fullmatch(words) is not None and (
+        _RECORD_LINK_RE.search(target) is not None
+        or all(_RECORD_LINK_RE.search(source) or extract_tiny_ref(source) for source in re.split(r"[,;]", target))
+    )
+
+
+def _badge_numbers(text: str) -> frozenset[str]:
+    """The numbers of a stored answer's badges: they count from 1, so a number that follows on is one, a figure is not."""
+    code = _code_spans(text)
+    numbers = {
+        m.group(3).strip(_AROUND_A_NUMBER) for m in _LINK_RE.finditer(text)
+        if not m.group(2) and not any(start <= m.start(2) < end for start, end in code)
+    }
+    last = 0
+    while str(last + 1) in numbers:
+        last += 1
+    return frozenset(str(n) for n in range(1, last + 1))
+
+
+def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset()) -> list[tuple[int, int, str]]:
     """The citations in a stretch of prose, as (start, end, replacement) in the answer's positions: a link keeps its
     words unless they are only a label or a number; an id goes. A run of citations goes with the blanks and the
     separators between them and the blanks before it (after it, when it opens a line)."""
@@ -349,8 +406,12 @@ def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
     for m in _LINK_RE.finditer(prose):
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
-        label = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
-        if bang or not (label or _RECORD_LINK_RE.search(target)):
+        label = _only_cites(words, target, badges)
+        # The whole target first: a record's address may hold a comma or a semicolon of its own.
+        cites = label or _RECORD_LINK_RE.search(target) or all(
+            _RECORD_LINK_RE.search(source.strip()) for source in re.split(r"[,;]", target)
+        )
+        if bang or not cites:
             continue
         found.append((m.start(2), m.end(), "" if label else words))
     links = [(m.start(), m.end()) for m in _LINK_RE.finditer(prose)]
@@ -391,12 +452,19 @@ def replayable_answer(text: str) -> str:
     separators that stood only between citations. Citation ids go too. The model then sees only this turn's ids, and
     neither copies an old link nor reuses an old id. Code and every other part of the answer stay byte for byte. A pure
     function of the stored text: the replayed history is the same bytes on every turn, so it stays cached."""
+    # A loosely written id (`REF1`, `#ref1`) is read as this turn's answer filter reads it, or it would cite this turn's.
+    parts, pos = [], 0
+    for start, end in sorted(_code_spans(text)):
+        parts += [split_ref_groups(canonicalize_loose_ref_links(text[pos:start])), text[start:end]]
+        pos = end
+    text = "".join([*parts, split_ref_groups(canonicalize_loose_ref_links(text[pos:]))])
     edits: list[tuple[int, int, str]] = []
+    badges = _badge_numbers(text)
     pos = 0
     for start, end in sorted(_code_spans(text)):
-        edits += _citation_edits(text[pos:start], pos)
+        edits += _citation_edits(text[pos:start], pos, badges)
         pos = end
-    edits += _citation_edits(text[pos:], pos)
+    edits += _citation_edits(text[pos:], pos, badges)
     out, last = [], 0
     for start, end, words in edits:
         out += [text[last:start], words]

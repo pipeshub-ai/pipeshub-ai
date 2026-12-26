@@ -7,6 +7,7 @@ from app.migrations.code_block_name_folded_migration import (
     MIGRATION_FLAG_KEY,
     run_code_block_name_folded_backfill,
 )
+from tests.support.config_double import bridge_cas
 
 pytestmark = pytest.mark.asyncio
 
@@ -14,7 +15,9 @@ pytestmark = pytest.mark.asyncio
 def _config(flag=None) -> MagicMock:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=flag)
+    bridge_cas(config)
     config.set_config = AsyncMock(return_value=True)
+    bridge_cas(config)
     return config
 
 

@@ -56,9 +56,9 @@ def test_r23_pg_1_the_app_gets_the_settings_node_reads_through_pgbouncer_with_li
     env = _env(_compose(E2E / "docker-compose.pg.yml")["services"]["pipeshub-ai"])
     assert env["DOC_STORE"] == "postgres"
     assert env["PG_POOLER"] == "pgbouncer_txn"
-    assert re.fullmatch(r"postgresql://pipeshub_node_login:\$\{PG_NODE_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}",
+    assert re.fullmatch(r"postgresql://pipeshub_node_login:\$\{PG_NODE_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}\?sslmode=disable",
                         env["PG_NODE_URL"])
-    assert re.fullmatch(r"postgresql://pipeshub_jobs:\$\{PG_JOBS_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}",
+    assert re.fullmatch(r"postgresql://pipeshub_jobs:\$\{PG_JOBS_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}\?sslmode=disable",
                         env["PG_JOBS_URL"])
     # LISTEN needs a session: it bypasses the transaction pooler.
     assert "@postgres:5432/" in env["PG_LISTEN_URL"]
@@ -81,8 +81,9 @@ def test_r23_pg_2_pgbouncer_runs_transaction_mode_with_the_targeted_reset_and_pr
     assert "server_reset_query_always = 1" in ini
     reset = next(line for line in ini.splitlines() if line.startswith("server_reset_query ="))
     for step in ("RESET ALL", "SET SESSION AUTHORIZATION DEFAULT", "DISCARD TEMP", "UNLISTEN *",
-                 "pg_advisory_unlock_all()", "DEALLOCATE ALL"):
+                 "pg_advisory_unlock_all()"):
         assert step in reset
+    assert "DEALLOCATE ALL" not in reset          # it would drop the tracked prepared statements and their plans
     assert int(re.search(r"max_prepared_statements = (\d+)", ini)[1]) > 0
     users = (tmp_path / "pgb" / "users.txt").read_text()
     assert users == '"pipeshub_node_login" "n-secret"\n"pipeshub_jobs" "j-secret"\n'

@@ -412,7 +412,6 @@ class JiraDataCenterPersonalConnector(JiraDataCenterConnector):
             )
 
         except Exception as e:
-            self.logger.error("Error during Jira DC Personal sync: %s", e, exc_info=True)
             if not await self._notify_if_signed_out(e):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,

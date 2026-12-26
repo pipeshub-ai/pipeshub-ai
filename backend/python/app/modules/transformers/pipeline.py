@@ -25,6 +25,7 @@ from app.modules.transformers.vectorstore import VirtualRecordBusy
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.paid_cache.orphan import ensure_record_alive
 from app.services.parsing.wait_reason import clearing_fields
+from app.utils.error_class import error_text
 from app.utils.indexing_timing import stage
 from app.utils.logger import create_logger
 
@@ -93,7 +94,7 @@ class IndexingPipeline:
                     raise  # the virtual record's lease is busy or lost: the delivery is handed back, not indexed over old points
                 except Exception as e:
                     # Not purged: an unchanged block would be indexed twice, so the failure is the delivery's.
-                    logger.warning(f"Failed to purge vectors for a forced reindex of {record.virtual_record_id}: {e}")
+                    logger.warning(f"Failed to purge vectors for a forced reindex of {record.virtual_record_id}: {error_text(e)}")
                     raise
             elif prev_vrid and prev_vrid == record.virtual_record_id:
                 # 1:1 case: same vrid, do diff-based reconciliation
@@ -107,7 +108,7 @@ class IndexingPipeline:
                         blocks_to_index_ids, block_ids_to_delete, rekey_ids = reconciliation_service.compute_rekey(
                             old_metadata, new_metadata
                         )
-                        logger.info(
+                        logger.debug(
                             f"Reconciliation (1:1, re-key): {len(rekey_ids)} to move, "
                             f"{len(blocks_to_index_ids)} to index, {len(block_ids_to_delete)} to delete"
                         )
@@ -129,8 +130,8 @@ class IndexingPipeline:
                         new_metadata = reconciliation_service.build_metadata(block_containers)
                         new_metadata.id_scheme = old_metadata.id_scheme
 
-                    logger.info(
-                        f"📊 Reconciliation (1:1): {len(blocks_to_index_ids)} to index, "
+                    logger.debug(
+                        f"Reconciliation (1:1): {len(blocks_to_index_ids)} to index, "
                         f"{len(block_ids_to_delete)} to delete"
                     )
                     return ReconciliationContext(
@@ -142,13 +143,13 @@ class IndexingPipeline:
                 attempt = current_attempt()
                 if attempt is not None and attempt.resume:
                     # The points already written by the interrupted run are what a resume keeps.
-                    logger.info(
+                    logger.debug(
                         f"Resuming the first reconciliation pass of {record.virtual_record_id}; "
                         f"not purging its vectors"
                     )
                     return ReconciliationContext(new_metadata=new_metadata.to_dict())
-                logger.info(
-                    f"📊 No previous metadata found for {record.virtual_record_id}, "
+                logger.debug(
+                    f"No previous metadata found for {record.virtual_record_id}, "
                     f"purging stale vectors and indexing all blocks (first reconciliation pass)"
                 )
                 try:
@@ -159,19 +160,19 @@ class IndexingPipeline:
                     raise  # the virtual record's lease is busy or lost: the delivery is handed back, not indexed over the old points
                 except Exception as e:
                     logger.warning(
-                        f"⚠️ Failed to purge stale vectors during first reconciliation pass "
-                        f"for {record.virtual_record_id}: {str(e)}"
+                        f"Failed to purge stale vectors during first reconciliation pass "
+                        f"for {record.virtual_record_id}: {error_text(e)}"
                     )
             elif prev_vrid and prev_vrid != record.virtual_record_id:
                 # N:1 case: new vrid generated, index all blocks (no diff needed)
-                logger.info(
-                    f"📊 Reconciliation (N:1): prev_vrid={prev_vrid}, new_vrid={record.virtual_record_id}. "
+                logger.debug(
+                    f"Reconciliation (N:1): prev_vrid={prev_vrid}, new_vrid={record.virtual_record_id}. "
                     f"Indexing all blocks with new vrid."
                 )
             else:
                 # No prev_vrid available, index all blocks
-                logger.info(
-                    f"📊 No prev_virtual_record_id, indexing all blocks for {record.virtual_record_id}"
+                logger.debug(
+                    f"No prev_virtual_record_id, indexing all blocks for {record.virtual_record_id}"
                 )
 
         return ReconciliationContext(new_metadata=new_metadata.to_dict())
@@ -216,8 +217,8 @@ class IndexingPipeline:
                         await self.sink_orchestrator.vector_store.purge_record_vectors(
                             record.org_id, record.virtual_record_id, record
                         )
-                        self.logger.info(
-                            f"🗑️ Deleted old embeddings for empty document update (1:1): "
+                        self.logger.debug(
+                            f"Deleted old embeddings for empty document update (1:1): "
                             f"{record.virtual_record_id}"
                         )
                         # Save empty reconciliation metadata so future diffs
@@ -251,7 +252,7 @@ class IndexingPipeline:
                         raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
                     except Exception as e:
                         self.logger.warning(
-                            f"⚠️ Failed to clean up old vectors for empty document: {str(e)}"
+                            f"Failed to clean up old vectors for empty document: {error_text(e)}"
                         )
 
                 status_fields = {
@@ -279,7 +280,7 @@ class IndexingPipeline:
                     )
                 if not success:
                     self.logger.warning(
-                        "⚠️ Failed to update indexing status for record %s - record may not exist",
+                        "Failed to update indexing status for record %s - record may not exist",
                         record_id,
                     )
                 return

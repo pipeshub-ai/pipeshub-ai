@@ -16,14 +16,24 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, OriginTypes
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core import org_context
 from app.core.org_context import MissingOrgContext, OrgMismatch, SystemContextNotAllowed
-from app.models.entities import AppRole, AppUser, AppUserGroup
+from app.models.entities import (
+    AppRole,
+    AppUser,
+    AppUserGroup,
+    FileRecord,
+    RecordGroup,
+    RecordGroupType,
+    RecordType,
+)
+from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.in_memory_config import InMemoryConfigService
 
 from .test_access import APP, World, rec
@@ -134,6 +144,14 @@ async def test_find_users_matches_a_person_by_email_or_name_words(w: World) -> N
     assert await w.p.find_users(w.org, "") == [] and await w.p.find_users(_org(), "ann") == []
 
 
+async def test_find_users_with_emails_hidden_matches_no_address_and_no_local_part(w: World) -> None:
+    await member(w, "a1", fullName="Ann Lee", email="zed@x.com")
+    assert {r["id"] for r in await w.p.find_users(w.org, "zed")} == {"a1"}              # the local part, while shown
+    assert await w.p.find_users(w.org, "ZED@x.com", match_email=False) == []
+    assert await w.p.find_users(w.org, "zed", match_email=False) == []
+    assert {r["id"] for r in await w.p.find_users(w.org, "ann", match_email=False)} == {"a1"}
+
+
 async def test_the_orgs_and_their_apps(w: World, org_ctx) -> None:
     await w.nodes("apps", {"_key": "off", "type": "SLACK", "isActive": False})
     await w.edge("orgAppRelation", ("organizations", w.org), ("apps", "off"))
@@ -199,6 +217,7 @@ async def test_the_app_user_links_include_guests_but_not_another_orgs_or_connect
     finally:
         org_context.pop(token)
     assert {link["id"]: link["sourceUserId"] for link in await w.p.get_app_user_links(w.org, APP)} == {"m": "src-m", "guest": "src-guest"}
+    assert {link["id"]: link["email"] for link in await w.p.get_app_user_links(w.org, APP)} == {"m": "m@x.com", "guest": "g@x.com"}
     assert {u["_key"] for u in await w.p.get_app_users(w.org, APP)} == {"m"}                                  # the members-only read is as it was
     assert await w.p.get_app_user_links(_org(), APP) == []
     token = org_context.push(None)                                                                            # the other org's rows go too
@@ -367,7 +386,7 @@ CALLS = [
     ("delete_edges_to_groups", ("u", "users", "permission")), ("ensure_app_membership", ("u", "users", "c")),
     ("ensure_team_app_edge", ("c", "o")), ("upsert_authenticated_as", ("a", "b", "c", "o")), ("remove_authenticated_as", ("c",)),
     ("get_user_apps", ("u",)),
-    ("add_user_to_all_team", ("o", "u")), ("ensure_all_team_with_users", ("o",)), ("check_api_toolset_in_use", ("i",)), ("check_mcp_instance_in_use", ("i",)),
+    ("add_user_to_all_team", ("o", "u")), ("ensure_all_team_with_users", ("o",)), ("check_api_toolset_in_use", ("i",)), ("check_mcp_instance_in_use", ("i",)), ("get_agents_using_mcp_instance", ("i", "o")),
     ("check_toolset_instance_in_use", ("i",)), ("check_connector_name_uniqueness", ("n", "team", "o", "u", "apps")),
     ("count_connector_instances_by_scope", ("apps", "team")),
     ("get_agent", ("a",)), ("get_agents_by_model_key", ("o", "m")), ("get_agents_by_web_search_provider", ("o", "p")),
@@ -558,10 +577,9 @@ async def test_a_user_withdrawn_with_their_grants_reads_nothing_even_through_the
     assert targets == {"records/elsewhere", f"teams/all_{w.org}"}
 
 
-async def test_opening_the_app_to_the_org_team_first_takes_the_grants_left_on_unlinked_users(w: World) -> None:
-    """``open_app_to_org_team``: an org user the connector does not link loses the grants still naming them before
-    the All team passes the gate (they would read through it otherwise); a linked user keeps theirs; a grant left
-    on an unlinked user after the gate opened goes with the next call."""
+async def test_withdrawing_the_org_team_from_the_app_leaves_unlinked_users_nothing(w: World) -> None:
+    """An All-team edge an earlier release opened for content a source shows to anyone: while it stands, a user with no
+    account in the source reads the ORG grant and any grant left on them; once withdrawn, only a linked user reads."""
     import logging
     from unittest.mock import AsyncMock, MagicMock
 
@@ -572,9 +590,11 @@ async def test_opening_the_app_to_the_org_team_first_takes_the_grants_left_on_un
 
     await member(w, "m", userId="um", email="m@x.com", isActive=True)
     await member(w, "s", userId="us", email="s@x.com", isActive=True)
-    await w.nodes("records", rec("hers"), rec("left"))
+    await w.nodes("organizations", {"_key": w.org})
+    await w.nodes("records", rec("hers"), rec("left"), rec("public"))
     await w.edge("permission", ("users", "m"), ("records", "hers"), type="USER", role="READER")
     await w.edge("permission", ("users", "s"), ("records", "left"), type="USER", role="READER")
+    await w.edge("permission", ("organizations", w.org), ("records", "public"), type="ORG", role="READER")
     await w.nodes("teams", {"_key": f"all_{w.org}"})
     for who in ("m", "s"):
         await w.member(who, f"all_{w.org}", coll="teams")
@@ -584,18 +604,52 @@ async def test_opening_the_app_to_the_org_team_first_takes_the_grants_left_on_un
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     await processor.on_new_app_users([app_user("m@x.com", "m")])
 
-    await processor.open_app_to_org_team(APP)
-    assert await w.allowed("m", "hers") == {"hers"}
-    assert await w.allowed("s", "left") == set()                           # through the team, but the stale grant went
-    assert await w.p.get_edge(f"all_{w.org}", "teams", APP, "apps", "userAppRelation")
+    await processor.ensure_team_app_edge(APP)                               # as an earlier release left it
+    assert await w.allowed("s", "left", "public") == {"left", "public"}
 
-    await w.edge("permission", ("users", "s"), ("records", "left"), type="USER", role="READER")
-    await processor.open_app_to_org_team(APP)                                # already open: the stale grant still goes
-    assert await w.allowed("s", "left") == set()
-    assert await w.allowed("m", "hers") == {"hers"}
     await processor.withdraw_team_app_edge(APP)
     assert not await w.p.get_edge(f"all_{w.org}", "teams", APP, "apps", "userAppRelation")
-    assert await w.allowed("m", "hers") == {"hers"}
+    assert await w.allowed("s", "hers", "left", "public") == set()
+    assert await w.allowed("m", "hers", "left", "public") == {"hers", "public"}
+    await processor.withdraw_team_app_edge(APP)                               # nothing left to withdraw: no error
+    assert await w.allowed("m", "hers", "public") == {"hers", "public"}
+
+
+async def test_the_configuring_user_reads_through_the_source_account_only_while_it_is_linked(w: World) -> None:
+    """The user who configured a connector reads what its source account reads (``authenticatedAs``). The account's grant is
+    written by the processor, as a sync writes it: on the account's user, or on its SourceAccount with the source-account
+    writers on. Once the account is withdrawn with its grants, the link alone still passes the gate to the ORG grant, except
+    with the writers on, where a withdrawn account links nobody. Removing the link, as the Jira Cloud sync does once the
+    account is ineligible, leaves them nothing."""
+    await w.nodes("organizations", {"_key": w.org})
+    await member(w, "admin", userId="u-admin", email="admin@x.com", isActive=True)
+    await member(w, "sa", userId="u-sa", email="sa@x.com", isActive=False)
+    await w.nodes("records", rec("public"))
+    await w.edge("permission", ("organizations", w.org), ("records", "public"), type="ORG", role="READER")
+    processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p),
+                                            InMemoryConfigService())      # empty: no one listed
+    processor.org_id = w.org
+    processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
+    await processor.on_new_app_users([app_user("sa@x.com", "sa")])
+    space = RecordGroup(org_id=w.org, name="Project", external_group_id="project-1", connector_name=Connectors.JIRA, connector_id=APP,
+                        group_type=RecordGroupType.DRIVE, inherit_permissions=False)
+    await processor.on_new_record_groups([(space, [])])
+    own = FileRecord(id=str(uuid.uuid4()), org_id=w.org, record_name="own", record_type=RecordType.FILE,
+                     record_group_type=RecordGroupType.DRIVE.value, external_record_group_id="project-1", external_record_id="own-1",
+                     version=0, origin=OriginTypes.CONNECTOR.value, connector_name=Connectors.JIRA, connector_id=APP, is_file=True,
+                     extension="pdf", mime_type="application/pdf", inherit_permissions=False, rewrite_permissions=True)
+    await processor.on_new_records([(own, [Permission(email="sa@x.com", external_id="src-sa", type=PermissionType.READ,
+                                                      entity_type=EntityType.USER)])])
+    assert await w.allowed("admin", own.id, "public") == set()
+
+    await processor.link_authenticator_to_source_user(APP, "u-admin", "sa@x.com", "src-sa", Connectors.JIRA, presence=Presence.UNKNOWN)
+    assert await w.allowed("admin", own.id, "public") == {own.id, "public"}
+    assert await processor.get_linked_source_user_id(APP, "u-admin") == "src-sa"      # the account the link points at
+    await processor.withdraw_app_user_access(APP, [app_user("sa@x.com", "sa")], drop_grants=True)
+    accounts_on = os.environ.get("PERM_SOURCE_ACCOUNTS") == "1"
+    assert await w.allowed("admin", own.id, "public") == (set() if accounts_on else {"public"})   # a withdrawn account links nobody
+    await processor.unlink_authenticator(APP)
+    assert await w.allowed("admin", own.id, "public") == set()
 
 
 async def test_a_link_written_in_an_open_transaction_is_read_inside_it(w: World) -> None:

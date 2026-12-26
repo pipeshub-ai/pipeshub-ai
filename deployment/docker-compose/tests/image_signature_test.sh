@@ -27,7 +27,7 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
 eval "$(grep -E '^(PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_file_set pin_release_images; do
+for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_assignments env_copy_left write_env_file persist_env_var env_file_set pin_release_images; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 info() { printf '  > %s\n' "$*"; }; success() { printf '  + %s\n' "$*"; }
@@ -149,7 +149,7 @@ proxy_block="$(awk '/^  docker-socket-proxy:/{g=1;next} g&&/^  [a-z]/{exit} g{pr
 check "the proxy holds the firewall helper to the pinned sandbox" "$proxy_block" 'SANDBOX_DOCKER_IMAGE: ${PIPESHUB_SANDBOX_PINNED:-${SANDBOX_DOCKER_IMAGE:-pipeshubai/pipeshub-sandbox:${IMAGE_TAG:-latest}}}'
 inner="$(cat "$INSTALLER")"
 check "the installer pins after every prebuilt pull" "$inner" 'pin_release_images "$_DO_PULL"'
-check "the pull fetches the tag, not an old pin" "$inner" $'# The pull must fetch the tag, not the digest an earlier run pinned.\n  env_file_set PIPESHUB_APP_PINNED ""'
+check "the pull fetches the tag, not an old pin" "$inner" $'# The pull must fetch the tag, not the digest an earlier run pinned.\n    env_file_set PIPESHUB_APP_PINNED ""'
 
 if [[ "${IMAGE_SIG_LIVE:-}" == 1 ]]; then
   echo "== Live: a throwaway key, a local registry, a signed and a re-tagged unsigned image =="

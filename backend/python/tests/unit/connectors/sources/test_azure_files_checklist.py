@@ -339,6 +339,26 @@ class TestEndpoint:
         ), pytest.raises(ConnectorInitError, match="Could not resolve"):
             await self._init(self._conn("https://nope.example"))
 
+    async def test_team_endpoint_follows_the_deployment_rule(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A team connector may use a private endpoint while the deployment allows it, as its
+        client's guarded transport does; loopback and metadata never, and a personal one never."""
+        def team(url: str) -> AzureFilesConnector:
+            conn = self._conn(url)
+            conn.scope = "team"
+            return conn
+
+        monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
+        assert await self._init(team("https://10.0.0.5")) is True
+        for url in ("https://127.0.0.1:8443", "https://169.254.169.254"):
+            with pytest.raises(ConnectorInitError, match="not allowed"):
+                await self._init(team(url))
+        with pytest.raises(ConnectorInitError, match="not a public address"):
+            await self._init(self._conn("https://10.0.0.5"))
+
+        monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
+        with pytest.raises(ConnectorInitError, match="not allowed"):
+            await self._init(team("https://10.0.0.5"))
+
 
 # ---------------------------------------------------------------------------
 # §4.1: a refused credential while opening a file asks the user to reconnect

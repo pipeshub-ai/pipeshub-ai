@@ -199,6 +199,10 @@ async def test_the_details_name_the_record_the_best_role_and_the_collection(w: W
     assert (await w.p.check_record_access_with_details("uid-v", w.org, "open1"))["permissions"][0]["relationship"] == "READER"      # the connector item: read access
     kb = await w.p.check_record_access_with_details("uid-kbu", w.org, "k1")
     assert kb["knowledgeBase"] == {"id": "kb1", "name": "KB1", "orgId": w.org} and kb["permissions"][0]["relationship"] == "WRITER"
+    assert kb["folder"] is None
+    await w.nodes("records", {"_key": "fold", "recordName": "Folder", "connectorId": "kb1", "connectorName": "KB"})
+    await w.child(("records", "fold"), ("records", "k1"))
+    assert (await w.p.check_record_access_with_details("uid-kbu", w.org, "k1"))["folder"] == {"id": "fold", "name": "Folder"}
     assert await w.p.check_record_access_with_details("uid-gm", _org(), "open1") is None
     assert await w.p.check_record_access_with_details("uid-gm", w.org, "missing") is None
     assert await w.p.check_record_access_with_details("uid-gm", w.org, "stub") is None                        # a placeholder is not a record to open

@@ -45,6 +45,7 @@ from app.utils.chat_helpers import count_tokens_text
 from app.utils.cpu_offload import offload_if_large
 from app.utils.llm import LLMNotConfiguredError, get_llm_for_role
 from app.utils.run_model_scope import note_records_read
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.agents.actions.util.live_record import LiveCitations
@@ -339,7 +340,7 @@ class FileContentParser:
         try:
             all_rows = parser.read_raw_rows(io.StringIO(decode_text(raw)))
         except Exception as exc:
-            self._logger.warning("Unexpected error parsing %s: %s", file_name, exc)
+            self._logger.warning("Unexpected error parsing %s: %s", file_name, error_text(exc))
             raise
 
         if not all_rows:

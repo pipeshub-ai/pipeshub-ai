@@ -16,6 +16,7 @@ import {
   SharedCitationService,
 } from '../application/shared-citations';
 import { SharedArtifactService } from '../application/shared-artifacts';
+import { hiddenRunEvents, OwnRunViews } from '../application/own-answers';
 import {
   ConversationReader,
   RunConversationView,
@@ -47,8 +48,10 @@ import {
 import { ChildInteractions, StateFrame } from './child-interactions';
 import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
-import { RunProjector } from './run-projector';
+import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { conversationLink } from '../domain/run-end-notice';
 import {
   RunJournalFollowing,
@@ -80,6 +83,8 @@ import {
  */
 
 const HEARTBEAT_MS = 15_000;
+/** Unsent bytes at which a client counts as not keeping up. One catch-up burst alone fills Node's socket buffer. */
+const MAX_UNSENT_BYTES = 1024 * 1024;
 const ARTIFACT_PRESENTED = 'x.pipeshub.artifact.presented';
 
 const TERMINAL_EVENTS = new Set([
@@ -90,7 +95,7 @@ const TERMINAL_EVENTS = new Set([
 ]);
 
 export interface FrameSink {
-  /** False when the client is not keeping up (Node's socket buffer is full). */
+  /** False when Node's socket buffer is full; `pending` says by how much. */
   write(chunk: string): boolean;
   end(): void;
   onDrain(listener: () => void): void;
@@ -138,6 +143,8 @@ export interface RunStreamServiceOptions {
   spend?: RunSpendReader;
   /** The least time between two pushed spend reads (`COST_PUSH_MIN_MS`). */
   costPushMs?: number;
+  /** Whether a finished run still shows its actor its answer; absent: a replay shows it whatever the chat hides. */
+  ownRuns?: Pick<OwnRunViews, 'hidden'>;
 }
 
 export class RunStreamService {
@@ -154,8 +161,10 @@ export class RunStreamService {
   private readonly runJournal: RunJournalReader;
   private readonly spend: RunSpendReader | null;
   private readonly costPushMs: number | undefined;
+  private readonly ownRuns: Pick<OwnRunViews, 'hidden'> | null;
 
   constructor(options: RunStreamServiceOptions) {
+    this.ownRuns = options.ownRuns ?? null;
     this.journal = options.journal;
     this.journals = options.journals;
     this.tail = options.tail;
@@ -198,6 +207,7 @@ export class RunStreamService {
     runJournal: RunJournalReader;
     spend: RunSpendReader | null;
     costPushMs: number | undefined;
+    ownRuns: Pick<OwnRunViews, 'hidden'> | null;
   } {
     return {
       journal: this.journal,
@@ -213,6 +223,7 @@ export class RunStreamService {
       runJournal: this.runJournal,
       spend: this.spend,
       costPushMs: this.costPushMs,
+      ownRuns: this.ownRuns,
     };
   }
 }
@@ -256,9 +267,15 @@ class RunStream implements StreamHandle {
    * owner): null while the run is still going, whose tools just read it with the owner's permission.
    */
   private owner: OwnerRecords | null = null;
+  /** Whether this stream's reader may see the run's measurement frames; null until a journal read carries one. */
+  private measurementFrames: boolean | null = null;
   /** What the run's calls read, and the sources the owner's access was decided on. */
   private readonly ownerReads = new RunReads();
   private readonly ownerSources = new Map<string, CheckedSource>();
+  /** The run has ended and its actor's chat hides its answer: only its ending is sent. */
+  private answerHidden: boolean | null = null;
+  /** The answer was judged after the run ended, which is the last time. */
+  private endJudged = false;
   /** A shared view's access to the answer, decided with the finished conversation. */
   private answer: AnswerAccess = 'undecided';
   /** The finished conversation, as the watcher may read it. */
@@ -372,11 +389,77 @@ class RunStream implements StreamHandle {
   }
 
   /** A shared view's access to what `events` cite and present is decided before any of them is projected. */
-  private async decided(events: JournalEvent[]): Promise<JournalEvent[]> {
+  private async decided(read: JournalEvent[]): Promise<JournalEvent[]> {
+    const wasHidden = this.answerHidden === true;
+    const isHidden = await this.ownAnswerHidden(
+      read.some(
+        (event) =>
+          event.runId === this.request.run.runId &&
+          TERMINAL_EVENTS.has(event.type),
+      ),
+    );
+    if (isHidden && !wasHidden) await this.refoldHidden();
+    const events = isHidden ? hiddenRunEvents(read) : read;
     await this.decideOwnerRecords(events);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
+    await this.decideMeasurementFrames(events);
     return events;
+  }
+
+  /** What was projected before the answer was hidden is in no frame after it: the last one repeats the whole answer. */
+  private async refoldHidden(): Promise<void> {
+    const projector = this.projector as RunProjector | undefined;
+    const through = projector?.journalSeq ?? 0;
+    if (projector === undefined || through === 0) return;
+    const sent = await this.readRunJournal(this.request.run.runId, 0);
+    projector.refold(
+      hiddenRunEvents(sent.filter((event) => event.seq <= through)),
+    );
+  }
+
+  /**
+   * Decided before anything of the run is projected. A run still going hides nothing, so a stream opened on one
+   * decides again when a read brings the run's end (`ended`), before anything of that read is sent.
+   */
+  private async ownAnswerHidden(ended = false): Promise<boolean> {
+    const { run, audience } = this.request;
+    const over = ended || TERMINAL_RUN_STATUSES.has(run.status);
+    if (this.answerHidden === null || (over && !this.endJudged)) {
+      this.answerHidden =
+        audience !== 'shared' &&
+        this.deps.ownRuns !== null &&
+        over &&
+        (await this.deps.ownRuns.hidden(
+          TERMINAL_RUN_STATUSES.has(run.status)
+            ? run
+            : { ...run, status: 'completed' },
+        ));
+      this.endJudged = over;
+    }
+    return this.answerHidden;
+  }
+
+  /**
+   * The run's measurement frames go to a reader who may see them now, by their stored record, whoever admitted the
+   * run: asked once, when a read first brings one. Another audience never reads them (`audiences.ts`).
+   */
+  private async decideMeasurementFrames(
+    events: readonly JournalEvent[],
+  ): Promise<void> {
+    const run = this.request.run;
+    if (this.measurementFrames !== null || this.request.audience !== 'owner')
+      return;
+    if (
+      !events.some(
+        (e) => e.runId === run.runId && e.type === TELEMETRY_RECORDED,
+      )
+    )
+      return;
+    this.measurementFrames = await mayReceiveMeasurementFrames({
+      userId: this.request.viewerId ?? run.actorId,
+      orgId: run.orgId,
+    });
   }
 
   /**
@@ -529,7 +612,7 @@ class RunStream implements StreamHandle {
     const owner = conversation['initiator'];
     const foreign = (
       (conversation['messages'] ?? []) as Array<Record<string, unknown>>
-    ).filter((row) => String(row['senderId'] ?? owner) !== userId);
+    ).filter((row) => String(writerOf(row) ?? owner) !== userId);
     const decided = this.deps.sharedCitations.checksRecords();
     const viewer = {
       authorization: this.request.authorization,
@@ -572,7 +655,9 @@ class RunStream implements StreamHandle {
         ).map((row) => byRow.get(row) ?? row),
       },
       {
-        ...(shared ? {} : { ownAnswer: run.runId }),
+        ...(shared || (await this.ownAnswerHidden())
+          ? {}
+          : { ownAnswer: run.runId }),
         citationsDecided: decided,
         checkFailed,
       },
@@ -648,7 +733,8 @@ class RunStream implements StreamHandle {
     let busCursor = '';
     let livebus: 'redis' | 'none' | 'unavailable' =
       this.deps.liveBus === null ? 'none' : 'redis';
-    if (this.deps.liveBus !== null) {
+    // The retained deltas are the answer's text: none when the chat hides it.
+    if (this.deps.liveBus !== null && !(await this.ownAnswerHidden())) {
       try {
         const read = await this.deps.liveBus.read(run.runId);
         retained = read.deltas;
@@ -713,7 +799,11 @@ class RunStream implements StreamHandle {
         ...(this.request.title !== undefined
           ? { title: this.request.title }
           : {}),
-        goal: run.input?.query ?? '',
+        // A child's goal was written by the run that asked it, from what that one read: hidden with its answer.
+        goal:
+          this.answerHidden === true && run.parent !== undefined
+            ? ''
+            : (run.input?.query ?? ''),
         audience: this.request.audience,
         // Only the owner's own client words a failure itself; every other audience keeps the legacy frame.
         ...(this.request.frames !== undefined &&
@@ -728,6 +818,7 @@ class RunStream implements StreamHandle {
         owner: () => this.owner,
         artifacts: () => this.artifacts,
         answer: () => this.answer,
+        measurementFrames: () => this.measurementFrames === true,
       },
       resumeAfter,
       {
@@ -963,8 +1054,8 @@ class RunStream implements StreamHandle {
   }
 
   private onDeltas(deltas: LiveDelta[]): void {
-    // A queued rebuild re-reads everything retained, these included.
-    if (this.resyncing) return;
+    // A queued rebuild re-reads everything retained, these included. A hidden answer's words are never sent.
+    if (this.resyncing || this.answerHidden === true) return;
     for (const delta of deltas) {
       if (this.congested) {
         this.resync();
@@ -1055,7 +1146,11 @@ class RunStream implements StreamHandle {
   private write(frame: ProjectedFrame): void {
     this.frames += 1;
     this.lastSentId = frame.id;
-    if (!this.sink.write(formatSseFrame(frame))) this.congested = true;
+    if (
+      !this.sink.write(formatSseFrame(frame)) &&
+      this.sink.pending >= MAX_UNSENT_BYTES
+    )
+      this.congested = true;
   }
 
   /** D-MCP-ASK, D-SLACK-ASK: an audience that cannot show a card ends its stream where the run waits on one. */

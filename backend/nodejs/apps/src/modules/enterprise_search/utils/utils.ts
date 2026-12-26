@@ -63,10 +63,13 @@ import {
   type ConversationListFilter,
   type ConversationListPart,
   type EditionRowFilter,
+  type IdleRunSession,
   type MessageDto,
   type TurnSessionPatch,
   type NewMessage,
   type NewSessionError,
+  type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -88,8 +91,10 @@ import { Response } from 'express';
 import { AccessView } from '../services/conversation/domain/types';
 import {
   conversationExtensions,
+  extensionRelays,
   PreviousToolResult,
   viewMessages,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import {
   LeaseHandle,
@@ -97,6 +102,7 @@ import {
 } from '../services/conversation/turn/run-lease';
 import {
   inShortTransaction,
+  sentRunId,
   stampTurnRow,
   TurnRun,
   turnWrite,
@@ -126,7 +132,10 @@ import {
 } from './chat-error-messages';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { toPlain } from '../../../libs/repositories/plain';
-import { storedCitationMetadata } from '../../../libs/repositories/conversation/stored-shapes';
+import {
+  storedCitationContent,
+  storedCitationMetadata,
+} from '../../../libs/repositories/conversation/stored-shapes';
 import { toDriverId } from '../../../libs/repositories/mongo';
 import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
@@ -145,8 +154,13 @@ import { StreamRelay } from './relay-events';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
+import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
 type ICitation = IAIResponse['citations'][number];
@@ -205,13 +219,20 @@ export const buildUserQueryMessage = (
   attachments?: IChatAttachmentRef[],
   command?: RunCommand,
   authorship?: UserQueryAuthorship,
+  reasoningEffort?: IAIModel['reasoningEffort'],
   // A question carries no citations, so the row suits both the conversation's and the repository's message types.
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
-  modelInfo: chatMode ? ({ chatMode } as IAIModel) : undefined,
+  modelInfo:
+    chatMode || reasoningEffort
+      ? (definedFields({
+          chatMode,
+          reasoningEffort: reasoningEffort || undefined,
+        }) as IAIModel)
+      : undefined,
   ...(attachments && attachments.length > 0 ? { attachments } : {}),
   ...(command !== undefined ? { command } : {}),
   ...definedFields(authorship),
@@ -347,6 +368,8 @@ export interface RunFailureFields {
   errorStop?: { scope: string; reason: string };
   /** WP-89: the failure as the typed outcome an answered run carries. */
   runOutcome?: OutcomeView;
+  /** What the run's tools read, when the row keeps answers the run gave before it failed. */
+  sourcesRead?: SourcesRead;
 }
 
 /** What a classic turn's failure adds to its error message: its code, and the label the AI backend sent with it. */
@@ -377,6 +400,7 @@ export const buildAIFailureResponseMessage = (
       : {}),
     ...(run?.errorStop !== undefined ? { errorStop: run.errorStop } : {}),
     ...(run?.runOutcome !== undefined ? { runOutcome: run.runOutcome } : {}),
+    ...(run?.sourcesRead !== undefined ? { sourcesRead: run.sourcesRead } : {}),
     ...(label && { provenance: label }),
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -441,7 +465,7 @@ export const sanitizeMessageForPersistence = (message: IMessage): IMessage =>
 /**
  * A row as it is written: no signed URL in any field, then sealed (sanitised answer text, a fresh `labelVer`, the
  * label bound to both). The label itself is kept whole: the signed-URL walk drops subtrees it cannot finish, and a
- * label is never stored cut. The durable path's writer stores its rows in this form too (`appendAccounted`).
+ * label is never stored cut. The durable path's writer stores its rows in this form too (`appendDurableRows`).
  */
 export const storedForm = (message: IMessage): IMessage => {
   const { provenance, labelHistory, ...rest } = message;
@@ -522,9 +546,10 @@ export const updateMessageById = async (
 
 /**
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
- * `content` changes, and `attachments` when the edit replaced them (omitted keeps the stored files); mentions and seq
+ * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -532,15 +557,17 @@ export const updateUserQueryContent = (
   sessionId: { toString(): string } | string,
   orgId: { toString(): string } | string,
   tx?: Tx | null,
-  attachments?: IChatAttachmentRef[],
+  files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
     String(orgId),
     String(sessionId),
     content,
-    attachments,
+    files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -648,6 +675,9 @@ export const getMessages = async (
     sort?: 1 | -1;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** See `ConversationRepository.listMessages`. */
+    withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
@@ -662,6 +692,8 @@ export const getMessages = async (
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
       withLabels: options.withLabels,
+      withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,
@@ -806,7 +838,10 @@ export const redactRunConversationFor = async (
         userId,
       ),
     }),
-    messages: await withShownProvenance(appConfig, viewer, rows, settled),
+    messages: viewWriters(
+      await withShownProvenance(appConfig, viewer, rows, settled),
+      userId,
+    ),
   };
 };
 
@@ -839,6 +874,27 @@ export const ownerIdOf = (session: unknown): string | undefined => {
  * `viewerId` is who the response goes to: each message passes through the message view extension for that viewer,
  * and the conversation through the conversation view unless `asStored` (a detail or list that shapes it itself).
  */
+/** The author the memory parts registry keeps for a copied turn is the registry's alone: never in a response. */
+const withoutPartAuthor = (
+  message: Record<string, unknown>,
+): Record<string, unknown> => {
+  const metadata = message.metadata;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    !(PART_AUTHOR_FIELD in metadata)
+  )
+    return message;
+  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+    string,
+    unknown
+  >;
+  const { metadata: _metadata, ...without } = message;
+  return Object.keys(kept).length > 0
+    ? { ...without, metadata: kept }
+    : without;
+};
+
 export const attachMessages = (
   session: any,
   messages: any[],
@@ -862,8 +918,9 @@ export const attachMessages = (
         orgId,
         seq,
         changeRev: _changeRev,
-        ...rest
+        ...stored
       } = message as Record<string, unknown>;
+      const rest = withoutPartAuthor(stored);
       const shaped =
         rest.parts === undefined
           ? rest
@@ -945,13 +1002,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
           ),
         }
       : judged;
-  return withViewerSources(
+  const sourced = await withViewerSources(
     shown,
     viewer,
     Array.isArray(conversation.messages)
       ? (conversation.messages as object[])
       : undefined,
   );
+  return Array.isArray(sourced.messages)
+    ? {
+        ...sourced,
+        messages: viewWriters(sourced.messages as object[], viewer.userId),
+      }
+    : sourced;
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -1218,6 +1281,12 @@ const errorDetailOf = (data: IAIResponse): Pick<IMessage, 'errorDetail'> =>
     ? { errorDetail: data.errorDetail.trim().slice(0, ERROR_DETAIL_MAX_LENGTH) }
     : {};
 
+/** A completion replayed from a journal whose answer a record redaction removed (`sourceRemoved`), kept for the notice. */
+const sourceRemovedOf = (
+  data: Record<string, unknown>,
+): { sourceRemoved?: true } =>
+  data.sourceRemoved === true ? { sourceRemoved: true } : {};
+
 export const buildAIResponseMessage = (
   aiResponse: AIServiceResponse<IAIResponse>,
   // Saved citation documents, or the repository's (the harness's writers): each answer row names them by id as given.
@@ -1229,11 +1298,13 @@ export const buildAIResponseMessage = (
   // an empty answer is valid there (see AnswerFinalizer's cancelled branch).
   // `waiting_input` is the ask_user_question pause: the card is the turn,
   // not a prose answer.
-  // WP-89: a run whose outcome the web app words (a file it still owes, nothing gathered) may have no prose.
+  // WP-89: a run whose outcome the web app words (a file it still owes, nothing gathered) may have no prose, nor one
+  // whose answer a record redaction removed (`sourceRemoved`).
   const allowsEmptyAnswer =
     data?.status === 'stopped' ||
     data?.status === 'waiting_input' ||
-    data?.runOutcome !== undefined;
+    data?.runOutcome !== undefined ||
+    (data as { sourceRemoved?: unknown } | undefined)?.sourceRemoved === true;
   if (!data || (!data.answer && !allowsEmptyAnswer)) {
     throw new InternalServerError('AI response must include an answer');
   }
@@ -1263,6 +1334,7 @@ export const buildAIResponseMessage = (
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
     ...notFoundOf(data as unknown as Record<string, unknown>),
     ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    ...sourceRemovedOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
         question: q.question,
@@ -1283,6 +1355,14 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
+  // An answer to a limited token says so, or that token could not read back one that names no source. What its run
+  // read stays not known for everyone else when the service said nothing of it.
+  const within = requestKnowledgeLimit();
+  if (within !== undefined)
+    message.sourcesRead = {
+      ...(message.sourcesRead ?? { recordIds: [], complete: false }),
+      within,
+    };
 
   // Include referenceData if present (IDs for follow-up queries)
   // This stores technical IDs that were in the response for later reference
@@ -1482,8 +1562,11 @@ const turnAskToolResults = (
   return askResultsForTurn(messages, botIndex);
 };
 
-/** Why a history turn is not a whole answer: the user stopped it, or the turn failed before one. */
-type HistoryTurnStatus = 'stopped' | 'failed';
+/**
+ * Why a history turn is not a whole answer: the user stopped it, the turn failed before one, or the answer was removed
+ * because a file it used was deleted (`sourceRemoved`).
+ */
+type HistoryTurnStatus = 'stopped' | 'failed' | 'source_removed';
 
 /** One turn of the history sent to the AI service; a type alias, not an interface, so it stays assignable to a plain record. */
 export type HistoryTurn = {
@@ -1505,12 +1588,16 @@ const historyTurn = (
   parts: IMessagePart[] | undefined,
   askResults: PreviousToolResult[] = [],
 ): HistoryTurn => {
+  // Its text went with the deleted file: the AI service says so in its place, never as an empty answer, and is given
+  // nothing of how it was made.
+  const removed =
+    msg.messageType === 'bot_response' && msg.sourceRemoved === true;
   const toolResults =
-    msg.messageType === 'bot_response'
+    msg.messageType === 'bot_response' && !removed
       ? [...toolResultsFromParts(parts), ...askResults]
       : [];
   return {
-    content: msg.content,
+    content: removed ? '' : msg.content,
     role: msg.messageType,
     // Whose turn it is when not the owner's (SS2): history read for another
     // actor stubs it.
@@ -1523,7 +1610,8 @@ const historyTurn = (
         attachments: msg.attachments,
       }),
     // Include referenceData for follow-up queries (IDs from tool responses)
-    ...(msg.referenceData &&
+    ...(!removed &&
+      msg.referenceData &&
       msg.referenceData.length > 0 && {
         referenceData: msg.referenceData,
       }),
@@ -1534,6 +1622,7 @@ const historyTurn = (
     // A reply the user stopped did not finish its card's work, so the card can be answered again.
     ...(msg.messageType === 'bot_response' &&
       msg.status === 'stopped' && { status: 'stopped' }),
+    ...(removed && { status: 'source_removed' }),
     // Which model wrote each answer, for the AI service.
     ...(msg.messageType === 'bot_response' &&
       msg.modelInfo?.modelKey && {
@@ -1732,7 +1821,8 @@ const checkedHistoryTurns = (
  * It is sent as an answer with `status: 'failed'`: dropped, its question
  * replayed as still open, and providers that merge consecutive user turns
  * joined it to the current question. An answer the user stopped carries
- * `status: 'stopped'`. The AI service renders both as short markers.
+ * `status: 'stopped'`, and one removed because a file it used was deleted `status: 'source_removed'` with no content.
+ * The AI service renders each as a short marker.
  */
 export const formatPreviousConversations = (
   messages: IMessage[],
@@ -2448,13 +2538,14 @@ export const buildFiltersMetadata = (
         sortBy: {
           values: ['createdAt', 'messageType', 'content'],
           default: 'createdAt',
-          description: 'Field to sort messages by',
+          description:
+            'Field to sort the page by; createdAt keeps the stored order',
           current: sortOptions?.field || 'createdAt',
         },
         sortOrder: {
           values: ['asc', 'desc'],
           default: 'desc',
-          description: 'Sort order for messages',
+          description: 'Accepted, but it does not reorder the page',
           current: sortOptions?.direction === 1 ? 'asc' : 'desc',
         },
       },
@@ -2462,15 +2553,20 @@ export const buildFiltersMetadata = (
   };
 };
 
+/**
+ * `messages`, a page in stored order, as the client asked. By time is the stored order: a copy keeps its originals'
+ * times, but the stand-in for another person's turn has the copy's own, so their times can't be compared.
+ */
 export const sortMessages = (
   messages: IMessageDocument[],
   sortOptions: { field: keyof IMessage },
 ) => {
+  if (sortOptions.field === 'createdAt') return [...messages];
   return [...messages].sort((a, b) => {
-    if (sortOptions.field === 'createdAt') {
-      return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
-    }
-    return String(a[sortOptions.field]) > String(b[sortOptions.field]) ? 1 : -1;
+    // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
+    const text = (v: unknown): string =>
+      typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
+    return text(a[sortOptions.field]) > text(b[sortOptions.field]) ? 1 : -1;
   });
 };
 
@@ -2545,16 +2641,18 @@ const savedCitationOf = (citation: ICitation, orgId: string): CitationDto => {
     chunkIndex: citation.chunkIndex ?? 0,
     citationType: citation.citationType,
   };
+  const withOrg = {
+    ...fields,
+    metadata: {
+      ...(citation.metadata as unknown as Record<string, unknown>),
+      orgId,
+    },
+  };
   return {
     _id: newObjectId(),
     ...fields,
-    metadata: storedCitationMetadata({
-      ...fields,
-      metadata: {
-        ...(citation.metadata as unknown as Record<string, unknown>),
-        orgId,
-      },
-    }),
+    content: storedCitationContent(withOrg),
+    metadata: storedCitationMetadata(withOrg),
   };
 };
 
@@ -2601,6 +2699,7 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
+    isTemporary: conversation.isTemporary === true ? true : undefined,
     messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
       (message) => ({
         ...withoutLabelFields(message),
@@ -2892,8 +2991,10 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
-    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6). A write the store refused (the chat
+    // was deleted while its answer streamed) is WARNING, as any 4xx-class failure; only our own failure is ERROR.
+    const level =
+      error instanceof LeaseLostError ? 'info' : levelFor(classifyError(error));
     logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
@@ -2992,9 +3093,10 @@ export const addErrorToConversation = (
 };
 
 /** How often an open AI stream refreshes its run's activity, well inside the window after which a run counts as crashed. */
-const RUN_HEARTBEAT_MS = 60 * 1000;
+export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 
@@ -3032,7 +3134,7 @@ export const releaseRun = async (
 /**
  * Keeps `lastActivityAt` fresh while a run's AI stream is open, so a long
  * answer, or a run whose browser left, is never mistaken for a crashed one by
- * `reserveRun`. Stops by itself when the stream closes, however it ends. Pass
+ * `reserveRun` or `failInterruptedRun`. Stops by itself when the stream closes, however it ends. Pass
  * the reservation's `runId` where there is one so a superseded run's beats
  * cannot touch the thread. Does nothing for a run that holds a lease: the
  * lease has its own heartbeat, and a second one would rewrite the session
@@ -3044,7 +3146,24 @@ export const keepRunAlive = (
   runId?: string,
   lease?: LeaseHandle,
 ): void => {
-  if (lease) return;
+  stream.once('close', startHeartbeat(sessionId, runId, lease));
+};
+
+/** `keepRunAlive` for the time `work` takes: opening the AI stream, or an answer that is not streamed. */
+export const aliveDuring = <T>(
+  work: Promise<T>,
+  sessionId: { toString(): string } | string,
+  runId?: string,
+  lease?: LeaseHandle,
+): Promise<T> => work.finally(startHeartbeat(sessionId, runId, lease));
+
+/** Starts a run's heartbeat; call the returned function to end it. */
+const startHeartbeat = (
+  sessionId: { toString(): string } | string,
+  runId?: string,
+  lease?: LeaseHandle,
+): (() => void) => {
+  if (lease) return () => undefined;
   const timer = setInterval(() => {
     void (async () => {
       try {
@@ -3058,9 +3177,9 @@ export const keepRunAlive = (
     })();
   }, RUN_HEARTBEAT_MS);
   timer.unref();
-  stream.once('close', () => {
+  return () => {
     clearInterval(timer);
-  });
+  };
 };
 
 interface FailedTurnOptions {
@@ -3152,8 +3271,8 @@ const persistFailedTurn = async (
       conversationId: conversation._id,
     });
   } catch (error: unknown) {
-    // Each family keeps the line its own mark function has always logged.
-    logger.error(
+    // Each family keeps the line its own mark function has always logged, at its class's level.
+    logger[levelFor(classifyError(error))](
       options.agent
         ? 'Failed to mark agent conversation as failed'
         : 'Error marking conversation as failed',
@@ -3192,6 +3311,67 @@ export const markConversationFailed = (
     run,
     provenance,
   });
+
+/**
+ * Marks a chat whose run died without saying so (the process was killed, or its failure could not be saved) as failed,
+ * unless it showed a sign of life after `lastActivityAt`; false then. The chat keeps its place in the lists.
+ */
+export const failInterruptedRun = async (
+  chat: IdleRunSession,
+): Promise<boolean> => {
+  const { id, orgId, lastActivityAt } = chat;
+  const repo = getConversationRepository();
+  const [row] = await repo.listMessages(id, {
+    orgId,
+    order: 'desc',
+    limit: 1,
+  });
+  const last = row?.dto;
+  const asker = last?.requestedBy ?? last?.authorUserId ?? chat.userId;
+  const failReason = CHAT_ERROR_MESSAGES.interrupted;
+  const ownersTurn = asker === chat.userId;
+  return inShortTransaction(async (tx) => {
+    const failed = await repo.patchTurnSession(
+      id,
+      orgId,
+      {
+        status: CONVERSATION_STATUS.FAILED,
+        failedRunBy: asker,
+        lastActivityAt,
+        onlyIfIdleSince: lastActivityAt,
+        ...(ownersTurn && {
+          failReason,
+          appendError: {
+            ...buildSessionError(failReason, 'interrupted'),
+            requestedBy: asker,
+          },
+        }),
+      },
+      tx,
+    );
+    // A regeneration that died left the answer it was to replace: that one stays, and can be regenerated again.
+    const answered =
+      last?.messageType === 'bot_response' || last?.messageType === 'error';
+    if (failed && !answered) {
+      const inReplyTo =
+        last?.messageType === 'user_query' ? last._id : last?.inReplyTo;
+      await repo.appendMessages(
+        id,
+        orgId,
+        [
+          stampTurnRow(buildAIFailureResponseMessage(failReason), {
+            requestedBy: asker,
+            ...(inReplyTo && { inReplyTo }),
+            ...sentRunId(last),
+          }) as NewMessage,
+        ],
+        tx,
+        { keepActivity: true },
+      );
+    }
+    return failed;
+  });
+};
 
 /**
  * Persists the partial answer of a run Node gave up on: its browser went away
@@ -3273,9 +3453,32 @@ export const savePartialConversation = async (
 };
 
 /**
- * Replace a message (identified by its `_id`) with an error message — used
- * for regeneration. Positional (`messageIndex`) addressing no longer applies
- * once messages live in their own collection.
+ * Whether the row a regeneration writes over is an answer, which only a finished answer (or the user's Stop) may
+ * replace. An earlier failure is not one, nor is a stopped answer with nothing in it, which the chat does not show.
+ */
+export const holdsAnswer = async (
+  conversation: TurnSession,
+  messageId: StoredId,
+  tx?: Tx | null,
+): Promise<boolean> => {
+  const row = await getConversationRepository().findMessage(
+    String(conversation._id),
+    String(conversation.orgId),
+    String(messageId),
+    tx ?? undefined,
+  );
+  if (row?.messageType !== 'bot_response') return false;
+  return (
+    row.status !== 'stopped' ||
+    Boolean(row.content) ||
+    Boolean(row.parts?.length)
+  );
+};
+
+/**
+ * Records that a regeneration failed. The answer it was to replace stays as stored, and the failure is on the
+ * conversation only; a row that holds no answer (`holdsAnswer`) becomes the error message, under its own `_id`.
+ * Resolves to whether the answer stayed.
  */
 export const replaceMessageWithError = async (
   conversation: TurnSession,
@@ -3287,7 +3490,7 @@ export const replaceMessageWithError = async (
   metadata?: Map<string, any>,
   run?: TurnRun,
   provenance?: unknown,
-): Promise<void> => {
+): Promise<boolean> => {
   try {
     const errorsBefore = conversation.conversationErrors?.length ?? 0;
     const onConversation = failsOnConversation(run, conversation);
@@ -3331,18 +3534,22 @@ export const replaceMessageWithError = async (
       }),
       run,
     );
+    let kept = false;
     const saved = await turnWrite(run, session, async (dbSession) => {
-      const updatedMessage = await updateMessageById(
-        messageId,
-        conversation.orgId,
-        failedMessage,
-        dbSession,
-      );
-      if (!updatedMessage) {
-        logger.error(
-          'Failed to replace message with error: message not found',
-          { conversationId: conversation._id, messageId },
+      kept = await holdsAnswer(conversation, messageId, dbSession);
+      if (!kept) {
+        const updatedMessage = await updateMessageById(
+          messageId,
+          conversation.orgId,
+          failedMessage,
+          dbSession,
         );
+        if (!updatedMessage) {
+          logger.error(
+            'Failed to replace message with error: message not found',
+            { conversationId: conversation._id, messageId },
+          );
+        }
       }
       return patchTurnSession(conversation, patch, run, dbSession);
     });
@@ -3354,10 +3561,12 @@ export const replaceMessageWithError = async (
       });
     }
 
-    logger.debug('Message replaced with error', {
+    logger.debug('Failed regeneration recorded', {
       conversationId: conversation._id,
       messageId,
+      answerKept: kept,
     });
+    return kept;
   } catch (error: any) {
     logger.error('Error replacing message with error', {
       conversationId: conversation._id,
@@ -3639,9 +3848,7 @@ const regenerationRelays = new WeakMap<Response, StreamRelay>();
 const regenerationRelayFor = (res: Response): StreamRelay => {
   let relay = regenerationRelays.get(res);
   if (!relay) {
-    relay = new StreamRelay(
-      (name) => conversationExtensions().turns.toolCardFor(name) !== undefined,
-    );
+    relay = new StreamRelay(extensionRelays);
     regenerationRelays.set(res, relay);
   }
   return relay;
@@ -3699,9 +3906,12 @@ export const handleRegenerationStreamData = (
       metadata,
       run,
       provenance,
-    ).catch((error: unknown) => {
-      logger.error('Failed to replace message with error', { error });
-    });
+    ).then(
+      () => undefined,
+      (error: unknown) => {
+        logger.error('Failed to replace message with error', { error });
+      },
+    );
     trackWrite?.(write);
   };
 
@@ -4160,10 +4370,11 @@ export const handleRegenerationError = async (
   };
   let conversationForFrame: unknown;
   let replaced = false;
+  let kept = false;
 
   if (existingConversation && messageId) {
     try {
-      await replaceMessageWithError(
+      kept = await replaceMessageWithError(
         existingConversation,
         messageId,
         errorMessage,
@@ -4197,13 +4408,14 @@ export const handleRegenerationError = async (
         session,
       );
       if (conversationForFrame && reader) {
-        // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written.
+        // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written. An answer
+        // that stayed is an earlier run's, so it is checked like any other row.
         conversationForFrame = await conversationForViewer(
           reader.appConfig,
           viewerOf(reader.userId, reader.orgId),
           conversationForFrame,
           {
-            freshIds: [messageId],
+            ...(!kept && { freshIds: [messageId] }),
             ...(reader.identity !== undefined && {
               identity: reader.identity,
             }),

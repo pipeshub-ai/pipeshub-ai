@@ -56,6 +56,21 @@ def _behaviour(exc: BaseException | None = None, result: str = "ok"):  # noqa: A
     return go
 
 
+class _StatementClient:
+    """A client whose method takes its statement as ``query``, as the graph clients do."""
+
+    def __init__(self, logger: logging.Logger, behaviour) -> None:
+        self.logger, self.behaviour = logger, behaviour
+
+    @dql.query_logged("fakedb", "run", describe=fake.describe, skip=())
+    async def run(self, query: str, parameters: dict | None = None) -> str:
+        return await self.behaviour()
+
+
+async def statement_caller(client: _StatementClient, query: str, parameters: dict | None) -> str:
+    return await client.run(query, parameters)
+
+
 async def provider_method(client: fake.FakeClient) -> str:
     return await client.run()  # the line the record points at
 
@@ -199,6 +214,7 @@ class TestSlow:
         fields = log_record_fields(record)
         assert record.levelno == logging.WARNING and record.getMessage() == "db.query.slow"
         assert fields["threshold_ms"] == 500 and fields["duration_ms"] == 500 and "error_class" not in fields
+        assert fields["backend"] == "fakedb" and fields["db_system"] == "fakedb"
         assert fields["caller"] == "test_db_query_log.provider_method" and record.lineno == PROVIDER_LINE
 
     def test_a_slow_call_says_how_long_the_server_itself_took(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,6 +241,105 @@ class TestSlow:
         _clock(monkeypatch, 0.0, 0.9, 0.9)
         asyncio.run(provider_method(fake.FakeClient(logger, _behaviour())))
         assert "server_ms" not in log_record_fields(records[0])
+
+    def test_the_level_is_info_when_asked_for(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        monkeypatch.setenv("DB_SLOW_QUERY_LEVEL", "info")
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(provider_method(fake.FakeClient(logger, _behaviour())))
+        assert records[0].levelno == logging.INFO
+
+    def test_a_slow_call_names_its_statement_without_a_value(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The template and its fingerprint, the facts of the run the server spent longest on, and no literal or bound value."""
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        heavy = f"MATCH (n:Record {{orgId: $org}})\n  WHERE n.owner = '{SECRET}' AND n.size > 1234567 AND n.kind IN ['a', 'b'] RETURN n"
+
+        async def behaviour() -> str:
+            dql.note_statement_facts(700, rows=42, database="neo4j", query_type="r", available_ms=650, absent=None)
+            dql.note_server_ms(700)
+            dql.note_statement_facts(1, rows=0)  # a retry's faster run does not replace the facts of the slow one
+            dql.note_server_ms(1)
+            return "rows"
+
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(statement_caller(_StatementClient(logger, behaviour), heavy, {"org": SECRET}))
+        fields = log_record_fields(records[0])
+        assert fields["statement"] == "MATCH (n:Record {orgId: $org}) WHERE n.owner = ? AND n.size > ? AND n.kind IN [?..] RETURN n"
+        assert fields["fingerprint"] == dql.statement_fingerprint(fields["statement"]) and len(fields["fingerprint"]) == 16
+        assert (fields["rows"], fields["database"], fields["query_type"], fields["available_ms"]) == (42, "neo4j", "r", 650)
+        assert fields["server_ms"] == 701 and "absent" not in fields and "parameters" not in fields
+        assert SECRET not in TextFormatter().format(records[0]) and SECRET not in str(fields)
+
+    def test_one_statement_has_one_fingerprint_whatever_its_values(self) -> None:
+        one = dql.statement_template("MATCH (n) WHERE n.id IN ['a','b','c'] AND n.x = 10.5 RETURN n.p1, $p2 LIMIT 5")
+        other = dql.statement_template("MATCH (n)   WHERE n.id IN [\"z\"]\nAND n.x = -3 RETURN n.p1, $p2 LIMIT 100")
+        assert one == other == "MATCH (n) WHERE n.id IN [?..] AND n.x = ? RETURN n.p1, $p2 LIMIT ?"
+        assert dql.statement_template("MATCH (n:`it's 1`) RETURN 'it\\'s'") == "MATCH (n:`it's 1`) RETURN ?"
+
+    def test_comments_are_left_out_and_every_number_form_is_a_literal(self) -> None:
+        """An apostrophe in a comment is not a quote: the literal after it must not survive, nor change the fingerprint."""
+        commented = dql.statement_template(f"// the user's query\nMATCH (n) /* it's here */ WHERE n.url = 'http://x//y' RETURN '{SECRET}'")
+        assert commented == "MATCH (n) WHERE n.url = ? RETURN ?"
+        assert dql.statement_template("RETURN 0x1F + 0o17 + 1e3 + 1_000_000 + 0xFF_FF + 1_0.5 + n.p1, $p2") == "RETURN ? + ? + ? + ? + ? + ? + n.p1, $p2"
+        # A name in backticks is the code's: a number or a quote in it is not a literal.
+        assert dql.statement_template("MATCH (n:`batch 0x1F 'x' 7`) RETURN 7") == "MATCH (n:`batch 0x1F 'x' 7`) RETURN ?"
+        assert dql.statement_template("RETURN 1e1_0,  1.5e1_0") == "RETURN ?, ?"
+        # ... nor is its white space or a bracket in it the statement's: two names are two statements.
+        assert dql.statement_template("MATCH (n:`a  b`)  RETURN n.`x[?]`,\t`t\tb`, [1, 2]") == "MATCH (n:`a  b`) RETURN n.`x[?]`, `t\tb`, [?..]"
+        assert dql.statement_template("MATCH (n:`a  b`) RETURN 1") != dql.statement_template("MATCH (n:`a b`) RETURN 1")
+
+    def test_a_malformed_statement_is_read_once(self) -> None:
+        """A comment that never closes is one match to the end of the text, and no more than SCAN_CHARS are read: a rejected
+        statement must not hold the event loop while its failure is logged."""
+        unclosed = "/*x " * 50
+        assert dql._TOKEN.match(unclosed).end() == len(unclosed), "one match to the end, not one scan from every /*"
+        assert dql.statement_template("RETURN 1 " + unclosed * 4_000) == "RETURN ?"
+        beyond = "RETURN 'a' " + " " * dql.SCAN_CHARS + "'never read'"
+        assert dql.statement_template(beyond) == "RETURN ?"
+        # A string still open where the reading stops (or never closed) is a string to its end: its start must not survive.
+        assert dql.statement_template(f"RETURN '{SECRET}" + "x" * dql.SCAN_CHARS + "'") == "RETURN ?"
+        assert dql.statement_template(f'RETURN 1, "{SECRET} \\') == "RETURN ?, ?"
+        escaped = "'" + "\\'" * 50
+        assert dql._TOKEN.match(escaped).end() == len(escaped), "an open string is one match too"
+
+    def test_a_record_its_level_suppresses_reads_no_statement(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        logger.setLevel(logging.ERROR)
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        monkeypatch.setattr(dql, "statement_template", lambda text: pytest.fail("the template of a record that is not written"))
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(statement_caller(_StatementClient(logger, _behaviour()), "RETURN 1", None))
+        assert records == []
+
+    def test_the_template_can_be_left_out_and_the_values_asked_for(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        monkeypatch.setenv("DB_SLOW_QUERY_STATEMENT", "off")
+        monkeypatch.setenv("DB_SLOW_QUERY_PARAMETERS", "true")
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(_StatementClient(logger, _behaviour()).run(query="RETURN $a", parameters={"a": "x" * 500, "n": 3}))
+        fields = log_record_fields(records[0])
+        assert "statement" not in fields and fields["fingerprint"] == dql.statement_fingerprint("RETURN $a")
+        assert fields["parameters"] == '{"a": "' + "x" * dql.PARAMETER_CHARS + '", "n": 3}'
+
+    def test_a_failed_call_names_the_statement_that_failed(self, capture) -> None:
+        logger, records = capture
+        with pytest.raises(DriverError):
+            asyncio.run(statement_caller(
+                _StatementClient(logger, _behaviour(DriverError("conflict"))), f"MATCH (n) WHERE n.email = '{SECRET}' DELETE n", None,
+            ))
+        fields = log_record_fields(records[0])
+        assert records[0].getMessage() == "db.query.failed" and fields["statement"] == "MATCH (n) WHERE n.email = ? DELETE n"
+        assert "rows" not in fields and SECRET not in str(fields)
+
+    def test_a_method_without_a_statement_names_none(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(provider_method(fake.FakeClient(logger, _behaviour())))
+        assert "fingerprint" not in log_record_fields(records[0]) and "statement" not in log_record_fields(records[0])
 
     def test_off(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture

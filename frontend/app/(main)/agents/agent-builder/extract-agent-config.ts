@@ -43,6 +43,18 @@ interface KnowledgeDataInternal {
   category: 'knowledge' | 'action';
 }
 
+/**
+ * The fields of `now` that differ from `before`, both `extractAgentConfigFromFlow`'s. A save sends only these, so a tab
+ * opened before somebody else's save does not put the old value of every other field back.
+ */
+export function changedFields(before: AgentFormPayload, now: AgentFormPayload): Partial<AgentFormPayload> {
+  return Object.fromEntries(
+    Object.entries(now).filter(
+      ([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key as keyof AgentFormPayload])
+    )
+  );
+}
+
 export function extractAgentConfigFromFlow(
   agentName: string,
   nodes: { id: string; data: { type?: string; label?: string; config?: Record<string, unknown> } }[],

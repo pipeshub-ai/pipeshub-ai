@@ -677,6 +677,67 @@ describe('log-redaction.utils', () => {
   })
 
   describe('redactLogMetadata', () => {
+    it('keeps the scope and claim fields the first logging pass keeps', () => {
+      const out = redactLogMetadata({
+        tokenScopes: ['kb:write'],
+        tokenUsage: { input: 1 },
+      }) as Record<string, unknown>;
+      expect(out.tokenScopes).to.deep.equal(['kb:write']);
+      expect(out.tokenUsage).to.deep.equal({ input: 1 });
+    });
+
+    it('masks connection strings and the other log-only credential names', () => {
+      const out = JSON.stringify(
+        redactLogMetadata({
+          connectionString: 'postgres://u:FAKE-pw@h/db',
+          connection_string: 'FAKE-2',
+          passphrase: 'FAKE-3',
+          privatekey: 'FAKE-4',
+          accessKey: 'FAKE-5',
+          secretkey: 'FAKE-6',
+        }),
+      );
+      expect(out).to.not.contain('FAKE');
+    });
+
+    it('masks a numeric or boolean value under a secret header name, but not under a credential-like field name', () => {
+      const out = redactLogMetadata({
+        authorization: 12345,
+        cookie: true,
+        tokenCount: 3,
+        apiKeyCount: 2,
+      }) as Record<string, unknown>;
+      expect(out.authorization).to.equal('[REDACTED]');
+      expect(out.cookie).to.equal('[REDACTED]');
+      expect(out.tokenCount).to.equal(3);
+      expect(out.apiKeyCount).to.equal(2);
+    });
+
+    it('reads a very long upper-case field name without looking back over it', () => {
+      const out = redactLogMetadata({ ['A'.repeat(200000)]: 'x', [`${'A'.repeat(200000)}Password`]: 'FAKE-1' }) as Record<string, unknown>;
+      expect(JSON.stringify(out)).to.not.contain('FAKE-1');
+    });
+
+    it('masks credential-named fields at any depth and keeps the rest', () => {
+      const out = redactLogMetadata({
+        provider: 'openai',
+        modelKey: 'm1',
+        tokenCount: 3,
+        configuration: {
+          model: 'gpt-4',
+          apiKey: 'sk-FAKE-1',
+          awsAccessSecretKey: 'FAKE-aws',
+          serviceAccountJson: '{"private_key":"FAKE-json"}',
+          identityForwardingServiceApiKey: 'FAKE-fwd',
+        },
+      });
+      const logged = JSON.stringify(out);
+      for (const v of ['sk-FAKE-1', 'FAKE-aws', 'FAKE-json', 'FAKE-fwd'])
+        expect(logged).to.not.contain(v);
+      expect(logged).to.contain('gpt-4');
+      expect(logged).to.contain('"tokenCount":3');
+    });
+
     it('redacts URL-valued fields and secret headers at any depth', () => {
       const out = redactLogMetadata({
         context: {

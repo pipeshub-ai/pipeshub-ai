@@ -10,8 +10,8 @@ Where the connector delegates to a shared platform helper (``detect_language``,
 ``classify_file_role``, ``parse_timestamp``) this reuses the same helper, exactly as
 ``JiraExpected`` reuses ``ValueMapper``. Two things are deliberately NOT re-derived:
 
-* ``status`` is GitLab's raw ``state`` string (``opened``/``closed``/``merged``) —
-  this connector applies no Status mapping at all, unlike every other one.
+* a merge request's ``status`` is GitLab's raw ``state`` (``opened``/``closed``/
+  ``merged``/``locked``); an issue's is PipesHub's word for it (OPEN or CLOSED).
 * code-file external ids come from a GraphQL ``webPath`` rather than being built by
   the connector, so they are passed in and the test matches their *shape* separately.
 """
@@ -38,6 +38,8 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    StateCategory,
+    Status,
     TicketRecord,
 )
 from app.modules.parsers.code_parser.file_role import classify_file_role
@@ -58,6 +60,29 @@ PIPELINE_ASSIGNED_FIELDS = frozenset({
 # Blob source timestamps come from a commit-date backfill that runs after the record
 # is written, so a freshly-synced blob legitimately has none yet.
 CODE_TIMESTAMP_FIELDS = frozenset({"source_created_at", "source_updated_at"})
+
+
+_ISSUE_STATE = {
+    "opened": (Status.OPEN, StateCategory.OPEN),
+    "closed": (Status.CLOSED, StateCategory.DONE),
+}
+_MR_CATEGORY = {
+    "opened": StateCategory.OPEN,
+    "locked": StateCategory.OPEN,
+    "merged": StateCategory.DONE,
+    "closed": StateCategory.CANCELLED,
+}
+
+
+def _time(value: Optional[str]) -> Optional[int]:
+    return parse_timestamp(value) if value else None
+
+
+def _iteration_names(iteration: Optional[dict[str, Any]]) -> list[str]:
+    """An iteration with no title, as one from a cadence, goes by its sequence."""
+    if not iteration:
+        return []
+    return [iteration.get("title") or f"Iteration {iteration['sequence']}"]
 
 
 class GitLabExpected:
@@ -169,8 +194,9 @@ class GitLabExpected:
     def ticket_record(issue: dict[str, Any], *, connector_id: str) -> TicketRecord:
         """``TicketRecord`` from live issue JSON.
 
-        Note what is absent: this connector sets no assignee, creator or reporter
-        fields on a ticket, so no ASSIGNED_TO / CREATED_BY edges can exist.
+        People are kept by GitLab user id, which is what the ASSIGNED_TO and
+        REPORTED_BY edges are resolved from; GitLab shows no address, so the emails
+        stay empty. The author is both the creator and the reporter.
 
         A confidential issue is filed under the narrower confidential group rather
         than the ordinary work items — that group placement is the whole mechanism
@@ -178,6 +204,10 @@ class GitLabExpected:
         """
         updated = parse_timestamp(issue["updated_at"])
         group_kind = "confidential-work-items" if issue.get("confidential") else "work-items"
+        status, category = _ISSUE_STATE[issue["state"]]
+        assignees = issue.get("assignees") or []
+        author = issue.get("author") or {}
+        due = issue.get("due_date")
         return TicketRecord(
             id="", org_id="",
             record_name=issue["title"],
@@ -196,10 +226,21 @@ class GitLabExpected:
             source_updated_at=updated,
             inherit_permissions=True,
             preview_renderable=False,
-            # RAW GitLab state — this connector applies no Status normalisation.
-            status=issue.get("state"),
+            status=status,
+            state_category=category,
             type=item_type_of(issue.get("issue_type")),
             labels=list(issue.get("labels") or []),
+            milestone=(issue.get("milestone") or {}).get("title"),
+            iterations=_iteration_names(issue.get("iteration")),
+            story_points=issue.get("weight"),
+            is_email_hidden=True,
+            assignee=assignees[0]["name"] if assignees else None,
+            assignee_source_id=[str(a["id"]) for a in assignees],
+            creator_name=author.get("name"),
+            reporter_name=author.get("name"),
+            reporter_source_id=str(author["id"]) if author else None,
+            resolved_at=_time(issue.get("closed_at")),
+            due_date=_time(f"{due}T00:00:00Z" if due else None),
         )
 
     @staticmethod
@@ -227,6 +268,9 @@ class GitLabExpected:
             inherit_permissions=True,
             preview_renderable=False,
             status=mr.get("state"),            # raw: opened / merged / closed
+            state_category=_MR_CATEGORY[mr["state"]],
+            merged_at=_time(mr.get("merged_at")),
+            closed_at=_time(mr.get("closed_at")),
             mergeable=mr.get("merge_status"),  # raw merge_status
             labels=list(mr.get("labels") or []),
             assignee=[a.get("username") for a in (mr.get("assignees") or [])],

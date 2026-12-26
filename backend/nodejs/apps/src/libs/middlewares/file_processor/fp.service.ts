@@ -27,6 +27,9 @@ const logger = Logger.getInstance({ service: 'FileProcessorService' });
 // parsing cannot clobber it.
 const REJECTED_FILES_KEY = '__fpRejectedFiles';
 
+// 31 December 9999: a later number is not in milliseconds.
+const LATEST_FILE_DATE = 253402300799999;
+
 // Leading bytes of types with a well-known signature, keyed by MIME type.
 // Types without one (txt, csv, md, html, svg, ...) are not checked.
 const startsWith =
@@ -35,6 +38,10 @@ const startsWith =
     sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
 const ZIP = startsWith('504b0304');
 const OLE = startsWith('d0cf11e0a1b11ae1');
+const ENCRYPTED_PACKAGE = Buffer.from('EncryptedPackage', 'utf16le');
+// With an open password, Office wraps the ZIP in an OLE file that names this stream. Indexing says it needs the password.
+const OOXML = (b: Buffer): boolean =>
+  ZIP(b) || (OLE(b) && b.includes(ENCRYPTED_PACKAGE));
 export const CONTENT_MISMATCH_MESSAGE =
   "This file's content doesn't match its type. Upload the original file.";
 const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
@@ -47,13 +54,21 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   // Readers accept a header anywhere in the first 1 KB.
   'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
-    ZIP,
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ZIP,
+    OOXML,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': OOXML,
   'application/vnd.openxmlformats-officedocument.presentationml.presentation':
-    ZIP,
+    OOXML,
   'application/msword': OLE,
   'application/vnd.ms-excel': OLE,
   'application/vnd.ms-powerpoint': OLE,
+  // .docm, .xlsm, .pptm, .dotx, .potx
+  'application/vnd.ms-word.document.macroEnabled.12': OOXML,
+  'application/vnd.ms-excel.sheet.macroEnabled.12': OOXML,
+  'application/vnd.ms-powerpoint.presentation.macroEnabled.12': OOXML,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template':
+    OOXML,
+  'application/vnd.openxmlformats-officedocument.presentationml.template':
+    OOXML,
 };
 
 /** Whether `mimeType` has a known signature, so `contentMatchesType` really checks it. */
@@ -259,7 +274,21 @@ export class FileProcessorService implements IFileUploadService {
       const ext = getFileExtension(file.originalname);
       return !!ext && allowedExtensions.includes(ext);
     }
-    return this.configuration.allowedMimeTypes.includes(file.mimetype);
+    return this.allowedMimeType(file) !== undefined;
+  }
+
+  /**
+   * The allowed type this file was sent as, in the spelling of the allowlist.
+   * Case carries no meaning in a MIME type and the multipart parser lower-cases
+   * it, while the names Office registered (`macroEnabled`) do not.
+   */
+  private allowedMimeType(
+    file: Pick<Express.Multer.File, 'mimetype'>,
+  ): string | undefined {
+    const sent = file.mimetype.toLowerCase();
+    return this.configuration.allowedMimeTypes.find(
+      (allowed) => allowed.toLowerCase() === sent,
+    );
   }
 
   private getRejectionList(req: Request): RejectedFileInfo[] {
@@ -320,8 +349,9 @@ export class FileProcessorService implements IFileUploadService {
    * report with empty/generic MIME — .md, .csv — still carry a valid MIME).
    */
   private effectiveMimeType(file: Express.Multer.File): string {
-    if (this.configuration.allowedMimeTypes.includes(file.mimetype)) {
-      return file.mimetype;
+    const allowed = this.allowedMimeType(file);
+    if (allowed !== undefined) {
+      return allowed;
     }
     const ext = getFileExtension(file.originalname);
     const resolved = ext ? this.configuration.resolveMimeType?.(ext) : null;
@@ -429,9 +459,6 @@ export class FileProcessorService implements IFileUploadService {
         try {
           this.processFileMetadata(req, files);
         } catch (metadataError) {
-          logger.error('File metadata processing failed', {
-            error: metadataError,
-          });
           return next(metadataError);
         }
 
@@ -487,8 +514,7 @@ export class FileProcessorService implements IFileUploadService {
     if (req.body.files_metadata) {
       try {
         filesMetadata = JSON.parse(req.body.files_metadata);
-      } catch (error) {
-        logger.error('Failed to parse files_metadata JSON', { error });
+      } catch {
         throw new BadRequestError(
           'Invalid files_metadata format. Expected JSON array.',
         );
@@ -496,10 +522,6 @@ export class FileProcessorService implements IFileUploadService {
 
       // Validate metadata count matches files count
       if (filesMetadata.length !== files.length) {
-        logger.error('Metadata count mismatch', {
-          filesCount: files.length,
-          metadataCount: filesMetadata.length,
-        });
         throw new BadRequestError(
           `Metadata count mismatch: expected ${files.length} entries but got ${filesMetadata.length}`,
         );
@@ -518,7 +540,9 @@ export class FileProcessorService implements IFileUploadService {
       if (metadata?.last_modified) {
         const timestamp = Number(metadata.last_modified);
         customFile.lastModified =
-          !isNaN(timestamp) && timestamp > 0 ? timestamp : Date.now();
+          timestamp > 0 && timestamp <= LATEST_FILE_DATE
+            ? timestamp
+            : Date.now();
       } else {
         customFile.lastModified = Date.now();
       }
@@ -629,8 +653,7 @@ export class FileProcessorService implements IFileUploadService {
           files[0]?.buffer?.toString('utf-8') as string,
         );
       }
-    } catch (error) {
-      logger.error('Error parsing JSON file', { error });
+    } catch {
       throw new BadRequestError('Invalid JSON file');
     }
   }

@@ -155,7 +155,9 @@ _PYTHON = LanguageConfig(
     name="python",
     ts_module="tree_sitter_python",
     ts_language_fn="language",
-    extensions=frozenset({"py", "pyi"}),
+    # Cython (.pyx/.pxd) is read with the Python grammar: its `def`/`class` parse, and the `cdef`/`cpdef` lines
+    # it cannot read stay in the file's blocks as text.
+    extensions=frozenset({"py", "pyi", "pyx", "pxd"}),
     class_types=frozenset({"class_definition"}),
     function_types=frozenset({"function_definition"}),
     field_types=frozenset({"assignment"}),

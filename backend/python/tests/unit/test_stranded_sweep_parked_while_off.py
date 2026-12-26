@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -144,7 +144,7 @@ def _parked(key: str, connector_id: str = ON, **fields: object) -> dict[str, Any
     return doc
 
 
-async def _sweep(graph: FakeGraph, producer: Producer) -> int:
+async def _sweep(graph: FakeGraph, producer: Producer, manual_indexing=None) -> int:
     async def run_coordination(coro: object) -> object:
         return await coro
 
@@ -157,12 +157,14 @@ async def _sweep(graph: FakeGraph, producer: Producer) -> int:
             concurrency_manager=None,
             page_size=100,
             org_id="org-1",
+            manual_indexing=manual_indexing,
         )
 
 
 def _resume(graph: FakeGraph, producer: Producer) -> EntityEventService:
     container = MagicMock()
     container.messaging_producer = producer
+    container.config_service.return_value.get_config = AsyncMock(return_value={})  # manual indexing off
     return EntityEventService(logging.getLogger("resume-test"), graph, container)
 
 
@@ -429,3 +431,24 @@ async def test_a_parked_walk_whose_index_is_not_ready_is_skipped_for_the_pass_an
     graph.get_documents_paginated = not_ready
     await _sweep(graph, producer)
     assert "parked" not in producer.sent and "queued" in producer.sent
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_sends_nothing_of_a_manual_indexing_connector_and_releases_its_parked_records() -> None:
+    graph, producer = FakeGraph(), Producer()
+    graph.records["r0"] = _parked("r0")
+
+    async def manual(connector_id: str) -> bool:
+        return True
+
+    async def unreadable(connector_id: str) -> bool:
+        raise RuntimeError("config store down")
+
+    # Unreadable: left as they are, for a later pass.
+    assert await _sweep(graph, producer, unreadable) == 0
+    assert graph.records["r0"]["reason"] == CONNECTOR_OFF
+    # Manual: released as the turn-on releases them (it could not read the mode), never sent.
+    assert await _sweep(graph, producer, manual) == 0
+    assert producer.sent == []
+    assert graph.records["r0"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+    assert graph.records["r0"]["reason"] is None

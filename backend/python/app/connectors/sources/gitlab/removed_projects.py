@@ -18,6 +18,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 
+from .code_scheme import delete_code_scheme
 from .work_periods import ITERATIONS_SUFFIX, MILESTONES_SUFFIX
 
 if TYPE_CHECKING:
@@ -129,3 +130,5 @@ class RemovedProjects:
             await c.record_sync_point.delete_sync_point(
                 generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}{suffix}", ""))
         await c.record_sync_point.delete_sync_point(_ref_key(project_path))
+        # Its key is not of the f"{project_id}{suffix}" form above.
+        await delete_code_scheme(c.record_sync_point, project_id)

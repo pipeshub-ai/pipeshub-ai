@@ -58,6 +58,7 @@ def _connector() -> tuple[SalesforceConnector, MagicMock]:
         connector_id="conn-sf-1",
     )
     connector.salesforce_instance_url = "https://myinstance.salesforce.com"
+    connector.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
     return connector, tx
 
 

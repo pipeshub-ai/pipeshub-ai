@@ -280,7 +280,8 @@ async def resolved_key(config_service: ConfigurationService, connector_id: str) 
 
 
 async def save_resolved_key(config_service: ConfigurationService, connector_id: str, key: str | None) -> bool:
-    return bool(await config_service.set_config(_resolved_path(connector_id), {"resolved": key}, keep_in_cache=False))
+    return bool(await config_service.update_config(_resolved_path(connector_id), lambda _current: {"resolved": key},
+                                                   keep_in_cache=False))
 
 
 def _applied_path(connector_id: str) -> str:
@@ -304,4 +305,5 @@ async def applied_key(config_service: ConfigurationService, connector_id: str) -
 
 
 async def save_applied_key(config_service: ConfigurationService, connector_id: str, key: str | None) -> bool:
-    return bool(await config_service.set_config(_applied_path(connector_id), {"applied": key}, keep_in_cache=False))
+    return bool(await config_service.update_config(_applied_path(connector_id), lambda _current: {"applied": key},
+                                                   keep_in_cache=False))

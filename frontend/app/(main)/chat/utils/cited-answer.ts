@@ -1,5 +1,5 @@
 import type { CitationData, CitationMaps } from '../components/message-area/response-tabs/citations/types';
-import { citationLinkLabel, LINK_TARGET, processMarkdownContent } from './process-markdown-content';
+import { citationLinkLabel, figureReader, LINK_TARGET, processMarkdownContent } from './process-markdown-content';
 
 /**
  * An answer's markdown with a source behind every citation it shows, and the citation maps its chips read: the one
@@ -51,7 +51,19 @@ const DEFINITION = /^[ \t]*(?:[-*][ \t]+)?\[\^?(\d{1,3})\]:?[ \t]+(\S.*?)[ \t]*$
 const NUMBERED = /^[ \t]*(\d{1,3})[.)][ \t]+(\S.*?)[ \t]*$/;
 const SOURCES_HEADING = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?(?:sources|references|citations|footnotes)(?:\*\*|__)?[ \t]*:?(?:\*\*|__)?[ \t]*$/i;
 
-const isWebUrl = (target: string): boolean => /^https?:\/\//i.test(target);
+/**
+ * A page a reader can open. A ref's tiny URL and any `.invalid` name only stand for a citation: drawn as a page they
+ * became a source chip on a dead link.
+ */
+const isWebUrl = (target: string): boolean => {
+  if (!/^https?:\/\//i.test(target) || TINY_REF.test(target)) return false;
+  try {
+    // The parsed host, so an escaped letter or a trailing dot cannot hide the reserved name.
+    return !/(?:^|\.)invalid\.?$/.test(new URL(target).hostname);
+  } catch {
+    return false;
+  }
+};
 
 /** The page a URL names, whatever fragment (`#:~:text=`) or trailing slash it carries. For comparison only. */
 function pageKey(url: string): string {
@@ -211,6 +223,7 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
     return undefined;
   };
 
+  const isFigure = figureReader(raw);
   const link = (whole: string, image: string, label: string, paren: string): string => {
     if (image) return whole;
     const target = paren.slice(1, -1).trim().replace(/^<|>$/g, '');
@@ -218,6 +231,7 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
     if (number !== undefined) {
       const n = Number(number);
       if (owns(n, target)) return mark(n);
+      if (isFigure(label, target)) return streaming ? whole : label.trim();
       if (isWebUrl(target) && !RECORD_IN_URL.test(target)) return mark(sourceFor(target, '', n));
       // A record's citation may not have arrived yet.
       return streaming ? mark(n) : DROPPED;
@@ -242,7 +256,8 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
   const pointsIntoList = (text: string): boolean =>
     [...text.matchAll(BARE)].some((m) => list?.listed.has(Number(m[2])) === true);
   const footnoted = list !== null && pointsIntoList(list.without);
-  const listed = footnoted ? list.listed : new Map<number, { url: string; title: string }>();
+  // An entry naming a ref's tiny URL is no page: its footnote keeps the stored citation, or is dropped.
+  const listed = new Map(footnoted ? [...list.listed].filter(([, s]) => isWebUrl(s.url)) : []);
   const pointed = new Set<number>();
   const walked = (footnoted ? list.without : prose)
     .replace(LINK, link)

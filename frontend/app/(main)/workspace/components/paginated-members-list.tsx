@@ -3,8 +3,8 @@
 import React, { useCallback, useRef } from 'react';
 import { Flex, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Spinner } from '@/app/components/ui/spinner';
 import { usePaginatedList, type PaginatedFetchResult } from '../hooks/use-paginated-list';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const DEFAULT_LIMIT = 25;
 const SCROLL_THRESHOLD_PX = 40;
@@ -108,12 +108,7 @@ export const PaginatedMembersList = React.forwardRef(function PaginatedMembersLi
             </React.Fragment>
           ))}
           {isLoadingMore && (
-            <Flex align="center" justify="center" gap="2" style={{ padding: 4 }}>
-              <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                Loading...
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={2} glyphShape="circle" />
           )}
         </Flex>
       )}

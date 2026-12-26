@@ -11,6 +11,9 @@ never applies one repository's pin or include to another:
 ``#<id>`` is the repository's numeric id, written by the server at save; entries match by
 id first, so a rename keeps them and a new repository that reuses a name does not inherit them. A typed entry without
 ``#<id>`` matches by name until it is canonicalised on save.
+
+A GitLab project lives in a group that may have subgroups (``group/sub/project``): for those connectors the entries are read with
+``nested=True``, where everything before the last ``/`` is the owner. GitHub's ``owner/repo`` has no such form and stays refused.
 """
 
 from __future__ import annotations
@@ -27,10 +30,16 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EntryError", "IncludeEntry", "PinEntry", "canonical_include", "canonical_pin", "code_include_for", "code_pin_for",
-    "entry_problems", "is_sha40", "parse_include_entry", "parse_pin_entry", "qualified_ref_refusal", "tag_name_refusal",
+    "NESTED_ENTRY_CONNECTORS", "entry_problems", "entries_nested", "is_sha40", "parse_include_entry", "parse_pin_entry", "qualified_ref_refusal", "tag_name_refusal",
 ]
 
 _REPO = re.compile(r"^(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)/(?P<name>[A-Za-z0-9_.-]+?)(?:#(?P<id>[0-9]{1,18}))?$")  # a GitHub id is far below 18 digits; the bound keeps ``int()`` away from Python's digit limit
+_NESTED_REPO = re.compile(
+    r"^(?P<owner>[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)*)"
+    r"/(?P<name>[A-Za-z0-9_.-]+?)(?:#(?P<id>[0-9]{1,18}))?$"
+)
+#: Connector types (as registered) whose projects live in nested groups.
+NESTED_ENTRY_CONNECTORS = frozenset({"GitLab", "GitLab Personal"})
 _SHA40 = re.compile(r"^[0-9a-fA-F]{40}$")
 _ABBREVIATED = re.compile(r"^[0-9a-fA-F]{7,39}$")
 _NAMESPACES = ("refs/heads/", "refs/tags/")
@@ -63,6 +72,11 @@ class IncludeEntry:
     @property
     def full_name(self) -> str:
         return f"{self.owner}/{self.name}"
+
+
+def entries_nested(connector_type: object) -> bool:
+    """Whether entries of this connector type may name a project in a subgroup (``group/sub/project``)."""
+    return connector_type in NESTED_ENTRY_CONNECTORS
 
 
 def is_sha40(text: str) -> bool:
@@ -109,15 +123,16 @@ def qualified_ref_refusal(typed: str) -> str | None:
     return tag_name_refusal(typed)
 
 
-def _split_repo(text: str, entry: str | None = None) -> tuple[str, str, int | None]:
+def _split_repo(text: str, entry: str | None = None, *, nested: bool = False) -> tuple[str, str, int | None]:
     """``entry``: the whole entry, named in the message (the repository part alone may be empty, as in ``@v1``)."""
-    match = _REPO.match(text.strip())
+    match = (_NESTED_REPO if nested else _REPO).match(text.strip())
     if match is None:
-        raise EntryError(f"{(text if entry is None else entry)!r}: expected `owner/repo` (optionally `owner/repo#<id>`)")
+        shape = "`group/project` or `group/subgroup/project`" if nested else "`owner/repo`"
+        raise EntryError(f"{(text if entry is None else entry)!r}: expected {shape} (optionally with `#<id>`)")
     return match["owner"], match["name"], int(match["id"]) if match["id"] else None
 
 
-def parse_pin_entry(text: str) -> PinEntry:
+def parse_pin_entry(text: str, *, nested: bool = False) -> PinEntry:
     """``owner/repo[#id]@revision[~ref]``. A ``~ref`` is only valid on a full commit id.
 
     A 40-character hex revision is read as a commit id and lower-cased, so a tag whose name is 40 hex characters can be pinned only when that
@@ -125,7 +140,7 @@ def parse_pin_entry(text: str) -> PinEntry:
     repo_part, at, rest = text.strip().partition("@")
     if not at or not rest:
         raise EntryError(f"{text!r}: expected `owner/repo@<tag or 40-character commit id>`")
-    owner, name, repo_id = _split_repo(repo_part, text)
+    owner, name, repo_id = _split_repo(repo_part, text, nested=nested)
     revision, tilde, ref = rest.partition("~")
     if tilde and not ref:
         raise EntryError(f"{text!r}: `~` must be followed by a branch or tag")
@@ -140,13 +155,13 @@ def parse_pin_entry(text: str) -> PinEntry:
     return PinEntry(owner, name, repo_id, revision.lower() if is_sha40(revision) else revision, ref or None)
 
 
-def parse_include_entry(text: str) -> IncludeEntry:
+def parse_include_entry(text: str, *, nested: bool = False) -> IncludeEntry:
     """``owner/repo[#id]:spec``; the spec must be inside the admitted pathspec grammar."""
     repo_part, colon, spec = text.strip().partition(":")
     spec = spec.strip()      # `acme/app: chrome/` is `chrome/`: a space kept in front of the spec would match no path and fail every sync
     if not colon or not spec.strip("/"):
         raise EntryError(f"{text!r}: expected `owner/repo:<path or glob>`")
-    owner, name, repo_id = _split_repo(repo_part, text)
+    owner, name, repo_id = _split_repo(repo_part, text, nested=nested)
     if (why := spec_refusal(spec)) is not None:
         raise EntryError(f"{text!r}: spec {spec!r}: {why}")
     return IncludeEntry(owner, name, repo_id, spec)
@@ -181,11 +196,11 @@ def _matches(entry_id: int | None, entry_name: str, repo_id: int, full_name: str
     return entry_id == repo_id if entry_id is not None else entry_name.casefold() == full_name.casefold()
 
 
-def code_pin_for(sync_filters: FilterCollection | None, repo_id: int, full_name: str) -> PinEntry | None:
+def code_pin_for(sync_filters: FilterCollection | None, repo_id: int, full_name: str, *, nested: bool = False) -> PinEntry | None:
     """The repository's pin entry (by id, else by name), or None. A malformed stored entry is skipped here and refused at sync."""
     for text in _values(sync_filters, SyncFilterKey.PINNED_REVISIONS):
         try:
-            entry = parse_pin_entry(text)
+            entry = parse_pin_entry(text, nested=nested)
         except EntryError:
             continue
         if _matches(entry.repo_id, entry.full_name, repo_id, full_name):
@@ -193,12 +208,12 @@ def code_pin_for(sync_filters: FilterCollection | None, repo_id: int, full_name:
     return None
 
 
-def code_include_for(sync_filters: FilterCollection | None, repo_id: int, full_name: str) -> tuple[str, ...]:
+def code_include_for(sync_filters: FilterCollection | None, repo_id: int, full_name: str, *, nested: bool = False) -> tuple[str, ...]:
     """The include specs of one repository (several entries are a union); empty means "include everything"."""
     specs: list[str] = []
     for text in _values(sync_filters, SyncFilterKey.INCLUDE_PATHS):
         try:
-            entry = parse_include_entry(text)
+            entry = parse_include_entry(text, nested=nested)
         except EntryError:
             continue
         if _matches(entry.repo_id, entry.full_name, repo_id, full_name):
@@ -207,7 +222,7 @@ def code_include_for(sync_filters: FilterCollection | None, repo_id: int, full_n
 
 
 def stored_entry_problem(
-    sync_filters: FilterCollection | None, repo_id: int, full_name: str, *, only: SyncFilterKey | None = None,
+    sync_filters: FilterCollection | None, repo_id: int, full_name: str, *, only: SyncFilterKey | None = None, nested: bool = False,
 ) -> str | None:
     """Why a stored entry that names this repository cannot be applied, or None.
 
@@ -222,14 +237,14 @@ def stored_entry_problem(
         for text in _values(sync_filters, key):
             try:
                 if key is SyncFilterKey.PINNED_REVISIONS:
-                    parse_pin_entry(text)
+                    parse_pin_entry(text, nested=nested)
                 else:
-                    parse_include_entry(text)
+                    parse_include_entry(text, nested=nested)
                 continue
             except EntryError as why:
                 reason = str(why)
             try:
-                owner, name, entry_id = _split_repo(text.partition(split)[0])
+                owner, name, entry_id = _split_repo(text.partition(split)[0], nested=nested)
             except EntryError:
                 continue
             if _matches(entry_id, f"{owner}/{name}", repo_id, full_name):
@@ -250,7 +265,7 @@ def entries_awaiting_lookup(sync_values: object) -> list[str]:
     return found
 
 
-def entry_problems(sync_values: object, stored_sync_values: object = None) -> list[str]:
+def entry_problems(sync_values: object, stored_sync_values: object = None, *, nested: bool = False) -> list[str]:
     """Why a save's pin and include entries cannot be stored: every bad entry named at once, plus duplicate pins.
 
     Entries already stored are not re-judged (they keep working or fail their own repository at sync).
@@ -266,7 +281,7 @@ def entry_problems(sync_values: object, stored_sync_values: object = None) -> li
     seen: dict[str, str] = {}
     for text in pins:
         try:
-            entry = parse_pin_entry(text)
+            entry = parse_pin_entry(text, nested=nested)
         except EntryError as why:
             if text not in stored_pins:
                 problems.append(str(why))
@@ -278,7 +293,7 @@ def entry_problems(sync_values: object, stored_sync_values: object = None) -> li
     stored_includes = set(values(stored_sync_values, SyncFilterKey.INCLUDE_PATHS))
     for text in values(sync_values, SyncFilterKey.INCLUDE_PATHS):
         try:
-            parse_include_entry(text)
+            parse_include_entry(text, nested=nested)
         except EntryError as why:
             if text not in stored_includes:
                 problems.append(str(why))

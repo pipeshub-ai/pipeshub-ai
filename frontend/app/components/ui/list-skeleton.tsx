@@ -4,6 +4,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, VisuallyHidden } from '@radix-ui/themes';
 import { LOADING_SHOW_DELAY_MS } from './use-deferred-loading';
+import './shimmer-clock';
 
 /**
  * The one loading skeleton for lists.
@@ -74,7 +75,9 @@ export interface ListSkeletonColumn {
   /** Fixed width (e.g. "80px" or "20%"). Omit for flex: 1. */
   width?: string;
   minWidth?: string;
-  /** The bar's width as a share of the column, 0 to 1. Default 0.6. */
+  /** The column's CSS flex, when the table's own column is not plain flex: 1. */
+  flex?: string;
+  /** The bar's width as a share of the column, 0 to 1. Default 0.6; 0 is a bare spacer with no bar or padding. */
   barWidth?: number;
   /** Where the bar sits in its cell; match the column header's alignment. Default left. */
   align?: 'left' | 'center';
@@ -87,11 +90,11 @@ export interface ListSkeletonColumn {
   };
 }
 
-export type ListSkeletonVariant = 'sidebar-row' | 'two-line' | 'table-row' | 'card' | 'menu-row';
+export type ListSkeletonVariant = 'sidebar-row' | 'two-line' | 'table-row' | 'card' | 'menu-row' | 'text';
 
 export interface ListSkeletonProps {
   variant: ListSkeletonVariant;
-  /** Rows, groups or cards. Defaults per variant: 3, 4, 6, 3, 3. */
+  /** Rows, groups, cards or text lines. Defaults per variant: 3, 4, 6, 3, 3, 3. */
   count?: number;
   /** Row height in px; defaults to the real row's (sidebar 36, menu 32, table 60). */
   rowHeight?: number;
@@ -129,12 +132,13 @@ export interface ListSkeletonProps {
   announce?: boolean;
   /** The exit cross-fade from useDeferredLoading. */
   exiting?: boolean;
-  /** Bars stay invisible (their space kept) this long, so a fast load shows none. */
+  /** Bars stay invisible (their space kept) this long, then fade in, so a fast load shows none. */
   appearDelayMs?: number;
   style?: React.CSSProperties;
 }
 
 const SIDEBAR_WIDTHS = ['75%', '60%', '85%'];
+const TEXT_WIDTHS = ['92%', '78%', '56%', '84%'];
 /** Row `i`'s bars pulse after the rows above (`.skeleton-shimmer` reads --skeleton-row). */
 const rowWave = (i: number) => ({ '--skeleton-row': i }) as React.CSSProperties;
 const DEFAULT_COUNT: Record<ListSkeletonVariant, number> = {
@@ -143,6 +147,7 @@ const DEFAULT_COUNT: Record<ListSkeletonVariant, number> = {
   'table-row': 6,
   card: 3,
   'menu-row': 3,
+  text: 3,
 };
 const DEFAULT_COLUMNS: ListSkeletonColumn[] = [
   { width: '20%', minWidth: '160px' },
@@ -150,17 +155,6 @@ const DEFAULT_COLUMNS: ListSkeletonColumn[] = [
   { width: '120px' },
   { width: '140px' },
 ];
-
-/** False until the delay has passed, so a fast load never paints a bar. */
-function useAppeared(delayMs: number): boolean {
-  const [appeared, setAppeared] = useState(delayMs <= 0);
-  useEffect(() => {
-    if (delayMs <= 0) return;
-    const timer = setTimeout(() => setAppeared(true), delayMs);
-    return () => clearTimeout(timer);
-  }, [delayMs]);
-  return appeared;
-}
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -318,13 +312,13 @@ function Rows({ props }: { props: ListSkeletonProps }) {
                   style={{
                     width: col.width,
                     minWidth: col.minWidth,
-                    flex: col.width ? undefined : 1,
-                    padding: props.cellPadding ?? '0 var(--space-2)',
+                    flex: col.flex ?? (col.width ? undefined : 1),
+                    padding: col.barWidth === 0 ? 0 : props.cellPadding ?? '0 var(--space-2)',
                     gap: col.glyph ? col.glyph.gap ?? 'var(--space-3)' : undefined,
                   }}
                 >
                   {col.glyph && <SkeletonGlyph size={col.glyph.size} shape={col.glyph.shape} />}
-                  <SkeletonBar width={`${Math.round((col.barWidth ?? 0.6) * 100)}%`} />
+                  {col.barWidth !== 0 && <SkeletonBar width={`${Math.round((col.barWidth ?? 0.6) * 100)}%`} />}
                 </Flex>
               ))}
               {hasRowActions && <Box style={{ width: actionsWidth, flexShrink: 0 }} />}
@@ -333,6 +327,16 @@ function Rows({ props }: { props: ListSkeletonProps }) {
         </>
       );
     }
+    case 'text':
+      return (
+        <Flex direction="column" gap="3" py="1">
+          {items.map((_, i) => (
+            <Box key={i} style={rowWave(i)}>
+              <SkeletonBar width={TEXT_WIDTHS[i % TEXT_WIDTHS.length]} />
+            </Box>
+          ))}
+        </Flex>
+      );
     default:
       return null;
   }
@@ -342,7 +346,6 @@ export function ListSkeleton(props: ListSkeletonProps) {
   const { statusLabel, announce = true, exiting = false, appearDelayMs = LOADING_SHOW_DELAY_MS, style } = props;
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
-  const appeared = useAppeared(appearDelayMs);
   const ancestorAnnounces = useAncestorStatus(ref);
   const label = statusLabel ?? t('loading.default');
 
@@ -363,7 +366,16 @@ export function ListSkeleton(props: ListSkeletonProps) {
           <span role="status">{label}</span>
         </VisuallyHidden>
       )}
-      <Box aria-hidden="true" style={{ visibility: appeared ? 'visible' : 'hidden' }}>
+      <Box
+        aria-hidden="true"
+        style={{
+          // Fades in after the delay instead of popping in, so a first load never jumps from blank to bars.
+          animation:
+            appearDelayMs > 0
+              ? `side-panel-fade-in var(--motion-control) var(--motion-ease) ${appearDelayMs}ms backwards`
+              : undefined,
+        }}
+      >
         <Rows props={props} />
       </Box>
     </Box>

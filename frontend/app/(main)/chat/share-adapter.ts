@@ -28,11 +28,20 @@ function knownSharedWith(conversationId: string): SharedWithEntry[] | null {
   return Object.values(slots).find((slot) => slot.convId === conversationId && slot.sharedWith)?.sharedWith ?? null;
 }
 
-/** Every slot of the conversation, so whichever one is shown stays current. */
-function rememberSharedWith(conversationId: string, sharedWith: SharedWithEntry[] | undefined): void {
+/**
+ * Every slot of the conversation, so whichever one is shown stays current. A known list also says whether the chat
+ * is shared now, which the project rail files it by; a share that landed says so even when its answer has no list.
+ */
+function rememberSharedWith(
+  conversationId: string,
+  sharedWith: SharedWithEntry[] | undefined,
+  { shared }: { shared?: boolean } = {},
+): void {
   const { slots, updateSlot } = useChatStore.getState();
+  const isShared = sharedWith ? sharedWith.length > 0 : shared;
   for (const [slotId, slot] of Object.entries(slots)) {
-    if (slot.convId === conversationId) updateSlot(slotId, { sharedWith: sharedWith ?? null });
+    if (slot.convId !== conversationId) continue;
+    updateSlot(slotId, { sharedWith: sharedWith ?? null, ...(isShared !== undefined && { isShared }) });
   }
 }
 
@@ -123,13 +132,15 @@ export function createChatShareAdapter(
   return {
     entityType: 'conversation',
     entityId: conversationId,
-    sidebarTitle: 'Share Chat',
+    // Getters, so the sidebar translates on each render and follows a language switch.
+    get sidebarTitle() {
+      return i18next.t('chat.shareChat');
+    },
     supportsRoles: false,
     supportsTeams: false,
     // The agent itself is not shared with the chat: a recipient reads the chat but cannot open the agent.
-    // A getter, so the sidebar translates it on each render and follows a language switch.
     get notice() {
-      return agentId ? i18next.t('chat.sharedAgentChatNotice') : undefined;
+      return i18next.t(agentId ? 'chat.sharedAgentChatNotice' : 'chat.sharedChatNotice');
     },
 
     async getSharedMembers(): Promise<SharedMember[]> {
@@ -153,7 +164,7 @@ export function createChatShareAdapter(
         { userIds: Array.from(userIdsSet), accessLevel },
         { suppressErrorToast: true },
       );
-      rememberSharedWith(conversationId, data?.sharedWith);
+      rememberSharedWith(conversationId, data?.sharedWith, { shared: userIdsSet.size > 0 || undefined });
     },
 
     async removeMember(memberId: string): Promise<void> {

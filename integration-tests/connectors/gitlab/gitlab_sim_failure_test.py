@@ -51,8 +51,10 @@ ENDPOINTS: dict[str, str] = {
     "merge_requests": rf"^/api/v4/projects/{PID}/merge_requests$",
     "merge_request": rf"^/api/v4/projects/{PID}/merge_requests/\d+$",
     "merge_request_notes": rf"^/api/v4/projects/{PID}/merge_requests/\d+/notes$",
-    "merge_request_changes": rf"^/api/v4/projects/{PID}/merge_requests/\d+/changes$",
+    "merge_request_diffs": rf"^/api/v4/projects/{PID}/merge_requests/\d+/diffs$",
     "merge_request_commits": rf"^/api/v4/projects/{PID}/merge_requests/\d+/commits$",
+    "milestones": rf"^/api/v4/projects/{PID}/milestones$",
+    "iterations": rf"^/api/v4/projects/{PID}/iterations$",
     "branch": rf"^/api/v4/projects/{PID}/repository/branches/[^/]+$",
     "commits": rf"^/api/v4/projects/{PID}/repository/commits$",
     "files": rf"^/api/v4/projects/{PID}/repository/files/.+$",
@@ -63,7 +65,7 @@ ENDPOINTS: dict[str, str] = {
 }
 # Read only by a first or a full sync (the whole repository's walk, and the code changes and commits of each merge
 # request); every other run compares commits and reads what changed.
-FULL_ONLY = ("graphql", "merge_request_changes", "merge_request_commits")
+FULL_ONLY = ("graphql", "merge_request_diffs", "merge_request_commits")
 # The lasting matrix faults each endpoint by itself, so every fault fires: a lasting fault on one endpoint stops the
 # reads behind it (an issue's notes are only read for an issue the listing returned; a merge request's commits only once
 # its code changes were read).

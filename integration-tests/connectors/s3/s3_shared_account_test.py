@@ -7,7 +7,8 @@ must be able to list its buckets, read at least one, and be refused on at least
 one other; otherwise the module skips.
 
   TC-SHARED-001  Only the readable buckets get a group; every object of them has a record
-  TC-SHARED-002  One notice names every bucket that was skipped; no per-bucket notices
+  TC-SHARED-002  One notice of the sync names the buckets that were skipped, and one at set-up those
+                 refused before the first readable bucket; no per-bucket notices
   TC-SHARED-003  A forced full sync of unchanged objects keeps every record at version 0
   TC-SHARED-004  A record streams the object's bytes; its console link encodes the key
   TC-SHARED-005  A wrong secret is refused with AWS's own reason
@@ -17,8 +18,10 @@ one other; otherwise the module skips.
 
 import logging
 import os
+import re
 import time
 import uuid
+from itertools import takewhile
 from typing import Any
 from urllib.parse import quote
 
@@ -36,20 +39,21 @@ logger = logging.getLogger("s3-shared-account-test")
 SYNC_TIMEOUT = 600
 
 
-def _bucket_access(storage: S3StorageHelper) -> tuple[dict[str, list[str]], list[str]]:
-    """Readable bucket -> its object keys, and the buckets the key may list but not read."""
+def _bucket_access(storage: S3StorageHelper) -> tuple[dict[str, list[str]], list[str], list[str]]:
+    """Readable bucket -> its object keys, the buckets the key may list but not read, and which of
+    those AWS lists before the first readable one."""
     client = storage._client
     readable: dict[str, list[str]] = {}
     denied: list[str] = []
-    for bucket in client.list_buckets().get("Buckets", []):
-        name = bucket["Name"]
+    listed = [bucket["Name"] for bucket in client.list_buckets().get("Buckets", [])]
+    for name in listed:
         try:
             readable[name] = storage.list_objects(name)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "AccessDenied":
                 raise
             denied.append(name)
-    return readable, sorted(denied)
+    return readable, sorted(denied), sorted(takewhile(lambda name: name not in readable, listed))
 
 
 def s3_storage_key(name: str) -> str:
@@ -80,11 +84,20 @@ def _notices(client: PipeshubClient, instance_name: str) -> list[dict[str, Any]]
     return [n for n in resp.json().get("notifications", []) if str(n.get("title", "")).startswith(f"{instance_name}: ")]
 
 
+async def _notices_of_first_sync(client: PipeshubClient, instance_name: str) -> list[dict[str, Any]]:
+    """The connector's notices once its first sync has reported the buckets it skipped."""
+    async def reported() -> list[dict[str, Any]] | None:
+        found = _notices(client, instance_name)
+        return found if any(n["title"].endswith("Buckets skipped: access denied") for n in found) else None
+
+    return await async_poll_until(reported, timeout=60, interval=3, description="skipped-bucket notice")
+
+
 @pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def shared_account(
     s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
 ):
-    readable, denied = _bucket_access(s3_storage)
+    readable, denied, refused_first = _bucket_access(s3_storage)
     if not readable or not denied:
         pytest.skip("needs a key that reads some listed buckets and is refused on others")
     instance_name = f"s3-shared-{uuid.uuid4().hex[:8]}"
@@ -99,6 +112,7 @@ async def shared_account(
             "instance_name": instance_name,
             "readable": readable,
             "denied": denied,
+            "refused_first": refused_first,
         }
     finally:
         try:
@@ -133,22 +147,25 @@ class TestS3SharedAccount:
         self, shared_account, pipeshub_client: PipeshubClient,
     ) -> None:
         name, denied = shared_account["instance_name"], shared_account["denied"]
+        refused_first = shared_account["refused_first"]
+        skipped, at_setup = f"{name}: Buckets skipped: access denied", f"{name}: Some buckets cannot be read"
 
-        async def notices():
-            found = _notices(pipeshub_client, name)
-            return found if any(n["title"].endswith("Buckets skipped: access denied") for n in found) else None
-
-        found = await async_poll_until(notices, timeout=60, interval=3, description="skipped-bucket notice")
-        titles = [n["title"] for n in found]
-        assert titles == [f"{name}: Buckets skipped: access denied"], f"expected one notice for the run, got {titles}"
-        message = found[0]["message"]
+        found = await _notices_of_first_sync(pipeshub_client, name)
+        # The connection test stops at the first readable bucket and warns about the ones refused before it.
+        titles = sorted(n["title"] for n in found)
+        assert titles == [skipped, *([at_setup] if refused_first else [])], f"expected one notice for the run, got {titles}"
+        messages = {n["title"]: n["message"] for n in found}
+        message = messages[skipped]
         assert f"{len(denied)} bucket(s)" in message, message
         assert all(b in message for b in denied[:10]), message
+        if refused_first:
+            assert re.findall(r"([a-z0-9.-]+) \(AccessDenied\)", messages[at_setup]) == refused_first, messages[at_setup]
 
     async def test_tc_shared_003_a_full_resync_of_unchanged_objects_keeps_version_zero(
         self, shared_account, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
     ) -> None:
-        cid = shared_account["connector_id"]
+        cid, name = shared_account["connector_id"], shared_account["instance_name"]
+        told = {n["_id"] for n in await _notices_of_first_sync(pipeshub_client, name)}
         before = await graph_provider.count_records(cid)
         started = int(time.time() * 1000)
         pipeshub_client.resync_connector(cid, full_sync=True, connector_name="S3")
@@ -162,8 +179,9 @@ class TestS3SharedAccount:
                 assert record is not None and record.version == 0, (
                     f"{bucket}/{key} is at version {getattr(record, 'version', None)} with unchanged content"
                 )
-        # Still one notice: the same skipped buckets are not announced again.
-        assert len(_notices(pipeshub_client, shared_account["instance_name"])) == 1
+        # The same skipped buckets are not announced again.
+        again = [n["title"] for n in _notices(pipeshub_client, name) if n["_id"] not in told]
+        assert not again, f"the resync sent {again}"
 
     async def test_tc_shared_004_stream_and_console_link(
         self, shared_account, s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient,

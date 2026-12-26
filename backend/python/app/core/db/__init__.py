@@ -2,6 +2,7 @@
 
 from app.core.db.config import DbConfig
 from app.core.db.errors import (
+    CachedPlanInvalidated,
     CapabilityError,
     CommitOutcomeUnknown,
     ConnectionLost,
@@ -34,7 +35,7 @@ from app.core.db.uow import (
 )
 
 __all__ = [
-    "CapabilityError", "CommitOutcomeUnknown", "ConnectionLost", "DbConfig", "DbConfigError", "DbError", "DbTimeout",
+    "CachedPlanInvalidated", "CapabilityError", "CommitOutcomeUnknown", "ConnectionLost", "DbConfig", "DbConfigError", "DbError", "DbTimeout",
     "DeadlockDetected", "FailedTransaction", "UowUsageError", "KernelDB", "LockTimeout", "OrgLimits", "PoolTimeout", "PrologueFailed", "ProfileEpochMismatch",
     "RetryableConflict", "SerializationConflict", "SessionRoleLeak", "TooManyConnections", "Tx", "UnsupportedIsolation", "WritesRefused", "allowed_write", "notify", "refuse_writes",
     "safe_request_id", "writes_refused",

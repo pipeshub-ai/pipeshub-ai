@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from app.connectors.sources.github_teams.constants import AFFILIATION_ALL
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
@@ -85,7 +86,6 @@ class GitHubTeamsPermissionsMixin:
         ``_permissions_without_collaborators``). The personal connector reads neither: it overrides both."""
         if await self._copies_no_source_access():
             return []
-        c = self.c
         try:
             permissions = await self._sync_repo_members(owner_login, repo_name, repo)
         except Exception as e:
@@ -93,10 +93,7 @@ class GitHubTeamsPermissionsMixin:
             if permissions is None:
                 return None
 
-        visibility_permissions = self._visibility_permissions(repo)
-        if any(p.entity_type == EntityType.ORG for p in visibility_permissions):
-            await c.data_entities_processor.ensure_team_app_edge(c.connector_id)
-        permissions.extend(visibility_permissions)
+        permissions.extend(self._visibility_permissions(repo))
         return permissions
 
     async def _sync_repo_members(
@@ -209,9 +206,11 @@ class GitHubTeamsPermissionsMixin:
         enumerate all of GitHub as collaborators — so it has to be modelled from
         the visibility value itself.
 
-        ``public``: readable by anyone with a GitHub account, so mirroring it as
-        readable by the whole PipesHub org matches reality — those users could
-        open it on github.com regardless.
+        ``public``: "Public repositories are accessible to everyone on the internet"
+        (https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories).
+        An ORG grant reaches only users who pass the connector gate, their own
+        link to a GitHub account: people without an account in GitHub read
+        nothing through it, whatever signed-out visitors see on github.com.
 
         ``internal``: "Organization members have read permissions to all internal
         repositories in an enterprise, including those in organizations they are
@@ -269,5 +268,5 @@ class GitHubTeamsPermissionsMixin:
             # Unbound identity — counted once per repo in _sync_repo_members.
             return None
         except Exception as e:
-            self.logger.error("Failed to create permission for GitHub user %s: %s", source_user_id, e)
+            self.logger.error("Failed to create permission for GitHub user %s: %s", source_user_id, error_text(e))
             return None

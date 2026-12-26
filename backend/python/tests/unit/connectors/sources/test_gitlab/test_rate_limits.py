@@ -6,7 +6,6 @@ clock: nothing here sleeps for real.
 """
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 from types import SimpleNamespace
@@ -29,7 +28,6 @@ from app.connectors.core.sync.run_context import (
     set_run_sync_id,
 )
 from app.connectors.sources.gitlab.repos import ReposSync
-from app.connectors.sources.gitlab.runtime import RuntimeHelper
 from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
 from app.sources.client.gitlab import gitlab as gitlab_client
 from app.sources.client.gitlab.gitlab import (
@@ -40,7 +38,7 @@ from app.sources.client.gitlab.gitlab import (
 )
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 
-from .conftest import make_mock_connector
+from .conftest import FakeTime, _runtime, make_mock_connector
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -57,33 +55,6 @@ _HEAD = "a" * 40
 # ---------------------------------------------------------------------------
 
 
-class FakeTime:
-    """A monotonic clock that only the fake sleep moves, and the list of every wait asked for."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-        self.waits: list[float] = []
-
-    def monotonic(self) -> float:
-        return self.now
-
-
-@pytest.fixture()
-def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
-    """Every ``asyncio.sleep`` returns at once and moves the fake clock by what it was asked."""
-    t = FakeTime()
-    real_sleep = asyncio.sleep
-
-    async def sleep(seconds: float, result: object = None) -> object:
-        t.waits.append(seconds)
-        t.now += seconds
-        await real_sleep(0)
-        return result
-
-    monkeypatch.setattr(asyncio, "sleep", sleep)
-    return t
-
-
 @pytest.fixture()
 def in_sync_run() -> Iterator[SyncRunStats]:
     """Inside a sync run, as ``sync_runner`` binds it, with the run's tally."""
@@ -95,13 +66,6 @@ def in_sync_run() -> Iterator[SyncRunStats]:
     finally:
         reset_run_stats(stats_token)
         reset_run_sync_id(run_token)
-
-
-def _runtime(c: MagicMock, fake_time: FakeTime) -> RuntimeHelper:
-    runtime = RuntimeHelper(c)
-    runtime._monotonic = fake_time.monotonic
-    c.runtime = runtime
-    return runtime
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +121,8 @@ class SyncPoints:
         self.points.setdefault(key, {}).update(data)
 
     def only(self) -> dict[str, Any]:
-        (point,) = self.points.values()
+        # The keep-point (``gitlab-code-scheme/<id>``) holds the scheme stamp; the checkpoint is the other.
+        (point,) = (p for k, p in self.points.items() if not k.startswith("gitlab-code-scheme/"))
         return point
 
 
@@ -418,14 +383,17 @@ class TestRestCalls:
         assert len(transport.urls) == 2
         assert _waits_near(fake_time.waits, 2452)
 
-    async def test_a_stream_gets_the_429_with_the_wait_gitlab_asked_for(
-        self, fake_time: FakeTime, in_thread_rate_limit_retries: list[int],
-    ) -> None:
+    async def test_a_stream_gets_the_429_with_the_wait_gitlab_asked_for(self, fake_time: FakeTime) -> None:
         """Outside a sync run the indexer gets a 429 with Retry-After and holds the connector's records until then,
-        instead of a 504 after a 300 s budget."""
-        c, _transport = _rest_world([
-            (429, {"Retry-After": "2452"}, {"message": "Retry later"}),
-        ], fake_time)
+        instead of a 504 after a 300 s budget. A code file is read raw, over httpx."""
+        c = make_mock_connector()
+        ds = GitLabDataSource(MagicMock())
+        ds.token = "token"
+        ds._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(429, headers={"Retry-After": "2452"}, json={"message": "Retry later"})))
+        c.data_source = ds
+        c.external_client = None
+        _runtime(c, fake_time)
         repos = ReposSync(c)
         record = MagicMock(weburl=f"https://gitlab.com/{_PROJECT_PATH}/-/blob/HEAD/src/a.py",
                            file_path="src/a.py", external_record_group_id="7-code-repository", commit_sha=None)
@@ -436,6 +404,7 @@ class TestRestCalls:
                     pass
         finally:
             c.runtime.shutdown()
+            await ds.aclose()
 
         assert raised.value.status_code == 429
         assert raised.value.headers["Retry-After"] == "2452"

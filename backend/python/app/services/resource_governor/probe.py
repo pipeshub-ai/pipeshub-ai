@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from app.services.resource_governor.models import ResourceSnapshot
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -322,6 +323,40 @@ def _proc_meminfo_memory() -> tuple[int | None, int | None]:
         return None, None
     working_set = None if available is None else max(0, total - available)
     return total, working_set
+
+
+def _host_available_memory() -> int | None:
+    """The machine's ``MemAvailable``. ``/proc/meminfo`` is not namespaced, so
+    inside a container this is still the host's figure."""
+    text = _read_text(_PROC_MEMINFO)
+    if not text:
+        return None
+    match = re.search(r"^MemAvailable:\s+(\d+)\s*kB", text, re.MULTILINE)
+    return int(match.group(1)) * 1024 if match else None
+
+
+_CGROUP_MEMORY_SOURCES = frozenset({"cgroup_v2", "cgroup_v1"})
+
+
+def _host_shortfall(mem_limit: int | None, working_set_raw: int | None, mem_source: str) -> int | None:
+    """Bytes by which the cgroup's headroom exceeds what the host has available.
+
+    Containers' limits may add up to more than the host's memory (no swap to
+    absorb the rest). Then the host runs out while this cgroup still reads
+    half empty: its OOM killer never fires and the whole machine stalls.
+    Counting the shortfall as used lets the governor brake on the host's
+    headroom whenever that is the smaller one.
+
+    ``None`` when the comparison cannot be made: no cgroup reading (another
+    source, no limit, no working set) or no readable ``MemAvailable``. Nothing
+    is added then, and it is not evidence the host has room again.
+    """
+    if mem_source not in _CGROUP_MEMORY_SOURCES or mem_limit is None or working_set_raw is None:
+        return None
+    available = _host_available_memory()
+    if available is None:
+        return None
+    return max(0, (mem_limit - working_set_raw) - available)
 
 
 def _sysconf_memory_total() -> int | None:
@@ -966,6 +1001,7 @@ class SystemResourceProbe:
         self._prev_throttled_usec: int | None = None
         self._prev_time: float | None = None
         self._baseline_tracker = baseline_tracker or BaselineMemoryTracker()
+        self._host_short = False
 
     def snapshot(self) -> ResourceSnapshot:
         try:
@@ -987,17 +1023,23 @@ class SystemResourceProbe:
         try:
             cpu_quota = _resolve_cpu_quota()
             mem_limit, mem_working_set_raw, mem_source = _resolve_memory()
+            # The host's shortfall as ``snapshot`` counts it, so a look before the first sample brakes on a short host too. Its
+            # transition is not logged here: that is state, and a peek commits none.
+            host_short = _host_shortfall(mem_limit, mem_working_set_raw, mem_source)
+            if host_short and mem_working_set_raw is not None:
+                mem_working_set_raw += host_short
             return ResourceSnapshot(
                 cpu_quota=cpu_quota, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
                 mem_limit_bytes=mem_limit, mem_working_set_bytes=mem_working_set_raw,
-                mem_working_set_raw_bytes=mem_working_set_raw, mem_baseline_bytes=None, source=f"mem={mem_source},peek",
+                mem_working_set_raw_bytes=mem_working_set_raw, mem_host_short_bytes=host_short or 0, mem_baseline_bytes=None,
+                source=f"mem={mem_source},peek",
             )
         except Exception as exc:
             from app.utils.error_class import (
                 log_failure,  # imported here: the lane child processes import this module and must print nothing
             )
 
-            log_failure(logger, "probe.peek_failed", exc, note="falling back to a default snapshot")
+            log_failure(logger, "probe.peek_failed", exc, include_error_text=False, note="falling back to a default snapshot")
             return ResourceSnapshot(
                 cpu_quota=1.0, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
                 mem_limit_bytes=None, mem_working_set_bytes=None, source="error",
@@ -1011,6 +1053,14 @@ class SystemResourceProbe:
             mem_working_set, mem_baseline = (
                 self._baseline_tracker.adjust(mem_working_set_raw, mem_limit)
             )
+            # After the baseline: the baseline estimates this container's idle footprint, and a
+            # busy host at start-up must not be calibrated into it.
+            host_short = _host_shortfall(mem_limit, mem_working_set_raw, mem_source)
+            if host_short and mem_working_set_raw is not None:
+                mem_working_set_raw += host_short
+                if mem_working_set is not None:
+                    mem_working_set += host_short
+            self._note_host_short(host_short, mem_limit)
             cpu_usage_usec, cpu_source = _resolve_cpu_usage_usec()
             throttled_usec = _cgroup_v2_cpu_throttled_usec()
             ancestor = _ancestor_cpu() if cpu_source in ("cgroup_v2", "cgroup_v1") else None
@@ -1080,9 +1130,27 @@ class SystemResourceProbe:
                 mem_limit_bytes=mem_limit,
                 mem_working_set_bytes=mem_working_set,
                 mem_working_set_raw_bytes=mem_working_set_raw,
+                mem_host_short_bytes=host_short or 0,
                 mem_baseline_bytes=mem_baseline,
                 source=f"mem={mem_source},cpu={cpu_source}",
             )
+
+    def _note_host_short(self, host_short: int | None, mem_limit: int | None) -> None:
+        """One line when the host starts to bind tighter than the cgroup, and one when it stops. An unreadable host
+        reading (``None``) is neither: the state stays as it was until a reading says which."""
+        if host_short is None:
+            return
+        short = host_short > 0
+        if short == self._host_short:
+            return
+        self._host_short = short
+        if short:
+            log_event(
+                logger, "resource_governor.host_memory_short", level=logging.WARNING,
+                short_bytes=host_short, cgroup_limit_bytes=mem_limit,
+            )
+        else:
+            log_event(logger, "resource_governor.host_memory_short_cleared")
 
 
 def build_probe() -> ResourceProbe:

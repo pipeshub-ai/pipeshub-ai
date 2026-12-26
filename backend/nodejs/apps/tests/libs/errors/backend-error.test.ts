@@ -244,6 +244,12 @@ describe('handleBackendError', () => {
         'tried to AI Model Usage',
       )
     })
+
+    it('reads as a sentence when the operation says what was going on', () => {
+      expect(handleBackendError({ statusCode: 500, data: {} }, 'Getting knowledge hub nodes').message).to.include(
+        'while PipesHub was getting knowledge hub nodes. Please',
+      )
+    })
   })
 
   describe('busy or slow', () => {

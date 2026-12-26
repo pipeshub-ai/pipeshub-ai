@@ -32,7 +32,7 @@ from app.services.resource_governor.policy import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.capacity.controller import ElectedController
     from app.capacity.member_budget import MemberBudget
@@ -217,10 +217,11 @@ class AutoInputs:
 
     def link(
         self, fleet: Ceilings, ceilings: Ceilings, logger: logging.Logger, initial: ResourceSnapshot | None = None,
-        heavy_working_set_gb: float | None = None,
+        heavy_working_set_gb: float | None = None, resident_workers: Callable[[], int] | None = None,
     ) -> ContainerLink | None:
         if self.budget is None:
             return None
+        from app.capacity.baseline import BaselineTracker
         from app.capacity.controller import ElectedController
 
         # The shared ramp belongs to the container, whichever service holds the role: the plan's fleet. It is
@@ -234,7 +235,7 @@ class AutoInputs:
             warm = warm_start_limits(whole)
             if start != warm:
                 seed = (start, start_state(start, warm))
-        return ContainerLink(self.budget, ElectedController(self.budget, self.tick_s), whole, cells, logger, seed)
+        return ContainerLink(self.budget, ElectedController(self.budget, self.tick_s, BaselineTracker(self.budget, resident_workers=resident_workers)), whole, cells, logger, seed)
 
 
 def auto_inputs(worker_count: int, tick_s: float = 5.0) -> AutoInputs | None:

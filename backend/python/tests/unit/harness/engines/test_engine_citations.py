@@ -138,10 +138,45 @@ def test_ci_6_citations_of_records_not_read_are_removed_and_counted(read: ReadRe
     )
     out = rewrite(text, read)
     assert out.text.rstrip() == (
-        "Margins rose. Economy [source](ref5). Unknown too.\n"
+        "Margins rose x. Economy [source](ref5). Unknown too.\n"
         "Leave is 25 days. Remote. Elsewhere [w](https://kb.example/record/rec-none/p)."
     )
     assert (out.kept, out.dropped) == (1, 4)
+
+
+@pytest.mark.parametrize("target", ["ref9", "https://ref9.xyz", "ref9.xyz", "//ref9.xyz"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("See [the report]({}).", "See the report."),
+        ("See [the report]({})[the annex]({}).", "See the report the annex."),
+        ("See the report [the report]({}).", "See the report."),  # already written: not twice
+        ("See [source]({}).", "See."),  # a label or a number says nothing without its link
+        ("See [3]({}).", "See."),
+        # Words that name a ref would be read as a citation of it.
+        ("See [ref5 of the report]({}).", "See."),
+        ("See [the report (https://ref5.xyz)]({}).", "See."),
+    ],
+)
+def test_ci_6_a_removed_link_leaves_its_words_and_no_label(
+    read: ReadRecords, target: str, before: str, after: str
+) -> None:
+    out = rewrite(before.replace("{}", target), read)
+    assert (out.text, out.kept, out.dropped) == (after, 0, before.count("{}"))
+
+
+@pytest.mark.parametrize("label", ["https://example.com/page", "See HTTP://example.com", "www.example.com"])
+def test_ci_6_a_removed_link_whose_words_are_an_address_leaves_nothing_to_click(read: ReadRecords, label: str) -> None:
+    out = rewrite_engine_citations(f"Margins rose [{label}](ref9).", read)
+
+    assert out.text == "Margins rose."
+    assert out.dropped == 1
+
+
+@pytest.mark.parametrize("kept", ["[source](ref5)", "[1](ref5)", "[source](ref5) [2](ref5)"])
+def test_ci_6_words_already_written_before_a_kept_citation_are_not_repeated(read: ReadRecords, kept: str) -> None:
+    out = rewrite(f"See the report {kept} [the report](ref9) first.", read)
+    assert out.text == f"See the report {kept} first."
 
 
 # CI-7
@@ -169,3 +204,9 @@ def test_ci_8_the_longest_matching_title_wins(read: ReadRecords) -> None:
     assert read.ref_for("the Travel policy") == "ref4"
     assert read.ref_for("ref6 and ref5") == "ref6"
     assert read.ref_for("nothing at all") is None
+
+
+@pytest.mark.parametrize("group", ["ref124,ref125", "ref125,ref124", "[ref124, ref125]"])
+def test_a_dropped_group_leaves_a_figure_and_not_the_number_of_one_of_its_sources(group: str, read: ReadRecords) -> None:
+    assert rewrite(f"Fact [124]({group}).", read).text == "Fact."
+    assert rewrite(f"They closed [527]({group}) tickets.", read).text == "They closed 527 tickets."

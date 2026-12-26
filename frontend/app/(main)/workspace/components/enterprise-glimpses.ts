@@ -21,12 +21,12 @@ export const ENTERPRISE_GLIMPSES = {
       ],
     },
   },
-  // Shaped like the Enterprise Edition tenants list: search and Create Tenant above Name,
-  // Domain, Contact Email, Account Type and Created On.
+  // Shaped like the tenants list: search and Create tenant above Name,
+  // Domain, Contact email, Account type and Created on.
   tenants: {
-    toolbar: { search: 'Search tenants...', button: 'Create Tenant', icon: 'add' },
+    toolbar: { search: 'Search tenants...', button: 'Create tenant', icon: 'add' },
     table: {
-      columns: ['Name', 'Domain', 'Contact Email', 'Account Type', 'Created On'],
+      columns: ['Name', 'Domain', 'Contact email', 'Account type', 'Created on'],
       widths: ['1.2fr', '1fr', '1.3fr', '0.9fr', '0.9fr'],
       rows: [
         [{ person: 'Acme Europe' }, 'eu.acme.io', { muted: 'it-eu@acme.io' }, { tags: ['Business'] }, 'Apr 3, 2026'],

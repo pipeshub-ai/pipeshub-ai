@@ -7,13 +7,23 @@ text as it was, so a durable engine's cited answer showed no sources and kept an
 from __future__ import annotations
 
 import json
-from typing import Any
+import logging
+from typing import TYPE_CHECKING, Any
 
 from app.harness.engines.answer import EngineAnswer
 from app.harness.engines.presenter import ANSWER, PipesHubEngineRunPresenter
 from harness_core.engines.durable.ports import ProgressStamp
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.harness.engines.knowledge_fixtures import Q3, KnowledgeGraphSearch
+
+if TYPE_CHECKING:
+    import pytest
+
+
+def _ref(context: Any) -> str:  # noqa: ANN401
+    """The ref the run's mapper printed for its one block."""
+    (ref,) = context.tool_state["citation_ref_mapper"].ref_to_url
+    return ref
 
 
 async def _searched() -> tuple[Any, list[str]]:
@@ -26,9 +36,39 @@ async def _searched() -> tuple[Any, list[str]]:
 
 async def test_f3_a_ref_the_run_read_becomes_a_citation_and_an_invented_one_is_dropped() -> None:
     context, read = await _searched()
-    text, citations = EngineAnswer(context, lambda: read)("Revenue grew 11% [q](ref1), margins [m](ref42).")
-    assert "ref42" not in text and "ref1" not in text
+    ref = _ref(context)
+    text, citations = EngineAnswer(context, lambda: read)(f"Revenue grew 11% [q]({ref}), margins [m](ref42).")
+    assert "ref42" not in text and ref not in text
     assert [c["metadata"]["recordId"] for c in citations] == ["rec-q3"]
+
+
+async def test_an_invented_ref_the_engine_drops_is_counted_once(caplog: pytest.LogCaptureFixture) -> None:
+    from tests.support.log_capture import logged_line
+
+    context, read = await _searched()
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        EngineAnswer(context, lambda: read)(f"Revenue grew 11% [q]({_ref(context)}), margins [m](ref42).")
+    line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
+    assert (line.cited, line.unresolved, line.dropped_before) == (2, 1, 1)
+
+
+async def test_a_footnote_matching_no_record_is_not_counted_as_an_unresolved_ref(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Dropped from the saved citations, but not a citation id: `dropped_before` counts ids only, as the agent path does.
+    context, read = await _searched()
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        EngineAnswer(context, lambda: read)("Revenue grew 11% [1].\n\nSources:\n[1] A title no run read")
+    assert "citations.unresolved_refs" not in caplog.text
+
+
+async def test_an_explicit_ref_in_a_footnote_the_engine_cannot_map_is_counted(caplog: pytest.LogCaptureFixture) -> None:
+    from tests.support.log_capture import logged_line
+
+    context, read = await _searched()
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        EngineAnswer(context, lambda: read)("Revenue grew 11% [1].\n\nSources:\n[1] [margins](ref42)")
+    assert logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs").dropped_before == 1
 
 
 async def test_f3_a_footnote_naming_a_record_the_run_read_is_cited() -> None:
@@ -40,7 +80,7 @@ async def test_f3_a_footnote_naming_a_record_the_run_read_is_cited() -> None:
 async def test_f3_a_ref_journaled_by_an_earlier_attempt_is_kept() -> None:
     """A resumed attempt restores the run's mapper but did not see the earlier attempt's texts."""
     context, _ = await _searched()
-    _, citations = EngineAnswer(context, list)("Revenue grew 11% [q](ref1).")
+    _, citations = EngineAnswer(context, list)(f"Revenue grew 11% [q]({_ref(context)}).")
     assert [c["metadata"]["recordId"] for c in citations] == ["rec-q3"]
 
 
@@ -48,11 +88,11 @@ async def test_f3_the_finished_answer_event_carries_the_citations() -> None:
     context, read = await _searched()
     stamp = ProgressStamp("run-1", "trn_1", iter(range(100)).__next__)
     presenter = PipesHubEngineRunPresenter(answer=EngineAnswer(context, lambda: read))
-    events = presenter.finished(stamp, success=True, reason=None, output="Revenue grew 11% [q](ref1) [x](ref9).")
+    events = presenter.finished(stamp, success=True, reason=None, output=f"Revenue grew 11% [q]({_ref(context)}) [x](ref9).")
     (answer,) = [e.data for e in events if e.type == ANSWER]
     assert "ref9" not in str(answer["answer"])
     assert "rec-q3" in json.dumps(answer["citations"])
-    plain = PipesHubEngineRunPresenter().finished(stamp, success=True, reason=None, output="text [q](ref1)")
+    plain = PipesHubEngineRunPresenter().finished(stamp, success=True, reason=None, output=f"text [q]({_ref(context)})")
     (unresolved,) = [e.data for e in plain if e.type == ANSWER]
     assert unresolved["citations"] == []
 

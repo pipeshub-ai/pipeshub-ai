@@ -12,7 +12,7 @@ import {
 } from 'express';
 import { z } from 'zod';
 import type { Container } from 'inversify';
-import { spawnDetached } from '../../../libs/context/orgContext';
+import { spawnDetached, systemTick } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import {
@@ -86,7 +86,10 @@ import {
   type StoreUpdate,
 } from './license-billing';
 import {
+  byServerClock,
+  CLOCK_KEY,
   featureLicensed,
+  licenseClockLead,
   installLicense,
   licenseNow,
   updateLicenseKey,
@@ -115,19 +118,22 @@ export function encryptedLicenseStore(
       : (JSON.parse(encryption.decrypt(stored)) as unknown);
   const encoded = (value: unknown): string =>
     encryption.encrypt(JSON.stringify(value));
+  // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+  // A stored value that cannot be decrypted raises here, so it is never overwritten as if it were absent.
+  const update: Required<LicenseStore>['update'] = async (key, next) => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const value = next(decoded(stored));
+      if (value === undefined) return;
+      if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+    }
+    throw new Error(`${key} kept changing while it was being updated`);
+  };
   return {
     read: async (key) => decoded(await kv.get<string>(key)),
-    write: (key, value) => kv.set(key, encoded(value)),
-    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
-    async update(key, next) {
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        const stored = await kv.get<string>(key);
-        const value = next(decoded(stored));
-        if (value === undefined) return;
-        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
-      }
-      throw new Error(`${key} kept changing while it was being updated`);
-    },
+    // The store refuses set() over an encrypted key, so a write is an update to the given value.
+    write: (key, value) => update(key, () => value),
+    update,
   };
 }
 
@@ -273,8 +279,9 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
       const frontendUrl = MailServiceContainer.getInstance()
         .get<AppConfig>('AppConfig')
         .frontendUrl.replace(/\/+$/, '');
+      const lead = await licenseClockLead(licenseStore);
       const onDate = (iso: string): string =>
-        new Date(iso).toLocaleDateString('en-US', {
+        new Date(Date.parse(iso) - lead).toLocaleDateString('en-US', {
           dateStyle: 'long',
           timeZone: 'UTC',
         });
@@ -381,7 +388,8 @@ export const LICENSED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
 
 /**
  * Holds back each sign-in method the licence in force does not cover: no key,
- * one past its grace, or one whose `features` leave it out. A store that
+ * one past its grace, one whose `features` leave it out, or more users than it
+ * covers for too long. A store that
  * cannot be read holds them back too; password and email OTP are never held.
  */
 export const licenceSignInGate = (
@@ -409,13 +417,16 @@ export type LicenseStatusWithSeats = LicenseStatusView & {
   seatLimit: SeatLimit | null;
 };
 
-const withSeats = async (
+/** The licence view with its seats, dated by the server clock. Seats first: too many people for too long stop the paid features. */
+const statusWithSeats = async (
   licenseStore: LicenseStore,
-  status: LicenseStatusView,
-): Promise<LicenseStatusWithSeats> => ({
-  ...status,
-  seatLimit: await installSeats(licenseStore),
-});
+): Promise<LicenseStatusWithSeats> => {
+  const seatLimit = await installSeats(licenseStore);
+  return byServerClock(
+    { ...(await licenseStatus(licenseStore)), seatLimit },
+    await licenseClockLead(licenseStore),
+  );
+};
 
 /** The seat state for the admins' banner; null when it cannot be worked out, so the other notices still show. */
 async function noticeSeats(
@@ -469,7 +480,7 @@ async function installWithSeats(
       permissionSync: result.status.permissionSync,
     });
   }
-  return { ...result, status: await withSeats(licenseStore, result.status) };
+  return { ...result, status: await statusWithSeats(licenseStore) };
 }
 
 /** Only an admin reads or installs the license; an OAuth app the admin authorised for something else is refused. */
@@ -496,12 +507,13 @@ export function createLicenseRouter(
     async (_req: Request, res: Response, next: NextFunction) => {
       try {
         const now = await licenseNow(licenseStore);
-        res.json({
-          graceEndsAt: upgradeGraceEndsAt(
-            await licenseStatus(licenseStore, now),
-            now,
-          ),
-        });
+        const graceEndsAt = upgradeGraceEndsAt(
+          await licenseStatus(licenseStore, now),
+          now,
+        );
+        res.json(
+          byServerClock({ graceEndsAt }, await licenseClockLead(licenseStore)),
+        );
       } catch (error) {
         next(error);
       }
@@ -512,9 +524,7 @@ export function createLicenseRouter(
     ...admin,
     async (_req: Request, res: Response, next: NextFunction) => {
       try {
-        res.json(
-          await withSeats(licenseStore, await licenseStatus(licenseStore)),
-        );
+        res.json(await statusWithSeats(licenseStore));
       } catch (error) {
         next(error);
       }
@@ -535,11 +545,19 @@ export function createLicenseRouter(
           throw new NotFoundError('Account not found');
         }
         const isAdmin = await isUserOrgAdmin(userId, orgId);
-        res.json({
-          ...(await licenseNotice(licenseStore, { userId, orgId, isAdmin })),
-          // Admins only: the seat banner. A member never gets the count.
-          seatLimit: isAdmin ? await noticeSeats(licenseStore) : null,
+        // Admins only: the seat banner. A member never gets the count.
+        const seatLimit = isAdmin ? await noticeSeats(licenseStore) : null;
+        const notice = await licenseNotice(licenseStore, {
+          userId,
+          orgId,
+          isAdmin,
         });
+        res.json(
+          byServerClock(
+            { ...notice, seatLimit },
+            await licenseClockLead(licenseStore),
+          ),
+        );
       } catch (error) {
         next(error);
       }
@@ -615,7 +633,9 @@ export function createLicenseRouter(
   router.post(
     '/checkout',
     ...admin,
-    respond((body) => startCheckout(licenseStore, updateStored, body)),
+    respond((body) =>
+      startCheckout(licenseStore, updateStored, body, countInstallPeople),
+    ),
   );
   router.post(
     '/checkout/poll',
@@ -725,20 +745,28 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
   void refreshPurchasedKey(licenseStore);
   try {
     const answer = await publishPermissionSync(licenseStore);
+    const lead = await licenseClockLead(licenseStore);
     if (!warnedAtStart) {
-      const now = await licenseNow(licenseStore);
+      if (lead > 0) {
+        logger.warn(
+          'The licence was last checked at a later time than the server clock shows, so licences and grace periods end that much sooner. If the clock was wrong then, stop PipesHub, delete the stored value and start it again.',
+          { storedValue: CLOCK_KEY, aheadHours: Math.round(lead / 3_600_000) },
+        );
+      }
       for (const { message, fields } of startupWarnings(
-        await licenseStatus(licenseStore, now),
-        now,
+        byServerClock(await licenseStatus(licenseStore), lead),
+        new Date(),
       )) {
         logger.warn(message, fields);
       }
       // Only once they are logged: a failed status read retries them at the next check.
       warnedAtStart = true;
     }
-    if (answer && answer.allowed !== lastAllowed) {
+    if (answer.allowed !== lastAllowed) {
       if (answer.allowed) {
-        logger.info('A license key allows permission sync', { ...answer });
+        logger.info('Permission sync is allowed', {
+          ...byServerClock(answer, lead),
+        });
       } else {
         logger.warn(
           'No license key in force allows permission sync: connectors stop copying access from their sources',
@@ -746,13 +774,13 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
         );
       }
     }
-    lastAllowed = answer?.allowed;
+    lastAllowed = answer.allowed;
     const seats = await installSeats(licenseStore);
     if (seats?.refusing && !lastRefusing) {
-      logger.warn('More users than the licence covers: new users are refused', {
-        seats: seats.seats,
-        used: seats.used,
-      });
+      logger.warn(
+        'More users than the licence covers: new users are refused and the licence turns no paid feature on',
+        { seats: seats.seats, used: seats.used },
+      );
     }
     lastRefusing = seats?.refusing;
   } catch (error) {
@@ -768,7 +796,10 @@ export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
 ): void {
   if (timer) return;
-  const run = (): void => void checkLicense(licenseStore);
+  const run = systemTick(
+    (): void => void checkLicense(licenseStore),
+    'license-check',
+  );
   timer = spawnDetached(() => {
     run();
     return setInterval(run, LICENSE_CHECK_INTERVAL_MS);

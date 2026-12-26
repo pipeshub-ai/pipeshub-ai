@@ -181,6 +181,7 @@ class AppliedFilters(BaseModel):
     origins: Optional[List[str]] = Field(None, description="Applied origin filters")
     connectorIds: Optional[List[str]] = Field(None, description="Applied connector instance ID filters")
     authorIds: Optional[list[str]] = Field(None, description="Applied author filters: the ids sent, as sent")
+    modifierIds: Optional[list[str]] = Field(None, description="Applied last modified by filters: the ids sent, as sent")
     indexingStatus: Optional[List[str]] = Field(None, description="Applied indexing status filters")
     createdAt: Optional[DateRangeFilter] = Field(None, description="Applied created date range")
     updatedAt: Optional[DateRangeFilter] = Field(None, description="Applied updated date range")
@@ -191,11 +192,13 @@ class AppliedFilters(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     @model_serializer(mode="wrap")
-    def _omit_unsent_author_ids(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # A listing without an author filter answers exactly as before the filter existed: no ``authorIds`` key.
+    def _omit_unsent_people_ids(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A listing without an author filter answers exactly as before the filter existed: no ``authorIds`` key, and likewise for ``modifierIds``.
         data = handler(self)
         if self.authorIds is None:
             data.pop("authorIds", None)
+        if self.modifierIds is None:
+            data.pop("modifierIds", None)
         return data
 
 class FiltersInfo(BaseModel):

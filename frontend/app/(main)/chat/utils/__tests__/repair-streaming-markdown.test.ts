@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import { processMarkdownContent } from '../process-markdown-content';
 import { repairStreamingMarkdown, settledAnswerText, withoutUndefinedFootnotes } from '../repair-streaming-markdown';
 
 describe('repairStreamingMarkdown', () => {
-  it('converts escaped newlines to real newlines', () => {
-    expect(repairStreamingMarkdown('line one\\nline two')).toBe('line one\nline two');
+  it('keeps a backslash and an n as written: code, a Windows path, a formula', () => {
+    const content = 'Use `"\\n".join(lines)` for C:\\new\\notes.txt when \\(a \\ne 0\\).';
+    expect(repairStreamingMarkdown(content)).toBe(content);
+    expect(processMarkdownContent(content)).toBe(content);
   });
 
   it('returns empty/falsy content unchanged', () => {
@@ -48,11 +51,6 @@ describe('repairStreamingMarkdown', () => {
   it('leaves plain prose (no leading pipe) untouched', () => {
     const content = 'Just a partial sentence still bei';
     expect(repairStreamingMarkdown(content)).toBe(content);
-  });
-
-  it('handles escaped newlines feeding into a partial table row', () => {
-    const content = '| Col1 | Col2 |\\n| --- | --- |\\n| a | b';
-    expect(repairStreamingMarkdown(content)).toBe('| Col1 | Col2 |\n| --- | --- |');
   });
 
   it('does not touch a partial row while a fence is still open (fence repair takes precedence)', () => {
@@ -113,10 +111,33 @@ describe('settledAnswerText', () => {
     expect(settledAnswerText(text, tidiedPart.length)).toBe(`${tidiedPart}QA signs off`);
   });
 
+  it('leaves out "source" written in the answer\'s language, as the server does', () => {
+    expect(settledAnswerText('QA signs [fonte](ref4) off', 0)).toBe('QA signs off');
+    expect(settledAnswerText('QA signs [출처](ref4) off', 0)).toBe('QA signs off');
+    expect(settledAnswerText('QA signs [fonte 3](ref4) off', 0)).toBe('QA signs off');
+  });
+
+  it('rejects a long label that only starts like a citation word without stalling', () => {
+    const label = `fonte${' '.repeat(3000)}x`;
+    const started = performance.now();
+    expect(settledAnswerText(`QA signs [${label}](ref4) off`, 0)).toContain('fonte');
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it('keeps a descriptive label as the words the server leaves in the sentence, once', () => {
     expect(settledAnswerText('See [Release process](ref2) for details', 0)).toBe('See Release process for details');
     // Words the answer already wrote just before the link are not written twice.
     expect(settledAnswerText('See the release process [Release process](ref2) now', 0)).toBe('See the release process now');
+  });
+
+  it('keeps a figure written as link text, and drops a citation number', () => {
+    expect(settledAnswerText('The team closed [527](ref1) tickets.', 0)).toBe('The team closed 527 tickets.');
+    expect(settledAnswerText('The team closed [1,250](ref1) tickets.', 0)).toBe('The team closed 1,250 tickets.');
+    expect(settledAnswerText('The team closed [42](ref1) tickets.', 0)).toBe('The team closed tickets.');
+    expect(settledAnswerText('As the plan says [124](ref124) today', 0)).toBe('As the plan says today');
+    // Badges the server numbered stay badges, from 100 up too.
+    const numbered = `Closed [100]${url(100)} today`;
+    expect(settledAnswerText(numbered, numbered.length)).toBe(numbered);
   });
 
   it('shows a run of citations only whole: all of it numbered and the sentence going on after it', () => {

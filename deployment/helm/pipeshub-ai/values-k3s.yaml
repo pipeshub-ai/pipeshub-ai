@@ -1,0 +1,103 @@
+# PipesHub-AI: K3S preset (one k3s server: Traefik, local-path, one replica of everything).
+# Not yet tested on a live platform. Not highly available: local-path volumes stay on one node.
+# For a new install. Guide: docs/deployment/k3s.md
+# Install with the steps in the guide: they keep the secret key across upgrades and create the admin account first.
+
+hardened: true
+
+global:
+  storageClass: local-path
+
+replicaCount: 1
+podDisruptionBudget:
+  enabled: false
+
+# Sized for one 24 GB server: the memory limits of the app (10Gi, as in Docker Compose) and the stores fit in it beside
+# the 2 GB k3s needs (https://docs.k3s.io/installation/requirements).
+resources:
+  requests:
+    cpu: 1
+    memory: 4Gi
+  limits:
+    memory: 10Gi
+
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  storageClass: local-path
+
+config:
+  # The code sandbox needs a privileged Docker daemon pod or an off-cluster service.
+  sandboxMode: "off"
+
+mongodb:
+  architecture: replicaset
+  replicaSetName: rs0
+  replicaCount: 1
+  arbiter:
+    enabled: false
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: 1
+      memory: 2Gi
+
+redis:
+  architecture: standalone
+  replica:
+    replicaCount: 0
+
+kafka:
+  replicaCount: 1
+  config:
+    offsetsTopicReplicationFactor: "1"
+    transactionStateLogMinIsr: "1"
+    transactionStateLogReplicationFactor: "1"
+    defaultReplicationFactor: "1"
+    minInsyncReplicas: "1"
+zookeeper:
+  replicaCount: 1
+
+qdrant:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: 2
+      memory: 4Gi
+
+neo4j:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: 2
+      memory: 4Gi
+
+# k3s enforces network policies, and its Traefik runs in kube-system.
+networkPolicy:
+  ingressControllers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+
+ingress:
+  # Off, so that a first install has no public address: the first person who signs up becomes the administrator.
+  # Turn it on in your own settings file once your account exists.
+  enabled: false
+  className: traefik
+  annotations:
+    # HTTPS only: without the first, Traefik also answers on port 80 and people would sign in over plain HTTP. The
+    # second keeps TLS on this router whatever the entry point's own default is.
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"

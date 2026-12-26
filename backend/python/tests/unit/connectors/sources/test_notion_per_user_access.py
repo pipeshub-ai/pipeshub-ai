@@ -35,6 +35,7 @@ from app.connectors.sources.notion.per_user import (
 from app.ee.permission_sync.notion_per_user import with_user_grant
 from app.models.entities import RecordGroup, RecordType
 from app.models.permission import EntityType, PermissionType
+from tests.support.config_double import bridge_cas
 
 _MOD = "app.connectors.sources.notion.connector"
 
@@ -1063,6 +1064,9 @@ class TestUserPassRefresh:
         assert await connector._run_user_pass(_connection(refresh_token="rt"), SimpleNamespace(id="n")) is True
         connector._revoke_connection.assert_not_awaited()
         assert connector._sync_incomplete is False
+        # Each connected user repeats the walk, so its step lines are asked for at DEBUG.
+        assert all(call.kwargs == {"for_user": True} for call in connector._sync_objects_by_type.await_args_list)
+        connector._sweep_placeholder_records.assert_awaited_with(for_user=True)
 
     async def test_a_sign_in_that_cannot_be_refreshed_is_revoked(self) -> None:
         connector = self._setup(False, [401])
@@ -1092,7 +1096,8 @@ class TestUserPassRefresh:
 def _session_store() -> AsyncMock:
     store = AsyncMock()
     store.get_config.return_value = {"oauth": {"state": "s1"}}
-    return store
+    # update_config runs through get_config / set_config, so a set_config that answers False is a failed save.
+    return bridge_cas(store)
 
 
 class TestSignInRoutes:

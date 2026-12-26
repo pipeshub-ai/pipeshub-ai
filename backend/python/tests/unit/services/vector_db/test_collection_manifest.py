@@ -9,6 +9,7 @@ forever to a caller about to drop collections.
 
 import asyncio
 import copy
+from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -20,6 +21,7 @@ from app.services.vector_db.collection_manifest import (
     ManagedCollection,
     ManifestConflictError,
 )
+from tests.support.config_double import bridge_cas
 
 
 class FakeKV:
@@ -69,6 +71,7 @@ class FakeKV:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
         svc.delete_config = AsyncMock(side_effect=delete_config)
         svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
@@ -380,6 +383,20 @@ class TestEarlierWholeMapValue:
         assert kv.names() == {"a", "b"}
 
 
+def _held_listing(kv: FakeKV) -> tuple[MagicMock, asyncio.Event, asyncio.Event]:
+    """A config service whose key listing says it started, then waits to be released."""
+    svc, entered, release = kv.as_config_service(), asyncio.Event(), asyncio.Event()
+    listing = svc.list_keys_in_directory.side_effect
+
+    async def held(directory: str) -> list[str]:
+        entered.set()
+        await release.wait()
+        return await listing(directory)
+
+    svc.list_keys_in_directory.side_effect = held
+    return svc, entered, release
+
+
 class TestFreshness:
     @pytest.mark.asyncio
     async def test_cached_read_does_not_hit_the_store_again(self):
@@ -391,6 +408,53 @@ class TestFreshness:
         await store.list()
 
         assert kv.reads == reads_after_first
+
+    @pytest.mark.asyncio
+    async def test_readers_that_miss_together_share_one_listing(self) -> None:
+        """A listing scans the whole keyspace; when the cache expires under load each request must not run its own."""
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        svc, entered, release = _held_listing(kv)
+        store = CollectionManifestStore(svc, MagicMock())
+
+        readers = [asyncio.create_task(store.list()) for _ in range(20)]
+        await entered.wait()
+        release.set()
+        lists = await asyncio.gather(*readers)
+
+        assert svc.list_keys_in_directory.await_count == 1
+        assert all([e.name for e in found] == ["records"] for found in lists)
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_reader_never_joins_a_listing_already_running(self) -> None:
+        svc, entered, release = _held_listing(FakeKV())
+        store = CollectionManifestStore(svc, MagicMock())
+
+        running = asyncio.create_task(store.list())
+        await entered.wait()
+        fresh = asyncio.create_task(store.list(fresh=True))
+        release.set()
+        await asyncio.gather(running, fresh)
+
+        assert svc.list_keys_in_directory.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_reader_leaves_the_shared_listing_to_the_others(self) -> None:
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        svc, entered, release = _held_listing(kv)
+        store = CollectionManifestStore(svc, MagicMock())
+        first = asyncio.create_task(store.list())
+        await entered.wait()
+        second = asyncio.create_task(store.list())
+
+        assert first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+
+        assert [e.name for e in await second] == ["records"]
+        assert svc.list_keys_in_directory.await_count == 1
 
     @pytest.mark.asyncio
     async def test_fresh_read_bypasses_the_cache(self):
@@ -576,6 +640,7 @@ class TestReadModifyWriteNeverClobbers:
         kv = self._seeded()
         svc = kv.as_config_service()
         svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(svc)
         store = CollectionManifestStore(svc, MagicMock())
 
         await store.record(_entry("c"))  # the first entry is created, not written over
@@ -597,3 +662,157 @@ class TestReadModifyWriteNeverClobbers:
 
         assert kv.names() == {"c"}
         assert [e.name for e in await _store(kv).list(fresh=True, strict=True)] == ["c"]
+
+
+class TestAddingOnlyIfAbsent:
+    """Adoption adds an entry only where the manifest has none, and never replaces one recorded meanwhile."""
+
+    @pytest.mark.asyncio
+    async def test_it_answers_whether_it_wrote(self) -> None:
+        kv = FakeKV()
+        store = _store(kv)
+        assert await store.record(_entry("a")) is True
+        assert await store.record(_entry("a")) is False  # identical: nothing written
+        assert await store.record(_entry("a", dimension=768), only_if_absent=True) is False
+        assert (await _store(kv).get("a", fresh=True)).embedding_dimension == 1024
+
+    @pytest.mark.asyncio
+    async def test_over_a_forgotten_entry_a_writer_that_recorded_it_meanwhile_is_kept(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_CONFIG_KEY] = {"a": asdict(_entry("a"))}  # an earlier release's whole-map value names it
+        await _store(kv).forget("a")  # so its own key now holds a tombstone
+        assert kv.data[MANIFEST_ENTRY_PREFIX + "a"] == {"forgotten": True}
+        writer = asdict(ManagedCollection("a", "records", 1024, "single", "BAAI/bge-m3"))
+        adopter = kv.as_config_service()
+        put = adopter.update_config
+
+        async def writer_first(key, *args, **kwargs):  # noqa: ANN202
+            # Another process records the collection, with its model, after the adopter read the tombstone.
+            if key == MANIFEST_ENTRY_PREFIX + "a" and kv.data[key] == {"forgotten": True}:
+                kv.data[key] = writer
+            return await put(key, *args, **kwargs)
+
+        adopter.update_config = writer_first
+        added = await CollectionManifestStore(adopter, MagicMock()).record(_entry("a"), only_if_absent=True)
+
+        assert added is False
+        assert kv.data[MANIFEST_ENTRY_PREFIX + "a"] == writer
+
+
+class TestRepairNeverDropsAWriterMeanwhile:
+    """Any write repairs what the last read could not use, other collections' entries included. A writer that recorded
+    one of those collections, with its model, after the repair read the malformed value must keep its entry: deleting
+    or tombstoning it lost the model, and adoption then added the collection again without one."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key-only", "also-in-whole-map-value"])
+    async def test_a_model_recorded_after_the_repair_read_is_kept(self, legacy) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"a": asdict(_entry("a"))}
+        kv.data[key] = {"unexpected_field": True}
+        writer = asdict(ManagedCollection("a", "records", 1024, "single", self.MODEL))
+        adopter = kv.as_config_service()
+        read_for_update = adopter.read_config_for_update
+
+        async def writer_lands_after_the_read(k, *args, **kwargs):  # noqa: ANN202
+            snapshot = await read_for_update(k, *args, **kwargs)
+            if k == key and kv.data.get(k) == {"unexpected_field": True}:
+                kv.data[k] = writer  # another process records the collection with its model
+            return snapshot
+
+        adopter.read_config_for_update = writer_lands_after_the_read
+        await CollectionManifestStore(adopter, MagicMock()).record(_entry("c"))  # another collection's write repairs
+
+        assert kv.data[key] == writer
+
+    @pytest.mark.asyncio
+    async def test_a_model_recorded_after_the_repair_read_of_a_whole_map_entry_is_kept(self) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        kv.data[MANIFEST_CONFIG_KEY] = {"a": {"unexpected_field": True}}  # malformed, and only in the whole-map value
+        writer = asdict(ManagedCollection("a", "records", 1024, "single", self.MODEL))
+        adopter = kv.as_config_service()
+        read_for_update = adopter.read_config_for_update
+
+        async def writer_lands_after_the_read(k, *args, **kwargs):  # noqa: ANN202
+            snapshot = await read_for_update(k, *args, **kwargs)
+            if k == key and k not in kv.data:
+                kv.data[k] = writer  # another process records the collection, under its own key, with its model
+            return snapshot
+
+        adopter.read_config_for_update = writer_lands_after_the_read
+        await CollectionManifestStore(adopter, MagicMock()).record(_entry("c"))  # another collection's write repairs
+
+        assert kv.data[key] == writer
+
+
+class TestAdoptionLeavesAnUnreadableEntry:
+    """A stored value this release cannot read may still name the collection's model (a newer release's shape, read
+    after a rollback): adoption leaves it for the write that knows the model, rather than replacing it with none."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key-only", "whole-map-value-names-the-model"])
+    async def test_adoption_does_not_replace_it(self, legacy) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        newer = {**asdict(ManagedCollection("a", "records", 1024, "single", "BAAI/bge-m3")), "a_newer_field": 1}
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"a": asdict(ManagedCollection("a", "records", 1024, "single", "BAAI/bge-m3"))}
+        kv.data[key] = newer
+
+        added = await _store(kv).record(_entry("a"), only_if_absent=True)
+
+        assert added is False
+        assert kv.data[key] == newer
+
+
+class TestAnEntryThatNamesItsModelIsNeverLost:
+    """Which model built a collection is stated only in its manifest entry. A write that does not know the model (any
+    other collection's write repairs what the last read could not use) must never remove that statement, and a reader
+    that acts on what is missing (a model change, a delete) must keep refusing while it cannot be read."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_a_newer_release_entry_is_read_with_its_model(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "records"] = {
+            **asdict(ManagedCollection("records", "records", 1024, "single", self.MODEL)),
+            "a_field_from_a_newer_release": 1,
+        }
+        entries = await _store(kv).list(fresh=True, strict=True)
+        assert [(e.name, e.embedding_model) for e in entries] == [("records", self.MODEL)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key", "whole-map-value-only"])
+    async def test_an_unreadable_entry_naming_a_model_survives_another_collections_write(self, legacy) -> None:
+        kv = FakeKV()
+        unreadable = {"name": "records", "embedding_model": self.MODEL}  # no dimension: this release cannot read it
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"records": unreadable}
+        else:
+            kv.data[MANIFEST_ENTRY_PREFIX + "records"] = unreadable
+
+        await _store(kv).record(_entry("memory"))
+
+        if legacy:
+            assert kv.data[MANIFEST_CONFIG_KEY] == {"records": unreadable}
+            assert MANIFEST_ENTRY_PREFIX + "records" not in kv.data  # no tombstone hides it
+        else:
+            assert kv.data[MANIFEST_ENTRY_PREFIX + "records"] == unreadable
+        with pytest.raises(ValueError):
+            await _store(kv).list(fresh=True, strict=True)  # a model change or a delete keeps refusing
+        assert await _store(kv).record(_entry("records"), only_if_absent=True) is False  # adoption leaves it too
+
+    @pytest.mark.asyncio
+    async def test_the_write_that_knows_the_model_replaces_it(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "records"] = {"name": "records", "embedding_model": self.MODEL}
+        right = ManagedCollection("records", "records", 1024, "single", self.MODEL)
+
+        assert await _store(kv).record(right) is True
+        assert await _store(kv).list(fresh=True, strict=True) == [right]

@@ -168,7 +168,7 @@ private address (in the integration compose stack it is the `openapi-fixture` se
   URL), so it must be an address the member's browser can open.
 - Swagger 2.0, form and multipart bodies, file uploads, OpenID Connect and mutual TLS are not
   supported.
-- The configuration store has no compare-and-set, so a sign-in that finishes at the same moment
+- The sign-in is saved without a compare-and-set, so a sign-in that finishes at the same moment
   as such an edit is saved can still be stored. After a change of the API host or the token URL's
   origin it is not used or renewed. After a change of only the token URL's path, its access token
   stays usable until it expires and renewing it is refused. Disconnecting removes it.

@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex } from '@radix-ui/themes';
+import { Button, Callout, Dialog, Flex } from '@radix-ui/themes';
 
 // ========================================
 // Props
@@ -18,6 +18,8 @@ interface ConfigSuccessDialogProps {
    * request, and the connector's card keeps showing that sync is turning on.
    */
   isStarting?: boolean;
+  /** Why the last try to start the sync failed; the dialog stays open so it can be tried again. */
+  error?: string;
   /** Shown under the description, before the buttons. */
   children?: React.ReactNode;
 }
@@ -42,6 +44,7 @@ export function ConfigSuccessDialog({
   onStartSyncing,
   onDoLater,
   isStarting = false,
+  error,
   children,
 }: ConfigSuccessDialogProps) {
   const { t } = useTranslation();
@@ -55,7 +58,7 @@ export function ConfigSuccessDialog({
         onCloseAutoFocus={focusPageHeading}
       >
         <Flex direction="column" gap="3">
-          <Dialog.Title size="4" weight="bold" style={{ color: 'var(--gray-12)', margin: 0 }}>
+          <Dialog.Title style={{ color: 'var(--gray-12)', margin: 0 }}>
             {t('workspace.connectors.successDialog.title')}
           </Dialog.Title>
 
@@ -63,6 +66,12 @@ export function ConfigSuccessDialog({
             {t('workspace.connectors.successDialog.description', { name: connectorName })}{' '}
             {t('workspace.connectors.successDialog.descriptionSuffix')}
           </Dialog.Description>
+
+          {error && (
+            <Callout.Root color="red" size="1" role="alert">
+              <Callout.Text>{error}</Callout.Text>
+            </Callout.Root>
+          )}
 
           {children}
 

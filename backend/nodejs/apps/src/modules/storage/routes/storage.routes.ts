@@ -53,6 +53,7 @@ import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import {
   checkInternalUploadLimit,
   internalUploadMaxBytes,
+  OWN_CONTENT_MAX_BYTES,
 } from '../utils/internal-upload-limit';
 import { orgHarnessOn } from '../../agent-harness/config';
 import {
@@ -85,6 +86,8 @@ export function createStorageRouter(container: Container): Router {
           // The same limit as the user-facing KB upload route.
           await storageController.uploadSizeLimitBytes(req),
           await orgHarnessOn(typeof orgId === 'string' ? orgId : null),
+          process.env,
+          req.query.content === 'own',
         );
         const service = new FileProcessorService({
           fieldName: 'file',
@@ -760,7 +763,11 @@ export function createStorageRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
     async (req: AuthenticatedServiceRequest, res: Response, next: NextFunction) => {
       try {
-        const maxFileSize = await storageController.uploadSizeLimitBytes(req);
+        // A version is PipesHub's own content, or a person's file the knowledge base route has already measured.
+        const maxFileSize = Math.max(
+          await storageController.uploadSizeLimitBytes(req),
+          OWN_CONTENT_MAX_BYTES,
+        );
         const service = new FileProcessorService({
           fieldName: 'file',
           allowedMimeTypes: Object.values(extensionToMimeType),

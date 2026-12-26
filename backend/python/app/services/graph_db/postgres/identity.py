@@ -8,6 +8,7 @@ belongs to the org" is the partition, not an edge, except where the interface as
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import json
 from collections import Counter
@@ -28,6 +29,7 @@ from app.models.entities import AppRole, AppUser, AppUserGroup, Person, User
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.common.utils import (
     EMAIL_NODES_MAX,
+    agent_refs_by_id,
     agent_update_document,
     decode_agent_json_fields,
     dedupe_agents_by_id,
@@ -36,7 +38,6 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     NotImplementedInPostgres,
     PgBase,
     _arango,
@@ -52,12 +53,15 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    release_addresses,
+    split_stub_peers,
 )
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.turn_memo import memo_if
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from app.core.db.uow import Tx
 
@@ -85,14 +89,15 @@ def _stub_app(connector_id: str, app_type: Any = None) -> dict:  # noqa: ANN401
             "createdAtTimestamp": now, "updatedAtTimestamp": now}
 
 
-def _limit_keeps(user_id: str) -> str:
+def _limit_keeps(user_id: str, org: str) -> str:
     """Whether app ``n`` is kept for the user whose userId is ``user_id``: it is not limited, or it is of the request's org and its limit
     admits the user, as the team list's limited arm in ``get_filtered_connector_instances`` weighs it. Both lists already require the org's
     edge to ``n``, so an orgId the backfill left blank is the org's here; one naming another org is not. The user is their own row in this
-    org only (its orgId names it), as on the other stores."""
-    own = f"FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = {user_id} AND u.doc->>'orgId' = n.org_id LIMIT 1"
+    org only (its orgId names it), as on the other stores. ``org`` is the statement's parameter for ``n.org_id``: a subquery that names the
+    parameter is planned in the org's partition only, one that names ``n.org_id`` in all of them (planning then cost 10x the read)."""
+    own = f"FROM graph.nodes u WHERE u.org_id = {org} AND u.coll = 'users' AND u.doc->>'userId' = {user_id} AND u.doc->>'orgId' = {org} LIMIT 1"
     creator, user_key = f"(SELECT u.doc->>'userId' {own})", f"(SELECT u.id {own})"
-    return f"(n.doc->>'accessLimit' IS NULL OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND {access_sql.limit_admits('n', 'n.org_id', creator, user_key)}))"
+    return f"(n.doc->>'accessLimit' IS NULL OR (coalesce(n.doc->>'orgId', '') IN ('', {org}) AND {access_sql.limit_admits('n', org, creator, user_key)}))"
 
 
 def _soft(default: Any, *, flag: bool = False) -> Any:  # noqa: ANN401
@@ -138,6 +143,21 @@ async def _principals_by_email_in(tx: Tx, colls: list[str], emails: list[str]) -
     return rows if len(rows) < _PRINCIPALS_PAGE else None
 
 
+async def _user_doc_row(read: Callable[..., Awaitable[Any]], org: str, user_id: str) -> Any:  # noqa: ANN401
+    """The user's doc, by ``read`` (one row): only the user's own row in this org (its orgId names it, graph_0031), so another org's user gets nothing
+    here, as on the other stores."""
+    if isinstance(user_id, str) and 0 < len(user_id) <= 200:      # the vetted read of graph_0004
+        return await read("/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)", user_id)
+    return await read("/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
+                      " AND doc->>'orgId' = $1 LIMIT 1", org, user_id)
+
+
+async def user_doc_in(tx: Tx, org: str, user_id: str) -> dict | None:
+    """The user's doc read in ``tx``, or None (``_user_doc_row``)."""
+    r = await _user_doc_row(tx.fetchrow, org, user_id)
+    return _doc(r["doc"]) if r else None
+
+
 class IdentityMixin(PgBase):
     # ---- helpers -------------------------------------------------------------------------------------------------
     @contextlib.asynccontextmanager
@@ -174,8 +194,9 @@ class IdentityMixin(PgBase):
         if not IdentityMixin._mine(org_id):
             raise OrgMismatch("the org argument differs from the ambient org")
 
-    async def _id_rows(self, sql: str, args: list[Any], transaction: str | None, *, write: bool = False) -> list:
-        return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write)
+    async def _id_rows(self, sql: str, args: list[Any], transaction: str | None, *, write: bool = False, **unit: bool) -> list:
+        """``unit``: more of ``_q``'s options (``generic_plan``)."""
+        return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write, **unit)
 
     async def _principals_by_email(self, colls: list[str], emails: list[str], transaction: str | None) -> list | None:
         """The vetted read of graph_0006: ``(coll, node_id, doc)`` of the users, groups and persons (as ``colls`` names them) whose lower-cased email is one of
@@ -237,18 +258,16 @@ class IdentityMixin(PgBase):
     @org_optional
     @_soft(None, flag=True)
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False,
-                                  org_id: str | None = None) -> dict | None:
+                                  org_id: str | None = None, transaction: str | None = None) -> dict | None:
         if org_id == "" or not self._mine(org_id):      # an empty org matches no user, as on the other stores
             return None
         org = current_org_id()
-        # Only the user's own row in this org (its orgId names it, graph_0031): another org's user gets nothing here, as on the other stores.
-        if isinstance(user_id, str) and 0 < len(user_id) <= 200:      # the vetted read of graph_0004
-            d = await self._one("/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)", user_id)
-        else:
-            d = await self._one("/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
-                                " AND doc->>'orgId' = $1 LIMIT 1",
-                                org, user_id)
-        return _arango(d, "users") if d else None
+        # Read once per chat turn (app.utils.turn_memo), as on Neo4j, each caller with a copy of its own. It names the user; what they may read is still decided from the
+        # graph by every check. A user who is not there is not remembered: the caller may be about to have them written (user_lookup.get_caller_user).
+        # In a caller's transaction it is read there: a shared answer would wait on a connection of its own.
+        d = await _user_doc_row(functools.partial(self._one, transaction=transaction), org, user_id) if transaction else \
+            await memo_if(("user_by_user_id", org, user_id), lambda: _user_doc_row(self._one, org, user_id), bool)
+        return _arango(copy.deepcopy(d), "users") if d else None
 
     @_soft(None, flag=True)
     async def get_user_by_email(self, email: str, transaction: str | None = None, *, raise_on_error: bool = False,
@@ -305,14 +324,14 @@ class IdentityMixin(PgBase):
         return [_arango(_doc(r["doc"]), "organizations") for r in rows]
 
     async def get_org_apps(self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
-                           app_ids: list[str] | None = None) -> list[dict]:
+                           app_ids: list[str] | None = None, transaction: str | None = None) -> list[dict]:
         if not self._mine(org_id):    # never another org's apps, and not under a system context (current_org_id refuses it)
             return []
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_org_apps */ SELECT a.doc FROM graph.edges e JOIN graph.nodes a
             ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id WHERE e.org_id = $1 AND e.coll = 'orgAppRelation' AND e.from_id = $1
             AND (NOT $2 OR coalesce((a.doc->>'isActive')::boolean, false)) AND ($3::text IS NULL OR a.doc->>'type' = $3)
             AND ($4::text[] IS NULL OR a.id = ANY($4::text[]))""",
-                                                  current_org_id(), active_only, app_type, app_ids), None)
+                                                  current_org_id(), active_only, app_type, app_ids), transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
     async def batch_upsert_orgs(self, orgs: list[dict], transaction: str | None = None) -> None:
@@ -367,13 +386,17 @@ class IdentityMixin(PgBase):
                                 "createdAtTimestamp": d.get("createdAtTimestamp"), "updatedAtTimestamp": d.get("updatedAtTimestamp")}, "users"))
         return out, total
 
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         # lower(), not casefold(): the stored side is lower() too, which keeps "ß". Not _soft: a failed read raises, as the interface says.
         # Lowered by the database, once, so that the stored side and the asked side are lowered by the same function.
         wanted_raw = " ".join((query or "").split())
         if not org_id or not wanted_raw or not self._mine(org_id):
             return []
         wanted = await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.lower */ SELECT lower($1::text)", wanted_raw), None)
+        if "@" in wanted and not match_email:
+            return []
         if "@" in wanted:    # an email names one person: all their nodes, no name normalising
             rows = await self._id_rows("""/* pipeshub:graph.find_users_by_email */ SELECT u.id, u.doc->>'fullName' AS "fullName", u.doc->>'email' AS email FROM graph.nodes u
                 WHERE u.org_id = $1 AND u.coll = 'users' AND lower(u.doc->>'email') = $2 ORDER BY u.id COLLATE "C" """, [current_org_id(), wanted], None)
@@ -384,15 +407,15 @@ class IdentityMixin(PgBase):
                      array_to_string(array_remove(string_to_array(lower(coalesce(x.doc->>'firstName', '') || ' ' || coalesce(x.doc->>'lastName', '')), ' '), ''), ' ') AS parts
               FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'users'),
             hits AS (
-              SELECT id, name, (email = $2 OR name = $2 OR parts = $2) AS exact, CASE WHEN email <> '' THEN email ELSE 'id:' || id END AS person FROM u
-              WHERE email = $2 OR name = $2 OR parts = $2 OR (length($2) >= 3 AND (starts_with(name, $2) OR starts_with(split_part(email, '@', 1), $2)
+              SELECT id, name, (($4 AND email = $2) OR name = $2 OR parts = $2) AS exact, CASE WHEN email <> '' THEN email ELSE 'id:' || id END AS person FROM u
+              WHERE ($4 AND email = $2) OR name = $2 OR parts = $2 OR (length($2) >= 3 AND (starts_with(name, $2) OR ($4 AND starts_with(split_part(email, '@', 1), $2))
                 OR EXISTS (SELECT 1 FROM unnest(string_to_array(name, ' ')) w WHERE starts_with(w, $2))))),
             cands AS (SELECT * FROM hits WHERE exact OR NOT EXISTS (SELECT 1 FROM hits WHERE exact)),
             people AS (SELECT person FROM (SELECT DISTINCT ON (person) person, name, id FROM cands ORDER BY person, name COLLATE "C", id COLLATE "C") d
                        ORDER BY name COLLATE "C", id COLLATE "C" LIMIT $3)
             SELECT o.id, o.doc->>'fullName' AS "fullName", o.doc->>'email' AS email FROM u o
             WHERE lower(o.doc->>'email') IN (SELECT person FROM people) OR 'id:' || o.id IN (SELECT person FROM people)
-            ORDER BY lower(coalesce(o.doc->>'fullName', o.doc->>'email', '')) COLLATE "C", o.id COLLATE "C" """, [current_org_id(), wanted, max(1, limit)], None)
+            ORDER BY lower(coalesce(o.doc->>'fullName', o.doc->>'email', '')) COLLATE "C", o.id COLLATE "C" """, [current_org_id(), wanted, max(1, limit), match_email], None)
         return [dict(r) for r in rows]
 
     async def find_people(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
@@ -567,7 +590,8 @@ class IdentityMixin(PgBase):
     async def get_user_by_source_id(self, source_user_id: str, connector_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> User | None:
         rows = await self._id_rows("""/* pipeshub:graph.get_user_by_source_id */ SELECT u.doc FROM graph.edges e JOIN graph.nodes u ON u.org_id = e.org_id AND u.coll = 'users' AND u.id = e.from_id
             JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id
-            WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.doc->>'sourceUserId' = $3 LIMIT 1""",
+            WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.ekey = ''
+              AND e.doc->>'sourceUserId' = $3 LIMIT 1""",
                                 [current_org_id(), connector_id, source_user_id], transaction)
         return User.from_arango_user(_arango(_doc(rows[0]["doc"]), "users")) if rows else None
 
@@ -576,7 +600,7 @@ class IdentityMixin(PgBase):
         app = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
         created_by = (app or {}).get("createdBy")
         # A blank orgId (an app the backfill has not reached) reads in the bound org, the partition the app was read from.
-        user = await self.get_user_by_user_id(user_id=created_by, org_id=app.get("orgId") or None) if created_by else None
+        user = await self.get_user_by_user_id(user_id=created_by, org_id=app.get("orgId") or None, transaction=transaction) if created_by else None
         return User.from_arango_user(user) if user else None
 
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[dict]:
@@ -588,7 +612,7 @@ class IdentityMixin(PgBase):
             rows = await self._id_rows("""/* pipeshub:graph.get_app_users */ SELECT u.doc, r.doc->>'sourceUserId' AS sid, a.doc->>'type' AS app
                 FROM graph.edges r JOIN graph.nodes u ON u.org_id = r.org_id AND u.coll = 'users' AND u.id = r.from_id
                 JOIN graph.nodes a ON a.org_id = r.org_id AND a.coll = 'apps' AND a.id = r.to_id
-                WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2
+                WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2 AND r.ekey = ''
                   AND EXISTS (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = u.id
                               AND b.to_coll = 'organizations' AND b.to_id = $1 AND b.doc->>'entityType' = 'ORGANIZATION')""", [current_org_id(), connector_id], None)
             return [{**_arango(_doc(r["doc"]), "users"), "sourceUserId": r["sid"], "appName": (r["app"] or "").upper()} for r in rows]
@@ -606,7 +630,7 @@ class IdentityMixin(PgBase):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_app_user_links */ SELECT r.from_id AS id, r.doc->>'sourceUserId' AS sid, u.doc->>'email' AS email
             FROM graph.edges r JOIN graph.nodes u ON u.org_id = r.org_id AND u.coll = 'users' AND u.id = r.from_id
-            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2
+            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2 AND r.ekey = ''
               AND r.doc->>'sourceUserId' IS NOT NULL""", [current_org_id(), connector_id], transaction)
         return [{"id": r["id"], "sourceUserId": r["sid"], "email": r["email"]} for r in rows]
 
@@ -621,10 +645,10 @@ class IdentityMixin(PgBase):
         # The whole batch is checked before the first statement, whether or not the caller's transaction is open: a user that already exists is not
         # written, but one that is not is checked as a create (the org is the ambient one, which is the org node).
         for u in users:
-            _VALIDATOR.validate_node(CollectionNames.USERS.value, {**u.to_arango_base_user(), "id": u.id, "orgId": org, "isActive": False})
+            self._validator.validate_node(CollectionNames.USERS.value, {**u.to_arango_base_user(), "id": u.id, "orgId": org, "isActive": False})
             if not u.is_guest:
-                _VALIDATOR.validate_edge(CollectionNames.BELONGS_TO.value, {"createdAtTimestamp": u.created_at, "updatedAtTimestamp": u.updated_at, "entityType": "ORGANIZATION"})
-            _VALIDATOR.validate_edge(CollectionNames.USER_APP_RELATION.value, {"sourceUserId": u.source_user_id, "isExternalUser": False, "syncState": "NOT_STARTED",
+                self._validator.validate_edge(CollectionNames.BELONGS_TO.value, {"createdAtTimestamp": u.created_at, "updatedAtTimestamp": u.updated_at, "entityType": "ORGANIZATION"})
+            self._validator.validate_edge(CollectionNames.USER_APP_RELATION.value, {"sourceUserId": u.source_user_id, "isExternalUser": False, "syncState": "NOT_STARTED",
                                                                                 "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now})
         orgs = await self.get_all_orgs(transaction=transaction)
         if not orgs:
@@ -767,7 +791,7 @@ class IdentityMixin(PgBase):
         if source_user_id is not None:
             props["sourceUserId"] = source_user_id
         org = current_org_id()
-        _VALIDATOR.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
+        self._validator.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.ensure_app_membership */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'userAppRelation', $2, p.id, 'apps', a.id, '', $5::jsonb FROM graph.nodes p, graph.nodes a
             WHERE p.org_id = $1 AND p.coll = $2 AND p.id = $3 AND a.org_id = $1 AND a.coll = 'apps' AND a.id = $4
@@ -873,8 +897,8 @@ class IdentityMixin(PgBase):
         org, team, ts = current_org_id(), f"all_{org_id}", get_epoch_timestamp_in_ms()
         props = {"sourceUserId": team, "syncState": "NOT_STARTED", "lastSyncUpdate": ts, "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
         stub = _stub_app(connector_id)
-        _VALIDATOR.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
-        _VALIDATOR.validate_node(CollectionNames.APPS.value, stub)
+        self._validator.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
+        self._validator.validate_node(CollectionNames.APPS.value, stub)
 
         async def go(tx: Any) -> None:  # noqa: ANN401
             if not await tx.fetchval("/* pipeshub:graph.team_exists */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'teams' AND id = $2", org, team):
@@ -893,7 +917,7 @@ class IdentityMixin(PgBase):
         org, ts = current_org_id(), get_epoch_timestamp_in_ms()
         to_account = target_collection == CollectionNames.SOURCE_ACCOUNTS.value
         link = {"connectorId": connector_id, "orgId": org, "createdAtTimestamp": ts, "updatedAtTimestamp": ts, **({"via": "authenticator"} if to_account else {})}
-        _VALIDATOR.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
+        self._validator.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
         ekey = _ekey(CollectionNames.AUTHENTICATED_AS.value, link)
 
         async def go(tx: Any) -> None:  # noqa: ANN401
@@ -923,7 +947,7 @@ class IdentityMixin(PgBase):
         self._require_org(org_id)
         org, ts = current_org_id(), get_epoch_timestamp_in_ms()
         link = {"connectorId": connector_id, "orgId": org, "via": "directory", "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
-        _VALIDATOR.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
+        self._validator.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
         ekey = _ekey(CollectionNames.AUTHENTICATED_AS.value, link)
 
         async def go(tx: Any) -> None:  # noqa: ANN401
@@ -954,17 +978,16 @@ class IdentityMixin(PgBase):
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
         """Org by org, because every statement is bound to one org (RLS): one statement per org removes the links of the connector
-        instances of those app types. Every org is covered, inactive and external ones too: an external org can hold apps, and
-        a link left in it would keep granting the admin's records. A failing org is reported and the others still run; the
+        instances of those app types. Inactive orgs are covered too. An extracted (external) organization is not walked: it is a
+        node in its org's partition, whose statement already covers it. A failing org is reported and the others still run; the
         links already removed are answered either way, so the caller drops their caches."""
         require_system("remove_listed_authenticator_links")
         from app.core.org_context import for_org
 
         orgs: dict[str, None] = {}
-        for external in (False, True):
-            for org in await self.get_all_orgs(active=False, is_external=external, raise_on_error=True):
-                if org_id := org.get("_key") or org.get("id"):
-                    orgs[str(org_id)] = None
+        for org in await self.get_all_orgs(active=False, is_external=False, raise_on_error=True):
+            if org_id := org.get("_key") or org.get("id"):
+                orgs[str(org_id)] = None
         removed: list[dict] = []
         failed: list[str] = []
         for org_id in orgs:
@@ -1003,9 +1026,9 @@ class IdentityMixin(PgBase):
         if not self._mine(org_id):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_connector_instances */ SELECT n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
-            AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = 'orgAppRelation' AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)
+            AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = 'orgAppRelation' AND o.from_coll = 'organizations' AND o.from_id = $1 AND o.to_id = n.id)
             AND (n.doc->>'scope' = $3 OR (n.doc->>'scope' = $4 AND n.doc->>'createdBy' = $5))
-            AND (NOT $6::boolean OR __LIMIT_KEEPS__)""".replace("__LIMIT_KEEPS__", _limit_keeps("$5")),
+            AND (NOT $6::boolean OR __LIMIT_KEEPS__)""".replace("__LIMIT_KEEPS__", _limit_keeps("$5", "$1")),
                                 [current_org_id(), collection, team_scope, personal_scope, user_id, apply_access_limit], transaction)
         return [_arango(_doc(r["doc"]), collection) for r in rows]
 
@@ -1021,21 +1044,22 @@ class IdentityMixin(PgBase):
         # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound
         # parameter of one fixed statement (NULL: not asked).
         # With no scope a member's list hides a limited team connector its limit does not admit, as the team list does; an unlimited one stays.
+        # One plan per server connection: planned each time, it cost 7 ms against 0.4 ms to run.
         rows = await self._id_rows("""/* pipeshub:graph.get_filtered_connector_instances */ WITH f AS (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
-              AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)
+              AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = $1 AND o.to_id = n.id)
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
               AND ($5::text IS NULL OR n.doc->>'type' <> $5)
               AND (NOT $6::boolean OR (n.doc->>'scope' = 'personal' AND n.doc->>'createdBy' = $4))
-              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__)
+              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND coalesce(n.doc->>'orgId', '') IN ('', $1) AND __LIMIT_ADMITS__)
                 OR (n.doc->>'accessLimit' IS NULL AND n.id IN (
                     SELECT e.to_id FROM graph.nodes u JOIN graph.edges e ON e.org_id = u.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = u.id
-                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id
+                    WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1
                     UNION SELECT t.to_id FROM graph.nodes u JOIN graph.edges p ON p.org_id = u.org_id AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = u.id AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                     JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
                     JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'userAppRelation' AND t.from_coll = 'teams' AND t.from_id = tm.id
-                    WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id)))))
+                    WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1)))))
               AND ($6::boolean OR $7::boolean OR $8::boolean OR n.doc->>'scope' <> 'team' OR n.doc->>'accessLimit' IS NULL
-                   OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__))
+                   OR (coalesce(n.doc->>'orgId', '') IN ('', $1) AND __LIMIT_ADMITS__))
               AND ($9::text IS NULL OR position(lower($9) in lower(coalesce(n.doc->>'name', ''))) > 0 OR position(lower($9) in lower(coalesce(n.doc->>'type', ''))) > 0
                    OR position(lower($9) in lower(coalesce(n.doc->>'appGroup', ''))) > 0)
               AND ($10::boolean IS NULL OR n.doc->'isAuthenticated' = to_jsonb($10::boolean))
@@ -1048,15 +1072,15 @@ class IdentityMixin(PgBase):
             SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""".replace(
                 # a limited team connector is listed for whom its limit admits, whatever edges exist (the gate, PermissionsMixin._gate)
                 "__LIMIT_ADMITS__", access_sql.limit_admits(
-                    "n", "n.org_id",
+                    "n", "$1",
                     # the user's own row in this org only (its orgId names it): a row of another org's user gets nothing, as on the other stores
-                    "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id LIMIT 1)",
-                    "(SELECT u.id FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id LIMIT 1)")
-            ).replace("__LIMIT_KEEPS__", _limit_keeps("$4")),
+                    "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1 LIMIT 1)",
+                    "(SELECT u.id FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1 LIMIT 1)")
+            ).replace("__LIMIT_KEEPS__", _limit_keeps("$4", "$1")),
                                   [current_org_id(), collection, edge_collection, user_id, kb_connector_type if exclude_kb and kb_connector_type else None,
-                                   scope == "personal", scope == "team", is_admin, search or None, is_authenticated, is_active, connector_type_filter or None,
-                                   is_configured, is_agent_active, list(allowed_connector_types) if allowed_connector_types is not None else None,
-                                   max(skip, 0), max(limit, 0), apply_access_limit], transaction)
+                scope == "personal", scope == "team", is_admin, search or None, is_authenticated, is_active, connector_type_filter or None,
+                is_configured, is_agent_active, list(allowed_connector_types) if allowed_connector_types is not None else None,
+                max(skip, 0), max(limit, 0), apply_access_limit], transaction, generic_plan=True)
         return [_arango(_doc(r["doc"]), collection) for r in rows if r["doc"] is not None], (rows[0]["total"] if rows else 0)
 
     @_soft(False)
@@ -1080,7 +1104,7 @@ class IdentityMixin(PgBase):
         org = current_org_id()
         if not connector_keys:
             return 0
-        _VALIDATOR.validate_node_update(collection, {"isActive": is_active, "isAgentActive": is_agent_active})
+        self._validator.validate_node_update(collection, {"isActive": is_active, "isAgentActive": is_agent_active})
         return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.batch_update_connector_status */ WITH u AS (UPDATE graph.nodes SET doc = doc || jsonb_build_object('isActive', $4::boolean, 'isAgentActive', $5::boolean)
             WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM u""", org, collection, list(connector_keys), is_active, is_agent_active),
                              transaction, write=True)
@@ -1102,10 +1126,11 @@ class IdentityMixin(PgBase):
                 "createdAtTimestamp": t.get("createdAtTimestamp"), "updatedAtTimestamp": t.get("updatedAtTimestamp"), "members": members, "memberCount": count,
                 "canEdit": owner, "canDelete": owner and org is not None and t.get("id") != f"all_{org}", "canManageMembers": owner}
 
-    @_soft(lambda: ([], 0))
+    @_soft(lambda: ([], 0), flag=True)
     async def get_user_teams(self, user_key: str, search: str | None = None, page: int = 1, limit: int = 100, created_by: str | None = None,
                              created_after: int | None = None, created_before: int | None = None, transaction: str | None = None, *,
-                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False) -> tuple[list[dict], int]:
+                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False,
+                             raise_on_error: bool = False) -> tuple[list[dict], int]:
         """The user's teams; for an organisation administrator (with ``org_id``), every team of the organisation."""
         everyone = bool(is_org_admin and org_id)
         if everyone and not self._mine(org_id):
@@ -1140,14 +1165,14 @@ class IdentityMixin(PgBase):
         await self._enrich_created_by(teams, transaction)
         return teams, (rows[0]["total"] if rows else 0)
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         """The user's teams of the org with their role, by team key. Not soft: an unreadable membership raises, never reads as none."""
         if not self._named_org(org_id):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_team_roles */ SELECT t.id AS "teamId", p.doc->>'role' AS role FROM graph.edges p
             JOIN graph.nodes t ON t.org_id = p.org_id AND t.coll = 'teams' AND t.id = p.to_id AND t.doc->>'orgId' = $2
             WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $3 AND p.to_coll = 'teams' ORDER BY t.id""",
-                                   [current_org_id(), org_id, user_key], None)
+                                   [current_org_id(), org_id, user_key], transaction)
         return [dict(r) for r in rows]
 
     async def _team_view(self, team_id: str, org_id: str, user_key: str, search: str | None, offset: int | None, limit: int | None,
@@ -1206,10 +1231,13 @@ class IdentityMixin(PgBase):
         return out
 
     async def get_team_owner_removal_info(self, team_id: str, user_ids: list[str], transaction: str | None = None) -> dict[str, Any]:
-        rows = await self._id_rows("""/* pipeshub:graph.get_team_owner_removal_info */ SELECT array_agg(p.from_id) FILTER (WHERE p.from_coll = 'users' AND p.from_id = ANY($3::text[])) AS removing,
-              count(*) AS total FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""",
+        rows = await self._id_rows("""/* pipeshub:graph.get_team_owner_removal_info */ SELECT array_agg(DISTINCT u.id) FILTER (WHERE u.id = ANY($3::text[])) AS removing,
+              array_agg(DISTINCT u.id) FILTER (WHERE u.id = ANY($3::text[]) AND NOT (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')) AS inactive, count(DISTINCT u.id) FILTER (WHERE (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')) AS total
+              FROM graph.edges p JOIN graph.nodes u ON u.org_id = p.org_id AND u.coll = 'users' AND u.id = p.from_id
+              WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER'""",
                                 [current_org_id(), team_id, list(user_ids)], transaction)
-        return {"owners_being_removed": list(rows[0]["removing"] or []), "total_owner_count": rows[0]["total"]}
+        return {"owners_being_removed": list(rows[0]["removing"] or []), "total_owner_count": rows[0]["total"],
+                "inactive_owners": list(rows[0]["inactive"] or [])}
 
     # ---- knowledge bases: the collection itself ------------------------------------------------------------------
     async def get_knowledge_base(self, kb_id: str, user_id: str, transaction: str | None = None) -> dict | None:
@@ -1231,13 +1259,15 @@ class IdentityMixin(PgBase):
     async def update_knowledge_base(self, kb_id: str, updates: dict, transaction: str | None = None) -> dict | None:
         org = current_org_id()
         clean = {k: v for k, v in updates.items() if k not in ("id", "_key")}
-        _VALIDATOR.validate_node_update(CollectionNames.APPS.value, clean)
+        self._validator.validate_node_update(CollectionNames.APPS.value, clean)
         rows = await self._id_rows("""/* pipeshub:graph.update_knowledge_base */ UPDATE graph.nodes SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(doc || $3::jsonb) AS _nv
                 WHERE _nv.value <> 'null'::jsonb)
             WHERE org_id = $1 AND coll = 'apps' AND id = $2 AND doc->>'type' = $4 RETURNING doc""", [org, kb_id, _j(clean), _KB], transaction, write=True)
         return _arango(_doc(rows[0]["doc"]), "apps") if rows else None
 
-    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None = None) -> dict | None:
+    async def _get_kb_context_for_record(self, record_id: str, transaction: str | None = None, *,
+                                         raise_on_error: bool = False) -> dict | None:
+        """``raise_on_error`` changes nothing here: a failed read always raises."""
         rows = await self._id_rows("""/* pipeshub:graph.get_kb_context_for_record */ SELECT kb.id, kb.doc->>'name' AS name, kb.doc->>'orgId' AS org FROM graph.edges b
             JOIN graph.nodes kb ON kb.org_id = b.org_id AND kb.coll = 'apps' AND kb.id = b.to_id AND kb.doc->>'type' = $3
             WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = $2 ORDER BY kb.id LIMIT 1""", [current_org_id(), record_id, _KB], transaction)
@@ -1256,8 +1286,8 @@ class IdentityMixin(PgBase):
     async def get_app_user_by_email(self, email: str, connector_id: str, transaction: str | None = None) -> AppUser | None:
         rows = await self._id_rows("""/* pipeshub:graph.get_app_user_by_email */ SELECT u.doc, r.doc->>'sourceUserId' AS sid FROM graph.edges r
             JOIN graph.nodes u ON u.org_id = r.org_id AND u.coll = 'users' AND u.id = r.from_id
-            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_coll = 'apps' AND r.to_id = $2 AND lower(u.doc->>'email') = lower($3)
-            ORDER BY u.id LIMIT 1""", [current_org_id(), connector_id, email], transaction)
+            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_coll = 'apps' AND r.to_id = $2 AND r.ekey = ''
+              AND lower(u.doc->>'email') = lower($3) ORDER BY u.id LIMIT 1""", [current_org_id(), connector_id, email], transaction)
         return AppUser.from_arango_user({**_arango(_doc(rows[0]["doc"]), "users"), "sourceUserId": rows[0]["sid"]}) if rows else None
 
     @_soft(None, flag=True)
@@ -1299,14 +1329,16 @@ class IdentityMixin(PgBase):
             if not keep_key:
                 return None
             peers = [_arango(_doc(r["doc"]), "users") for r in await self._verified_email_peers(org, email, tid)]
-            stubs: list[str] = []
+            stub_peers: list[dict] = []
             for peer in peers:
                 kind = classify_email_peer(user_id, keep_key, peer)
                 if kind == "login":
                     raise GraphUserEmailConflictError("Email already belongs to another login user in the graph", conflicting_user_id=str(peer.get("userId") or ""))
-                if kind == "stub" and (key := graph_user_key(peer)):
-                    stubs.append(key)
-            connector_ids = await connector_ids_of_users(self, stubs)
+                if kind == "stub":
+                    stub_peers.append(peer)
+            stubs, released = await split_stub_peers(self, org, stub_peers, tid)
+            connector_ids = await connector_ids_of_users(self, stubs, transaction=tid)
+            await release_addresses(self, stub_peers, released, tid)
             for stub in stubs:
                 await self._absorb_user_stub(keep_key, stub, tid)
             await self.batch_upsert_nodes([{"id": keep_key, "userId": user_id, "orgId": org, "email": email, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], "users", tid)
@@ -1428,6 +1460,16 @@ class IdentityMixin(PgBase):
             JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'agentInstances' AND a.id = e.from_id AND coalesce((a.doc->>'isDeleted')::boolean, false) = false
             WHERE s.org_id = $1 AND s.coll = 'agentMcpServers' AND s.doc->>'instanceId' = $2""", [current_org_id(), instance_id], transaction)
         return dedupe_agents_by_id([dict(r) for r in rows])
+
+    async def get_agents_using_mcp_instance(self, instance_id: str, org_id: str, transaction: str | None = None) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached, as ``{"id", "name"}``, one per agent. Another org reads nothing."""
+        if not self._named_org(org_id):
+            return []
+        rows = await self._id_rows("""/* pipeshub:graph.get_agents_using_mcp_instance */ SELECT DISTINCT a.id AS "agentId", a.doc->>'name' AS "agentName" FROM graph.nodes s
+            JOIN graph.edges e ON e.org_id = s.org_id AND e.coll = 'agentHasMcpServer' AND e.to_coll = 'agentMcpServers' AND e.to_id = s.id
+            JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'agentInstances' AND a.id = e.from_id AND coalesce((a.doc->>'isDeleted')::boolean, false) = false
+            WHERE s.org_id = $1 AND s.coll = 'agentMcpServers' AND s.doc->>'instanceId' = $2 ORDER BY a.id""", [org_id, instance_id], transaction)
+        return agent_refs_by_id([dict(r) for r in rows])
 
     async def check_toolset_instance_in_use(self, instance_id: str, transaction: str | None = None) -> list[str]:
         """Names of the live agents using a toolset of this instance; two agents with one name count apart."""

@@ -197,6 +197,9 @@ class UserMessage(BaseModel):
     # the per-call copy only. Layers read it instead of matching their own
     # header text, which a person's question could contain too.
     compacted_by: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    # A resolved note's references (``harness_core.context.notes``), on the per-call copy only: a trace sink records
+    # these in place of the text, which the journal never holds either. Never serialised.
+    note_refs: tuple[str, ...] | None = Field(default=None, exclude=True)
 
 
 class ProviderState(BaseModel):

@@ -11,7 +11,9 @@ import { expect } from 'chai';
 import { PgScheduleStore } from '../../../src/libs/repositories/agent-harness/schedules/pg';
 import { fixedPgTime } from '../../../src/libs/repositories/agent-harness/time/pg';
 import { RunInputSeal } from '../../../src/modules/agent-harness/application/run-input-seal';
-import { testCipher } from './support/data-protection';
+import { InMemoryDataKeyStore } from '../../../src/modules/agent-harness/adapters/in-memory-data-key-store';
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext';
+import { dataKeyRing, testCipher } from './support/data-protection';
 import { describeScheduleFiringMachine } from './support/schedule-firing-machine';
 import {
   describeScheduleStoreContract,
@@ -194,6 +196,41 @@ for (const bin of pgBins()) {
           expect(new Set(contexts.map((c) => JSON.stringify(c))).size).to.equal(
             1,
           );
+        });
+
+        it('the due scan opens sealed schedules when no data key is cached, reading each key as its own organisation', async () => {
+          const clock = new TestClock();
+          const kept = new InMemoryDataKeyStore();
+          const readAs: unknown[] = [];
+          // A new ring has an empty cache, as a process has once its keys expired.
+          const seal = (): RunInputSeal =>
+            new RunInputSeal(
+              dataKeyRing({
+                store: new Proxy(kept, {
+                  get: (target, prop) => {
+                    const member: unknown = Reflect.get(target, prop);
+                    if (typeof member !== 'function') return member;
+                    return (...args: unknown[]): unknown => {
+                      readAs.push(getCurrentOrgId());
+                      return Reflect.apply(member, target, args);
+                    };
+                  },
+                }),
+              }).cipher,
+            );
+          const time = fixedPgTime(() => clock.now());
+          const schedule = await inOrg(ORG, () =>
+            new PgScheduleStore(time, seal()).create(aSchedule(), LIMITS),
+          );
+          readAs.length = 0;
+          const due = schedule.nextFireAt as number;
+          expect(
+            await new PgScheduleStore(time, seal()).dueCron(due, 10),
+          ).to.deep.equal([schedule]);
+          expect(
+            await new PgScheduleStore(time, seal()).get(null, schedule.id),
+          ).to.deep.equal(schedule);
+          expect(new Set(readAs)).to.deep.equal(new Set([ORG]));
         });
 
         it('another organisation bound to the unit reads, deletes and fires nothing of this one; the due scan is deployment-wide', async () => {

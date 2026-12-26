@@ -15,9 +15,8 @@ import { runFailureWords } from './run-failure-words';
 import { i18n } from '@/lib/i18n';
 import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
-import { showNoModelToast } from './utils/no-model-toast';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import {
@@ -38,7 +37,8 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { hasAnyFilter } from './utils/tree-selection';
+import { isPlainChat, nothingOpenIn, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -79,7 +79,8 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
-import { resendScope } from './utils/restore-applied-filters';
+import { resendApplied, resendScope } from './utils/restore-applied-filters';
+import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -224,6 +225,49 @@ export function resolveAssistantFiltersForChatSubmit(
   return resolveAssistantFiltersFromSlot(slot, settings);
 }
 
+type ComposerPicks = Pick<
+  ReturnType<typeof useChatStore.getState>,
+  | 'projectScope'
+  | 'projectKnowledgeScope'
+  | 'projectKnowledgeScopeRestoredFor'
+  | 'projectStreamTools'
+  | 'universalAgentStreamTools'
+  | 'universalAgentToolCatalogFullNames'
+  | 'agentStreamTools'
+  | 'agentToolCatalogFullNames'
+  | 'agentKnowledgeScope'
+  | 'agentKnowledgeDefaults'
+>;
+
+/**
+ * What the composer had picked when a question was sent, if its chat, agent or project was left before it could go
+ * out: leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open.
+ */
+function picksLeftBehind(
+  slotId: string,
+  asked: ReturnType<typeof useChatStore.getState>,
+  agentId: string | null
+): ComposerPicks | undefined {
+  const now = useChatStore.getState();
+  const projectOf = (state: ComposerPicks) => state.projectScope?.projectId ?? state.projectKnowledgeScopeRestoredFor;
+  const project = projectOf(asked);
+  const slot = now.slots[slotId];
+  const sameAgent = !slot || (effectiveAgentIdForSlot(slot) ?? null) === agentId;
+  if (now.activeSlotId === slotId && sameAgent && (!project || projectOf(now) === project)) return undefined;
+  return {
+    projectScope: asked.projectScope,
+    projectKnowledgeScope: asked.projectKnowledgeScope,
+    projectKnowledgeScopeRestoredFor: asked.projectKnowledgeScopeRestoredFor,
+    projectStreamTools: asked.projectStreamTools,
+    universalAgentStreamTools: asked.universalAgentStreamTools,
+    universalAgentToolCatalogFullNames: asked.universalAgentToolCatalogFullNames,
+    agentStreamTools: asked.agentStreamTools,
+    agentToolCatalogFullNames: asked.agentToolCatalogFullNames,
+    agentKnowledgeScope: asked.agentKnowledgeScope,
+    agentKnowledgeDefaults: asked.agentKnowledgeDefaults,
+  };
+}
+
 /** The agent a slot talks to: the thread's own, else the one in the URL. */
 function effectiveAgentIdForSlot(slot: ChatSlot): string | undefined {
   const urlParams =
@@ -262,11 +306,19 @@ export function buildStreamChatRequestForSlot(
   toolApproval?: ToolApprovalAnswer,
   /**
    * `agentMode`: send as agent mode whatever the composer is set to, as an approval answer is. `mentionIds`: the
-   * sources the question names, when there is no `outgoingMessage` to say so (a queued question).
+   * sources the question names, when there is no `outgoingMessage` to say so (a queued question). `resend`: the scope
+   * a stored question is asked again with, instead of the composer's. `picks`: used instead of what is picked now.
+   * `agentId`: who the question was sent to (null: the assistant), when the address may have changed since.
    */
-  options?: { agentMode?: boolean; mentionIds?: readonly string[] }
+  options?: {
+    agentMode?: boolean;
+    mentionIds?: readonly string[];
+    resend?: AppliedFilters;
+    picks?: ComposerPicks;
+    agentId?: string | null;
+  }
 ): StreamChatRequest | null {
-  const currentState = useChatStore.getState();
+  const currentState = { ...useChatStore.getState(), ...options?.picks };
   const currentSlot = currentState.slots[slotId];
   if (!currentSlot) return null;
 
@@ -276,7 +328,8 @@ export function buildStreamChatRequestForSlot(
     outgoingMessage
   );
 
-  const effectiveAgentId = effectiveAgentIdForSlot(currentSlot);
+  const effectiveAgentId =
+    options?.agentId === undefined ? effectiveAgentIdForSlot(currentSlot) : (options.agentId ?? undefined);
 
   const isUniversalAgentMode =
     !effectiveAgentId &&
@@ -284,6 +337,14 @@ export function buildStreamChatRequestForSlot(
   // Project context is hydrated from the URL/workspace (`useProjectScopeHydration`), the same
   // way `agentId` is read from the URL above. The server re-applies the allow-list regardless.
   const projectScope = effectiveAgentId ? null : currentState.projectScope;
+  // What was narrowed for the slot's project before this page read that project (handed over by the project page, or
+  // restored from the chat's last question): it holds for a question asked meanwhile.
+  const pickAhead =
+    !effectiveAgentId &&
+    !projectScope &&
+    Boolean(currentSlot.projectId) &&
+    currentState.projectKnowledgeScopeRestoredFor === currentSlot.projectId;
+  const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
   const projectIdForCaps = effectiveAgentId
     ? null
     : currentSlot.projectId ?? projectScope?.projectId ?? null;
@@ -291,9 +352,7 @@ export function buildStreamChatRequestForSlot(
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? projectScope
-        ? currentState.projectStreamTools
-        : currentState.universalAgentStreamTools
+      ? assistantStreamTools(currentState, projectIdForCaps)
       : null;
 
   const toolCatalog = effectiveAgentId
@@ -310,9 +369,7 @@ export function buildStreamChatRequestForSlot(
   const modelCtxKey = ctxKeyFromAgent(effectiveAgentId ?? null);
   // A compared slot keeps its own model for card and approval follow-ups, whatever the composer shows.
   const rawModel = compareModelForSlot(slotId) ?? getEffectiveModel(modelCtxKey);
-  if (!rawModel) {
-    showNoModelToast();
-  }
+  // No model in the list (yet): the server picks the org's default, or refuses with SETUP_REQUIRED and the setup card.
   const effectiveModel = rawModel ?? { modelKey: '', modelName: '', modelFriendlyName: '' };
   const reasoningEffort = getRequestReasoningEffort(modelCtxKey, effectiveModel);
 
@@ -323,13 +380,15 @@ export function buildStreamChatRequestForSlot(
     isAgent && knowledgeScope === null ? knowledgeDefaults : knowledgeScope;
 
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
-  const resolvedScopedKnowledge = isAgent
+  const scopedKnowledge = isAgent
     ? resolvedAgentKnowledge
-    : projectScope && !isWebSearch
-      ? (currentState.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+    : !isWebSearch
+      ? (projectPicked ?? projectScope?.knowledgeDefaults ?? null)
       : null;
+  // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
+  const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
 
-  const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
+  const pickedFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
     ? {
         apps: resolvedScopedKnowledge.apps.filter(
           (id): id is string => typeof id === 'string' && id.trim().length > 0
@@ -375,7 +434,22 @@ export function buildStreamChatRequestForSlot(
     ? knowledgeScope === null
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
-  const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
+  const stored = options?.resend ?? (outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined);
+  // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
+  // nothing else picked or named the question is not sent, since without a source it would ask everything.
+  const plain = isPlainChat(currentState, slotId, effectiveAgentId);
+  const resent = plain && stored ? openTurnScope(stored, isWebSearch) : stored;
+  if (resent === null) return null;
+  const allClosed =
+    plain && !resent && !isWebSearch && mentionIds.size === 0 && nothingOpenIn(currentState.settings.filters, metaCache);
+  // Declining a tool always goes through, in the sources as picked: closed ones find nothing, none would be everything.
+  if (allClosed && toolApproval?.decision !== 'deny') {
+    sayNothingOpen('picked');
+    return null;
+  }
+  const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
+  // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
+  const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0
@@ -383,8 +457,21 @@ export function buildStreamChatRequestForSlot(
       : chatFilters;
   const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
   const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
-  const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
-    ids
+  // A project's sources nobody narrowed are not sent: the server expands them, so they never count against the
+  // request's id limit with the composer's people. The question still shows them (`placeApplied`).
+  const projectUnnarrowed = !isAgent && unnarrowed && !resent && mentionIds.size === 0;
+  const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
+  // Every project source turned off is not nothing picked: the server then searches only the project's own files.
+  // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
+  const projectPick = !isWebSearch ? projectPicked : null;
+  const noSources =
+    !isAgent &&
+    Boolean(projectScope || projectPick) &&
+    !isWebSearch &&
+    mentionIds.size === 0 &&
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
+  const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
+    (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
       .map((id) => {
         const meta = metaCache[id];
@@ -396,30 +483,41 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
+          // Picked for the chat as well: a reopened chat goes on with it. Said either way, as older rows did not.
+          ...(mentionIds.has(id) ? { picked: ownPicks[key]?.includes(id) ?? false } : {}),
         };
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
   const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
-        apps: buildAppliedFilterNodes(resolvedFilters.apps),
-        kb: buildAppliedFilterNodes(resolvedFilters.kb),
+        apps: buildAppliedFilterNodes('apps'),
+        kb: buildAppliedFilterNodes('kb'),
         ...(resolvedFilters.recordGroups?.length
-          ? { recordGroups: buildAppliedFilterNodes(resolvedFilters.recordGroups) }
+          ? { recordGroups: buildAppliedFilterNodes('recordGroups') }
           : {}),
         ...(resolvedFilters.records?.length
-          ? { records: buildAppliedFilterNodes(resolvedFilters.records) }
+          ? { records: buildAppliedFilterNodes('records') }
           : {}),
         ...(resolvedFilters.recordsExact?.length
-          ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
+          ? { recordsExact: buildAppliedFilterNodes('recordsExact') }
           : {}),
       }
-    : isAgent || hasComposerFilters
+    : isAgent || hasComposerFilters || noSources
       ? { apps: [], kb: [] }
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
-    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
+    resent
+      ? resendApplied(resent)
+      : placeApplied
+        ? {
+            ...placeApplied,
+            // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
+            ...(!isAgent && (projectScope || projectPick) && !isWebSearch ? { narrowed: !unnarrowed } : {}),
+            ...composerApplied,
+          }
+        : undefined;
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })
@@ -434,13 +532,18 @@ export function buildStreamChatRequestForSlot(
       : buildStreamRequestModeFields(currentState.settings, isAgent)),
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    filters: resolvedFilters,
+    filters: sentFilters,
+    ...(noSources ? { noSources: true } : {}),
     ...(appliedFilters ? { appliedFilters } : {}),
     conversationId: currentSlot.convId || undefined,
     // Only meaningful for a brand-new conversation — once `convId` exists the
     // session row is the source of truth and this is ignored server-side.
     ...(!currentSlot.convId && currentSlot.projectId
-      ? { projectId: currentSlot.projectId }
+      ? {
+          projectId: currentSlot.projectId,
+          // Only "Only you" is taken from the slot: it can but narrow who reads the chat.
+          ...(currentSlot.projectVisibility === 'private' ? { projectVisibility: 'private' as const } : {}),
+        }
       : {}),
     ...chatHarnessField(turnHarnessChoice(currentSlot, currentState.settings.queryMode, isAgent)),
     ...newChatEngineField(currentSlot.convId, effectiveAgentId ?? null),
@@ -989,8 +1092,10 @@ export function loadHistoricalMessages(
         lastUnansweredCard = askCard;
       }
 
-      // Each rating is appended to `feedback`, so the last entry is the one the user chose.
-      const feedbackHistory = (msg.feedback as Array<{ isHelpful?: boolean }> | undefined) ?? [];
+      // Each rating is appended to `feedback`, so the last entry is the one the user chose. Everyone who can read a
+      // shared chat may rate its answers: only this person's own rating counts (an entry without a name is theirs).
+      const feedbackHistory = ((msg.feedback as Array<{ isHelpful?: boolean; feedbackProvider?: string }> | undefined) ?? [])
+        .filter((entry) => !entry.feedbackProvider || entry.feedbackProvider === getCurrentUserId());
       const feedbackEntry = feedbackHistory[feedbackHistory.length - 1];
       const feedbackInfo = feedbackEntry?.isHelpful === true
         ? { value: 'like' as const }
@@ -1019,7 +1124,8 @@ export function loadHistoricalMessages(
       }
 
       if (mergeNextBotIntoId) {
-        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten) {
+        // A reply removed because a record it used was deleted is empty, and still carries its notice to the card's row.
+        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten && msg.sourceRemoved !== true) {
           mergeNextBotIntoId = null;
           continue;
         }
@@ -1031,6 +1137,7 @@ export function loadHistoricalMessages(
           delete prevCustomRest.status;
           // The row shows this reply's answer: its not-found fact is this reply's, never the asking row's.
           delete prevCustomRest.notFound;
+          delete prevCustomRest.sourceRemoved;
           delete prevCustomRest.limits;
           // Whether this reader may see the answer is the reply's own: a hidden card says nothing of it, nor a shown one.
           delete prevCustomRest.answerHidden;
@@ -1055,6 +1162,7 @@ export function loadHistoricalMessages(
                 ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
                 ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
                 ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+                ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
@@ -1087,6 +1195,7 @@ export function loadHistoricalMessages(
             ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
             ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
             ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+            ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
             ...(capturedPayload
               ? { persistedAskUserQuestion: capturedPayload }
@@ -1275,7 +1384,7 @@ export function loadHistoricalMessages(
       metadata: {
         custom: {
           createdAt: msg.createdAt,
-          ...(msg.appliedFilters ? { appliedFilters: msg.appliedFilters } : {}),
+          ...(msg.appliedFilters ? { appliedFilters: openSources(msg.appliedFilters) } : {}),
           ...(msg.withheldSources?.length ? { withheldSources: msg.withheldSources } : {}),
           ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
           ...(sentCommand ? { command: sentCommand } : {}),
@@ -1435,6 +1544,16 @@ export function buildExternalStoreConfig(
         return;
       }
 
+      // Who it is sent to, before the waits below: the address may name another agent, or none, by then.
+      const agentId = effectiveAgentIdForSlot(currentSlot) ?? null;
+
+      // Closed while the send still waits below, a temporary chat must not go out, least of all as an ordinary one;
+      // and whether a new chat is temporary stays as it was when it was sent.
+      const waiting = (sendPending: boolean) => {
+        if (!currentSlot.convId) useChatStore.getState().updateSlot(targetSlotId, { sendPending });
+      };
+      waiting(true);
+
       // Sending on without choosing keeps the primary answer and drops the branch.
       const settling = settleBeforeSend(targetSlotId);
       if (settling) await settling;
@@ -1450,6 +1569,7 @@ export function buildExternalStoreConfig(
           message,
         })
       ) {
+        waiting(false);
         return;
       }
 
@@ -1458,18 +1578,27 @@ export function buildExternalStoreConfig(
         (msgAttachments && msgAttachments.length > 0
           ? ATTACHMENT_ONLY_STREAM_QUERY
           : '');
-      if (!apiQuery) return;
+      if (!apiQuery) {
+        waiting(false);
+        return;
+      }
 
       // A message sent before the page's model list arrives would go out with no
       // model and be rejected; wait for the list, as regenerate does.
-      const modelCtxKey = ctxKeyFromAgent(effectiveAgentIdForSlot(currentSlot) ?? null);
+      const modelCtxKey = ctxKeyFromAgent(agentId);
       if (!getEffectiveModel(modelCtxKey)) {
         await fetchModelsForContext(modelCtxKey).catch((error: unknown) => {
           console.warn('[runtime] Failed to fetch models before sending:', error);
         });
       }
 
-      const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
+      waiting(false);
+      if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
+
+      const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message, undefined, {
+        picks: picksLeftBehind(targetSlotId, currentState, agentId),
+        agentId,
+      });
       if (!request) return;
 
       if (msgAttachments) {

@@ -439,13 +439,15 @@ def within_connection(
     a connected app's limit set as a bound. A request that picks nothing picks
     the whole limit, so the vector search runs inside it rather than every hit
     outside it being dropped after. The turn is always strict: a tool left with
-    no app to work on must reach nothing, never every app the user can read."""
+    no app to work on must reach nothing, never every app the user can read.
+    A request already strict (a project's search) that picks nothing keeps its
+    empty pick: the limit only bounds it, so it reaches nothing."""
     turn = {key: value for key, value in (filters or {}).items() if key not in SERVER_SET_FILTER_KEYS}
     if connection_sources is None:
         return turn
     _set_bound(turn, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
     picked = any(_ids(turn, key) for key in (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS))
-    if not picked:
+    if not picked and not turn.get(STRICT_SCOPE_FILTER_KEY):
         turn.update({target: turn[key] for key, target in CONNECTION_BOUND_FILTER_KEYS.items()})
     turn[STRICT_SCOPE_FILTER_KEY] = True
     return turn
@@ -547,6 +549,9 @@ class NamedNode:
     key: str
     id: str
     doc: Mapping[str, Any]
+    #: Extra fields a listing extension puts on the node's listing row (``KnowledgeHubService.named_node_items`` sets each on the row
+    #: after the row is built; a key the row already has is refused). Empty for every node a selection or a limit names.
+    extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def node_type(self) -> str:
@@ -570,17 +575,16 @@ class NamedNode:
         return self.doc.get("connectorName") == "KB"
 
     def _date(self, source: str, ingest: str) -> int | None:
-        # As the knowledge hub dates a node, an app included: a collection
-        # item's source date is the file's own, not when it was added. The hub
-        # reads ``connectorName`` for this, not the origin rule above.
-        if self.doc.get("connectorName") == "KB":
-            return self.doc.get(ingest) or None
-        return self.doc.get(source) or self.doc.get(ingest) or None
+        # As the knowledge hub dates a node, an app included: its own source date
+        # (a collection file's is the file's own date) first, else when it was added.
+        # A stored 0 is a date and stays 0, as the graph expressions read it; only a missing one falls back.
+        value = self.doc.get(source)
+        return value if value is not None else self.doc.get(ingest)
 
     @property
     def created_at(self) -> int | None:
-        """When the source says it was made, else when it was synced; for a
-        collection item, when it was added."""
+        """When the source says it was made (for a collection file, its own
+        date), else when it was synced or added."""
         return self._date("sourceCreatedAtTimestamp", "createdAtTimestamp")
 
     @property
@@ -599,10 +603,10 @@ _DATES = ["createdAtTimestamp", "updatedAtTimestamp", "sourceCreatedAtTimestamp"
 _NAMED_FIELDS = {
     CollectionNames.APPS.value: ["name", "type", "connectorName", *_DATES],
     CollectionNames.RECORD_GROUPS.value: [
-        "groupName", "groupType", "connectorName", "connectorId", "webUrl", *_DATES,
+        "groupName", "groupType", "connectorName", "connectorId", "webUrl", "hideWeburl", *_DATES,
     ],
     CollectionNames.RECORDS.value: [
-        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
+        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl", "hideWeburl",
         "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }

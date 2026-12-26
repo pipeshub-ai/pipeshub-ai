@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import axe from 'axe-core';
 import '@/lib/__tests__/test-i18n';
 import { useChatStore } from '@/chat/store';
 import { useAuthStore } from '@/config';
@@ -63,7 +64,14 @@ function Menu({ query = '', onNoMatches, onPick = vi.fn(), handle, groups, onCle
   );
 }
 
-const open = (name: string) => fireEvent.click(screen.getByRole('button', { name: `Show what is in ${name}` }));
+/** A row's drill-in arrow: mouse only (ArrowRight opens from the keyboard), so it is no control inside the option. */
+const openTarget = (name: string) => {
+  const row = screen.getAllByRole('option').find((o) => within(o).queryByTestId('mention-label')?.textContent === name);
+  const arrow = row?.querySelector<HTMLElement>('[data-mention-open]');
+  if (!arrow) throw new Error(`no drill-in arrow on ${name}`);
+  return arrow;
+};
+const open = (name: string) => fireEvent.click(openTarget(name));
 const key = (k: string) => ({ key: k, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, nativeEvent: { isComposing: false }, preventDefault: vi.fn() });
 const optionNames = () => screen.getAllByRole('option').map((o) => within(o).queryByTestId('mention-label')?.textContent ?? o.textContent);
 const activeName = () => {
@@ -425,8 +433,8 @@ describe('@ menu — ticking from the keyboard', () => {
   const NONE = { apps: [], kb: [] };
   const alt = (k: string) => ({ ...key(k), altKey: true });
 
-  function Ticking({ handle, onScope, onPick = vi.fn(), groups, onFrom }: { handle: React.Ref<MentionMenuHandle>; onScope: (next: typeof NONE) => void; onPick?: (pick: MentionPick) => void; groups?: MentionGroupView[]; onFrom?: (from: unknown) => void }) {
-    const [selection, setSelection] = React.useState(NONE);
+  function Ticking({ handle, onScope, onPick = vi.fn(), groups, onFrom, initial = NONE }: { handle: React.Ref<MentionMenuHandle>; onScope: (next: typeof NONE) => void; onPick?: (pick: MentionPick) => void; groups?: MentionGroupView[]; onFrom?: (from: unknown) => void; initial?: { apps: string[]; kb: string[] } }) {
+    const [selection, setSelection] = React.useState(initial);
     return (
       <Theme>
         <MentionMenu
@@ -483,10 +491,21 @@ describe('@ menu — ticking from the keyboard', () => {
     expect(first.preventDefault).toHaveBeenCalled();
     expect(onScope).toHaveBeenLastCalledWith(expect.objectContaining({ apps: ['app-jira'] }));
     await waitFor(() => expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true'));
+    // The box in an option is inert, out of the accessibility tree: the option itself says whether it is ticked.
+    const option = () => screen.getByRole('checkbox').closest('[role="option"]');
+    expect(option()?.getAttribute('aria-checked')).toBe('true');
     press(handle, alt('Enter'));
     expect(onScope).toHaveBeenLastCalledWith(expect.objectContaining({ apps: [] }));
+    await waitFor(() => expect(option()?.getAttribute('aria-checked')).toBe('false'));
     expect(onPick).not.toHaveBeenCalled();
     expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('an option with something ticked under it says so as mixed', async () => {
+    useChatStore.setState({ collectionMetaCache: { 'kb-specs': { ancestorIds: ['app-jira'] } } as never });
+    render(<Ticking handle={React.createRef<MentionMenuHandle>()} onScope={vi.fn()} initial={{ apps: [], kb: ['kb-specs'] }} />);
+    const box = await screen.findByRole('checkbox', undefined, WAIT);
+    expect(box.closest('[role="option"]')?.getAttribute('aria-checked')).toBe('mixed');
   });
 
   it('Alt+Enter on a row with no checkbox does nothing, and is still the menu\'s: it never sends the message', async () => {
@@ -499,6 +518,25 @@ describe('@ menu — ticking from the keyboard', () => {
     expect(optionNames()[0]).toBe('Priya Shah');
     expect(press(handle, alt('Enter'))).toBe(true);
     expect(onScope).not.toHaveBeenCalled();
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('has no focusable control inside an option (axe nested-interactive); a click on the box ticks and one on the arrow opens', async () => {
+    const handle = React.createRef<MentionMenuHandle>();
+    const onScope = vi.fn();
+    const onPick = vi.fn();
+    api.getNodeChildren.mockResolvedValue(page([child('c1', 'Roadmap')]));
+    render(<Ticking handle={handle} onScope={onScope} onPick={onPick} />);
+    const box = await screen.findByRole('checkbox', undefined, WAIT);
+
+    const result = await axe.run(screen.getByRole('listbox'), { runOnly: ['nested-interactive'] });
+    expect(result.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.html.slice(0, 80)}`))).toEqual([]);
+
+    // The box and the arrow take no focus, so a browser hands their click to the element around them.
+    fireEvent.click(box.parentElement as HTMLElement);
+    expect(onScope).toHaveBeenLastCalledWith(expect.objectContaining({ apps: ['app-jira'] }));
+    fireEvent.click(openTarget('Jira'));
+    await screen.findByText('Roadmap', undefined, WAIT);
     expect(onPick).not.toHaveBeenCalled();
   });
 

@@ -14,9 +14,10 @@ import { agentDefinition as agentDefinitionFixture } from '../agent-definition';
 import { ADMISSION_QUOTAS, AdmissionQuotas } from '../../../../../src/modules/agent-harness/domain/admission-quotas';
 import { canonicalDigest } from '../../../../../src/modules/agent-harness/contracts/canonical-json';
 import { principalRefFor } from '../../../../../src/modules/agent-harness/domain/run-spec';
-import { ContractBackendFactory, ContractHarness, START, conflictCode, contractClock, createContractHarness, freshContractBackend, revisionsOf } from './harness';
+import { ContractBackendFactory, ContractHarness, START, admittedHistory, conflictCode, contractClock, createContractHarness, freshContractBackend, revisionsOf } from './harness';
 import { PinStale } from '../../../../../src/modules/agent-harness/domain/admission';
 import type { PolicyContext } from '../../../../../src/modules/agent-harness/application/admission/context';
+import type { MemoryPins } from '../../../../../src/modules/agent-harness/domain/memory';
 import type { AdmissionStep } from '../../../../../src/modules/agent-harness/application/admission/pipeline';
 import type { Heads } from '../../../../../src/modules/control-plane';
 import { aPin } from '../a-pin';
@@ -247,6 +248,87 @@ export function describeAdmissionCases(
       h.setPolicySteps([pinnedAt(undefined)]);
       expect(await h.submit({}, runId).catch((error: unknown) => error)).to.be.instanceOf(PinStale);
       expect(await written(runId)).to.equal(null);
+    });
+  });
+
+  describe('the memory pin: decided by the memory module, kept by the store as handed', () => {
+    // Neither pin is one the memory policy would make (more than 20 recalled, scopes out of order, `user` in a
+    // shared pin), so a store that recomputes the pin changes it.
+    const PINS: MemoryPins = {
+      personal: {
+        recalled: Array.from({ length: 25 }, (_, i) => `m-personal-${i}`),
+        writeScopes: ['session', 'user'],
+      },
+      shared: { recalled: ['m-user-in-shared'], writeScopes: ['user', 'agent'] },
+    };
+    const handing = (pins: MemoryPins): AdmissionStep<PolicyContext> => ({
+      name: 'memory',
+      run: async (context) => {
+        context.memory = structuredClone(pins);
+      },
+    });
+    const pinOf = async (run: HarnessRun) =>
+      (await h.backend.executionStore.readClaimSubject(run.orgId, run.runId))?.memory ?? null;
+
+    beforeEach(() => h.setPolicySteps([handing(PINS)]));
+    afterEach(() => h.setPolicySteps([]));
+
+    it('a personal chat: the personal pin, byte for byte', async () => {
+      const { run } = await h.admit();
+      expect(await pinOf(run)).to.deep.equal(PINS.personal);
+    });
+
+    it('a chat whose host pinned its earlier turns is shared: the shared pin, byte for byte', async () => {
+      const { run } = await h.admit({ pinnedHistory: [{ role: 'user_query', content: 'an earlier question' }] });
+      expect(await pinOf(run)).to.deep.equal(PINS.shared);
+    });
+
+    it('no pin for the audience: nothing pinned', async () => {
+      h.setPolicySteps([handing({ personal: null, shared: PINS.shared })]);
+      const { run } = await h.admit();
+      expect(await pinOf(run)).to.equal(null);
+    });
+  });
+
+  describe("a turn whose sender can't open a source of an earlier answer now", () => {
+    const TURNS = [
+      { role: 'user_query', content: 'what is the budget?' },
+      { role: 'bot_response', content: '' },
+    ];
+    const GIVEN = { recordIds: ['rec-2'], urls: ['https://a.test/x'], read: ['rec-3'], complete: true };
+    const LEFT_OUT = { withheld: { turns: TURNS, key: 'a'.repeat(32) }, given: GIVEN };
+    beforeEach(() => h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const }));
+    afterEach(() => h.setSenderHistory(undefined));
+
+    it('is stored with exactly the turns it may be given, requires the worker that reads no others, and says so', async () => {
+      const first = await h.admit();
+      const claimed = await h.claim(first.run);
+      await h.service.commit({
+        commandId: `complete-${first.run.runId}`,
+        orgId: first.run.orgId,
+        runId: first.run.runId,
+        workerId: 'worker-a',
+        attemptId: claimed.attemptId as string,
+        fence: claimed.fence,
+        events: [],
+        legacyEvents: [],
+        transition: { status: 'completed', outcome: 'answer' },
+        outbox: [],
+      });
+      h.setSenderHistory(async () => LEFT_OUT);
+      const next = await h.admit({ sessionId: first.sessionId });
+      const stored = await h.service.get(h.tenant.orgId, next.run.runId);
+      expect(await admittedHistory(h.backend, next.run)).to.deep.equal(TURNS);
+      expect(stored?.requires?.features).to.include('pinned_history');
+      expect(stored?.historyWithheld).to.equal(true);
+      expect(stored?.sourcesGiven).to.deep.equal(GIVEN);
+      expect(stored?.withheldKey).to.equal(LEFT_OUT.withheld.key);
+    });
+
+    it("never joins the sender's own active run, whose model was given the whole chat", async () => {
+      const first = await h.admit();
+      h.setSenderHistory(async () => LEFT_OUT);
+      expect(await conflictCode(h.admit({ sessionId: first.sessionId }))).to.equal('RUN_ACTIVE');
     });
   });
 

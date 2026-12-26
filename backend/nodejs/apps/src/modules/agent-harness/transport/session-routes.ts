@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/unbound-method -- AuthMiddleware handlers follow the repository's Express middleware contract and are registered by reference. */
+import { requireConfirmedStorageIn } from '../../configuration_manager/utils/require-confirmed-storage';
 import { RequestHandler, Router } from 'express';
 import { scanAfterAuthentication } from './pasted-secret-guard';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
@@ -207,7 +208,8 @@ export const SESSION_AUTH_FAILURES_PER_MINUTE = 120;
 /**
  * Every session route authenticates first, so an address whose tokens keep
  * being refused (guessing one) is slowed here, beside the app-wide limit. A
- * signed-in person is never counted, whatever the route answers them.
+ * signed-in person is never counted, whatever the route answers them, nor
+ * refused for the bad tokens someone else sends from the same address.
  */
 export function sessionAuthFailureRateLimit(
   container: Container,
@@ -221,9 +223,19 @@ export function sessionAuthFailureRateLimit(
     maxRequestsPerMinute: SESSION_AUTH_FAILURES_PER_MINUTE,
     message: 'Too many failed sign-ins. Please wait a moment and try again.',
     countOnlyFailures: true,
+    countVerifiedCaller: true,
     isFailure: (_req, res) => res.statusCode === 401,
   });
 }
+
+/** The gate a new run passes; the app sets it, since the harness does not import the chat module. */
+let chatModelGate: (container: Container) => RequestHandler =
+  () => (_req, _res, next) =>
+    next();
+
+export const useRunChatModelGate = (gate: typeof chatModelGate): void => {
+  chatModelGate = gate;
+};
 
 function createHarnessSessionRouter(
   container: Container,
@@ -311,11 +323,14 @@ function createHarnessSessionRouter(
     ? '/:agentKey/conversations/:sessionId'
     : '/:sessionId';
 
+  const chatModel = chatModelGate(container);
+
   router.post(
     createPath,
     auth.authenticate,
     requireScopes(executeScope),
     requireIdentifiedCaller,
+    chatModel,
     ValidationMiddleware.validate(
       isAgent ? createSessionRunSchema : createChatSessionRunSchema,
       {
@@ -329,6 +344,7 @@ function createHarnessSessionRouter(
     auth.authenticate,
     requireScopes(executeScope),
     requireIdentifiedCaller,
+    chatModel,
     ValidationMiddleware.validate(
       isAgent ? submitSessionRunSchema : submitChatSessionRunSchema,
       {
@@ -551,6 +567,7 @@ function createHarnessSessionRouter(
       isAgent ? uploadSessionFilesSchema : uploadChatSessionFilesSchema,
       { stripUnknown: true },
     ),
+    requireConfirmedStorageIn(container),
     uploadBody,
     controller.upload,
   );

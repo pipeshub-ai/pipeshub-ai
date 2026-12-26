@@ -24,6 +24,11 @@ export interface UserPurgeState {
   handedOverProjects?: string[];
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
+  /**
+   * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
+   * after: it answers that earlier request, never this one. 0 for an answer without `at`.
+   */
+  retriedAnswerAt?: number;
 }
 
 export interface UserDto {
@@ -84,11 +89,13 @@ export interface DirectoryQuery {
   hasLoggedIn?: boolean;
   /** `true`: only blocked people (or, with `hasLoggedIn`, either); `false`: only the unblocked. */
   blocked?: boolean;
+  /** `true`: only deactivated people (or, with the filters above, either); `false`: only the others. */
+  disabled?: boolean;
   groupIds?: string[];
   /** Joined in `[from, to)`; either bound may be left out. */
   createdAt?: TimeRange;
-  /** Last updated (shown as last active) in `[from, to)`. */
-  updatedAt?: TimeRange;
+  /** Last signed in or used their sign-in in `[from, to)`; a person who never did matches no range. */
+  lastActive?: TimeRange;
 }
 
 export interface TimeRange {
@@ -360,12 +367,17 @@ export interface UserRepository {
     limit: number,
     after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]>;
-  /** Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. */
+  /**
+   * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With
+   * `whileRequestedAt`, only while the stored request is still the one sent at that time.
+   */
   setPurgeState(
     orgId: string,
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean>;
   /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
   hardDeleteIfStillDeleted(
@@ -395,9 +407,20 @@ export interface UserRepository {
   ): Promise<T>;
   /** Hard delete, to undo a create that did not finish. */
   deleteById(id: string): Promise<void>;
-  /** Hard delete of a removed account (sample accounts); false when it was brought back meanwhile. */
+  /** Hard delete of a removed account, to undo a create that did not finish; false when it was brought back meanwhile. */
   deleteRemoved(orgId: string, id: string): Promise<boolean>;
   listRemovedIdsByEmail(orgId: string, email: string): Promise<string[]>;
+  /**
+   * Gives a removed account another address, so its own is free for a new account while the removed one waits for its
+   * purge. Null, and nothing written, when the account is live again or no longer holds `email` at the write.
+   */
+  releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null>;
   /** Switch sample accounts at this domain on or off, except the caller's own. */
   setDisabledByEmailDomain(
     orgId: string,

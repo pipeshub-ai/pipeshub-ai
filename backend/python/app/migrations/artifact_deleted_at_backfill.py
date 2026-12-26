@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import RecordTypes
 from app.core.org_jobs import for_each_org
 from app.services.artifact_registry.registry import SYSTEM_DISCARD_REASONS
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -34,7 +35,7 @@ async def run_artifact_deleted_at_backfill(
         if flag and flag.get("done") is True:
             return {"success": True, "stamped": 0, "skipped": True}
     except Exception as e:
-        logger.debug(f"Unable to read the artifact deletedAt backfill flag (assuming not done): {e}")
+        logger.debug(f"Unable to read the artifact deletedAt backfill flag (assuming not done): {error_text(e)}")
 
     stamped = 0
 
@@ -62,5 +63,5 @@ async def run_artifact_deleted_at_backfill(
             MIGRATION_FLAG_KEY, {"done": True, "stamped": stamped, "timestamp": get_epoch_timestamp_in_ms()},
         )
     except Exception as e:
-        logger.warning(f"Failed to set the artifact deletedAt backfill flag: {e}; it will re-run (harmlessly)")
+        logger.warning(f"Failed to set the artifact deletedAt backfill flag: {error_text(e)}; it will re-run (harmlessly)")
     return {"success": True, "stamped": stamped}

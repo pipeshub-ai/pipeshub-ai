@@ -134,12 +134,18 @@ def build_llm_time_context(
     *,
     current_time: str | None = None,
     time_zone: str | None = None,
+    today: str | None = None,
 ) -> str:
-    """Heading plus **Current time** / **Time zone** lines for LLM prompts."""
+    """Heading plus **Current time** / **Time zone** lines for LLM prompts.
+
+    A request that gives neither gets today's date in UTC: told no date at all, a model answers with a made-up one.
+    The day only, in one short line, so such requests keep sharing one cached prompt. ``today`` (``YYYY-MM-DD``)
+    fixes that day for a caller whose prompt must not change when it is built again; else the clock's.
+    """
     ct = _strip_or_none(current_time)
     tz = _strip_or_none(time_zone)
     if not ct and not tz:
-        return ""
+        return f"Today (UTC): {_strip_or_none(today) or _utc_reference_now_iso()[:10]}"
 
     ref = ct or _utc_reference_now_iso()
     tz_line = format_user_timezone_prompt_line(tz) if tz else ""
@@ -179,6 +185,25 @@ def format_epoch_ms_for_llm(epoch_ms: float) -> str:
     return _format_epoch_ms(epoch_ms, _llm_time_zone.get())
 
 
+# A stored date can be anything a client or a source sent (microseconds for milliseconds): one that no calendar shows
+# must not fail the search that found its record.
+_UNREADABLE_DATE = "N/A"
+
+
+def _in_zone(epoch_ms: float, zone: tzinfo) -> datetime | None:
+    """The moment in ``zone``; None outside the years 1 to 9999."""
+    try:
+        return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).astimezone(zone)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def utc_day(epoch_ms: float) -> str | None:
+    """``2026-09-25`` in UTC; None for a date no calendar shows."""
+    moment = _in_zone(epoch_ms, timezone.utc)
+    return f"{moment:%Y-%m-%d}" if moment else None
+
+
 # Pure in (epoch_ms, zone name); ~1.6 ms of CPU per answer uncached.
 @lru_cache(maxsize=4096)
 def _format_epoch_ms(epoch_ms: float, zone_name: str | None) -> str:
@@ -191,8 +216,9 @@ def _format_epoch_ms(epoch_ms: float, zone_name: str | None) -> str:
     in California. Models get weekdays wrong when left to work them out
     from a bare date.
     """
-    utc = datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc)
-    local = utc.astimezone(_zone(zone_name))
+    utc, local = _in_zone(epoch_ms, timezone.utc), _in_zone(epoch_ms, _zone(zone_name))
+    if utc is None or local is None:
+        return _UNREADABLE_DATE
     hour = local.hour % _NOON or _NOON
     meridiem = "AM" if local.hour < _NOON else "PM"
     readable = (
@@ -210,10 +236,8 @@ def format_day_for_llm(epoch_ms: float, *, calendar_date: bool = False) -> str:
     of day; it is stored as midnight UTC and shown as that same day, since in
     a zone west of UTC that midnight is the evening before.
     """
-    moment = datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc)
-    if not calendar_date:
-        moment = moment.astimezone(_llm_zone())
-    return f"{moment:%Y-%m-%d}"
+    moment = _in_zone(epoch_ms, timezone.utc if calendar_date else _llm_zone())
+    return f"{moment:%Y-%m-%d}" if moment else _UNREADABLE_DATE
 
 
 def get_epoch_timestamp_in_ms() -> int:

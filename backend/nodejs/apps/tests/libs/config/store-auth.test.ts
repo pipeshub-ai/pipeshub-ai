@@ -162,6 +162,22 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(await qdrantAnonymousProbe({}, failing)()).to.equal(null);
     });
 
+    it('Qdrant over TLS: asked over HTTPS with a verifying agent, and a CA that cannot be read is unknown', async () => {
+      let url = '';
+      let sent: (RequestInit & { dispatcher?: unknown }) | undefined;
+      const capture = (async (target: string, init?: RequestInit) => {
+        url = target;
+        sent = init;
+        return new Response('{}', { status: 401 });
+      }) as unknown as typeof fetch;
+      const env = { QDRANT_HOST: 'qdrant', QDRANT_TLS_ENABLED: 'true' };
+      expect(await qdrantAnonymousProbe(env, capture)()).to.equal(false);
+      expect(url).to.equal('https://qdrant:6333/collections');
+      expect(sent?.dispatcher).to.exist;
+      const unreadable = { ...env, QDRANT_TLS_CA_PATH: '/nonexistent/ca.crt' };
+      expect(await qdrantAnonymousProbe(unreadable, capture)()).to.equal(null);
+    });
+
     it('the probe sends no credential, even when the app has one configured', async () => {
       let sent: RequestInit | undefined;
       const capture = (async (_url: string, init?: RequestInit) => {

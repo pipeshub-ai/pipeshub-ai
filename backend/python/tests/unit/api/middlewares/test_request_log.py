@@ -33,7 +33,7 @@ from app.api.middlewares.request_log import (
 from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, PoolTimeout
 from app.core.org_context import OrgContext, set_request_context
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.telemetry.middleware import MetricsMiddleware
+from app.plugins.telemetry.middleware import MetricsMiddleware
 from app.utils import error_class
 from app.utils.logger import RedactingFormatter, log_record_fields
 from app.utils.request_context import get_context, set_context_org
@@ -1184,13 +1184,13 @@ def _record_text(record: logging.LogRecord) -> str:
 
 @pytest.mark.parametrize(("how", "status", "reason"), [
     ("http", 502, "tool_failed"),
-    ("implicit-http", 502, None),  # raised inside except, no `from`: only the text rule follows (review R9)
+    ("implicit-http", 502, None),  # raised inside except, no `from`: only the text rule follows
     ("crash", 500, None),  # unhandled: the mark's class and reason stay with the marked object (review R8)
     ("implicit-crash", 500, None),
 ])
 async def test_the_marked_text_stays_off_the_line_of_an_exception_raised_from_it(clock: _Clock, capture, how, status,
                                                                                     reason) -> None:
-    """``mark_request_failure(request, e, include_error_text=False, ...)`` then a raise from ``e`` (review R1, R9)."""
+    """``mark_request_failure(request, e, include_error_text=False, ...)`` then a raise from ``e``."""
     app = _build_app(clock)
 
     response = await _get(app, f"/api/v1/marked/wrapped/{how}")

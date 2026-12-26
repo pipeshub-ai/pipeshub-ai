@@ -180,6 +180,8 @@ def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True, allow_privat
         or ip.is_multicast
         or ip.is_reserved
         or ip.is_unspecified
+        # Deprecated IPv6 site-local (fec0::/10): Python calls it global, but it is a site's own network.
+        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
         or (block_non_global and not ip.is_global)
     )
 

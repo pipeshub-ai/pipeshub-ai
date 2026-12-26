@@ -45,7 +45,7 @@ ENTRY_TTL_SECONDS = 300
 REDIS_IDLE_LIVE_MS = 10 * 60 * 1000
 #: How long an evaluated result is reused by a reader.
 READER_CACHE_SECONDS = 30.0
-# shortcut: the stream discovery walks the whole keyspace, about keyspace / COUNT calls, twice per cycle; near 4M keys at a
+# shortcut: the stream discovery walks the whole keyspace, about keyspace / COUNT calls, once per cycle; near 8M keys at a
 # busy loop's ~3 ms per call that outlasts the check period again (the slow-check warning says so); then raise the count
 # or keep the replay set out of this keyspace.
 #: Keys per SCAN call of the stream discovery.
@@ -96,6 +96,14 @@ def groups_to_check() -> dict[str, list[str]]:
 def reset_registered_groups() -> None:
     _registered.clear()
     _expected.clear()
+
+
+@dataclass(frozen=True)
+class UntaggedMembers:
+    """What one check found: the untagged members that are live, and those with idle consumers counted as live too."""
+
+    live: list[str]
+    including_idle: list[str]
 
 
 @dataclass(frozen=True)
@@ -225,14 +233,13 @@ async def redis_group_streams(redis: Any, groups: dict[str, list[str]]) -> dict[
     return {group: sorted(keys) for group, keys in found.items()}
 
 
-async def redis_untagged(
-    redis: Any, group_streams: dict[str, list[str]], *, idle_live_ms: int | None = REDIS_IDLE_LIVE_MS  # noqa: ANN401
-) -> list[str]:
-    """Names of live consumers without the tag. A consumer is live when it has entries pending,
-    or was idle for less than ten minutes (a parked blocking read shows a small idle time).
-    ``idle_live_ms=None`` counts every consumer of the group as live, however long it has been idle: an idle older
-    pod can still hold a sweep lease and run its sweeps."""
-    names: set[str] = set()
+async def redis_untagged(redis: Any, group_streams: dict[str, list[str]]) -> UntaggedMembers:  # noqa: ANN401
+    """Names of consumers without the tag, from one read of each group's consumers. A consumer is live when it has
+    entries pending, or was idle for less than ten minutes (a parked blocking read shows a small idle time).
+    ``including_idle`` counts every consumer of the group, however long it has been idle: an idle older pod can still
+    hold a sweep lease and run its sweeps."""
+    live: set[str] = set()
+    including_idle: set[str] = set()
     for group, streams in group_streams.items():
         for stream in streams:
             try:
@@ -249,15 +256,17 @@ async def redis_untagged(
                 idle = int(consumer.get("idle", consumer.get(b"idle", 0)))
                 if is_tagged(name):
                     continue
-                if pending > 0 or idle_live_ms is None or idle < idle_live_ms:
-                    names.add(name)
-    return sorted(names)
+                including_idle.add(name)
+                if pending > 0 or idle < REDIS_IDLE_LIVE_MS:
+                    live.add(name)
+    return UntaggedMembers(live=sorted(live), including_idle=sorted(including_idle))
 
 
 class MembershipPublisher:
     """Runs the check on its own timer and publishes the holder's entry.
 
-    ``check`` returns the untagged names for the groups registered in this process. ``put`` stores
+    ``check`` returns the untagged names, with and without the idle consumers, for the groups registered in this process,
+    both from one pass over the broker: a second pass doubles the time the entry is old when it is written. ``put`` stores
     ``(key, value, ttl)``. The timer does not depend on any sweep or lap, so a slow or paused sweep
     never makes the entry stale.
     """
@@ -265,19 +274,17 @@ class MembershipPublisher:
     def __init__(
         self,
         logger: Logger,
-        check: Callable[[dict[str, list[str]]], Awaitable[list[str]]],
+        check: Callable[[dict[str, list[str]]], Awaitable[UntaggedMembers]],
         put: Callable[[str, dict[str, Any], int], Awaitable[None]],
         *,
         holder: str | None = None,
         is_leader: Callable[[], Awaitable[bool]] | None = None,
-        check_any: Callable[[dict[str, list[str]]], Awaitable[list[str]]] | None = None,
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         groups: Callable[[], dict[str, list[str]]] = groups_to_check,
         expected: Callable[[], dict[str, list[str]]] = expected_groups,
     ) -> None:
         self.logger = logger
         self._check = check
-        self._check_any = check_any
         self._put = put
         self.holder = holder or uuid4().hex[:12]
         self._is_leader = is_leader
@@ -302,12 +309,6 @@ class MembershipPublisher:
         except Exception as exc:
             self.logger.warning("Indexing membership check failed: %s: %s", type(exc).__name__, exc)
             return None
-        untagged_any = None
-        if self._check_any is not None:
-            try:
-                untagged_any = sorted(set(await self._check_any(groups)))
-            except Exception as exc:
-                self.logger.warning("Indexing membership check (idle members included) failed: %s: %s", type(exc).__name__, exc)
         took_ms = self._now_ms() - started
         # Just before the next write the newest entry is about 2 x check + period old: past one period it is stale part of every cycle.
         if took_ms > CHECK_PERIOD_SECONDS * 1000:
@@ -316,7 +317,9 @@ class MembershipPublisher:
                 "(older than %.0fs) for part of every cycle, which holds artifact reads and pauses stored-record retention",
                 took_ms / 1000, CHECK_PERIOD_SECONDS, STALE_AFTER_MS / 1000,
             )
-        result = MembershipResult(started, sorted(set(untagged)), sorted(groups), expected, untagged_any)
+        result = MembershipResult(
+            started, sorted(set(untagged.live)), sorted(groups), expected, sorted(set(untagged.including_idle)),
+        )
         await self._put(f"{MEMBERSHIP_DIRECTORY}{self.holder}", result.entry(), ENTRY_TTL_SECONDS)
         if result.untagged:
             self.logger.warning(

@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from app.config import file_types
 from app.config.constants.http_status_code import HttpStatusCode
 from app.core.org_context import spawn_in_request
 from app.utils import libreoffice_convert
@@ -40,6 +41,17 @@ logger = logging.getLogger(__name__)
 CONVERTER_UNAVAILABLE = "converter_unavailable"
 CONVERSION_FAILED = "conversion_failed"
 CONVERSION_TIMED_OUT = "conversion_timed_out"
+
+# Hidden slides are exported too: a citation opens the PDF at page = slide number, and the parser
+# numbers hidden slides like any other, so each slide must keep its own page.
+_PRESENTATION_PDF = 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
+_DECK_ROUTES = (file_types.Route.PPTX, file_types.Route.PPT)
+
+
+def _pdf_target(file_path: str) -> str:
+    """The deck types the parser indexes (so cites by slide) export every slide; anything else as before."""
+    kind = file_types.by_extension(Path(file_path).suffix.lstrip("."))
+    return _PRESENTATION_PDF if kind is not None and kind.route in _DECK_ROUTES else "pdf"
 
 
 def _conversion_error(status: HttpStatusCode, reason_code: str, message: str) -> HTTPException:
@@ -77,7 +89,7 @@ async def _run_soffice(file_path: str, temp_dir: str, *, timeout: float) -> tupl
         f"-env:UserInstallation={profile_uri}",
         "--headless",
         "--convert-to",
-        "pdf",
+        _pdf_target(file_path),
         "--outdir",
         temp_dir,
         file_path,

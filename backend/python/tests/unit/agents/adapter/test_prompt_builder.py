@@ -124,7 +124,7 @@ class TestLayering:
         assert "## Agent Instructions" in result
         assert "Always respond in French." in result
 
-    def test_no_instructions_section_when_unset(self) -> None:
+    def test_no_instructions_section_mode(self) -> None:
         context = make_context()
         result = _build(context)
         assert "## Agent Instructions" not in result
@@ -150,7 +150,7 @@ class TestLayering:
         assert "## Custom Instructions" in result
         assert "Always respond in Spanish." in result
 
-    def test_no_custom_instructions_section_when_unset(self) -> None:
+    def test_no_custom_instructions_section_mode(self) -> None:
         """Agent Builder agents never populate `custom_instructions` — this
         is the default for that path, and must not render an empty header."""
         context = make_context()
@@ -181,7 +181,7 @@ class TestLayering:
         assert "## Response Language" in result
         assert "in Hindi" in result
 
-    def test_no_response_language_section_when_unset(self) -> None:
+    def test_no_response_language_section_mode(self) -> None:
         """Agent Builder agents get no language, so their prompt must not change."""
         assert "## Response Language" not in _build(make_context())
 
@@ -212,7 +212,7 @@ class TestLayering:
         assert "## Project Instructions" in result
         assert "Cite the Q3 report for every financial claim." in result
 
-    def test_no_project_instructions_section_when_unset(self) -> None:
+    def test_no_project_instructions_section_mode(self) -> None:
         context = make_context()
         result = _build(context)
         assert "## Project Instructions" not in result

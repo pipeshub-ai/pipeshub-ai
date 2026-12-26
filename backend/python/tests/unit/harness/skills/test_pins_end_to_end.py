@@ -16,6 +16,7 @@ from app.agents.run_definition import (
 from app.harness.skills.bundles import SkillBundleService
 from harness_core.sandbox.types import LeaseRef
 from harness_core.skills import (
+    SkillBundleUnavailable,
     SkillPin,
     SkillRef,
     TarSkillMaterializer,
@@ -73,12 +74,20 @@ async def world() -> World:
     return w
 
 
-async def test_ad4_a_content_edit_and_a_delete_after_admission_do_not_reach_the_run(world: World) -> None:
+async def test_ad4_a_content_edit_after_admission_does_not_reach_the_run(world: World) -> None:
     pin = await world.admit()
     admitted = (await world.source.files(ORG, SkillRef("deploy")) or {})["SKILL.md"]
     _ = await world.skills.update_skill("deploy", SKILL_MD.format(marker="edited"))
-    assert await world.skills.delete_skill("deploy")
     assert await world.skill_md_seen_by_the_run(pin) == admitted
+
+
+async def test_ad4_a_delete_after_admission_refuses_the_pin(world: World) -> None:
+    """A delete takes the skill's history with it: the pin is refused with a typed error, not served or crashed."""
+    pin = await world.admit()
+    _ = await world.skills.update_skill("deploy", SKILL_MD.format(marker="edited"))
+    assert await world.skills.delete_skill("deploy")
+    with pytest.raises(SkillBundleUnavailable):
+        _ = await world.skill_md_seen_by_the_run(pin)
 
 
 async def test_ad4_once_materialized_the_session_holds_the_bundle(world: World) -> None:

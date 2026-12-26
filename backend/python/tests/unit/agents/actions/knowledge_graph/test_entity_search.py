@@ -23,7 +23,9 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.agent_loop.protocol.run_usage import ENTITY_LINKING_SOURCE, UsageLedger
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.mentions import parse_mentions
 from app.modules.named_entities.linking.records import (
@@ -98,7 +100,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     stage return, and what execute_search receives."""
     calls: dict[str, Any] = {"linking": None, "scope": None, "search": []}
     monkeypatch.setattr(entity_search, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
-    monkeypatch.setattr(entity_search, "load_entity_access_context", AsyncMock(return_value=SimpleNamespace(org_id="org", row_scopes=())))
+    monkeypatch.setattr(entity_search, "load_entity_access_context", AsyncMock(return_value=SimpleNamespace(org_id="org", row_scopes=(), time_range=None)))
 
     class _Linker:
         def __init__(self, *args: object) -> None:
@@ -179,6 +181,58 @@ async def test_linked_names_are_searched_inside_their_records(wired: dict[str, A
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shown", ["r1", "r2"])
+async def test_every_record_a_name_is_counted_in_is_read_whatever_the_passages_show(
+    wired: dict[str, Any], shown: str,
+) -> None:
+    wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme Corporation")]))
+    wired["scope"] = RecordScope(
+        per_name=[NameRecords("Acme", ["r1", "r2"], True)], record_ids=["r1", "r2"], virtual_record_ids=["v1", "v2"],
+    )
+    wired["shown"] = {"v": {"id": shown, "record_name": "Plan"}}
+    state = _state()
+
+    result = await entity_search.execute_search_by_entities(state, mentions=[{"name": "Acme", "kind": "organization"}])
+
+    assert "mentioned in 2 readable records" in result
+    assert sources_read_of_state(state) == {"recordIds": ["r1", "r2"], "complete": True}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_search_still_says_the_counts_so_their_records_are_read(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result of a search that failed opens with the names and how many records each is in."""
+    wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme")]))
+    wired["scope"] = RecordScope(
+        per_name=[NameRecords("Acme", ["r1", "r2"], True)], record_ids=["r1", "r2"], virtual_record_ids=["v1", "v2"],
+    )
+    monkeypatch.setattr(entity_search, "execute_search", execute_search)
+    state = _state(retrieval_service=None)
+
+    result = json.loads(await entity_search.execute_search_by_entities(state, mentions=["Acme"]))
+
+    assert result["status"] == "error"
+    assert "mentioned in 2 readable records" in result["entities"]
+    assert (sources_read_of_state(state) or {})["recordIds"] == ["r1", "r2"]
+
+
+@pytest.mark.asyncio
+async def test_the_counts_of_names_no_record_has_together_are_read_too(wired: dict[str, Any]) -> None:
+    wired["linking"] = _linking(
+        _result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme")]),
+        _result("Globex", LinkStatus.MATCHED, accepted=[_candidate("e-globex", "Globex")]),
+    )
+    wired["scope"] = RecordScope(per_name=[NameRecords("Acme", ["r1", "r2"], True), NameRecords("Globex", ["r3"], True)])
+    state = _state()
+
+    ok, _ = await entity_search.execute_search_by_entities(state, mentions=["Acme", "Globex"], match="all")
+
+    assert ok and wired["search"] == []
+    assert (sources_read_of_state(state) or {})["recordIds"] == ["r1", "r2", "r3"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unlinked", [
     _result("Initech", LinkStatus.NOT_FOUND),
     _result("Initech", LinkStatus.UNVERIFIED, unchecked=[_candidate("e-i", "Initech Labs")]),
@@ -198,7 +252,7 @@ async def test_all_with_a_name_that_did_not_link_searches_nothing(
     monkeypatch.setattr(records_module, "list_accessible_entity_records", _list)
     searches: list[Any] = []
     monkeypatch.setattr(entity_search, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
-    monkeypatch.setattr(entity_search, "load_entity_access_context", AsyncMock(return_value=SimpleNamespace(org_id="org", row_scopes=())))
+    monkeypatch.setattr(entity_search, "load_entity_access_context", AsyncMock(return_value=SimpleNamespace(org_id="org", row_scopes=(), time_range=None)))
     monkeypatch.setattr(entity_search, "execute_search", AsyncMock(side_effect=lambda *a, **k: searches.append(k)))
     linking = _linking(
         _result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e1", "Acme")]),
@@ -316,10 +370,12 @@ async def test_unchecked_and_ambiguous_are_explained_and_a_cut_short_check_is_no
         timed_out=True,
     )
     wired["scope"] = RecordScope(per_name=[])
+    state = _state()
     ok, text = await entity_search.execute_search_by_entities(
-        _state(), mentions=[{"name": "Globex", "kind": "organization"}, {"name": "Sam", "kind": "person"}],
+        state, mentions=[{"name": "Globex", "kind": "organization"}, {"name": "Sam", "kind": "person"}],
     )
     assert ok
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert "could not be checked and were not used: Globex Systems Inc (organization)" in text
     assert '"Sam" (person): too many readable entities start with this name; give the full name.' in text
     # Only candidates not yet found readable keep a check running.

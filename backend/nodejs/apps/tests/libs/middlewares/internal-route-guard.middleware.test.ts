@@ -19,6 +19,7 @@ function run(
 ) {
   const logger = { warn: sinon.stub(), info: sinon.stub() };
   const req: any = {
+    baseUrl: '',
     path,
     headers: opts.headers ?? {},
     socket: { remoteAddress: opts.ip ?? '8.8.8.8' },

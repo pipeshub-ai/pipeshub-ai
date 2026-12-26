@@ -151,7 +151,10 @@ class TestResolveMode:
         monkeypatch.setattr(settings, "resolve_sandbox_mode", broken)
         assert capacity_mod._resolve_mode() == "compose"
 
-    @pytest.mark.parametrize(("backend", "mode"), [("e2b", "e2b"), ("local", "local"), ("docker", "compose")])
+    @pytest.mark.parametrize(
+        ("backend", "mode"),
+        [("e2b", "e2b"), ("local", "local"), ("docker", "compose"), ("broker", "compose")],
+    )
     def test_backends(self, monkeypatch, backend, mode) -> None:
         from app.agent_loop_lib.sandbox.coding import settings
 

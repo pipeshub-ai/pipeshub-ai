@@ -108,9 +108,11 @@ async def test_a_record_without_an_indexed_copy_has_nothing_to_keep(swap_on) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_forced_reindex_of_a_reconciled_record_writes_its_own_copy(swap_on) -> None:
+@pytest.mark.parametrize("event_type", [EventTypes.REINDEX_RECORD.value, EventTypes.NEW_RECORD.value])
+async def test_a_forced_reindex_of_a_reconciled_record_writes_its_own_copy(swap_on, event_type) -> None:
+    """A collection file's Force reindex arrives as newRecord; its old copy stays searchable all the same."""
     ep, processor, gp = _processor()
-    await _run(ep, processor, gp, _doc(recordType="FILE"), event_type=EventTypes.REINDEX_RECORD.value,
+    await _run(ep, processor, gp, _doc(recordType="FILE", indexingStatus="QUEUED"), event_type=event_type,
                mime=MimeTypes.MARKDOWN.value, ext=ExtensionTypes.MD.value, force=True)
     pending = gp.update_node_fields_if_match.await_args
     assert pending is not None and pending.args[3] == {"virtualRecordId": "X", "pendingVirtualRecordId": None}

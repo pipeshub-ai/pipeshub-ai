@@ -16,7 +16,9 @@ import Citation from '../../../src/modules/enterprise_search/schema/citation.sch
 import { Conversation } from '../../../src/modules/enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { formatPreviousConversations } from '../../../src/modules/enterprise_search/utils/utils';
-import { appendAccounted } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
+import { harnessLedgerAfter } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
+import { MongoTx } from '../../../src/libs/repositories/mongo';
 import { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { RunAdmissionResult } from '../../../src/modules/agent-harness/domain/admission';
@@ -302,7 +304,12 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       { messageType: 'user_query', content: `question ${String(index)}` },
       { messageType: 'bot_response', content: `answer ${String(index)} ${megabyte}`, citations: [] },
     ]).flat() as unknown as IMessage[];
-    await appendAccounted({ _id: first.sessionId }, null, bulk);
+    await getConversationRepository().appendDurableRows(
+      { sessionId: first.sessionId, orgId: first.run.orgId },
+      bulk as never,
+      { ledgerAfter: harnessLedgerAfter },
+      new MongoTx(),
+    );
     const expected = await conversationHistory(first.sessionId);
     const size = Buffer.byteLength(JSON.stringify(expected));
     expect(size).to.be.greaterThan(16 * 1024 * 1024);

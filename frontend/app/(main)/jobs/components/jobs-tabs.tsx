@@ -9,6 +9,7 @@ import type { NeedsYouExtra } from '@/app/(main)/notifications/notification-exte
 import type { JobsView } from '../url-params';
 import { JobsList } from './jobs-list';
 import { NeedsYouList } from './needs-you-list';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 /**
  * The page's two questions as two Radix tabs, with the URL as their source (D6): what is waiting on me, and what is
@@ -44,7 +45,7 @@ export function JobsTabs({
         <VisuallyHidden>
           <h1>{t('jobsPage.title')}</h1>
         </VisuallyHidden>
-        <Tabs.List aria-label={t('jobsPage.tabsLabel')} size="2" style={{ boxShadow: 'none' }}>
+        <AnimatedTabsList aria-label={t('jobsPage.tabsLabel')} size="2" style={{ boxShadow: 'none' }}>
           <Tabs.Trigger
             value="needs-you"
             style={{ minHeight: 44 }}
@@ -68,7 +69,7 @@ export function JobsTabs({
                   justifyContent: 'center',
                   backgroundColor: 'var(--amber-9)',
                   color: 'var(--amber-contrast)',
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: 500,
                 }}
               >
@@ -79,7 +80,7 @@ export function JobsTabs({
           <Tabs.Trigger value="all" style={{ minHeight: 44 }}>
             {t('jobsPage.tab.jobs')}
           </Tabs.Trigger>
-        </Tabs.List>
+        </AnimatedTabsList>
       </Flex>
       <div className="no-scrollbar" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <div style={{ maxWidth: 880, margin: '0 auto', padding: isMobile ? 'var(--space-4) var(--space-3)' : 'var(--space-5) var(--space-5)' }}>

@@ -17,12 +17,12 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.kg.locks import LOCK_CLASS
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH, COLL_CODE
 from app.services.graph_db.postgres.kg.project import decode, grant_only, project
 from app.services.graph_db.postgres.kg.writers import KgWriter
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -32,9 +32,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 AHEAD = 5000                    # log rows past the page that are checked against what the page projected
 PAGE = 25000                      # change-log keys per page: measured best (a page of 5,000 drained at less than half the rate of 25,000)
-DRAINED = METRICS_BACKEND.counter("pipeshub_kg_drained_rows_total", "Change-log rows projected by the drainer", ["where"])
-LAG = METRICS_BACKEND.counter("pipeshub_kg_drain_failed_total", "Drainer passes that failed and will be retried", ["where"])
-RETRY_LATER = METRICS_BACKEND.counter("pipeshub_kg_drain_retry_later_total", "Drainer passes whose projection gave up reaching connectors it had not locked (nothing written, retried)", ["where"])
 
 
 @dataclass
@@ -100,7 +97,7 @@ async def drain_org(db: KernelDB, org: str, *, page: int = PAGE, max_rows: int |
             st.rows += n
             st.pages += 1
     st.seconds = time.perf_counter() - t0
-    DRAINED.inc("drain", value=st.rows)
+    platform_events.emit("knowledge_graph.changes.drained", stage="drain", count=st.rows)
     return st
 
 
@@ -149,20 +146,30 @@ async def is_current(tx: Tx, org: str, app_id: str) -> bool:
 # Everything :func:`current_apps` and :func:`serving_apps` ask, in one statement: per connector its state and whether a restamp job hides it whole, and for the org the
 # principals' copy, whether a row of the log cannot be read, the connectors the log is waiting on, and which of those kg knows and which link across connectors. Read
 # together they are one state of kg in any unit (five to seven statements read at read committed could each see another).
-STATE = r"""/* pipeshub:kg.serving_state */ WITH a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
+# ``pend`` seeks one connector after another in ``graph_changes_app``: a DISTINCT reads the whole log, which holds millions of rows behind a large import. It stops at '', which sorts
+# first: a change of the whole org leaves no connector current (:func:`_current`), so neither the other names nor the unreadable rows, which take a read of every row, are asked for.
+# The org's kg write epoch (kg_0034): the sum of its write marks, the kg.counts rows under app_sk 0 and facet 0 (marks, not counts: no connector has key 0). Two snapshots that
+# read the same sum saw the same committed writes to kg.records and kg.links. It is read here too, so that a check needs no statement of its own for it (``Tx.kg_epoch``).
+EPOCH_SQL = "(SELECT coalesce(sum(m.n), 0)::bigint FROM kg.counts m WHERE m.org_id = $1 AND m.app_sk = 0 AND m.facet = 0)"
+STATE = r"""/* pipeshub:kg.serving_state */ WITH RECURSIVE a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
         JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])),
-    pend AS MATERIALIZED (SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1),
+    seek AS ((SELECT app_id FROM kg.graph_changes WHERE org_id = $1 ORDER BY app_id LIMIT 1)
+        UNION ALL SELECT (SELECT g.app_id FROM kg.graph_changes g WHERE g.org_id = $1 AND g.app_id > s.app_id ORDER BY g.app_id LIMIT 1) FROM seek s WHERE s.app_id <> ''),
+    pend AS MATERIALIZED (SELECT app_id FROM seek WHERE app_id IS NOT NULL),
     seen AS MATERIALIZED (SELECT k.id, s.cross_app FROM pend JOIN kg.node_keys k ON k.org_id = $1 AND k.coll = 1 AND k.id = pend.app_id
         JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk)
 SELECT (SELECT coalesce(json_agg(json_build_object('id', a.id, 'mode', a.mode, 'cross', a.cross_app, 'epoch', a.code_epoch, 'verified', a.verified_at IS NOT NULL,
             'fenced', EXISTS (SELECT 1 FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.app_sk = a.sk AND q.kind = 'app' AND q.fenced))), '[]')::text FROM a) AS apps,
     (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = $1 AND p.app_sk = 0) AS principals,
-    EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) AS poison,
-    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked"""
+    CASE WHEN EXISTS (SELECT 1 FROM pend WHERE app_id = '') THEN false ELSE
+        EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) END AS poison,
+    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked, """ + EPOCH_SQL + " AS epoch"
 
 
 async def _state(tx: Tx, org: str, app_ids: list[str]) -> tuple[dict[str, dict[str, Any]], Any]:
     row = await tx.fetchrow(STATE, org, sorted(set(app_ids)))
+    if getattr(tx, "snapshot", False):
+        tx.kg_epoch = row["epoch"]
     return {a["id"]: a for a in json.loads(row["apps"])}, row
 
 
@@ -217,10 +224,10 @@ async def drain_or_retry(db: KernelDB, org: str, *, page: int = PAGE, stop: asyn
     try:
         return (await drain_org(db, org, page=page, stop=stop)).rows
     except RuntimeError:
-        RETRY_LATER.inc("drain")
+        platform_events.emit("knowledge_graph.drain.deferred", stage="drain")
         logger.warning("kg drain gave up for an org (connectors it had not locked); the rows stay in the log, retrying later")
     except Exception:
-        LAG.inc("drain")
+        platform_events.emit("knowledge_graph.drain.failed", stage="drain")
         logger.exception("kg drain failed for an org; retrying")
     return 0
 

@@ -332,7 +332,7 @@ def test_an_image_whose_version_cannot_be_read_is_refused(tmp_path: Path) -> Non
 class _Readyz:
     """A loopback server that answers /readyz with ``status``, standing in for Qdrant."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, *, tls_dir: Path | None = None) -> None:
         import http.server
         import threading
 
@@ -353,12 +353,39 @@ class _Readyz:
                 pass
 
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        if tls_dir is not None:  # as Qdrant with QDRANT__SERVICE__ENABLE_TLS: the port speaks TLS only
+            import ssl
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*_self_signed(tls_dir))
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = str(self.server.server_address[1])
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+def _self_signed(directory: Path) -> tuple[str, str]:
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "qdrant")])
+    now = datetime.now(UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now)
+            .not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256()))
+    cert_path, key_path = directory / "tls.crt", directory / "tls.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return str(cert_path), str(key_path)
 
 
 def test_the_stand_in_server_releases_its_port_when_closed() -> None:
@@ -430,6 +457,25 @@ def test_a_qdrant_that_is_not_ready_records_nothing_and_is_not_ready(tmp_path: P
             server.close()
     assert out.returncode != 0
     assert _recorded(storage, OPENED) == "1.18.3"
+
+
+@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("openssl")),
+                    reason="the recorder reaches /readyz through bash's /dev/tcp, or openssl under TLS")
+@pytest.mark.parametrize(("server_tls", "qdrant_tls", "ready"), [(True, "true", True), (False, "true", False),
+                                                                 (True, "false", False)])
+def test_under_tls_the_probe_asks_readyz_over_tls(tmp_path: Path, server_tls: bool, qdrant_tls: str,
+                                                  ready: bool) -> None:
+    """With QDRANT__SERVICE__ENABLE_TLS the REST port speaks TLS only: a plaintext probe would never see the pod ready.
+    The volume records another release, so the probe answers from /readyz alone."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.19.2\n")
+    server = _Readyz(200, tls_dir=tmp_path if server_tls else None)
+    try:
+        out = _record_opened(storage, server.port, "1.20.2", QDRANT__SERVICE__ENABLE_TLS=qdrant_tls)
+    finally:
+        server.close()
+    assert (out.returncode == 0) is ready, out.stderr
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
@@ -554,7 +600,10 @@ def _compose_copy() -> str:
 
 
 def _compose_files() -> list[Path]:
-    return sorted(p for p in (REPO / "deployment").rglob("docker-compose*.yml") if "qdrant/qdrant" in p.read_text())
+    # The one-click platform templates (deployment/platforms/generate.py) are Compose files under other names.
+    platforms = [REPO / "deployment/platforms/compose.yaml", *(REPO / "deployment/platforms").rglob("*/*.yaml")]
+    files = {*(REPO / "deployment").rglob("docker-compose*.yml"), *platforms}
+    return sorted(p for p in files if "qdrant/qdrant" in p.read_text())
 
 
 def _qdrant_with_a_volume(path: Path) -> dict | None:
@@ -603,11 +652,17 @@ def test_every_compose_qdrant_on_a_named_volume_runs_the_guard() -> None:
         assert isinstance(command, list) and command[:2] == ["bash", "-c"], f"{rel}: qdrant does not run the guard"
         assert command[2] == _compose_copy(), f"{rel}: the guard differs from {GUARD.relative_to(REPO)}"
         assert command[3] == "qdrant-storage-guard" and command[4:] in (["./qdrant"], ["./entrypoint.sh"]), rel
-        env = [e for e in svc["environment"] if str(e).startswith("PIPESHUB_QDRANT_STORAGE_VERSION=")]
+        environment = svc["environment"]
+        if isinstance(environment, dict):  # Compose takes the mapping and the list syntax alike
+            environment = [f"{k}={v}" for k, v in environment.items()]
+        env = [e for e in environment if str(e).startswith("PIPESHUB_QDRANT_STORAGE_VERSION=")]
         assert env == ["PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}"], rel
         covered.append(rel)
     assert "deployment/docker-compose/docker-compose.yml" in covered
     assert "deployment/docker-compose/docker-compose.prod-legacy.yml" in covered
+    assert "deployment/platforms/dokploy/docker-compose.yml" in covered
+    assert "deployment/platforms/coolify/pipeshub.yaml" in covered
+    assert "deployment/platforms/compose.yaml" in covered
 
 
 def test_the_base_file_keeps_qdrant_under_the_init() -> None:

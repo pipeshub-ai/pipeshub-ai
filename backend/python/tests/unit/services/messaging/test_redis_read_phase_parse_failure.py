@@ -2,7 +2,7 @@
 
 The fair read phase parses a whole XREADGROUP batch before buffering any of it. A parse that raised used to abort the
 batch after every entry was already in this consumer's pending list, and escaped to ``_consume_loop``, which logs
-``Error in consume_messages loop`` and sleeps 1 s for every stream. Undecodable JSON and a lone surrogate in a signed
+a loop failure and sleeps 1 s for every stream. Undecodable JSON and a lone surrogate in a signed
 message raised there; they are now poison (acknowledged once, the sink told). Anything that still raises (a shut-down
 executor, a key store) is the process, not the message: only that entry is left pending, for recovery.
 """
@@ -17,6 +17,7 @@ import pytest
 
 from app.core import envelope
 from app.core.org_context import OrgContext
+from app.services.messaging import message_log
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.redis_streams.indexing_consumer import (
     IndexingRedisStreamsConsumer,
@@ -171,16 +172,15 @@ class TestReadPhaseSettlesThePoisonAndKeepsItsBatchMates:
         consumer = _consumer(Sink())
         await _wired(consumer, [(LANES[0], [("1-0", _good("flaky")), ("2-0", _good("a"))])])
         _failing_parse(consumer, "1-0", RuntimeError("cannot schedule new futures after shutdown"))
-        caught: list[object] = []
-        real_error = consumer.logger.error
+        caught: list[BaseException] = []
+        real_failed = message_log.LoopFailures.failed
 
-        def error(msg: str, *args: object, **kwargs: object) -> None:
-            if msg.startswith("Error in consume_messages loop"):
-                caught.append(args[0] if args else msg)
-                consumer.running = False
-            real_error(msg, *args, **kwargs)
+        def failed(self: message_log.LoopFailures, exc: BaseException, **kwargs: object) -> None:
+            caught.append(exc)
+            consumer.running = False
+            real_failed(self, exc, **kwargs)
 
-        monkeypatch.setattr(consumer.logger, "error", error)  # a process-global logger: restored by monkeypatch
+        monkeypatch.setattr(message_log.LoopFailures, "failed", failed)
         consumer._drain_pending = AsyncMock(return_value=False)
         reads = 0
         real_read = consumer._xreadgroup_grouped

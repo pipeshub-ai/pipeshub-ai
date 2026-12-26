@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "How much paid leave do I get?",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",
@@ -86,6 +87,14 @@
         }
       ],
       "labelVer": "oid-5",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": true
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-6",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

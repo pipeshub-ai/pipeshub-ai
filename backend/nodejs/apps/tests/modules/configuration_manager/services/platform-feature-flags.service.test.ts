@@ -16,15 +16,16 @@ describe('PlatformFeatureFlags', () => {
   let clock: FixedClock
   let flags: PlatformFeatureFlags
 
+  // Stored as the cipher writes it ("iv:ciphertext:tag"); the stub below decrypts the middle part.
   const store = (featureFlags: Record<string, boolean>) =>
-    JSON.stringify({ featureFlags })
+    `${'ab'.repeat(12)}:${Buffer.from(JSON.stringify({ featureFlags })).toString('hex')}:${'cd'.repeat(16)}`
 
   beforeEach(() => {
     sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({
       algorithm: 'aes-256-gcm',
       secretKey: 'k',
     } as any)
-    const decrypt = sinon.stub().callsFake((v: string) => v)
+    const decrypt = sinon.stub().callsFake((v: string) => Buffer.from(v.split(':')[1]!, 'hex').toString())
     sinon.stub(encryptorModule.EncryptionService, 'getInstance').returns({ decrypt } as any)
     kvGet = sinon.stub().resolves(store({ [FLAG_KEYS.stored]: true }))
     clock = new FixedClock(1_000)
@@ -72,6 +73,11 @@ describe('PlatformFeatureFlags', () => {
     expect(await settlesAt(FAIL_FAST_CACHE_TIMEOUT_MS, () => flags.isEnabled(FLAG_KEYS.stored))).to.equal(true)
     expect(await flags.isEnabled(FLAG_KEYS.stored)).to.equal(true)
     expect(kvGet.callCount, 'not read again within the TTL').to.equal(2)
+  })
+
+  it('answers the safe value, not the release default, when the settings cannot be read', async () => {
+    kvGet.rejects(new Error('kv down'))
+    expect(await flags.isEnabled('ENABLE_ACTIONS'), 'on by default, off while unreadable').to.equal(false)
   })
 
   it('falls back to the default false when KV throws and nothing is cached', async () => {

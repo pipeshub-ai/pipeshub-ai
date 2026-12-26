@@ -177,7 +177,7 @@ def test_pw113_7_the_scripted_coordinator_rule_is_the_roots_alone() -> None:
 
 
 def test_pw113_8_every_st1_row_checks_no_sub_agent_was_offered_them() -> None:
-    from e2e_isolation import e2e_on_path
+    from tests.unit.harness.e2e_isolation import e2e_on_path
 
     with e2e_on_path(SERVER.parents[3] / "integration-tests" / "harness" / "e2e"):
         import checks

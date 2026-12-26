@@ -3,7 +3,7 @@ import { setUntrustedContentHeaders } from '../../../libs/utils/untrusted-conten
 import * as crypto from 'crypto';
 import { AuthenticatedUserRequest } from './../../../libs/middlewares/types';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
-import { NextFunction, Response } from 'express';
+import { NextFunction, Request, Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
 import {
   abortOnClientClose,
@@ -34,7 +34,7 @@ import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import { setSampleAccountsSignIn } from '../../user_management/services/demo-accounts.service';
 import type { PrincipalDeactivationPort } from '../../agent-harness/application/principal-deactivation';
-import axios from 'axios';
+import axios, { type AxiosResponse } from 'axios';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getMimeType } from '../../storage/mimetypes/mimetypes';
@@ -74,6 +74,7 @@ interface RecordDetailData {
     externalRecordId?: string;
     externalRevisionId?: string;
     mimeType?: string;
+    recordName?: string;
   };
   knowledgeBase?: { id?: string };
 }
@@ -88,12 +89,60 @@ import {
   hasContentSignature,
 } from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
-import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
+import {
+  scopedStorageServiceJwtGenerator,
+  signUserActionToken,
+} from '../../../libs/utils/createJwt';
+import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
+import { AuthTokenService } from '../../../libs/services/authtoken.service';
+import { StorageVendor } from '../../storage/types/storage.service.types';
+import { kbDirectDownloadEnabled } from '../utils/direct-download-switch';
 import { createUploadCleanup } from '../utils/upload-cleanup';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
+import { downloadNameToSend } from '../../storage/utils/utils';
+import {
+  COLLECTION_ACCESS_CHANGED,
+  COLLECTION_ACCESS_REMOVED,
+  COLLECTION_DELETED,
+  COLLECTION_SHARED,
+  notifyAccess,
+} from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
+import { resolveTeamUserIds } from '../../projects/utils/team-membership';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
+
+/** Who the connector service says this call changed; a reply from an older service names no one, so everyone asked is told. */
+const changedOr = (changed: unknown, asked: string[]): string[] =>
+  Array.isArray(changed)
+    ? changed.filter((id): id is string => typeof id === 'string')
+    : asked;
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
+
+/** What a notification says about a collection: its name, left out if it cannot be read, and where it opens. */
+const collectionShown = async (
+  req: AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  kbId: string,
+): Promise<{ subjectId: string; name?: string; link: string }> => {
+  const link = `/knowledge-base/?nodeType=app&nodeId=${encodeURIComponent(kbId)}`;
+  try {
+    const { data } = await executeConnectorCommand<{ name?: unknown }>(
+      `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
+      HttpMethod.GET,
+      req.headers as Record<string, string>,
+    );
+    const name = data?.name;
+    return {
+      subjectId: kbId,
+      ...(typeof name === 'string' ? { name } : {}),
+      link,
+    };
+  } catch {
+    return { subjectId: kbId, link };
+  }
+};
 
 const KNOWLEDGE_HUB_MIN_QUERY_LENGTH = 2;
 const KNOWLEDGE_HUB_MAX_QUERY_LENGTH = 500;
@@ -221,7 +270,7 @@ export const getKnowledgeHubNodes =
         origins: 'origins',
         connectorIds: 'connector_ids',
         authorIds: 'author_ids',
-        kbIds: 'kb_ids',
+        modifierIds: 'modifier_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',
         updatedAt: 'updated_at',
@@ -743,12 +792,35 @@ export const deleteKnowledgeBase =
         req.headers as Record<string, string>,
       );
 
+      const { notifyUsers, notifyTeams, name, ...shown } = (response.data ??
+        {}) as Record<string, unknown>;
       handleConnectorResponse(
-        response,
+        response.data ? { ...response, data: shown } : response,
         res,
         'Deleting knowledge base',
         'Knowledge base not found',
       );
+      const told = {
+        subjectId: kbId,
+        name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
+      };
+      notifyAccess(
+        COLLECTION_DELETED,
+        getCurrentOrgId(),
+        notifyUsers,
+        userId,
+        told,
+      );
+      void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
+        notifyAccess(
+          COLLECTION_DELETED,
+          getCurrentOrgId(),
+          members,
+          userId,
+          told,
+        );
+      });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'delete knowledge base');
       next(handleError);
@@ -1088,6 +1160,14 @@ const streamKbUpload = async (opts: {
           size,
         };
         try {
+          // Before anything is stored: storage reads a backslash as a folder, and refuses these.
+          if (
+            fileName.split('\\').some((part) => part === '..' || part === '.')
+          ) {
+            throw new BadRequestError(
+              'A file name cannot have ".\\" or "..\\" in it. Rename the file, then upload it again.',
+            );
+          }
           const placeholderResult = await createPlaceholderDocument(
             req,
             file,
@@ -1331,6 +1411,7 @@ export const updateRecord =
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
       let { recordName } = req.body || {};
+      const nameSent = Boolean(recordName);
 
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -1382,8 +1463,8 @@ export const updateRecord =
           receivedAt: Date.now(),
         };
 
-        // Get filename without extension to use as record name
-        if (originalname && originalname.includes('.')) {
+        // Get filename without extension to use as record name, unless the caller named the record
+        if (!nameSent && originalname && originalname.includes('.')) {
           const lastDotIndex = originalname.lastIndexOf('.');
           if (lastDotIndex > 0) {
             const fileNameWithoutExt = originalname.substring(0, lastDotIndex);
@@ -1459,6 +1540,21 @@ export const updateRecord =
           );
         }
 
+        // The connector checks the new name when it saves, after the file is stored: a refusal
+        // must come before that, while the old file is still in place.
+        const currentName = recordDetail.record?.recordName;
+        if (currentName && currentName !== updatedData.recordName) {
+          const nameCheck = await executeConnectorCommand(
+            `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
+            HttpMethod.PUT,
+            req.headers as Record<string, string>,
+            { updates: updatedData, checkOnly: true },
+          );
+          if (nameCheck.statusCode < 200 || nameCheck.statusCode >= 300) {
+            throw handleBackendError(nameCheck, 'update record');
+          }
+        }
+
         logger.debug('Uploading new version of file to storage', {
           fileSize: size,
           mimeType: mimetype,
@@ -1521,9 +1617,8 @@ export const updateRecord =
         },
       );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        // A file replaced in place has no earlier version to fall back to. The connector answers a 4xx before it
-        // saves anything, so the old bytes go back; after a 5xx or no answer the update may have been saved, so the
-        // new bytes stay with it.
+        // The connector answers a 4xx before it saves anything, so the old bytes go back; after a 5xx or no
+        // answer the update may have been saved, so the new bytes stay with it.
         if (restorePreviousFile && response.statusCode < 500) {
           try {
             await restorePreviousFile();
@@ -1946,9 +2041,33 @@ export const createKBPermission =
         throw new NotFoundError('Failed to create permissions');
       }
 
+      const { addedUsers, addedTeams, updatedUsers, ...shown } =
+        permissionResult as Record<string, unknown>;
+      const bucket = minuteBucket();
+      void collectionShown(req, appConfig, kbId).then(async (shownAs) => {
+        const notifyOf = (type: string, people: string[]): void =>
+          notifyAccess(
+            type,
+            getCurrentOrgId(),
+            people,
+            req.user?.userId,
+            { ...shownAs, bucket },
+          );
+        notifyOf(COLLECTION_SHARED, changedOr(addedUsers, userIds));
+        notifyOf(COLLECTION_ACCESS_CHANGED, changedOr(updatedUsers, []));
+        notifyOf(
+          COLLECTION_SHARED,
+          await resolveTeamUserIds(
+            req,
+            appConfig,
+            changedOr(addedTeams, teamIds),
+          ),
+        );
+      });
+
       res.status(201).json({
         kbId: kbId,
-        permissionResult,
+        permissionResult: shown,
       });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'create permissions');
@@ -2016,6 +2135,19 @@ export const updateKBPermission =
 
       const updateResult = response.data as any;
 
+      void collectionShown(req, appConfig, kbId).then((shownAs) => {
+        notifyAccess(
+          COLLECTION_ACCESS_CHANGED,
+          getCurrentOrgId(),
+          changedOr(
+            (updateResult as Record<string, unknown> | undefined)?.changedUsers,
+            userIds,
+          ),
+          req.user?.userId,
+          shownAs,
+        );
+      });
+
       res.status(200).json({
         kbId: kbId,
         userIds: updateResult.userIds,
@@ -2066,6 +2198,27 @@ export const removeKBPermission =
       }
 
       const removeResult = response.data as any;
+      const bucket = minuteBucket();
+
+      const removed = removeResult as Record<string, unknown> | undefined;
+      void collectionShown(req, appConfig, kbId).then(async ({ name }) => {
+        const notifyOf = (people: string[]): void =>
+          notifyAccess(
+            COLLECTION_ACCESS_REMOVED,
+            getCurrentOrgId(),
+            people,
+            req.user?.userId,
+            { subjectId: kbId, name, bucket },
+          );
+        notifyOf(changedOr(removed?.removedUsers, userIds));
+        notifyOf(
+          await resolveTeamUserIds(
+            req,
+            appConfig,
+            changedOr(removed?.teamIds, teamIds),
+          ),
+        );
+      });
 
       res.status(200).json({
         kbId: kbId,
@@ -2145,6 +2298,84 @@ function refuseRecordStream(
   res.end(JSON.stringify({ error }));
 }
 
+/**
+ * Relays an upstream byte stream to the client: the connector service's record stream, or storage's file for a
+ * download link. Status, validators and ranges, length and the untrusted-content headers, then `headers`, then the body.
+ */
+function relayRecordStream(
+  response: AxiosResponse,
+  res: Response,
+  headers: Record<string, string> = {},
+): void {
+  if (res.destroyed) {
+    // The client left while the upstream was answering: the body has nobody to go to.
+    (response.data as { destroy?: () => void }).destroy?.();
+    return;
+  }
+  const upstreamHeaders = response.headers as Record<string, unknown>;
+  for (const name of RECORD_STREAM_RELAYED_HEADERS) {
+    const value = upstreamHeaders[name];
+    if (typeof value === 'string' && value.length > 0) {
+      res.set(name, value);
+    }
+  }
+  if (response.status === 304) {
+    (response.data as { destroy?: () => void }).destroy?.();
+    res.status(304).end();
+    return;
+  }
+  // A 206 or 416 is relayed; no status (a stubbed upstream) stays 200, since res.status(undefined) fails the reply.
+  if (response.status > 200) {
+    res.status(response.status);
+  }
+  const contentLength = upstreamHeaders['content-length'];
+  if (typeof contentLength === 'string' && contentLength.length > 0) {
+    res.set('Content-Length', contentLength);
+  }
+
+  // A record is someone's file or an agent's artifact: never a page at this origin (SEC-FS-04).
+  const contentType = response.headers['content-type'];
+  const contentDisposition = response.headers['content-disposition'];
+  setUntrustedContentHeaders(
+    (name, value) => res.set(name, value),
+    contentType ? String(contentType) : undefined,
+    contentDisposition ? String(contentDisposition) : undefined,
+  );
+
+  for (const [name, value] of Object.entries(headers)) {
+    res.set(name, value);
+  }
+  // Pipe the streaming response directly to the client
+  response.data.pipe(res);
+  // A client that leaves (an aborted preview, a range reader that got a 200) must not leave the upstream read open.
+  releaseOnClientClose(res, response.data);
+
+  // Handle any errors in the stream
+  response.data.on('error', (error: any) => {
+    if (axios.isCancel(error) || res.destroyed) {
+      // The client left on purpose and the abort signal tore the upstream stream down: not a failure.
+      logger.debug('Client left while proxying record buffer');
+      return;
+    }
+    // The connector's stream broke: not our failure, and with headers out this is the request's only line.
+    logger.warn('Stream error while proxying record buffer', { error });
+    if (!res.headersSent) {
+      try {
+        res.status(500).end('Error streaming data');
+      } catch (e) {
+        logger.debug('Failed to send stream error response to client', {
+          error: e,
+        });
+      }
+      return;
+    }
+    // Headers are already out, so the status cannot be corrected. Destroy
+    // the socket so the client sees a truncated transfer rather than
+    // silently saving a partial file as if it were complete.
+    res.destroy(error);
+  });
+}
+
 export const getRecordBuffer =
   (connectorUrl: string) =>
   async (
@@ -2202,69 +2433,7 @@ export const getRecordBuffer =
         },
       );
 
-      if (res.destroyed) {
-        // The client left while the upstream was answering: the body has nobody to go to.
-        (response.data as { destroy?: () => void }).destroy?.();
-        return;
-      }
-      const upstreamHeaders = response.headers as Record<string, unknown>;
-      for (const name of RECORD_STREAM_RELAYED_HEADERS) {
-        const value = upstreamHeaders[name];
-        if (typeof value === 'string' && value.length > 0) {
-          res.set(name, value);
-        }
-      }
-      if (response.status === 304) {
-        (response.data as { destroy?: () => void }).destroy?.();
-        res.status(304).end();
-        return;
-      }
-      if (response.status === 206) {
-        res.status(206);
-      }
-      const contentLength = upstreamHeaders['content-length'];
-      if (typeof contentLength === 'string' && contentLength.length > 0) {
-        res.set('Content-Length', contentLength);
-      }
-
-      // A record is someone's file or an agent's artifact: never a page at this origin (SEC-FS-04).
-      const contentType = response.headers['content-type'];
-      const contentDisposition = response.headers['content-disposition'];
-      setUntrustedContentHeaders(
-        (name, value) => res.set(name, value),
-        contentType ? String(contentType) : undefined,
-        contentDisposition ? String(contentDisposition) : undefined,
-      );
-
-      // Pipe the streaming response directly to the client
-      response.data.pipe(res);
-      // A client that leaves (an aborted preview, a range reader that got a 200) must not leave the upstream read open.
-      releaseOnClientClose(res, response.data);
-
-      // Handle any errors in the stream
-      response.data.on('error', (error: any) => {
-        if (axios.isCancel(error) || res.destroyed) {
-          // The client left on purpose and the abort signal tore the upstream stream down: not a failure.
-          logger.debug('Client left while proxying record buffer');
-          return;
-        }
-        // The connector's stream broke: not our failure, and with headers out this is the request's only line.
-        logger.warn('Stream error while proxying record buffer', { error });
-        if (!res.headersSent) {
-          try {
-            res.status(500).end('Error streaming data');
-          } catch (e) {
-            logger.debug('Failed to send stream error response to client', {
-              error: e,
-            });
-          }
-          return;
-        }
-        // Headers are already out, so the status cannot be corrected. Destroy
-        // the socket so the client sees a truncated transfer rather than
-        // silently saving a partial file as if it were complete.
-        res.destroy(error);
-      });
+      relayRecordStream(response, res);
     } catch (error: any) {
       if (axios.isCancel(error)) {
         // The client left before the upstream answered; there is nobody to answer.
@@ -2333,6 +2502,183 @@ export const getRecordBuffer =
       next(handleError);
     }
   };
+
+/** How long a download link works: a signed S3/Azure link and a local token link alike. */
+export const RECORD_DOWNLOAD_LINK_TTL_SECONDS = 300;
+
+/** The org's storage type as storage itself reads it; undefined means local. */
+export type StorageTypeOf = (orgId: string) => Promise<string | undefined>;
+
+interface RecordDownloadClaims {
+  orgId?: unknown;
+  userId?: unknown;
+  recordId?: unknown;
+  documentId?: unknown;
+  fileName?: unknown;
+}
+
+/**
+ * A link the browser saves a record's file from, or `{url: null}` when it should read the stream route as before.
+ * The connector service decides access and whether the record is a stored upload, and for S3/Azure has storage sign a
+ * link; a local file gets a token link to `downloadRecordWithToken`. No link is issued without that service's answer.
+ */
+export const getRecordDownloadLink =
+  (appConfig: AppConfig, storageTypeOf: StorageTypeOf) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { recordId } = req.params as { recordId: string };
+      const { userId, orgId } = (req.user ?? {}) as {
+        userId?: string;
+        orgId?: string;
+      };
+      if (!userId || !orgId) {
+        throw new BadRequestError('User authentication is required');
+      }
+      res.set('Cache-Control', 'no-store');
+      const storageType = await storageTypeOf(orgId);
+      // Unset means local, as storage reads it.
+      const local =
+        storageType === undefined ||
+        storageType === '' ||
+        storageType === (StorageVendor.Local as string);
+      // Off, a bucket link is never issued, so the access check is left to the stream route alone.
+      if (!local && !kbDirectDownloadEnabled()) {
+        res.json({ url: null });
+        return;
+      }
+      const { version } = req.query as { version?: string };
+      // Already validated as `^\d+$` by getRecordByIdSchema.
+      const query = version !== undefined ? `?version=${version}` : '';
+      const response = await executeConnectorCommand<
+        RecordDownloadClaims & { url?: unknown; localFile?: unknown }
+      >(
+        `${appConfig.connectorBackend}/api/v1/stream/record/${encodeURIComponent(recordId)}/download-link${query}`,
+        HttpMethod.GET,
+        req.headers as Record<string, string>,
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw handleBackendError(response, 'get a download link');
+      }
+      const { url, documentId, fileName, localFile } = response.data ?? {};
+      // A bucket link only where this request found bucket storage with the switch on (checked above), never on its say-so.
+      if (typeof url === 'string' && !local) {
+        res.json({ url });
+        return;
+      }
+      // A token link only when both reads found local storage (the service checked the file there): storage switched
+      // between the two reads gets the stream.
+      if (local && localFile === true && typeof documentId === 'string') {
+        const name =
+          typeof fileName === 'string'
+            ? downloadNameToSend(fileName)
+            : undefined;
+        const token = signUserActionToken(
+          {
+            orgId,
+            userId,
+            recordId,
+            documentId,
+            ...(name !== undefined && { fileName: name }),
+            scopes: [TokenScopes.RECORD_DOWNLOAD],
+          },
+          appConfig.scopedJwtSecret,
+          { expiresIn: RECORD_DOWNLOAD_LINK_TTL_SECONDS },
+        );
+        // In the query, not the path: the access line leaves the query out and every logged URL has `token` redacted.
+        res.json({
+          url: `/api/v1/knowledgeBase/record/${encodeURIComponent(recordId)}/download?token=${encodeURIComponent(token)}`,
+        });
+        return;
+      }
+      res.json({ url: null });
+    } catch (error) {
+      next(handleBackendError(error, 'get a download link'));
+    }
+  };
+
+/**
+ * Serves a local file to whoever holds an unexpired link from `getRecordDownloadLink`. Like a bucket's signed link,
+ * the token (one record and file, its user and org, 300 s, signed with the user-action key) is its whole authority.
+ * The bytes stream from storage's internal route, ranges included; nothing holds the whole file.
+ */
+export const downloadRecordWithToken = (
+  appConfig: AppConfig,
+  keyValueStoreService: KeyValueStoreService,
+) => {
+  // Built on first use: the router is also assembled where no keys are configured (tests, tools).
+  let tokens: AuthTokenService | undefined;
+  return async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      tokens ??= new AuthTokenService(
+        appConfig.jwtSecret,
+        appConfig.scopedJwtSecret,
+      );
+      const claims: RecordDownloadClaims = await tokens.verifyUserActionToken(
+        typeof req.query.token === 'string' ? req.query.token : '',
+        TokenScopes.RECORD_DOWNLOAD,
+      );
+      const { orgId, userId, documentId, fileName } = claims;
+      if (
+        claims.recordId !== req.params.recordId ||
+        typeof orgId !== 'string' ||
+        typeof userId !== 'string' ||
+        typeof documentId !== 'string'
+      ) {
+        throw new UnauthorizedError(
+          'This download link is not valid. Download the file again for a new link.',
+        );
+      }
+      const storageUrl = await storedServiceEndpoint(
+        keyValueStoreService,
+        'storage',
+        appConfig.storage.endpoint,
+      );
+      // A resume sends If-Range with the tag it saw: storage answers the whole file once that file changed.
+      const { range, 'if-range': ifRange } = req.headers;
+      const response = await axios.get(
+        `${storageUrl}/api/v1/document/internal/${encodeURIComponent(documentId)}/download`,
+        {
+          params: typeof fileName === 'string' ? { fileName } : {},
+          headers: {
+            Authorization: `Bearer ${scopedStorageServiceJwtGenerator(orgId, appConfig.scopedJwtSecret, userId)}`,
+            ...(typeof range === 'string' && { Range: range }),
+            ...(typeof ifRange === 'string' && { 'If-Range': ifRange }),
+          },
+          responseType: 'stream',
+          signal: abortOnClientClose(res),
+          validateStatus: (status) =>
+            status === 200 || status === 206 || status === 416,
+        },
+      );
+      relayRecordStream(response, res, {
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      });
+    } catch (error) {
+      if (axios.isCancel(error)) {
+        // The client left before storage answered; there is nobody to answer.
+        return;
+      }
+      // Storage's refusal body is an unread stream: release its connection now rather than at garbage collection.
+      (
+        error as { response?: { data?: { destroy?: () => void } } } | undefined
+      )?.response?.data?.destroy?.();
+      next(
+        handleBackendError(error, 'download the file', {
+          credential: 'service',
+        }),
+      );
+    }
+  };
+};
 
 /**
  * Move a record (file or folder) to a different location within the same KB.

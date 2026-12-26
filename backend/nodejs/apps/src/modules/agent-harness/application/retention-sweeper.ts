@@ -11,12 +11,15 @@ import {
 import {
   UNSENT_ATTACHMENT_GRACE_MS,
   UNSENT_ATTACHMENT_PAGES,
+  UNSENT_ATTACHMENT_RETRY_MS,
   UNSENT_ATTACHMENT_SWEEP_MS,
   ABANDONED_FORK_AFTER_MS,
   DISCARDED_DRAFT_GRACE_MS,
   PAYLOAD_GC_GRACE_MS,
   RECEIPT_TTL_MS,
   RETENTION_SWEEP_BATCH,
+  RUN_TEXT_PAGES,
+  RUN_TEXT_WALK_MS,
   RETENTION_SWEEP_INTERVAL_MS,
   RETENTION_SWEEP_LEASE_MS,
   RETENTION_SWEEP_LEASE_NAME,
@@ -41,8 +44,11 @@ import {
   ArtifactEraser,
   AttachmentCarriers,
   AttachmentEraser,
+  ErasedSession,
+  ErasuresKeepingRunText,
   SessionErasureQueue,
   SessionRunLookup,
+  SessionStoreEraser,
   UnsentAttachments,
 } from '../ports/session-erasure';
 import { ATTACHMENT_ERASE_PAGE } from '../domain/session-erasure';
@@ -82,6 +88,8 @@ export interface RetentionSweepReport {
   expiredSnapshots: number;
   /** Spend records the cost eraser's sweep moved (`CostEraser.sweep`; none without one). */
   costLedger: number;
+  /** Sessions erased before `eraseRunText` existed whose runs were cleared now. */
+  erasedRunText: number;
 }
 
 /** OWD-12: the stored engine sandbox snapshots, each org's TTL, and how a stored object is deleted. */
@@ -122,6 +130,11 @@ export interface RetentionSweeperDependencies<Tx> {
   snapshots?: SnapshotExpiry | null;
   /** What a lost commit left of the month's spend records; absent: none are kept. */
   costLedger?: Pick<CostEraser, 'sweep'> | null;
+  /** Absent: the runs of sessions erased earlier are left as they are. */
+  erasedRunText?: {
+    erasures: ErasuresKeepingRunText;
+    stores: Pick<SessionStoreEraser, 'eraseRunText'>;
+  } | null;
   /** Absent: no chat attachments to collect (no query service composed). */
   unsentAttachments?: {
     uploads: UnsentAttachments;
@@ -154,6 +167,10 @@ export class RetentionSweeper<Tx> {
   private running = false;
   /** Where the lost-enqueue pass continues; per process, so a restart rescans once. */
   private requeueAfter: ErasureRequestCursor | null = null;
+  /** Where the walk over earlier erasures continues. */
+  private runTextAfter: ErasedSession | null = null;
+  /** When the next walk may start; 0 while one is under way. */
+  private runTextDueAt = 0;
   /** When this process next asks for waiting uploads; a restart asks at once. */
   private unsentAttachmentsDueAt = 0;
   private readonly logger: HarnessLogger;
@@ -239,6 +256,9 @@ export class RetentionSweeper<Tx> {
           'cost_ledger',
           () => this.deps.costLedger?.sweep(now) ?? Promise.resolve(0),
         ),
+        erasedRunText: await this.part('erased_run_text', () =>
+          this.eraseKeptRunText(now),
+        ),
       };
       if (Object.values(report).some((count) => count > 0)) {
         this.logger.info(
@@ -276,6 +296,50 @@ export class RetentionSweeper<Tx> {
       );
       return 0;
     }
+  }
+
+  /**
+   * The runs of sessions erased before the `journal` step called
+   * `eraseRunText`, a bounded part of the erasure records per tick. Each is
+   * marked once cleared, so a later walk only reads past it. A walk a day
+   * also meets one that failed, and an erasure that an instance of the earlier
+   * release had begun and that was completed after the walk had passed it.
+   */
+  private async eraseKeptRunText(now: number): Promise<number> {
+    const kept = this.deps.erasedRunText;
+    if (!kept || now < this.runTextDueAt) return 0;
+    let erased = 0;
+    for (let page = 0; page < RUN_TEXT_PAGES; page += 1) {
+      if (erased >= RETENTION_SWEEP_BATCH) break;
+      const { sessions, next } = await kept.erasures.keepingRunText(
+        this.runTextAfter,
+        RETENTION_SWEEP_BATCH - erased,
+      );
+      for (const { orgId, sessionId } of sessions) {
+        try {
+          await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
+            await kept.stores.eraseRunText(orgId, sessionId);
+            await kept.erasures.runTextErased(orgId, sessionId);
+          });
+          erased += 1;
+        } catch (error) {
+          this.logger.warn(
+            'retention.erased_run_text_failed',
+            harnessLogMeta('retention.erased_run_text_failed', {
+              orgId,
+              sessionId,
+              errorType: errorType(error),
+            }),
+          );
+        }
+      }
+      this.runTextAfter = next;
+      if (next === null) {
+        this.runTextDueAt = now + RUN_TEXT_WALK_MS;
+        break;
+      }
+    }
+    return erased;
   }
 
   /**
@@ -411,57 +475,75 @@ export class RetentionSweeper<Tx> {
    * Uploads the query service still marks as waiting for a message a day
    * after they were made (CLEANUP-G5): one a message carries is marked sent,
    * one none carries is erased. Only a message decides, so an upload whose
-   * message was written without marking it is never lost.
+   * message was written without marking it is never lost. One org's failure
+   * does not hold back the others, and a pass in which anything failed is
+   * due again after the retry window, not the hour a finished pass waits.
    */
   private async collectUnsentAttachments(now: number): Promise<number> {
     const unsent = this.deps.unsentAttachments;
     if (!unsent || now < this.unsentAttachmentsDueAt) return 0;
-    this.unsentAttachmentsDueAt = now + UNSENT_ATTACHMENT_SWEEP_MS;
+    // Until the pass finishes it counts as failed: a throw from here on
+    // (the org list) leaves the short window, never the hour.
+    this.unsentAttachmentsDueAt = now + UNSENT_ATTACHMENT_RETRY_MS;
     const before = now - UNSENT_ATTACHMENT_GRACE_MS;
     let erased = 0;
+    let failed = false;
     for (const orgId of await unsent.carriers.orgs()) {
-      await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
-        let after: string | null = null;
-        for (let page = 0; page < UNSENT_ATTACHMENT_PAGES; page += 1) {
-          const { uploads, remaining, next } = await unsent.uploads.unsent(
+      try {
+        await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
+          let after: string | null = null;
+          for (let page = 0; page < UNSENT_ATTACHMENT_PAGES; page += 1) {
+            const { uploads, remaining, next } = await unsent.uploads.unsent(
+              orgId,
+              before,
+              ATTACHMENT_ERASE_PAGE,
+              after,
+            );
+            const carried = await unsent.carriers.carriedBy(
+              orgId,
+              uploads.map((upload) => upload.recordId),
+            );
+            const byConversation = new Map<string, string[]>();
+            for (const [recordId, conversationId] of carried) {
+              byConversation.set(conversationId, [
+                ...(byConversation.get(conversationId) ?? []),
+                recordId,
+              ]);
+            }
+            for (const [conversationId, recordIds] of byConversation) {
+              await unsent.uploads.markSent(orgId, conversationId, recordIds);
+            }
+            const abandoned = uploads.filter(
+              (upload) => !carried.has(upload.recordId),
+            );
+            if (abandoned.length > 0) {
+              erased += (
+                await unsent.eraser.eraseAttachments(
+                  orgId,
+                  abandoned.map(({ recordId, ownerId }) => ({
+                    recordId,
+                    ownerId,
+                  })),
+                )
+              ).attachments;
+            }
+            if (!remaining || next === null) break;
+            after = next;
+          }
+        });
+      } catch (error) {
+        failed = true;
+        this.logger.warn(
+          'retention.unsent_attachments_failed',
+          harnessLogMeta('retention.unsent_attachments_failed', {
             orgId,
-            before,
-            ATTACHMENT_ERASE_PAGE,
-            after,
-          );
-          const carried = await unsent.carriers.carriedBy(
-            orgId,
-            uploads.map((upload) => upload.recordId),
-          );
-          const byConversation = new Map<string, string[]>();
-          for (const [recordId, conversationId] of carried) {
-            byConversation.set(conversationId, [
-              ...(byConversation.get(conversationId) ?? []),
-              recordId,
-            ]);
-          }
-          for (const [conversationId, recordIds] of byConversation) {
-            await unsent.uploads.markSent(orgId, conversationId, recordIds);
-          }
-          const abandoned = uploads.filter(
-            (upload) => !carried.has(upload.recordId),
-          );
-          if (abandoned.length > 0) {
-            erased += (
-              await unsent.eraser.eraseAttachments(
-                orgId,
-                abandoned.map(({ recordId, ownerId }) => ({
-                  recordId,
-                  ownerId,
-                })),
-              )
-            ).attachments;
-          }
-          if (!remaining || next === null) break;
-          after = next;
-        }
-      });
+            errorType: errorType(error),
+            retryInMs: UNSENT_ATTACHMENT_RETRY_MS,
+          }),
+        );
+      }
     }
+    if (!failed) this.unsentAttachmentsDueAt = now + UNSENT_ATTACHMENT_SWEEP_MS;
     return erased;
   }
 

@@ -37,6 +37,12 @@ def _no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _unstamped(node: dict[str, Any]) -> dict[str, Any]:
+    """A written handle without its ``updatedAt``, which must be a millisecond timestamp (EE's mapping schema needs it)."""
+    assert isinstance(node.get("updatedAt"), int) and node["updatedAt"] > 1_600_000_000_000
+    return {k: v for k, v in node.items() if k != "updatedAt"}
+
+
 def _events_for(world: World) -> EventProcessor:
     """An event processor over the world. Its sink answers a legacy blob delete too, so a path that still spawns one is seen."""
     processor = MagicMock()
@@ -136,7 +142,7 @@ async def test_a_no_row_release_writes_its_handle_before_deleting() -> None:
 
     assert outcome == "deleted"
     assert world.events == ["tombstone", "points", "blobs", "stage_states", "mapping"]
-    assert world.graph.tombstones == [(VRID, {"id": VRID, "orgId": ORG})]
+    assert [(key, _unstamped(node)) for key, node in world.graph.tombstones] == [(VRID, {"id": VRID, "orgId": ORG})]
     assert world.graph.rows == {}, "removed by the stored-content cleanup after the purge"
 
 
@@ -210,7 +216,7 @@ async def test_a_purge_that_fails_once_leaves_a_handle_for_the_sweep(caplog: pyt
     assert len(warnings) == 2, warnings
     assert warnings[0].startswith("Could not remove the stored content") and "still in storage" in warnings[1], warnings
     assert not [w for w in warnings if w.startswith("Released the points")]
-    assert world.graph.rows[VRID] == {"id": VRID, "orgId": ORG}, "the tombstone is the sweep's handle"
+    assert _unstamped(world.graph.rows[VRID]) == {"id": VRID, "orgId": ORG}, "the tombstone is the sweep's handle"
     assert world.blobs.purges == [(ORG, VRID)]
 
     # The sweep reads the tombstone's org, purges and drops the row.
@@ -300,7 +306,7 @@ async def test_two_orgs_releasing_at_once_still_leave_a_sweep_handle_when_the_la
     world.blobs.fail = {1}
 
     assert await world.pipeline.release_abandoned_virtual_record(ORG, VRID) == "content_pending"
-    assert world.graph.rows[VRID] == {"id": VRID, "orgId": ORG}  # the handle the sweep needs
+    assert _unstamped(world.graph.rows[VRID]) == {"id": VRID, "orgId": ORG}  # the handle the sweep needs
     assert await world.cleanup.release_virtual_records([VRID]) == []  # and the sweep purges under it
     assert world.blobs.purges == [(ORG, VRID), (ORG, VRID)]
 
@@ -356,7 +362,7 @@ async def test_a_holder_that_appears_after_the_tombstone_does_not_remove_it() ->
 
     await world.pipeline.release_abandoned_virtual_record(ORG, VRID)
 
-    assert world.graph.rows[VRID] == {"id": VRID, "orgId": ORG}, "the helper never deletes a tombstone it wrote"
+    assert _unstamped(world.graph.rows[VRID]) == {"id": VRID, "orgId": ORG}, "the helper never deletes a tombstone it wrote"
     assert world.graph.row_deletes == [] and world.blobs.purges == []
 
 

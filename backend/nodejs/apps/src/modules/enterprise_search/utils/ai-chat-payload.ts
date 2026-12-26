@@ -1,6 +1,8 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
-import { applyProjectScope } from './project-context';
+import { applyProjectScope, asksNoSources } from './project-context';
+import { filtersWithRecordIds, storedScopeOf } from './stored-scope';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -66,7 +68,7 @@ export const assignAgentCapabilitiesToPayload = (
 };
 
 /**
- * Forward the opt-in telemetry flag. Deliberately NOT folded into
+ * Forward the opt-in retrieval-context flag. Deliberately NOT folded into
  * `assignAgentCapabilitiesToPayload`: that one is only called in agent mode,
  * and this flag has to reach Python on every stream mode — `internal_search`
  * most of all, since that is the mode evaluations measure. Omitted when
@@ -75,8 +77,10 @@ export const assignAgentCapabilitiesToPayload = (
 export const assignRetrievalContextToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
+  // `mayReceiveMeasurementFrames` for the caller: a member's flag is dropped.
+  allowed: boolean,
 ): void => {
-  if (body.includeRetrievalContext === true) {
+  if (allowed && body.includeRetrievalContext === true) {
     payload.includeRetrievalContext = true;
   }
 };
@@ -94,6 +98,18 @@ export const assignKeywordSearchBudgetToPayload = (
   if (budget === 'short' || budget === 'full') {
     payload.keywordSearchBudget = budget;
   }
+};
+
+/**
+ * Forward the turn's date bounds (`createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`) to every
+ * chat mode, as the AI service's request filters; the turn's search and `find_records` stay inside them.
+ * Omitted when absent, so a turn without them sends the payload it always did.
+ */
+export const assignTurnDatesToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  Object.assign(payload, turnDatesOf(body));
 };
 
 /**
@@ -123,10 +139,14 @@ export interface AiChatTurnContext {
   /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
+  /** The chat is in a project, also when `project` could not be loaded (`asksNoSources`). */
+  inProject: boolean;
   /** Fields the turn extension adds to the payload. */
   extraPayload?: Record<string, unknown>;
   /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
   guestAgent?: boolean;
+  /** The caller may receive the run's measurement frames (`mayReceiveMeasurementFrames`). */
+  measurementFrames: boolean;
 }
 
 export interface AiChatRequest {
@@ -137,20 +157,11 @@ export interface AiChatRequest {
 
 const nullable = (value: unknown): unknown => value || null;
 
-/** `recordIds` limits the turn the way `filters.records` does: the AI backend reads only the filter. */
-export const filtersWithRecordIds = (
-  body: Record<string, unknown>,
-): Record<string, unknown> => {
-  const filters = (body.filters as Record<string, unknown> | undefined) || {};
-  const recordIds: unknown[] = Array.isArray(body.recordIds)
-    ? body.recordIds
-    : [];
-  if (recordIds.length === 0) return filters;
-  const records: unknown[] = Array.isArray(filters.records)
-    ? filters.records
-    : [];
-  return { ...filters, records: [...new Set([...records, ...recordIds])] };
-};
+/** What the turn of a request searches, which its question may not show as picked. */
+export const searchedScopeOf = (
+  body: Record<string, unknown> | undefined,
+): ReturnType<typeof storedScopeOf> =>
+  storedScopeOf({ filters: body && filtersWithRecordIds(body) });
 
 /** The card a follow-up answers; the AI backend ignores it until it reads it. */
 const resumeOf = (
@@ -211,8 +222,9 @@ export const buildAiChatRequest = (
     ...context.extraPayload,
     ...resumeOf(body, context),
   };
-  assignRetrievalContextToPayload(payload, body);
+  assignRetrievalContextToPayload(payload, body, context.measurementFrames);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
@@ -240,6 +252,15 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project);
+  applyProjectScope(
+    payload,
+    context.project,
+    asksNoSources(
+      body.noSources,
+      // A loaded project counts by itself.
+      context.inProject || context.project !== undefined,
+      body.appliedFilters,
+    ),
+  );
   return { path, payload };
 };

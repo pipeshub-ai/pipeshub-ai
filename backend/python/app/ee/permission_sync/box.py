@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.models.entities import AppUserGroup
 from app.sources.client.box.box import BoxResponse
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.models.permission import Permission
@@ -147,7 +148,7 @@ class BoxPermissionsMixin:
             self.logger.info("Box groups sync completed")
 
         except Exception as e:
-            self.logger.error(f"Error syncing Box groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing Box groups: {error_text(e)}", exc_info=True)
             self._mark_read_incomplete(e)
 
     async def _get_group_memberships(self, group_id: str) -> list[dict] | None:
@@ -188,7 +189,7 @@ class BoxPermissionsMixin:
             ]
 
             if not stale_groups:
-                self.logger.info("No stale groups found.")
+                self.logger.debug("No stale groups found.")
                 return
 
             self.logger.info(f"Found {len(stale_groups)} stale groups to delete.")
@@ -196,7 +197,7 @@ class BoxPermissionsMixin:
             # 3. Delete
             for group in stale_groups:
                 external_id = group.source_user_group_id
-                self.logger.info(f"Deleting stale group: {group.name} ({external_id})")
+                self.logger.debug(f"Deleting stale group: {group.name} ({external_id})")
 
                 # Use existing delete handler
                 try:
@@ -207,7 +208,7 @@ class BoxPermissionsMixin:
                 except Exception as e:
                     # The other stale groups are still deleted; this one is found
                     # stale again on the next sync.
-                    self.logger.error(f"Failed to delete stale group {group.name} ({external_id}): {e}", exc_info=True)
+                    self.logger.error(f"Failed to delete stale group {group.name} ({external_id}): {error_text(e)}", exc_info=True)
 
         except Exception as e:
-            self.logger.error(f"Error during group reconciliation: {e}", exc_info=True)
+            self.logger.error(f"Error during group reconciliation: {error_text(e)}", exc_info=True)

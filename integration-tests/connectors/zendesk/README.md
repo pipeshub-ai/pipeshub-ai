@@ -5,6 +5,9 @@ API, and the configured Neo4j or ArangoDB graph. The Zendesk API is never mocked
 It creates a temporary PipesHub connector and removes it after the module.
 Zendesk source content is read-only.
 
+CI runs the `zendesk_sim` suite ([ZENDESK_SIM_ITS.md](ZENDESK_SIM_ITS.md)) nightly. This one
+runs by hand only: pick `zendesk` in *Run workflow* on `integration-tests.yml`.
+
 Prepare a small, dedicated Zendesk test tenant with:
 
 - One non-deleted ticket in a group, with a requester, assignee, at least one

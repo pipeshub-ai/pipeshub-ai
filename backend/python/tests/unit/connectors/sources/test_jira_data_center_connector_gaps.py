@@ -42,6 +42,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[MagicMock(email="admin@example.com")])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
 
     dsp = MagicMock()
     dsp.transaction.return_value.__aenter__.return_value.get_sync_point = AsyncMock(return_value=None)  # nothing stored yet
@@ -246,6 +247,7 @@ class TestIssueDeletionGaps:
         conn.data_entities_processor.get_record_by_issue_key = AsyncMock(
             side_effect=lambda connector_id, issue_key: issues[issue_key]
         )
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
 
         async def cascade(record_ids: list[str], *_a: object, **_k: object) -> dict:
             if record_ids == ["issue-1"]:
@@ -307,6 +309,7 @@ class TestPermissionSchemeGaps:
         conn = _make_connector()
         conn.data_source = MagicMock()
         conn.creator_email = "owner@example.com"
+        conn._own_key = "JIRAUSER10100"
         conn._app_roles_forbidden = True
         sch = _ok_resp({"id": 1})
         grants = _ok_resp({
@@ -325,6 +328,7 @@ class TestPermissionSchemeGaps:
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.USER
         assert perms[0].email == "owner@example.com"
+        assert perms[0].external_id == "JIRAUSER10100"     # the authenticated account's user key
 
 
 class TestUserAndGroupGaps:

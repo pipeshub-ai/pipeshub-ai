@@ -21,6 +21,7 @@ import logging
 from typing import Any, Optional
 
 from app.sources.client.redshift.redshift import RedshiftClient, RedshiftResponse
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +40,9 @@ class RedshiftDataSource:
         Args:
             client: RedshiftClient instance with configured authentication
         """
-        logger.debug("🔧 [RedshiftDataSource] __init__ called")
+        logger.debug("[RedshiftDataSource] __init__ called")
         self._client = client
-        logger.info("🔧 [RedshiftDataSource] Initialized successfully")
+        logger.info("[RedshiftDataSource] Initialized successfully")
 
     def get_data_source(self) -> "RedshiftDataSource":
         """Return the data source instance."""
@@ -60,7 +61,7 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with list of databases
         """
-        logger.debug("🔧 [RedshiftDataSource] list_databases called")
+        logger.debug("[RedshiftDataSource] list_databases called")
 
         # Redshift does not support pg_database_size() or pg_encoding_to_char()
         query = """
@@ -74,7 +75,7 @@ class RedshiftDataSource:
 
         try:
             results = await asyncio.to_thread(self._client.execute_query, query)
-            logger.debug(f"🔧 [RedshiftDataSource] Found {len(results)} databases")
+            logger.debug(f"[RedshiftDataSource] Found {len(results)} databases")
 
             return RedshiftResponse(
                 success=True,
@@ -82,7 +83,7 @@ class RedshiftDataSource:
                 message=f"Successfully listed {len(results)} databases",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] list_databases failed: {e}")
+            logger.error(f"[RedshiftDataSource] list_databases failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -105,7 +106,7 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with list of schemas
         """
-        logger.debug("🔧 [RedshiftDataSource] list_schemas called")
+        logger.debug("[RedshiftDataSource] list_schemas called")
 
         query = """
             SELECT
@@ -122,7 +123,7 @@ class RedshiftDataSource:
 
         try:
             results = await asyncio.to_thread(self._client.execute_query, query)
-            logger.debug(f"🔧 [RedshiftDataSource] Found {len(results)} schemas")
+            logger.debug(f"[RedshiftDataSource] Found {len(results)} schemas")
 
             return RedshiftResponse(
                 success=True,
@@ -130,7 +131,7 @@ class RedshiftDataSource:
                 message=f"Successfully listed {len(results)} schemas",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] list_schemas failed: {e}")
+            logger.error(f"[RedshiftDataSource] list_schemas failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -146,7 +147,7 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with list of tables
         """
-        logger.debug(f"🔧 [RedshiftDataSource] list_tables called for schema: {schema}")
+        logger.debug(f"[RedshiftDataSource] list_tables called for schema: {schema}")
 
         query = """
             SELECT
@@ -163,7 +164,7 @@ class RedshiftDataSource:
             results = await asyncio.to_thread(
                 self._client.execute_query, query, (schema,)
             )
-            logger.debug(f"🔧 [RedshiftDataSource] Found {len(results)} tables")
+            logger.debug(f"[RedshiftDataSource] Found {len(results)} tables")
 
             return RedshiftResponse(
                 success=True,
@@ -171,7 +172,7 @@ class RedshiftDataSource:
                 message=f"Successfully listed {len(results)} tables",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] list_tables failed: {e}")
+            logger.error(f"[RedshiftDataSource] list_tables failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -189,7 +190,7 @@ class RedshiftDataSource:
             RedshiftResponse with table information including columns with
             complete type info (precision, scale, length), constraints, and defaults
         """
-        logger.debug(f"🔧 [RedshiftDataSource] get_table_info called for {schema}.{table}")
+        logger.debug(f"[RedshiftDataSource] get_table_info called for {schema}.{table}")
 
         table_query = """
             SELECT
@@ -279,7 +280,7 @@ class RedshiftDataSource:
             result["columns"] = columns
             result["check_constraints"] = check_constraints
 
-            logger.debug(f"🔧 [RedshiftDataSource] Table has {len(columns)} columns")
+            logger.debug(f"[RedshiftDataSource] Table has {len(columns)} columns")
 
             return RedshiftResponse(
                 success=True,
@@ -287,7 +288,7 @@ class RedshiftDataSource:
                 message=f"Successfully retrieved table info for {schema}.{table}",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] get_table_info failed: {e}")
+            logger.error(f"[RedshiftDataSource] get_table_info failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -303,7 +304,7 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with list of views
         """
-        logger.debug(f"🔧 [RedshiftDataSource] list_views called for schema: {schema}")
+        logger.debug(f"[RedshiftDataSource] list_views called for schema: {schema}")
 
         query = """
             SELECT
@@ -319,7 +320,7 @@ class RedshiftDataSource:
             results = await asyncio.to_thread(
                 self._client.execute_query, query, (schema,)
             )
-            logger.debug(f"🔧 [RedshiftDataSource] Found {len(results)} views")
+            logger.debug(f"[RedshiftDataSource] Found {len(results)} views")
 
             return RedshiftResponse(
                 success=True,
@@ -327,7 +328,7 @@ class RedshiftDataSource:
                 message=f"Successfully listed {len(results)} views",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] list_views failed: {e}")
+            logger.error(f"[RedshiftDataSource] list_views failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -348,7 +349,7 @@ class RedshiftDataSource:
             RedshiftResponse with foreign key information
         """
         logger.debug(
-            f"🔧 [RedshiftDataSource] get_foreign_keys called for {schema}.{table}"
+            f"[RedshiftDataSource] get_foreign_keys called for {schema}.{table}"
         )
 
         query = """
@@ -375,7 +376,7 @@ class RedshiftDataSource:
                 self._client.execute_query, query, (schema, table)
             )
             logger.debug(
-                f"🔧 [RedshiftDataSource] Found {len(results)} foreign keys"
+                f"[RedshiftDataSource] Found {len(results)} foreign keys"
             )
 
             return RedshiftResponse(
@@ -384,7 +385,7 @@ class RedshiftDataSource:
                 message=f"Successfully retrieved foreign keys for {schema}.{table}",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] get_foreign_keys failed: {e}")
+            logger.error(f"[RedshiftDataSource] get_foreign_keys failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -402,7 +403,7 @@ class RedshiftDataSource:
             RedshiftResponse with primary key column names
         """
         logger.debug(
-            f"🔧 [RedshiftDataSource] get_primary_keys called for {schema}.{table}"
+            f"[RedshiftDataSource] get_primary_keys called for {schema}.{table}"
         )
 
         query = """
@@ -423,7 +424,7 @@ class RedshiftDataSource:
                 self._client.execute_query, query, (schema, table)
             )
             logger.debug(
-                f"🔧 [RedshiftDataSource] Found {len(results)} primary key columns"
+                f"[RedshiftDataSource] Found {len(results)} primary key columns"
             )
 
             return RedshiftResponse(
@@ -432,7 +433,7 @@ class RedshiftDataSource:
                 message=f"Successfully retrieved primary keys for {schema}.{table}",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] get_primary_keys failed: {e}")
+            logger.error(f"[RedshiftDataSource] get_primary_keys failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -462,7 +463,7 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with complete DDL statement
         """
-        logger.debug(f"🔧 [RedshiftDataSource] get_table_ddl called for {schema}.{table}")
+        logger.debug(f"[RedshiftDataSource] get_table_ddl called for {schema}.{table}")
 
         # Redshift does not have format_type() or pg_get_expr().
         # We reconstruct the type string manually from information_schema.columns.
@@ -629,7 +630,7 @@ class RedshiftDataSource:
 
             ddl = "\n".join(ddl_lines)
             logger.debug(
-                f"🔧 [RedshiftDataSource] Generated complete DDL for {schema}.{table}"
+                f"[RedshiftDataSource] Generated complete DDL for {schema}.{table}"
             )
 
             return RedshiftResponse(
@@ -638,7 +639,7 @@ class RedshiftDataSource:
                 message=f"Successfully retrieved DDL for {schema}.{table}",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] get_table_ddl failed: {e}")
+            logger.error(f"[RedshiftDataSource] get_table_ddl failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -685,7 +686,7 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with connection test result
         """
-        logger.debug("🔧 [RedshiftDataSource] test_connection called")
+        logger.debug("[RedshiftDataSource] test_connection called")
 
         # current_database() and current_user are available in Redshift
         # version() is also available
@@ -693,7 +694,7 @@ class RedshiftDataSource:
 
         try:
             results = await asyncio.to_thread(self._client.execute_query, query)
-            logger.info("🔧 [RedshiftDataSource] Connection test successful")
+            logger.info("[RedshiftDataSource] Connection test successful")
 
             return RedshiftResponse(
                 success=True,
@@ -701,7 +702,7 @@ class RedshiftDataSource:
                 message="Connection successful",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] Connection test failed: {e}")
+            logger.error(f"[RedshiftDataSource] Connection test failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -727,14 +728,14 @@ class RedshiftDataSource:
         Returns:
             RedshiftResponse with query results
         """
-        logger.debug("🔧 [RedshiftDataSource] execute_query called")
+        logger.debug("[RedshiftDataSource] execute_query called")
 
         try:
             results = await asyncio.to_thread(
                 self._client.execute_query, query, params, timeout_s=timeout_s, max_rows=max_rows
             )
             logger.debug(
-                f"🔧 [RedshiftDataSource] Query returned {len(results)} rows"
+                f"[RedshiftDataSource] Query returned {len(results)} rows"
             )
 
             return RedshiftResponse(
@@ -743,7 +744,7 @@ class RedshiftDataSource:
                 message=f"Query executed successfully, {len(results)} rows returned",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] Query execution failed: {e}")
+            logger.error(f"[RedshiftDataSource] Query execution failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -774,7 +775,7 @@ class RedshiftDataSource:
             - tbl_rows: Estimated number of rows
             - size_mb: Table size in MB
         """
-        logger.debug("🔧 [RedshiftDataSource] get_table_stats called")
+        logger.debug("[RedshiftDataSource] get_table_stats called")
 
         # SVV_TABLE_INFO is Redshift-specific and provides table-level stats.
         # It is only visible to superusers and table owners by default.
@@ -802,7 +803,7 @@ class RedshiftDataSource:
                 self._client.execute_query, query, params
             )
             logger.debug(
-                f"🔧 [RedshiftDataSource] Found stats for {len(results)} tables"
+                f"[RedshiftDataSource] Found stats for {len(results)} tables"
             )
 
             return RedshiftResponse(
@@ -811,7 +812,7 @@ class RedshiftDataSource:
                 message=f"Successfully retrieved stats for {len(results)} tables",
             )
         except Exception as e:
-            logger.error(f"🔧 [RedshiftDataSource] get_table_stats failed: {e}")
+            logger.error(f"[RedshiftDataSource] get_table_stats failed: {error_text(e)}")
             return RedshiftResponse(
                 success=False,
                 error=str(e),
@@ -847,7 +848,7 @@ class RedshiftDataSource:
                 return response.data
         except Exception as e:
             logger.warning(
-                f"🔧 [RedshiftDataSource] Failed to fetch rows for "
-                f"{schema_name}.{table_name}: {e}"
+                f"[RedshiftDataSource] Failed to fetch rows for "
+                f"{schema_name}.{table_name}: {error_text(e)}"
             )
         return []

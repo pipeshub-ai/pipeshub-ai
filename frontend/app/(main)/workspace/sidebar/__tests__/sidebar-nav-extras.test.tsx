@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({ usePathname: () => '/workspace/general' }));
 
 let userState = { profile: { isAdmin: true } as { isAdmin: boolean } | null };

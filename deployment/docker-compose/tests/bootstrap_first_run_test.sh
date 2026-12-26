@@ -25,6 +25,7 @@ make_env() {
   local path="$1"
   cat >"$path" <<EOF
 PIPESHUB_ORIGIN=http://localhost:3000
+PIPESHUB_SETUP_TOKEN=fixture-setup-token-0123456789
 PIPESHUB_ACCOUNT_EMAIL=demo@example.com
 PIPESHUB_ACCOUNT_PASSWORD='ChangeMe1!'
 PIPESHUB_ACCOUNT_FULL_NAME='Demo User'
@@ -122,6 +123,11 @@ case "$method $path" in
     write_hdr 201
     printf '{"message":"ok","token":{"id":"t1","name":"agent-bootstrap","accessToken":"%s"}}' "${FIXTURE_PAT}" >"$body_out"
     printf '201'
+    ;;
+  "GET /api/v1/configurationManager/ai-models/registry?capability=embedding")
+    write_hdr 200
+    printf '{"success":true,"providers":[{"providerId":"default","modelName":"BAAI/bge-large-en-v1.5"}]}' >"$body_out"
+    printf '200'
     ;;
   "PUT /api/v1/org/onboarding-status")
     write_hdr 200
@@ -231,6 +237,67 @@ else
   fi
 fi
 
+echo "== needs the setup token =="
+bindir="$TMP_ROOT/bin-no-token"
+CURL_LOG="$TMP_ROOT/no-token.log"; export CURL_LOG
+: >"$CURL_LOG"
+make_fake_curl "$bindir"
+envf="$TMP_ROOT/no-token.env"; make_env "$envf"
+grep -v '^PIPESHUB_SETUP_TOKEN=' "$envf" >"$envf.tmp" && mv "$envf.tmp" "$envf"
+out="$TMP_ROOT/no-token.out"
+if env -u PIPESHUB_SETUP_TOKEN PATH="$bindir:$PATH" \
+  "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/nope-token" >"$out" 2>&1; then
+  fail "missing setup token should fail"
+elif grep -q "PIPESHUB_SETUP_TOKEN is required" "$out" && ! grep -q "METHOD=POST" "$CURL_LOG"; then
+  pass "missing setup token refused before anything is posted"
+else
+  fail "missing setup token error"
+  cat "$out"
+fi
+
+echo "== a setup token the app would refuse is refused before any request =="
+bindir="$TMP_ROOT/bin-token-cases"
+CURL_LOG="$TMP_ROOT/token-cases.log"; export CURL_LOG
+make_fake_curl "$bindir"
+envf="$TMP_ROOT/token-cases.env"; make_env "$envf"
+out="$TMP_ROOT/token-cases.out"
+while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+  : >"$CURL_LOG"
+  # The instance says it has an organisation, so a token that passes stops the script right after.
+  if FAKE_ORG_EXISTS=true PIPESHUB_SETUP_TOKEN="$value" PATH="$bindir:$PATH" \
+    "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/nope-case" >"$out" 2>&1; then
+    fail "bootstrap: $name"
+  elif [[ -n "$fault" ]] && grep -q "$fault" "$out" && [[ ! -s "$CURL_LOG" ]]; then
+    pass "bootstrap: $name"
+  elif [[ -z "$fault" ]] && grep -q "already has an org" "$out"; then
+    pass "bootstrap: $name"
+  else
+    fail "bootstrap: $name"
+    cat "$out"
+  fi
+done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$BOOTSTRAP")/../tests/setup-token-cases.json")
+
+# The same cases from --env-file: what the file's loader strips is what the app strips.
+while IFS= read -r -d '' name && IFS= read -r -d '' value && IFS= read -r -d '' fault; do
+  [[ -n "$fault" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || continue
+  : >"$CURL_LOG"
+  grep -v '^PIPESHUB_SETUP_TOKEN=' "$envf" >"$envf.case"
+  printf 'PIPESHUB_SETUP_TOKEN=%s\n' "$value" >>"$envf.case"
+  if env -u PIPESHUB_SETUP_TOKEN FAKE_ORG_EXISTS=true PATH="$bindir:$PATH" \
+    "$BOOTSTRAP" --env-file "$envf.case" --token-file "$TMP_ROOT/nope-case" >"$out" 2>&1; then
+    fail "bootstrap, env file: $name"
+  elif grep -q "$fault" "$out" && [[ ! -s "$CURL_LOG" ]]; then
+    pass "bootstrap, env file: $name"
+  else
+    fail "bootstrap, env file: $name"
+    cat "$out"
+  fi
+done < <(python3 -I -c 'import json,sys
+for c in json.load(open(sys.argv[1], encoding="utf-8")):
+    sys.stdout.buffer.write("".join(c[k] + "\0" for k in ("name", "value", "fault")).encode())' "$(dirname "$BOOTSTRAP")/../tests/setup-token-cases.json")
+
 echo "== happy path writes PAT to a file =="
 bindir="$TMP_ROOT/bin-ok"
 CURL_LOG="$TMP_ROOT/ok.log"; export CURL_LOG
@@ -284,7 +351,8 @@ for needle in \
   "METHOD=POST PATH=/api/v1/userAccount/authenticate" \
   "METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers" \
   "METHOD=POST PATH=/api/v1/personal-access-tokens" \
-  "METHOD=PUT PATH=/api/v1/org/onboarding-status"
+  "METHOD=PUT PATH=/api/v1/org/onboarding-status" \
+  "METHOD=GET PATH=/api/v1/configurationManager/ai-models/registry"
  do
   if grep -q "$needle" "$CURL_LOG"; then
     pass "called $needle"
@@ -293,10 +361,25 @@ for needle in \
   fi
 done
 
+if grep -q 'BODY={"setupToken":"fixture-setup-token-0123456789"' "$CURL_LOG"; then
+  pass "org body carries the setup token"
+else
+  fail "org body carries the setup token"
+fi
+if grep '^ARGS=' "$CURL_LOG" | grep 'fixture-setup-token' >/dev/null || grep -q 'fixture-setup-token' "$out"; then
+  fail "setup token must not reach argv or the output"
+else
+  pass "setup token absent from argv and output"
+fi
 if grep -q '"accountType":"individual"' "$CURL_LOG"; then
   pass "org body includes accountType"
 else
   fail "org body includes accountType"
+fi
+if grep -q '"modelType":"embedding","provider":"default","configuration":{"model":"BAAI/bge-large-en-v1.5"}' "$CURL_LOG"; then
+  pass "built-in embedding model saved"
+else
+  fail "built-in embedding model saved"
 fi
 if grep -q '"status":"configured"' "$CURL_LOG"; then
   pass "onboarding status configured"
@@ -446,8 +529,8 @@ if grep -q '"email":"alice@acme-demo.example"' "$CURL_LOG" && grep -q '"email":"
 else
   fail "personas carry fixture emails, full names and the starting password"
 fi
-users_line="$(grep -n 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG" | head -1 | cut -d: -f1)"
-conn_line="$(grep -n 'METHOD=POST PATH=/api/v1/connectors/' "$CURL_LOG" | head -1 | cut -d: -f1)"
+users_line="$(grep -n 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG" | sed -n 1p | cut -d: -f1)"
+conn_line="$(grep -n 'METHOD=POST PATH=/api/v1/connectors/' "$CURL_LOG" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$users_line" && -n "$conn_line" && "$users_line" -lt "$conn_line" ]]; then
   pass "personas created before the connector sync"
 else

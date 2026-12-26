@@ -8,7 +8,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { viewSyncBreaker } from '../../../../src/modules/enterprise_search/services/conversation/sharing/chat-content-access'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 
@@ -98,7 +98,7 @@ const readAs = async (userId: string): Promise<any[]> => {
 describe("a reader's read while the access service cannot answer", () => {
   const reset = () => {
     resetVisibility()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     viewSyncBreaker.reset()
   }
   beforeEach(reset)
@@ -155,8 +155,8 @@ describe("a reader's read while the access service cannot answer", () => {
     const answers = page.filter((m: any) => m.messageType === 'bot_response')
     expect(answers.length).to.be.greaterThan(0)
     for (const a of answers) expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
-    // The view's permission sync (3 s budget), then one 2.5 s deadline for the page's check and the rows before it
-    // together: about 5.5 s, never a second check's 2.5 s after the first.
-    expect(took, `${took} ms`).to.be.greaterThan(5_000).and.lessThan(7_000)
+    // The view's permission sync (3 s budget), then one 5.5 s deadline for the page's check and the rows before it
+    // together: about 8.5 s, never a second check's 5.5 s after the first.
+    expect(took, `${took} ms`).to.be.greaterThan(8_000).and.lessThan(10_000)
   })
 })

@@ -50,6 +50,7 @@ import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
 import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
+import { noteSettingsSaved, watchSetupResponse } from './setup-required';
 import { sessionUnavailableMessage } from './session-notice';
 
 /**
@@ -226,8 +227,10 @@ export async function streamRequest(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
+    noteSettingsSaved(url, body);
     responseStarted = true;
 
     const reader = response.body?.getReader();
@@ -428,6 +431,8 @@ export async function streamSSERequest<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      // A regenerate or an answer to a card can be refused for missing setup too.
+      await watchSetupResponse(response);
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
@@ -602,7 +607,10 @@ export async function streamSSEUpload<T = unknown>(
       // Rate limit / payload-too-large / 5xx arrive as a normal JSON response
       // (the rate limiter short-circuits before the SSE handler). Surface the
       // server's exact error so the user knows the real cause.
-      throw await readUploadHttpError(response);
+      const refused = await readUploadHttpError(response.clone());
+      // `fetch` skips the API client, so the setup card is opened here.
+      await watchSetupResponse(response);
+      throw refused;
     }
 
     responseStarted = true;
@@ -708,6 +716,7 @@ export async function streamSSEGet<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
     responseStarted = true;

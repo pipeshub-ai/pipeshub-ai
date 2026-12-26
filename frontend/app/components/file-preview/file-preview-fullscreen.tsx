@@ -143,6 +143,7 @@ export function FilePreviewFullscreen({
 
   return (
     <Box
+      className="fullscreen-view"
       style={{
         position: 'fixed',
         inset: 0,
@@ -333,6 +334,7 @@ export function FilePreviewFullscreen({
                 fileName={file.name}
                 fileType={file.type}
                 fileBlob={file.blob}
+                rangeSource={file.rangeSource}
                 webUrl={linkedWebUrl}
                 previewRenderable={file.previewRenderable}
                 pagination={paginationControls}

@@ -65,13 +65,13 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
 from app.connectors.core.base.content_cache.types import storable_path
 from app.connectors.core.base.error.stream_errors import (
-    SOURCE_REFUSAL_HEADER,
     not_downloadable,
     raise_for_stream_fetch,
 )
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.code_file_limits import oversized_file, too_large_reason
 from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
     code_exclude_globs,
@@ -111,6 +111,7 @@ from app.modules.parsers.code_parser.path_policy import (
     exclude_meaning_stale,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.error_class import log_skipped_part
 
 from .constants import (
     CODE_FILE_MAX_SIZE_BYTES,
@@ -197,23 +198,7 @@ def _git_tree_entries(prefix: str, tree: Any) -> list[tuple[str, str, str, int |
 
 
 
-def too_large_reason(size: int) -> str:
-    """The reason a file over the content limit is not indexed: the same words whether the size was known at sync or only
-    at download. Shown to people, so it holds no path or repository name."""
-    return (
-        f"File is {size} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte "
-        "content-indexing limit; metadata synced, content not indexed"
-    )
-
-
-def _oversized(size: int) -> HTTPException:
-    # Marked as the source's refusal so indexing stores this detail as the reason: the record ends AUTO_INDEX_OFF, as it
-    # would have at sync had the size been known then, and stays searchable by name.
-    return HTTPException(
-        status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
-        detail=too_large_reason(size),
-        headers={SOURCE_REFUSAL_HEADER: "1"},
-    )
+_oversized = oversized_file
 
 
 _EXCLUDE_MEANING_KEY = "exclude_meaning"
@@ -410,24 +395,24 @@ class ReposSync:
             if branch_res.status_code == HttpStatusCode.NOT_FOUND.value and branch != repo.default_branch:
                 # Never fall back to the default branch: its files would replace the
                 # chosen branch's in the index without the admin asking for it.
-                self.logger.error(
+                self.logger.warning(
                     "Branch %s chosen in the connector's filters does not exist in %s; "
                     "code not synced, existing records kept", branch, repo.full_name,
                 )
             elif branch_res.status_code == HttpStatusCode.NOT_FOUND.value and await self._is_empty(repo):
                 # GitHub names "main" as the default of a repository with no commit, yet
                 # answers 404 for it. There is nothing to sync, and nothing to prune.
-                self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
+                self.logger.debug("Repo %s has no commits; skipping code sync", repo.full_name)
                 raise _EmptyRepository
             else:
-                self.logger.error(
+                self.logger.warning(
                     "Failed to fetch branch %s for %s: %s", branch, repo.full_name, branch_res.error
                 )
             return None
         commit = getattr(branch_res.data, "commit", None)
         current_sha = getattr(commit, "sha", None) if commit else None
         if not current_sha:
-            self.logger.error("No HEAD commit SHA on branch %s for %s", branch, repo.full_name)
+            self.logger.warning("No HEAD commit SHA on branch %s for %s", branch, repo.full_name)
             return None
         return Target(label=branch, sha=current_sha)
 
@@ -444,7 +429,7 @@ class ReposSync:
         broken = stored_entry_problem(c.sync_filters, repo.id, repo.full_name)
         if broken is not None:
             # Skipped, an entry that does not parse would sync its repository unpinned or whole.
-            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", repo.full_name, broken)
+            self.logger.warning("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", repo.full_name, broken)
             return False
         pin = code_pin_for(c.sync_filters, repo.id, repo.full_name)
         if pin is not None:
@@ -473,21 +458,21 @@ class ReposSync:
         if not self._linguist_complete:
             # With rules that could not be read, a listing judges the tree on a policy the repository does not have, and its prune could remove files
             # the real policy keeps. Nothing is read further or written; an absent file (404) is not this.
-            self.logger.error("Code of %s not synced, existing records kept: its .gitattributes could not be read", repo.full_name)
+            self.logger.warning("Code of %s not synced, existing records kept: its .gitattributes could not be read", repo.full_name)
             return False
 
         try:
             checkpoint = await self._read_checkpoint(repo.id)
         except Exception:
             # Not "no checkpoint": a full listing would write records with nothing to say it began, so nothing is written and the next run retries.
-            self.logger.error("Code of %s not synced, existing records kept: its checkpoint could not be read", repo.full_name, exc_info=True)
+            self.logger.warning("Code of %s not synced, existing records kept: its checkpoint could not be read", repo.full_name, exc_info=True)
             return False
         last_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
         last_branch = checkpoint.get(GitHubLiterals.SYNCED_BRANCH.value) if checkpoint else None
         if checkpoint and checkpoint.get("included") and not include:
             # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some
             # other way (the full-sync prep failed to delete it). Widening to the whole repository would be a surprise.
-            self.logger.error(
+            self.logger.warning(
                 "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
                 "Re-save the filters to index the whole repository.", repo.full_name, checkpoint["included"],
             )
@@ -522,7 +507,7 @@ class ReposSync:
             if dirty:
                 self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
             else:
-                self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
+                self.logger.debug("No code checkpoint for %s; running full sync", repo.full_name)
             if checkpoint:
                 # A full listing writes records against a checkpoint that names another commit: a failure part-way must leave the marker, or restoring
                 # that commit would read the partial writes as a clean index.
@@ -629,7 +614,7 @@ class ReposSync:
             return LinguistExclusions()
         rules = parse_linguist_exclusions(text)
         if rules:
-            self.logger.info(
+            self.logger.debug(
                 "%s: %s linguist-generated/vendored rule(s) from .gitattributes", repo.full_name, len(rules.rules)
             )
         return rules
@@ -757,7 +742,7 @@ class ReposSync:
         owner, name = repo.owner.login, repo.name
         tree_res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, head_sha, True)
         if not tree_res.success or tree_res.data is None:
-            self.logger.error("get_git_tree failed for %s: %s", repo.full_name, tree_res.error)
+            self.logger.warning("get_git_tree failed for %s: %s", repo.full_name, tree_res.error)
             return False
 
         tree = tree_res.data
@@ -875,7 +860,7 @@ class ReposSync:
                 folders_walked += n_folders
                 blobs_walked += n_blobs
                 walked_paths.update(path for path, *_ in kept)
-                self.logger.info(
+                self.logger.debug(
                     "Subtree walk %s: %s folder(s), %s file(s) [total %s folder(s), %s file(s)]",
                     repo.full_name, n_folders, n_blobs, folders_walked, blobs_walked,
                 )
@@ -963,7 +948,7 @@ class ReposSync:
                 external_group_id, visibility=RecordVisibility.DELETED
             )
         except Exception as e:
-            self.logger.error("Could not list code records for pruning in %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Could not list code records for pruning in %s: %s", repo.full_name, e)
             return False
 
         stale = {p: i for p, i in existing.items() if p not in walked_paths}
@@ -982,7 +967,7 @@ class ReposSync:
                 len(missing), repo.full_name,
             )
             return True
-        self.logger.info(
+        self.logger.debug(
             "Pruning %s deleted code record(s) from %s", len(stale) + len(stale_trashed), repo.full_name
         )
         # Deepest-first so a stale folder is deleted only after its stale
@@ -1000,7 +985,7 @@ class ReposSync:
                 ordered_ids, c.connector_id, include_trashed_roots=True
             )
         except Exception as e:
-            self.logger.error("Failed to prune deleted code records in %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Failed to prune deleted code records in %s: %s", repo.full_name, e)
             return False
         # With the trash on, a record already in it stays there for the purge.
         already_trashed = set(trashed_ids) if (result or {}).get("softDeleted") else set()
@@ -1009,7 +994,7 @@ class ReposSync:
             if f.get("record_id") not in already_trashed
         ]
         if not (result or {}).get("success", False) or failed:
-            self.logger.error(
+            self.logger.warning(
                 "Could not prune %s of %s deleted code record(s) in %s: %s",
                 len(failed) or len(ordered_ids), len(ordered_ids), repo.full_name,
                 failed[:20] or (result or {}).get("reason"),
@@ -1070,7 +1055,7 @@ class ReposSync:
         renames: list[tuple[str, str, str]] = []
         if git_delta is not None:
             deletes, adds, modifies = git_delta
-            self.logger.info("Using the git tree diff for %s", repo.full_name)
+            self.logger.debug("Using the git tree diff for %s", repo.full_name)
         else:
             cmp_res = await c.runtime.ds_call(c.data_source.compare_commits, owner, name, from_sha, to_sha)
             if not cmp_res.success or cmp_res.data is None:
@@ -1109,7 +1094,7 @@ class ReposSync:
                 adds.pop(new_path, None)
             renames = renames + edited
         if extra_renames:
-            self.logger.info(
+            self.logger.debug(
                 "SHA reconcile promoted %s delete+add pair(s) to rename for %s", len(extra_renames), repo.full_name
             )
         deletes, adds, modifies, renames = self._drop_excluded_changes(deletes, adds, modifies, renames)
@@ -1318,7 +1303,7 @@ class ReposSync:
             # Caught here (rather than left to propagate) so a rename failure
             # is reported as all_ok=False, letting `run` fall back to a full
             # sync this cycle instead of raising past the checkpoint decision.
-            self.logger.error("Failed to apply GitHub code renames for %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Failed to apply GitHub code renames for %s: %s", repo.full_name, e)
             return False
         return folders_ok
 
@@ -1407,7 +1392,7 @@ class ReposSync:
             await c.data_entities_processor.on_record_deleted(folder.id)
             deleted_count += 1
         if deleted_count:
-            self.logger.info("Folder cleanup removed %s emptied folder record(s) for %s", deleted_count, repo.full_name)
+            self.logger.debug("Folder cleanup removed %s emptied folder record(s) for %s", deleted_count, repo.full_name)
 
     # ------------------------------------------------------------------
     # 5. Record builders + persistence
@@ -1504,7 +1489,7 @@ class ReposSync:
             await self.c.data_entities_processor.on_new_records([(r, []) for r in records])
             return True
         except Exception as e:
-            self.logger.error("Error persisting GitHub code repo records: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error persisting GitHub code repo records: %s", e)
             return False
 
     def _code_files_indexing_enabled(self) -> bool:

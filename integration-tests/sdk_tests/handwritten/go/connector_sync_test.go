@@ -110,11 +110,6 @@ func TestHandwritten_ConnectorSync(t *testing.T) {
 		}
 	}
 	require.NotNil(t, feed, "the sync made no record group")
-	reindexed, err := s.KnowledgeBase.ReindexRecordGroup(ctx, feed.ID, &components.ReindexRecordGroupRequestBody{
-		Depth: pipeshub.Pointer[int64](0),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, feed.ID, reindexed.ReIndexRecordGroupResponseSchema.RecordGroupID)
 
 	group, err := s.KnowledgeHub.GetKnowledgeHubChildNodes(ctx, operations.GetKnowledgeHubChildNodesRequest{
 		ParentType: operations.ParentTypeRecordGroup,
@@ -130,6 +125,17 @@ func TestHandwritten_ConnectorSync(t *testing.T) {
 	}
 	require.NotNil(t, article, "the sync made no record with a URL")
 
+	// Read before the reindex: while it runs, the stored content can be missing for a moment.
+	content, err := s.Connector.GetRecordContent(ctx, operations.GetRecordContentRequest{RecordID: article.ID})
+	require.NoError(t, err)
+	assert.Contains(t, content.GetRecordContentResponseSchema.Content, article.ID)
+
+	reindexed, err := s.KnowledgeBase.ReindexRecordGroup(ctx, feed.ID, &components.ReindexRecordGroupRequestBody{
+		Depth: pipeshub.Pointer[int64](0),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, feed.ID, reindexed.ReIndexRecordGroupResponseSchema.RecordGroupID)
+
 	lookup, err := s.Connector.LookupRecordByIdentifier(ctx, []string{*article.WebURL}, nil)
 	require.NoError(t, err)
 	var matched []string
@@ -137,10 +143,6 @@ func TestHandwritten_ConnectorSync(t *testing.T) {
 		matched = append(matched, match.ID)
 	}
 	assert.Contains(t, matched, article.ID)
-
-	content, err := s.Connector.GetRecordContent(ctx, operations.GetRecordContentRequest{RecordID: article.ID})
-	require.NoError(t, err)
-	assert.Contains(t, content.GetRecordContentResponseSchema.Content, article.ID)
 
 	resynced, err := s.ConnectorInstances.ResyncConnector(ctx, connectorID, components.ResyncConnectorRequestBody{ConnectorName: "RSS"})
 	require.NoError(t, err)

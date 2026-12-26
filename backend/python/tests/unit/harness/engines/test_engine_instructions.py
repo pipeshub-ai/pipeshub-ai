@@ -93,7 +93,7 @@ async def test_org_instr_the_organizations_custom_instructions_reach_the_engine_
     assert "## Your organization's instructions" in built.instructions
 
 
-def test_org_instr_org_instructions_are_cut_to_their_cap_and_absent_when_unset(caplog: pytest.LogCaptureFixture) -> None:
+def test_org_instr_org_instructions_are_cut_to_their_cap_and_absent_mode(caplog: pytest.LogCaptureFixture) -> None:
     assert org_instructions(None) == "" and org_instructions("   ") == ""
     with caplog.at_level(logging.WARNING, logger="app.harness.engines.instructions"):
         assert org_instructions("Be brief.").endswith("Be brief.")

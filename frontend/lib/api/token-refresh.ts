@@ -14,13 +14,16 @@
 
 import { useAuthStore, logoutAndRedirect } from '@/config';
 import { onSessionEnd, captureSession } from '@/lib/api/session-cache';
+import { rememberExpiredPage } from '@/lib/auth/post-sign-in-return';
 import {
   REFRESH_TOKEN_ENDPOINT,
   accountOfToken,
+  markOf,
   requestAccessToken,
   signedInMark,
 } from '@/lib/auth/session-credential';
-import { nextRetryDelayMs, REFRESH_MAX_TOTAL_WAIT_MS, setSessionReconnecting } from '@/lib/api/refresh-retry';
+import { createRefreshCycle } from '@/lib/api/refresh-cycle';
+import { setSessionReconnecting } from '@/lib/api/refresh-retry';
 
 /** Endpoint that issues a new access token from the session's refresh token. */
 export { REFRESH_TOKEN_ENDPOINT };
@@ -110,7 +113,7 @@ export function isRefreshInProgress(): boolean {
  * (`refreshOrSignOut`).
  *
  * An answer that is known to be temporary is retried with capped, jittered
- * backoff that honours `Retry-After`, for at most `REFRESH_MAX_TOTAL_WAIT_MS`;
+ * backoff that honours `Retry-After`, for one cycle (`refresh-cycle.ts`);
  * then the cycle ends `'unreachable'` and the "Reconnecting…" notice shows. Any
  * final answer ends it at once.
  *
@@ -128,11 +131,11 @@ export async function refreshAccessToken(): Promise<RefreshAnswer> {
   const over = () => !current() || signedInMark() !== mark;
   const tokenBefore = useAuthStore.getState().accessToken;
   const promise = (async (): Promise<RefreshAnswer> => {
-    const startedAt = Date.now();
+    const cycle = createRefreshCycle();
     try {
       // shortcut: each tab keeps its own backoff (the session lock only serialises attempts), so N open tabs
       // make up to N attempts per window during an outage; share the backoff across tabs if that load matters.
-      for (let attempt = 0; ; attempt += 1) {
+      for (;;) {
         const answer = await requestAccessToken();
         if (over()) return 'refused';
         if (answer.outcome === 'issued') {
@@ -152,8 +155,8 @@ export async function refreshAccessToken(): Promise<RefreshAnswer> {
           setSessionReconnecting(false);
           return 'refused';
         }
-        const wait = nextRetryDelayMs(attempt, answer.retryAfterMs);
-        if (Date.now() - startedAt + wait > REFRESH_MAX_TOTAL_WAIT_MS) {
+        const wait = cycle.nextWaitMs(answer);
+        if (wait === null) {
           console.log('Token refresh failed:', answer.outcome);
           setSessionReconnecting(true);
           return 'unreachable';
@@ -193,6 +196,17 @@ export const sessionOver = (outcome: RefreshOutcome): boolean =>
   outcome === 'signed-out' || outcome === 'session-ended';
 
 /**
+ * Signs out a session the server ended, and keeps the open page for the same person's next sign-in. When the browser's
+ * mark is gone or names someone else, it was a sign-out or a sign-in in another tab: then nothing is kept.
+ */
+export function signOutExpired(): void {
+  const token = useAuthStore.getState().accessToken;
+  const expired = token !== null && signedInMark() === markOf(token);
+  logoutAndRedirect();
+  if (expired) rememberExpiredPage(accountOfToken(token));
+}
+
+/**
  * Refreshes the access token. On a refusal it signs out, unless the session that
  * asked has already ended: then signing out again would sign out the next person.
  * With no answer for the whole retry cycle (`'unreachable'`) it keeps the session:
@@ -209,6 +223,6 @@ export async function refreshOrSignOut(madeWith?: string | null): Promise<Refres
   if (!current()) return 'session-ended';
   // No answer is no verdict: the session may still be good, so it is kept.
   if (answer === 'unreachable') return 'unreachable';
-  logoutAndRedirect();
+  signOutExpired();
   return 'signed-out';
 }

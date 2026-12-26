@@ -40,7 +40,8 @@
   script cannot `fetch` a token off-origin. `img-src` keeps `https:`, because a person may choose to load a remote
   image in an answer (`SafeMarkdownImage` loads only trusted hosts by itself). `object-src 'none'`, `base-uri 'self'`,
   `form-action 'self'`, `frame-src 'self' blob:` (PDF previews) plus the sign-in providers. Untrusted HTML previews keep
-  their sandboxed `srcdoc` frame, which inherits this policy and adds its own nonce policy.
+  their sandboxed `srcdoc` frame, which inherits this policy and adds its own nonce policy;
+  the frame's one fixed script is therefore listed by hash here too (`PREVIEW_BRIDGE_SCRIPT_HASH`).
 - *Everything else* (JSON, files, streams, errors): `default-src 'none'; base-uri 'none'; form-action 'none'`, so an
   uploaded HTML or SVG file opened from the API runs nothing.
 - *The API reference* (`/api/v1/docs`): a fixed HTML page of ours with inline handlers, Google Fonts and a "try it"

@@ -1,10 +1,21 @@
 import { editionBoot } from '../src/config';
+import { checkStores } from '../src/libs/config/store-record';
+import { resetRedisProviderRegistry } from '../src/libs/services/redis/connectionProviderFactory';
+import { getOrgRepository } from '../src/libs/repositories/org';
+import path from 'path';
+import os from 'os';
+import fs from 'fs';
 import {
   resetSessionEndReplay,
   stopSessionEndReplay,
 } from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import {
+  setStorageReplicaProblemReader,
+  storageReplicaProblem,
+  type StorageReplicaProblemReader,
+} from '../src/modules/storage/utils/replicas';
 import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
 import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
 import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
@@ -24,8 +35,11 @@ import {
 } from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
-import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
-import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
+import * as telemetryModule from '../src/plugins/telemetry-push/telemetry.service';
+import telemetryPushPlugin from '../src/plugins/telemetry-push';
+import { plugins as builtPlugins } from '../src/plugins.generated';
+import { resetPlugins } from '../src/libs/plugins';
+import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
 import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
@@ -58,6 +72,7 @@ import { StoreType } from '../src/libs/keyValueStore/constants/KeyValueStoreType
 
 // Route factory modules — stubbed so configureRoutes() doesn't resolve real DI services
 import * as healthRoutes from '../src/modules/tokens_manager/routes/health.routes';
+import * as buildInfoRoutes from '../src/modules/tokens_manager/routes/build-info.routes';
 import * as userRoutes from '../src/modules/user_management/routes/users.routes';
 import * as userGroupRoutes from '../src/modules/user_management/routes/userGroups.routes';
 import * as orgRoutes from '../src/modules/user_management/routes/org.routes';
@@ -206,6 +221,9 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   const dummyRouter = express.Router();
 
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
+  // Its probe timer would outlive the test and call real URLs.
+  sandbox.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
+  sandbox.stub(buildInfoRoutes, 'createBuildInfoRouter').returns(dummyRouter);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);
@@ -317,8 +335,14 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
+  // Its timer would outlive the test and write the shared gauges.
+  sandbox.stub(metricsRefreshModule, 'startInstallMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
+  // A build without the push plug-in reads and watches the stored Data Collection setting.
+  const kv = KeyValueStoreService.getInstance(undefined as any) as any;
+  kv.get = async () => null;
+  kv.watchKey = async () => undefined;
 
   const containers: Record<string, Container> = {};
   const containerClasses = [
@@ -339,6 +363,9 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 
   for (const { cls, name } of containerClasses) {
     const c = createMockInversifyContainer();
+    // configureRoutes reads it to start the service watcher.
+    if (name === 'token')
+      c.bind('AppConfig').toConstantValue(createMockAppConfig());
     containers[name] = c;
     sandbox.stub(cls, 'initialize').resolves(c);
   }
@@ -422,6 +449,8 @@ describe('Application', () => {
   let mockLogger: MockLogger;
 
   beforeEach(() => {
+    // Each case loads the build's plug-ins afresh, under its own environment.
+    resetPlugins();
     sandbox = sinon.createSandbox();
     mockLogger = createMockLogger();
     sandbox.stub(Logger, 'getInstance').returns(mockLogger as any);
@@ -433,6 +462,9 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // initialize() starts the licence check: one run at once, then one every 5 minutes, which would log into a later
+    // test file in the same mocha worker.
+    sandbox.stub(editionBoot, 'startWorkers');
     // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
     // again for each case and is stopped after it.
     resetSessionEndReplay();
@@ -441,9 +473,11 @@ describe('Application', () => {
   afterEach(() => {
     stopSessionEndReplay();
     sandbox.restore();
+    resetPlugins();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    setStorageReplicaProblemReader();
     // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
     // worker expect none
     recordOrgHarnessReader(null);
@@ -516,7 +550,7 @@ describe('Application', () => {
       const initialize = sandbox.stub(editionBoot, 'initialize').resolves();
       const mountRawRoutes = sandbox.stub(editionBoot, 'mountRawRoutes');
       const mountRoutes = sandbox.stub(editionBoot, 'mountRoutes');
-      const startWorkers = sandbox.stub(editionBoot, 'startWorkers');
+      const startWorkers = editionBoot.startWorkers as sinon.SinonStub;
 
       await app.initialize();
 
@@ -525,6 +559,32 @@ describe('Application', () => {
       expect(mountRawRoutes.calledBefore(mountRoutes)).to.be.true;
       expect(mountRoutes.calledOnce).to.be.true;
       expect(startWorkers.calledOnce).to.be.true;
+    });
+
+    it("installs the boot hooks' storage replica reader before the storage container's start-up check", async () => {
+      const app = new Application();
+      stubAllContainers(sandbox);
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      const reader = sinon.stub<
+        Parameters<StorageReplicaProblemReader>,
+        ReturnType<StorageReplicaProblemReader>
+      >().resolves('the boot hooks reader answered');
+      // The container's start-up log asks the shared check, as StorageContainer.initialize does.
+      let startUpAnswer: string | null = null;
+      (StorageContainer.initialize as sinon.SinonStub).callsFake(async () => {
+        startUpAnswer = await storageReplicaProblem({} as never);
+        return createMockInversifyContainer();
+      });
+      const boot = editionBoot as { storageReplicaProblemReader?: StorageReplicaProblemReader };
+      boot.storageReplicaProblemReader = reader;
+      try {
+        await app.initialize();
+      } finally {
+        delete boot.storageReplicaProblemReader;
+      }
+
+      expect(startUpAnswer).to.equal('the boot hooks reader answered');
+      expect(reader.calledOnce).to.be.true;
     });
 
     it('should initialize all containers and configure the app', async () => {
@@ -694,10 +754,11 @@ describe('Application', () => {
 
       await app.initialize();
 
+      // The push plug-in starts it, in a build that has the plug-in.
       expect(
-        (telemetryModule.startTelemetry as sinon.SinonStub).calledOnce,
+        (telemetryModule.startTelemetry as sinon.SinonStub).callCount,
         'startTelemetry should be called once during initialize',
-      ).to.be.true;
+      ).to.equal(builtPlugins.includes(telemetryPushPlugin) ? 1 : 0);
       expect(
         (metricsRefreshModule.startOrgMetricsRefresh as sinon.SinonStub)
           .calledOnce,
@@ -857,6 +918,40 @@ describe('Application', () => {
         }
       });
     }
+
+    // Raw-body routes (the Slack events proxy, the routes mountRawRoutes adds) answer before the body parsers; their replies carry the headers too.
+    it('sends the security headers on raw-body routes', async () => {
+      // Reuse the stub when the file's setup has already stubbed it.
+      const mountRawRoutes =
+        'callsFake' in editionBoot.mountRawRoutes
+          ? (editionBoot.mountRawRoutes as sinon.SinonStub)
+          : sandbox.stub(editionBoot, 'mountRawRoutes');
+      mountRawRoutes.callsFake((target: express.Express) => {
+        target.post('/raw-route-probe', (_req, res) => {
+          res.status(204).end();
+        });
+      });
+      const rawApp = new Application();
+      await rawApp.initialize();
+      const expressApp = (rawApp as unknown as { app: express.Express }).app;
+      const layerNames: string[] = (expressApp as any)._router.stack.map((layer: any) => layer.name);
+      expect(layerNames.indexOf('helmetMiddleware')).to.equal(layerNames.indexOf('expressInit') + 1);
+
+      const server = expressApp.listen(0);
+      try {
+        const { port } = server.address() as import('net').AddressInfo;
+        const res = await fetch(`http://127.0.0.1:${port}/raw-route-probe`, { method: 'POST' });
+        expect(res.status).to.equal(204);
+        expect(res.headers.get('x-powered-by')).to.equal(null);
+        expect(res.headers.get('x-content-type-options')).to.equal('nosniff');
+        // Enforced or report-only, depending on the profile; either way the policy is sent.
+        expect(
+          res.headers.get('content-security-policy') ?? res.headers.get('content-security-policy-report-only'),
+        ).to.be.a('string');
+      } finally {
+        server.close();
+      }
+    });
 
     it('runs the operator-key guard after the global rate limiter, so rejected requests still count', async () => {
       const globalRateLimiter: express.RequestHandler = (_req, _res, next) => next();
@@ -1171,7 +1266,7 @@ describe('Application', () => {
           send: sinon.stub(),
           json: sinon.stub(),
         };
-        layer.route.stack[0].handle({ path: reqPath }, res, () => {});
+        layer.route.stack[0].handle({ method: 'GET', path: reqPath }, res, () => {});
         return res;
       };
 
@@ -1210,6 +1305,43 @@ describe('Application', () => {
         });
       }
 
+      it('answers JSON for every method on an unknown path and for a path that cannot be decoded', async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+          for (const [method, path, status] of [
+            ['POST', '/api/v1/does-not-exist', 404],
+            ['PUT', '/mcp/nope', 404],
+            ['DELETE', '/.well-known/nope', 404],
+            ['GET', '/api/v1/%', 400],
+            ['POST', '/api/v1/%', 400],
+          ] as const) {
+            const res = await fetch(origin + path, { method });
+            expect(res.status, `${method} ${path}`).to.equal(status);
+            expect(res.headers.get('content-type'), `${method} ${path}`).to.match(/application\/json/);
+            expect((await res.json()).error, `${method} ${path}`).to.have.property('message');
+          }
+        } finally {
+          server.close();
+        }
+      });
+
+      it("sends a browser that opens a page's data address to the page", async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/login/index.txt`, {
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+            redirect: 'manual',
+          });
+          expect(res.status).to.equal(302);
+          expect(res.headers.get('location')).to.equal('./');
+        } finally {
+          server.close();
+        }
+      });
+
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {
           const res = callFallback(reqPath);
@@ -1224,6 +1356,22 @@ describe('Application', () => {
   // start()
   // =========================================================================
   describe('start()', () => {
+    it('should prepare the setup token before it listens', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const announce = sandbox.stub(app as any, 'announceSetupToken').resolves();
+      const server = (app as any).server as http.Server;
+      const listen = sandbox.stub(server, 'listen').callsFake((...args: any[]) => {
+        args[args.length - 1]();
+        return server;
+      });
+
+      await app.start();
+
+      expect(announce.calledOnce).to.be.true;
+      expect(announce.calledBefore(listen)).to.be.true;
+    });
+
     it('should start the server on the configured port', async () => {
       const app = new Application();
       // Stub the logger on the instance
@@ -1670,6 +1818,257 @@ describe('Application', () => {
       await flushSetImmediate();
 
       expect(mockLogger.error.called).to.be.true;
+    });
+  });
+
+  describe('the store record', () => {
+    let dir: string;
+    const saved = { ...process.env };
+    const file = () => path.join(dir, 'stores.record');
+    const recorded = () => fs.readFileSync(file(), 'utf8');
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-app-'));
+      Object.assign(process.env, {
+        PIPESHUB_DATA_DIR: dir,
+        KV_STORE_TYPE: 'redis',
+        ETCD_URL: 'http://etcd:2379',
+      });
+      delete process.env.PIPESHUB_STORES_CHANGE;
+      sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+      const cmConfig = createMockCmConfig();
+      cmConfig.storeType = StoreType.Redis;
+      sandbox
+        .stub(cmConfigModule, 'loadConfigurationManagerConfig')
+        .returns(cmConfig);
+    });
+    afterEach(() => {
+      for (const k of ['PIPESHUB_DATA_DIR', 'KV_STORE_TYPE', 'ETCD_URL'])
+        restoreEnv(k, saved[k]);
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const etcd = (available: boolean, completed: boolean) => {
+      const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+      sandbox.stub(proto, 'isEtcdAvailable').resolves(available);
+      sandbox.stub(proto, 'isMigrationCompleted').resolves(completed);
+    };
+    const started = async () => {
+      const app = new Application();
+      await app.preInitMigration();
+      await app.recordStores();
+    };
+    const refused = () =>
+      started().then(
+        () => '',
+        (error: Error) => error.message,
+      );
+
+    it('is written by the start-up migration step', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const record = sandbox.stub(app, 'recordStores').resolves();
+      await app.runMigration();
+      expect(record.calledOnce).to.be.true;
+    });
+
+    it('is written by the app once an organisation exists', async () => {
+      await new Application().recordStores();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    it('stops the start when etcd cannot be reached, and records nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(false, false);
+      expect(await refused()).to.contain('etcd could not be reached');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('stops the start when etcd answered but held nothing to copy', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({ success: true, migratedKeys: [], failedKeys: [], skippedKeys: [] });
+      expect(await refused()).to.contain('etcd');
+      expect(recorded()).to.contain('key-value=etcd');
+    });
+
+    // A mode that only REDIS_PROVIDER_MODULE registers (backend/env.template): the flag read comes before initialize()
+    it('loads and prepares the Redis provider before it reads the copy flag', async () => {
+      const fixture = require.resolve('./fixtures/fakeRedisProviderModule');
+      RedisConnectionProviderFactory.resetForTests(['fake-fixture']);
+      resetRedisProviderRegistry();
+      delete require.cache[fixture];
+      const before = [process.env.REDIS_MODE, process.env.REDIS_PROVIDER_MODULE];
+      Object.assign(process.env, {
+        REDIS_MODE: 'fake-fixture',
+        REDIS_PROVIDER_MODULE: fixture,
+      });
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable')
+        .resolves(false);
+      try {
+        await new Application().preInitMigration();
+      } finally {
+        restoreEnv('REDIS_MODE', before[0]);
+        restoreEnv('REDIS_PROVIDER_MODULE', before[1]);
+        resetRedisProviderRegistry();
+        // as the next file to load it expects: not registered, not cached
+        RedisConnectionProviderFactory.resetForTests(['fake-fixture']);
+        delete require.cache[fixture];
+      }
+    });
+
+    it('leaves a conflict to the one message the start stops with', async () => {
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype as any, 'connect')
+        .callsFake(async function (this: any) {
+          this.redisClient = { get: async () => 'newer', quit: async () => 'OK' };
+          this.etcdClient = {
+            getAll: () => ({ keys: async () => ['/a'] }),
+            get: () => ({ string: async () => 'older' }),
+            close: async () => {},
+          };
+        });
+      const error = mockLogger.error as sinon.SinonStub;
+      expect(await refused()).to.contain('Redis already holds other values');
+      const printed = error.getCalls().filter((c) => JSON.stringify(c.args).includes('Redis already holds'));
+      expect(printed).to.have.lengthOf(0);
+    });
+
+    it('logs why a record was not compared', async () => {
+      fs.writeFileSync(file(), 'graph=neo4j\n');
+      etcd(false, false);
+      const warn = mockLogger.warn as sinon.SinonStub;
+      await new Application().preInitMigration();
+      expect(warn.getCalls().some((c) => String(c.args[0]).includes('cannot be read'))).to.equal(true);
+    });
+
+    it('stops with the keys named where Redis differs from etcd, and records nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({
+          success: false,
+          migratedKeys: [],
+          failedKeys: [],
+          skippedKeys: [],
+          conflicts: ['/a'],
+          error: 'Redis already holds other values than etcd for /a',
+        });
+      let thrown: Error | undefined;
+      await started().catch((error: Error) => (thrown = error));
+      expect(thrown?.constructor.name).to.equal('StoreRecordRefused');
+      expect(thrown?.message).to.equal('Redis already holds other values than etcd for /a');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('records Redis once the copy succeeds', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      copy();
+      await started();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    const copy = () =>
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
+    const code = () =>
+      /PIPESHUB_STORES_CHANGE=(move-[0-9a-f]{10})/.exec(
+        checkStores({ ...process.env, ETCD_URL: '' }).refusal ?? '',
+      )![1]!;
+
+    for (const [record, markEmpty] of [
+      ['format=1\nkey-value=etcd\n', false],
+      ['format=1\n', true],
+    ] as const)
+      it(`marks an empty etcd as done: ${markEmpty}`, async () => {
+        fs.writeFileSync(file(), record);
+        const check = sandbox
+          .stub(kvMigrationModule, 'checkAndMigrateIfNeeded')
+          .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
+        etcd(true, false);
+        await new Application().preInitMigration();
+        expect(check.firstCall.args[1]).to.deep.equal({ markEmpty });
+      });
+
+    it('takes no completed flag set before this start as proof, and copies nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, true);
+      const migrate = copy();
+      const message = await refused();
+      expect(message).to.contain('earlier');
+      expect(message).to.contain('KV_STORE_TYPE=etcd');
+      expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(migrate.called).to.be.false;
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('records Redis as soon as a fresh copy is done, before the app has started', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      copy();
+      await new Application().preInitMigration();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    it('starts on Redis as it is with the code of the move, copying nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      for (const completed of [true, false]) {
+        sandbox.restore();
+        sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+        const cmConfig = createMockCmConfig();
+        cmConfig.storeType = StoreType.Redis;
+        sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(cmConfig);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        delete process.env.PIPESHUB_STORES_CHANGE;
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        etcd(true, completed);
+        const migrate = copy();
+        await started();
+        expect(migrate.called, String(completed)).to.be.false;
+        expect(recorded()).to.contain('key-value=redis');
+      }
+      delete process.env.PIPESHUB_STORES_CHANGE;
+    });
+
+    it('never copies etcd over Redis when the record says redis', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      etcd(true, false);
+      const migrate = copy();
+      await new Application().preInitMigration();
+      expect(migrate.called).to.be.false;
+    });
+
+    // the process monitor checks this for the container; `npm start` has only this
+    it('stops the API itself on stores other than the recorded ones, before any is read', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=postgres\n');
+      etcd(true, false);
+      const migrate = copy();
+      const message = await refused();
+      expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(migrate.called).to.be.false;
+      expect(recorded()).to.equal('format=1\nkey-value=postgres\n');
+    });
+
+    it('asks for the code where ETCD_URL was removed and the record says etcd', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(false, false);
+      delete process.env.ETCD_URL;
+      expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('starts an install that never used etcd but has ETCD_URL', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      etcd(false, false);
+      await started();
+      expect(recorded()).to.contain('key-value=redis');
     });
   });
 

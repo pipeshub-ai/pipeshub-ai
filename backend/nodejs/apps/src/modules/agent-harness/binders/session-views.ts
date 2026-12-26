@@ -20,6 +20,7 @@ import { QuestionInboxService } from '../application/question-inbox';
 import { ExecutionService } from '../application/execution-service';
 import { ConversationGrantReach } from '../application/conversation-grant-reach';
 import { InteractionService } from '../application/interaction-service';
+import type { LiveFrameIngest } from '../application/live-frame-ingest';
 import { RunActivityService } from '../application/run-activity-service';
 import { RunContentService } from '../application/run-content-service';
 import { RunFollowupsService } from '../application/run-followups-service';
@@ -35,7 +36,7 @@ import type { ExecutionStore } from '../ports/execution-store';
 import { RunStreamService } from '../projection/stream-service';
 import { RunSpendReader } from '../application/run-spend';
 import type { interfaces } from 'inversify';
-import { boundOrNull, HarnessBinder } from './context';
+import { boundOrNull, HarnessBinder, ownRunViewsOf } from './context';
 import {
   AGENT_HARNESS_APPROVAL_QUEUE,
   AGENT_HARNESS_APPROVAL_QUEUE_REACH,
@@ -44,6 +45,7 @@ import {
   AGENT_HARNESS_APPROVERS,
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
+  AGENT_HARNESS_LIVE_FRAMES,
   AGENT_HARNESS_RUN_ACTIVITY,
   AGENT_HARNESS_RUN_CONTENT,
   AGENT_HARNESS_RUN_FOLLOWUPS,
@@ -122,6 +124,10 @@ export const bindSessionRuns: HarnessBinder = ({
           ),
           ledger: budgets,
           usage: { access: runs, runs: createSessionRunLookup() },
+          ownRuns: ownRunViewsOf(context.container),
+          citations: context.container.get<SharedCitationService>(
+            AGENT_HARNESS_SHARED_CITATIONS,
+          ),
         });
       })
       .inSingletonScope();
@@ -284,6 +290,17 @@ export const bindRunViews: HarnessBinder = ({
   logger,
   budgets,
 }) => {
+  const liveFrames = dependencies.liveFrames ?? null;
+  if (liveFrames !== null && !container.isBound(AGENT_HARNESS_LIVE_FRAMES)) {
+    container
+      .bind<LiveFrameIngest>(AGENT_HARNESS_LIVE_FRAMES)
+      .toConstantValue(liveFrames);
+    container
+      .get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE)
+      .onRunEnded((run) => {
+        liveFrames.ended(run);
+      });
+  }
   const activity = dependencies.activity;
   if (
     activity !== undefined &&
@@ -311,6 +328,7 @@ export const bindRunViews: HarnessBinder = ({
             citations: context.container.get<SharedCitationService>(
               AGENT_HARNESS_SHARED_CITATIONS,
             ),
+            ownRuns: ownRunViewsOf(context.container),
             logger,
           }),
       )
@@ -329,6 +347,7 @@ export const bindRunViews: HarnessBinder = ({
               AGENT_HARNESS_EXECUTION_SERVICE,
             ),
             bus: activity?.bus ?? null,
+            ownRuns: ownRunViewsOf(context.container),
             logger,
           }),
       )
@@ -360,6 +379,7 @@ export const bindRunViews: HarnessBinder = ({
         AGENT_HARNESS_SHARED_ARTIFACTS,
       ),
       spend: new RunSpendReader(budgets),
+      ownRuns: ownRunViewsOf(container),
     }),
   );
 };

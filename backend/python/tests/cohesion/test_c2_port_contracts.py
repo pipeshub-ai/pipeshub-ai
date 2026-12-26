@@ -381,6 +381,10 @@ PORTS: dict[str, tuple[str, str]] = {
         "harness_core.kernel.durable.transcript.PlainImportedHistory",
         "harness_core.testing.contracts.durable_ports.ImportedHistoryContract",
     ),
+    "harness_core.kernel.durable.ports.NoteResolver": (
+        "harness_core.kernel.durable.transcript.NoNoteResolver",
+        "harness_core.testing.contracts.durable_ports.NoteResolverContract",
+    ),
     "harness_core.kernel.durable.ports.TurnShaper": (
         "harness_core.testing.durable_ports.PassThroughTurnShaper",
         "harness_core.testing.contracts.durable_turns.TurnShaperContract",
@@ -459,13 +463,25 @@ PORTS: dict[str, tuple[str, str]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "harness_core.kernel.durable.ports.NoteAwarePreRunStep": (
+        "an optional capability of a PreRunStep (memory v2 B1), not a store: MemoryPacketStep runs PreRunStepContract, and "
+        "test_memory_packet.py drives the kernel passing the session's noted references to it"
+    ),
+    "harness_core.memories.packet.PacketHost": (
+        "a run's view of Node's packet gate (memory v2 B1), not a store: NodePacketHost is its one adapter, tested in "
+        "test_memory_packet_node.py, and the gate itself by memory-packet.test.ts in Node"
+    ),
+    "harness_core.memories.packet.PacketSearch": (
+        "a run's view of the worker's memory index (memory v2 B1), not a store: IndexPacketSearch wraps MemorySearch, whose "
+        "scenarios MemorySearchContract runs on the in-memory store and on Qdrant, OpenSearch, Redis and pgvector"
+    ),
     "harness_core.sandbox.ports.ReportsGvisorRelease": (
         "an optional capability of a SandboxBroker (GVREL), not a store: the Docker, remote, failover and fake brokers "
         "answer it from the release the installer recorded; test_gvisor_release_floor.py runs each against the engine "
         "floor, and broker_gvisor_release falls back to the health detail for a broker without it"
     ),
     "harness_core.telemetry.security_signals.SecuritySignalSink": (
-        "a counting sink with a no-op default, not a store (ADR-OPS-03): app.telemetry.modules.security_metrics is its "
+        "a counting sink with a no-op default, not a store (ADR-OPS-03): app.plugins.telemetry.modules.security_metrics is its "
         "Prometheus adapter; test_sec_d_13_security_signals.py drives the helpers through a recording fake, a sink "
         "that throws and the Prometheus adapter itself"
     ),

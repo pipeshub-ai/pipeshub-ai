@@ -43,7 +43,6 @@ TC-GL-MR-001, TC-GL-CODE-001/002, TC-GL-ATTACH-001, TC-GL-ISSUE-BLOCKS-001, TC-G
 
 import pytest
 from app.config.constants.arangodb import CollectionNames
-from app.utils.time_conversion import parse_timestamp
 
 from connectors.gitlab.gitlab_expected import (
     PIPELINE_ASSIGNED_FIELDS,
@@ -106,9 +105,6 @@ class TestGitLabSimSync:
             actual = await graph_provider.get_typed_record_by_external_id(world.connector_id, str(issue["id"]))
             assert actual is not None, f"typed TICKET record missing for {title}"
             expected = GitLabExpected.ticket_record(issue, connector_id=world.connector_id)
-            # The connector names the state in PipesHub's words (issues.py _ISSUE_STATUS) and keeps when it closed.
-            expected.status = {"opened": "OPEN", "closed": "CLOSED"}[issue["state"]]
-            expected.resolved_at = parse_timestamp(issue["closed_at"]) if issue.get("closed_at") else None
             assert_graph_entity_matches(expected, actual, entity="ticket_record", skip_compare=SKIP)
         assert by_title["Closed issue"]["state"] == "closed" and by_title["Open issue"]["state"] == "opened"
 
@@ -255,7 +251,7 @@ class TestGitLabSimSync:
 
     async def test_tc_glsim_auth_006_unreachable_instance(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        outcome = await w.start(base_instance(), instance_url="http://gitlab-sim-gone.invalid")
+        outcome = await w.start(base_instance(), instance_url="https://gitlab-sim-gone.invalid")
         assert outcome == REFUSED, f"PipesHub turned a connector on for an instance it cannot reach: {outcome}"
         assert not await w.records()
 

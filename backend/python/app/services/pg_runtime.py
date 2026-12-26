@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING
 
 import asyncpg
 
+from app.core.db import tls
 from app.core.db.config import DbConfig
 from app.core.org_context import spawn_detached
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -56,6 +58,7 @@ def listen_dsn(cfg: DbConfig | None = None) -> str | None:
     """A direct (session) DSN for LISTEN, or None when only a transaction pooler is configured."""
     explicit = os.getenv("PG_LISTEN_URL", "")
     if explicit:
+        tls.note_plaintext("PG_LISTEN_URL", explicit)
         return _plain(explicit)
     cfg = cfg or runtime_db_config()
     return _plain(cfg.dsn) if cfg.pooler == "none" else None
@@ -299,7 +302,7 @@ class ListenHub:
                 await con.add_listener(channel, self._cb(channel))
             except Exception as e:
                 self._listened.discard(channel)
-                logger.warning("LISTEN %s failed: %s", channel, e)
+                logger.warning("LISTEN %s failed: %s", channel, error_text(e))
 
     async def _unlisten(self, channel: str) -> None:
         assert self._ops is not None

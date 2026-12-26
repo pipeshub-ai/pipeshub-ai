@@ -6,12 +6,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.migrations.folder_mime_type_migration import FolderMimeTypeMigrationService
+from tests.support.config_double import bridge_cas
 
 
 def _service(provider, done=False) -> tuple[FolderMimeTypeMigrationService, MagicMock]:
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"done": True} if done else None)
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     return FolderMimeTypeMigrationService(provider, config, MagicMock()), config
 
 

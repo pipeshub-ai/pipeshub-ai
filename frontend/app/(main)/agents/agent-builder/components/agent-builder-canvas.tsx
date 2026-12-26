@@ -25,8 +25,7 @@ import { FlowNode } from './flow-node';
 import CustomEdge from './custom-edge';
 import { addNodeAtViewportCenter, handleFlowCanvasDrop } from './canvas-drop-handler';
 import { InitialFlowFraming } from './initial-flow-framing';
-import { useCanHover } from '@/lib/hooks/use-can-hover';
-import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { FLOW_EDGE } from '../flow-theme';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 
@@ -57,7 +56,14 @@ function CanvasControlsInner({ insetLeft }: { insetLeft: number }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   return (
-    <Controls showZoom={false} showFitView={false} showInteractive={false}>
+    <Controls
+      showZoom={false}
+      showFitView={false}
+      showInteractive={false}
+      // Beside the floating palette, not under it; moves with the palette's slide.
+      className="agent-builder-canvas-controls"
+      style={{ left: Math.max(0, insetLeft - 16) }}
+    >
       <button
         type="button"
         className="react-flow__controls-button"
@@ -88,6 +94,10 @@ function CanvasControlsInner({ insetLeft }: { insetLeft: number }) {
 
 const edgeTypes = { default: CustomEdge, smoothstep: CustomEdge };
 
+const DELETE_KEYS = ['Backspace', 'Delete'];
+/** The cards every agent has: nothing removes them. */
+const FIXED_NODE_TYPES = new Set(['agent-core', 'user-input', 'chat-response']);
+
 export function AgentBuilderCanvas(props: {
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -96,13 +106,15 @@ export function AgentBuilderCanvas(props: {
   onNodesChange: (changes: unknown) => void;
   onEdgesChange: (changes: unknown) => void;
   onConnect: (c: Connection) => void;
-  onEdgeClick: (e: React.MouseEvent, edge: Edge) => void;
+  /** Asks before the connection is removed. */
+  onEdgeDelete: (id: string) => void;
   setNodes: React.Dispatch<React.SetStateAction<Node<FlowNodeData>[]>>;
   setEdges: React.Dispatch<React.SetStateAction<Edge[]>>;
   nodeTemplates: NodeTemplate[];
   configuredConnectors: Connector[];
   activeAgentConnectors: Connector[];
-  onNodeDelete: (id: string) => void;
+  /** Asks before the blocks are removed. */
+  onNodesDelete: (ids: string[]) => void;
   onError?: (msg: string) => void;
   readOnly?: boolean;
   mcpDropBlockedMessage?: string;
@@ -119,13 +131,13 @@ export function AgentBuilderCanvas(props: {
     onNodesChange,
     onEdgesChange,
     onConnect,
-    onEdgeClick,
+    onEdgeDelete,
     setNodes,
     setEdges,
     nodeTemplates,
     configuredConnectors,
     activeAgentConnectors,
-    onNodeDelete,
+    onNodesDelete,
     onError,
     readOnly,
     mcpDropBlockedMessage,
@@ -137,30 +149,27 @@ export function AgentBuilderCanvas(props: {
   const { appearance } = useThemeAppearance();
   const rfRef = useRef<ReactFlowInstance<Node<FlowNodeData>> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  // Touch screens pan with one finger; a mouse keeps drag-to-select.
-  const canHover = useCanHover();
   const isMobile = useIsMobile();
-  const isBelowDesktop = useIsBelowDesktop();
-  // On tablets the open palette floats over the canvas's left edge (see agent-builder.tsx).
+  // The open palette floats over the canvas's left edge (see agent-builder.tsx): framing and controls keep clear of it.
   const paletteInset =
-    sidebarOpen && isBelowDesktop && !isMobile && typeof window !== 'undefined'
+    sidebarOpen && !isMobile && typeof window !== 'undefined'
       ? Math.min(sidebarWidth, window.innerWidth * 0.85) + 16
       : 0;
 
-  const onDeleteRef = useRef(onNodeDelete);
+  const onDeleteRef = useRef(onNodesDelete);
   useEffect(() => {
-    onDeleteRef.current = onNodeDelete;
-  }, [onNodeDelete]);
+    onDeleteRef.current = onNodesDelete;
+  }, [onNodesDelete]);
 
   // nodeTypes must be stable — changing it causes React Flow to remount all nodes.
-  // Keep a stable identity for `onNodeDelete` via a ref; `readOnly` is included in deps
+  // Keep a stable identity for `onNodesDelete` via a ref; `readOnly` is included in deps
   // so toggling view mode updates without reading refs during render.
   const nodeTypes = useMemo<NodeTypes>(
     () => ({
       flowNode: (p) => (
         <FlowNode
           {...p}
-          onDelete={(id) => onDeleteRef.current?.(id)}
+          onDelete={(id) => onDeleteRef.current?.([id])}
           readOnly={readOnly}
         />
       ),
@@ -274,7 +283,15 @@ export function AgentBuilderCanvas(props: {
         onConnect={readOnly ? undefined : onConnect}
         onDrop={readOnly ? undefined : onDrop}
         onDragOver={readOnly ? undefined : onDragOver}
-        onEdgeClick={readOnly ? undefined : onEdgeClick}
+        onEdgeClick={readOnly ? undefined : (_, edge) => onEdgeDelete(edge.id)}
+        deleteKeyCode={readOnly ? null : DELETE_KEYS}
+        // A key press removes nothing by itself: it opens the question the X button and a click on a line open.
+        onBeforeDelete={async ({ nodes: picked, edges: links }) => {
+          const ids = picked.filter((n) => !FIXED_NODE_TYPES.has(n.data.type)).map((n) => n.id);
+          if (ids.length) onNodesDelete(ids);
+          else if (!picked.length && links.length) onEdgeDelete(links[0].id);
+          return false;
+        }}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         defaultViewport={{ x: 0, y: 0, zoom: 0.88 }}
@@ -289,8 +306,10 @@ export function AgentBuilderCanvas(props: {
         }}
         style={{ width: '100%', height: '100%' }}
         panOnScroll
-        selectionOnDrag={!readOnly && canHover}
-        panOnDrag={readOnly || !canHover ? true : [1, 2]}
+        // Dragging empty canvas pans, with any button or finger. Shift+drag still draws a selection box.
+        panOnDrag
+        selectionOnDrag={false}
+        selectionKeyCode={readOnly ? null : 'Shift'}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         proOptions={{ hideAttribution: true }}

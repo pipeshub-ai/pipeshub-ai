@@ -4,6 +4,9 @@ Run when an admin saves sync filters (the connector is stopped, so its data sour
 repository is looked up by name, the typed ``#<id>`` is never trusted (an id that does not match the name is refused),
 and a commit pin's containing ref is resolved under ``heads/`` and ``tags/`` of THIS repository: stored qualified, refused
 when it is both or neither. A commit pin with no ref gets the repository's default branch, stored qualified.
+
+A connector whose source is not GitHub's offers ``connector.entry_lookup`` (``nested``, ``get_repo(owner, name)`` and
+``get_git_ref(owner, name, "heads/x")``, both answering like the GitHub data source: ``success``, ``data``, ``status_code``).
 """
 
 from __future__ import annotations
@@ -44,12 +47,12 @@ def needs_canonicalisation(values: dict[str, Any], stored: dict[str, Any] | None
     return any(text not in kept for text in _entry_list(values, SyncFilterKey.PINNED_REVISIONS) + _entry_list(values, SyncFilterKey.INCLUDE_PATHS))
 
 
-def _refuse_duplicate_pins(pins: list[str]) -> None:
+def _refuse_duplicate_pins(pins: list[str], *, nested: bool = False) -> None:
     """One pin per repository, judged on the canonical list: two typed names can be one repository (a rename redirects)."""
     seen: dict[int, str] = {}
     for text in pins:
         try:
-            entry = parse_pin_entry(text)
+            entry = parse_pin_entry(text, nested=nested)
         except EntryError:
             continue
         if entry.repo_id is None:
@@ -67,11 +70,25 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
     Raises ``CanonicalisationError`` naming the first bad entry."""
     kept = set(_entry_list(stored or {}, SyncFilterKey.PINNED_REVISIONS) + _entry_list(stored or {}, SyncFilterKey.INCLUDE_PATHS))
     repos: dict[str, Any] = {}
+    lookup = getattr(connector, "entry_lookup", None)
+    if not isinstance(getattr(lookup, "nested", None), bool):
+        lookup = None  # no lookup of its own (or a test double): GitHub's data source answers
+    nested = bool(lookup is not None and lookup.nested)
+
+    async def get_repo(owner: str, name: str) -> Any:  # noqa: ANN401
+        if lookup is not None:
+            return await lookup.get_repo(owner, name)
+        return await connector.runtime.ds_call(connector.data_source.get_repo, owner, name)
+
+    async def get_ref(owner: str, name: str, path: str) -> Any:  # noqa: ANN401
+        if lookup is not None:
+            return await lookup.get_git_ref(owner, name, path)
+        return await connector.runtime.ds_call(connector.data_source.get_git_ref, owner, name, path)
 
     async def repo_of(owner: str, name: str, typed_id: int | None, text: str) -> Any:  # noqa: ANN401
         key = f"{owner}/{name}".casefold()
         if key not in repos:
-            res = await connector.runtime.ds_call(connector.data_source.get_repo, owner, name)
+            res = await get_repo(owner, name)
             if not res.success or not res.data:
                 status = getattr(res, "status_code", None)
                 if status != HttpStatusCode.NOT_FOUND.value:
@@ -86,7 +103,7 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
 
     async def ref_exists(owner: str, name: str, path: str, text: str) -> bool:
         """Whether ``refs/<path>`` exists. Only a 404 is absence: a rate limit or a server error says nothing, and is never read as "no such ref"."""
-        res = await connector.runtime.ds_call(connector.data_source.get_git_ref, owner, name, path)
+        res = await get_ref(owner, name, path)
         if res.success and res.data:
             return True
         status = getattr(res, "status_code", None)
@@ -115,7 +132,7 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
             new_pins.append(text)
             continue
         try:
-            pin = parse_pin_entry(text)
+            pin = parse_pin_entry(text, nested=nested)
         except EntryError as why:
             raise CanonicalisationError(str(why)) from why
         repo = await repo_of(pin.owner, pin.name, pin.repo_id, text)
@@ -129,14 +146,14 @@ async def canonicalise_entries(values: dict[str, Any], connector: Any, stored: d
             else:
                 ref = await qualified(repo, ref, text)
         new_pins.append(canonical_pin(PinEntry(repo.owner.login, repo.name, int(repo.id), pin.revision, ref)))
-    _refuse_duplicate_pins(new_pins)
+    _refuse_duplicate_pins(new_pins, nested=nested)
     new_includes: list[str] = []
     for text in _entry_list(values, SyncFilterKey.INCLUDE_PATHS):
         if text in kept:
             new_includes.append(text)
             continue
         try:
-            inc = parse_include_entry(text)
+            inc = parse_include_entry(text, nested=nested)
         except EntryError as why:
             raise CanonicalisationError(str(why)) from why
         repo = await repo_of(inc.owner, inc.name, inc.repo_id, text)

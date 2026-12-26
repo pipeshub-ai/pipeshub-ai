@@ -26,7 +26,9 @@ from app.modules.transformers.blob_storage import (
     _upload_succeeded,
 )
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import logging
@@ -142,7 +144,7 @@ class StorageDocumentInfo:
     initiator_user_id: str | None = None
     mime_type: str | None = None
     retired: bool = False
-    #: The object's own URL as stored (``s3.url`` / ``azureBlob.url``); the signed-URL hop is pinned to it.
+    #: The object's own URL as stored (``s3.url`` / ``azureBlob.url`` / ``gcs.url``); the signed-URL hop is pinned to it.
     object_url: str | None = None
     #: False when a writer window is open or reads disagreed (the counter state is not settled); None without a fingerprint.
     settled: bool | None = None
@@ -152,10 +154,12 @@ class StorageDocumentInfo:
     tags: dict[str, str] = field(default_factory=dict)
     #: The folder the document was filed under (``documentPath``); None when the answer has none.
     document_path: str | None = None
+    #: A verified answer found no stored object where the row says one is (a file gone from the disk or bucket).
+    object_missing: bool = False
 
     @property
     def if_match_header(self) -> str | None:
-        """The ``If-Match`` value for a signed GET of an S3 or Azure object (None for local files and unverified answers).
+        """The ``If-Match`` value for a signed GET of a cloud object (None for local files and unverified answers).
 
         A local document is checked through the ``ifMatch`` query parameter of the download route instead, which
         carries the bare digest (``object_etag``).
@@ -217,7 +221,7 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
     obj = obj if isinstance(obj, dict) else None
     vendor = document.get("storageVendor")
     initiator = document.get("initiatorUserId")
-    remote = document.get("s3") if vendor == "s3" else document.get("azureBlob") if vendor == "azureBlob" else None
+    remote = document.get(vendor) if vendor in ("s3", "azureBlob", "gcs") else None
     object_url = remote.get("url") if isinstance(remote, dict) and isinstance(remote.get("url"), str) else None
     trusted = bool(verify and fp and fp.get("verified") is True and fp.get("trusted") is True and obj)
     if trusted:
@@ -255,6 +259,7 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
         untrusted_reason=why,
         tags=_tags_of(document),
         document_path=document.get("documentPath") if isinstance(document.get("documentPath"), str) else None,
+        object_missing=bool(fp and fp.get("objectMissing") is True),
     )
 
 
@@ -329,7 +334,7 @@ class StorageDocuments:
         size = os.path.getsize(file_path)
         tag_list: list[CustomMetadataEntry] = [{"key": k, "value": v} for k, v in tags.items()]
         try:
-            async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=_TIMEOUT) as session:
                 with open(file_path, "rb") as source:
                     form = aiohttp.FormData()
                     form.add_field("file", source, filename=f"{name}.{extension}", content_type=content_type)
@@ -340,7 +345,7 @@ class StorageDocuments:
                     async with session.post(
                         f"{base}/api/v1/document/internal/upload",
                         data=form,
-                        headers={"Authorization": f"Bearer {token}"},
+                        headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
                         allow_redirects=False,
                     ) as resp:
                         if resp.status in _REDIRECTS:
@@ -380,8 +385,8 @@ class StorageDocuments:
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
         base = await self._storage_url()
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session, session.get(
-                f"{base}/api/v1/document/internal/{document_id}", headers={"Authorization": f"Bearer {token}"},
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=15)) as session, session.get(
+                f"{base}/api/v1/document/internal/{document_id}", headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status in (404, 410):
                     return False
@@ -404,10 +409,10 @@ class StorageDocuments:
         base = await self._storage_url()
         params = {"verify": "1"} if verify else None
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
                 f"{base}/api/v1/document/internal/{document_id}",
                 params=params,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status in (404, 410):
                     return None
@@ -431,7 +436,7 @@ class StorageDocuments:
     ) -> BoundRead:
         """Open a streamed read of the object ``info`` verified: the whole body, or one range of it.
 
-        The read is bound to the object's ETag, so the bytes are those the fingerprint named: S3 and Azure
+        The read is bound to the object's ETag, so the bytes are those the fingerprint named: a cloud object
         through a signed GET with ``If-Match``, a local file through the download route's ``ifMatch``. Raises
         ``BoundReadChanged`` when the object is another one now, ``BoundReadOutOfRange`` for a range past the
         end, and ``StorageUploadError`` for any other answer or a transport failure.
@@ -443,12 +448,12 @@ class StorageDocuments:
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
         base = await self._storage_url()
         route = f"{base}/api/v1/document/internal/{document_id}/download"
-        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
+        session = aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
         try:
             if info.storage_vendor == "local":
-                resp = await session.get(route, params={"ifMatch": etag}, headers={"Authorization": f"Bearer {token}", **range_header})
+                resp = await session.get(route, params={"ifMatch": etag}, headers=inject_request_headers({"Authorization": f"Bearer {token}", **range_header}))
             else:
-                hop = await session.get(route, headers={"Authorization": f"Bearer {token}"})
+                hop = await session.get(route, headers=inject_request_headers({"Authorization": f"Bearer {token}"}))
                 try:
                     if hop.status != 200:
                         raise StorageUploadError(f"the storage service answered {hop.status}")
@@ -494,7 +499,7 @@ class StorageDocuments:
         async def one(session: aiohttp.ClientSession, doc_id: str) -> StorageDocumentInfo | None:
             async with gate:
                 try:
-                    async with session.get(f"{base}/api/v1/document/internal/{doc_id}", params=params, headers={"Authorization": f"Bearer {token}"}) as resp:
+                    async with session.get(f"{base}/api/v1/document/internal/{doc_id}", params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"})) as resp:
                         if resp.status in (404, 410):
                             return None
                         if resp.status != 200:
@@ -508,7 +513,7 @@ class StorageDocuments:
             return parsed
 
         ids = list(dict.fromkeys(document_ids))
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session:
             tasks = [spawn_in_request(one(session, i)) for i in ids]
             try:
                 results = await asyncio.gather(*tasks)
@@ -535,9 +540,9 @@ class StorageDocuments:
         if after:
             params["after"] = after
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
                 f"{base}{Routes.STORAGE_CONNECTOR_DOCUMENTS.value.format(connector_id=connector_id)}",
-                params=params, headers={"Authorization": f"Bearer {token}"},
+                params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status != 200:
                     raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
@@ -574,8 +579,8 @@ class StorageDocuments:
             params["afterPath"] = after["afterPath"]
             params["afterId"] = after["afterId"]
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session, session.get(
-                f"{base}{Routes.STORAGE_UPLOADS_PAGE.value}", params=params, headers={"Authorization": f"Bearer {token}"},
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=60)) as session, session.get(
+                f"{base}{Routes.STORAGE_UPLOADS_PAGE.value}", params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status != 200:
                     raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)

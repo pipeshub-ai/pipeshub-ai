@@ -1,28 +1,39 @@
-from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
 import copy
 import json
-from logging import Logger
-from typing import Any, ClassVar, Dict, List, Literal, Optional
+import logging
 import weakref
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from logging import Logger
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.listed_authenticators import (
+    read_listed_authenticators,
+)
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     AuthenticatorLink,
     AuthenticatorLinkResult,
     DataSourceEntitiesProcessor,
 )
-from app.connectors.core.base.connector.listed_authenticators import read_listed_authenticators
-from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.interfaces.connector.declaration import (
+    ConnectorDeclaration,
+    DeclarationError,
+)
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterOption,
@@ -30,6 +41,12 @@ from app.connectors.core.registry.filters import (
     SyncFilterCheck,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.sync_progress import (
+    NO_PROGRESS,
+    NoSyncProgress,
+    SyncProgress,
+    current_sync_progress,
+)
 from app.connectors.core.thread_pool import (
     SharedConnectorThreadPool,
     ThreadPoolLease,
@@ -38,17 +55,29 @@ from app.connectors.core.thread_pool import (
 from app.models.entities import AppUser, AppUserGroup, Record
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.cache.invalidation_hooks import notify_principals_changed
-from app.services.notification.types import NotificationSeverity, NotificationType, NotificationOrigin, NotificationRecipientRole, NotificationOutcome
-from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.services.notification.notification_service import NotificationService
+from app.services.notification.types import (
+    NotificationOrigin,
+    NotificationOutcome,
+    NotificationRecipientRole,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.services.rate_budget import AccountBudget, account_budget, family_for_connector
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 DEFAULT_CONNECTOR_NOTIFICATION_LINK = "workspace/connectors/"
 INITIAL_NOTIFICATION_BACKOFF = 3600 * 1000 # 1 hour in ms
 MAX_NOTIFICATION_BACKOFF = 604800 * 1000 # 7 days in ms
+# A declaration write is one small node update; past this a slow graph must not hold up the sync or setup waiting on it.
+DECLARATION_WRITE_TIMEOUT_S = 10.0
 
 
 class ConnectorInitError(Exception):
@@ -181,6 +210,21 @@ async def dispose_connector(connector: object) -> None:
             await connector.release_entities_processor()
 
 
+async def publish_connector_declaration(connector: object, graph_provider: "IGraphDBProvider | None" = None) -> bool:
+    """:meth:`BaseConnector.publish_declaration` for any connector object; False for one that is not a BaseConnector."""
+    if not isinstance(connector, BaseConnector):
+        return False
+    return await connector.publish_declaration(graph_provider)
+
+
+async def init_connector(connector: object) -> bool:
+    """``init()``, then, once it succeeded, the connector's declaration: what every setup path runs."""
+    initialized = await connector.init()
+    if initialized:
+        await publish_connector_declaration(connector)
+    return initialized
+
+
 class BaseConnector(ABC):
     """Base abstract class for all connectors"""
     logger: Logger
@@ -258,9 +302,19 @@ class BaseConnector(ABC):
         self.instance_name: Optional[str] = None
 
     @property
-    def connector_metadata(self) -> Dict[str, Any]:
+    def connector_metadata(self) -> dict[str, Any]:
         """Metadata recorded by the ``@Connector`` decorator."""
         return getattr(self.__class__, '_connector_metadata', {})
+
+    @property
+    def progress(self) -> "SyncProgress | NoSyncProgress":
+        """The running sync's progress, for a connector to report what only it knows.
+
+        ``self.progress.set_units("mailbox", done, total)``, ``expect_total(n)``,
+        ``note_filtered("date")``. Outside a sync (a reindex, a webhook) every
+        report is dropped, so callers never need to check.
+        """
+        return current_sync_progress(self.connector_id) or NO_PROGRESS
 
     @property
     def resilience(self) -> Optional[ResiliencePolicy]:
@@ -410,10 +464,12 @@ class BaseConnector(ABC):
         raise NotImplementedError(f"{cls.__name__} has no connection check")
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         """What is wrong with auth settings about to be saved, each fit to show the user.
 
-        Called with the merged settings a save would store. None by default."""
+        Called with the merged settings a save would store. ``public_only`` is the address
+        rule of the instance's scope, taken from the server's record (see
+        ``public_only_for_scope``), never from the settings. None by default."""
         return []
 
     @classmethod
@@ -426,14 +482,15 @@ class BaseConnector(ABC):
 
     @classmethod
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """Why these auth settings may not be saved, in words for the user; None when they may.
 
         Unlike ``auth_config_problems``, it also sees what is saved now: ``auth_config`` is
         what the save would store, laid over ``stored_auth_config``, which is None while
         the instance is being created. Checked on the server for every save, so a rule
-        holds for API callers as well as the setup form."""
+        holds for API callers as well as the setup form. ``public_only`` is as for
+        ``auth_config_problems``."""
         return None
 
     @classmethod
@@ -485,7 +542,7 @@ class BaseConnector(ABC):
     full_sync_deletes_unseen: ClassVar[bool] = False
 
     @abstractmethod
-    def handle_webhook_notification(self, notification: Dict) -> None:
+    def handle_webhook_notification(self, notification: dict) -> None:
         raise NotImplementedError("This method is not supported")
 
     def request_sync(self) -> "asyncio.Task[None]":
@@ -529,7 +586,9 @@ class BaseConnector(ABC):
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
             )
             return
-        spec = SyncSpec(connector_id=self.connector_id, connector_name=self.connector_name.value, org_id=org_id)
+        # A few connectors keep the name as its plain value, not the enum member.
+        connector_name = getattr(self.connector_name, "value", self.connector_name)
+        spec = SyncSpec(connector_id=self.connector_id, connector_name=connector_name, org_id=org_id)
         result = await dispatcher.submit(spec)
         if result is SubmitResult.DECLINED_RUNNING:
             # The running sync may have read the source before this change; its finalizer re-issues the request.
@@ -582,7 +641,7 @@ class BaseConnector(ABC):
         raise NotImplementedError("This method should be implemented by the subclass")
 
     @abstractmethod
-    async def reindex_records(self, record_results: List[Record]) -> None:
+    async def reindex_records(self, record_results: list[Record]) -> None:
         raise NotImplementedError("This method should be implemented by the subclass")
 
     async def requeue_records(self, records: list[Record]) -> None:
@@ -608,6 +667,60 @@ class BaseConnector(ABC):
         The default checks nothing, so the filters are not even read: every record is reindexed.
         """
         return None
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        """What this connector instance writes, per record type: the person roles, how the members of a root record
+        are stored, the source fields behind a normalised field and the source values stored as no value
+        (``app.connectors.core.interfaces.connector.declaration``). Describe only what the code writes today; a change
+        to how something is written raises ``version`` and that part's ``since``.
+
+        Stored on the connector's node at setup, at the start of each sync, and when the connector calls
+        :meth:`publish_declaration`. None (the default) declares nothing now and leaves what is stored: a connector
+        that learns part of its declaration from the source (a site's field ids) returns None until it has read it."""
+        return None
+
+    async def publish_declaration(self, graph_provider: "IGraphDBProvider | None" = None) -> bool:
+        """Store :meth:`connector_declaration` on this connector's node; True when it was written.
+
+        Never raises: a declaration that cannot be stored leaves the connector as it was declared before, or
+        undeclared, and a reader treats an undeclared connector by what its records show."""
+        try:
+            declaration = self.connector_declaration()
+            if declaration is None:
+                return False
+            text = declaration.validate()
+        except DeclarationError as e:
+            # The connector's own code is wrong; the sync goes on without the declaration.
+            error_class.log_failure(self.logger, "connector_declaration.refused", e, connector_id=self.connector_id)
+            return False
+        except Exception as e:
+            # Building it can read source data (a site's field names), so the error text may hold it.
+            error_class.log_failure(
+                self.logger, "connector_declaration.refused", e, include_error_text=False,
+                connector_id=self.connector_id,
+            )
+            return False
+        try:
+            graph = graph_provider or self.data_store_provider.graph_provider
+            written = await asyncio.wait_for(
+                graph.set_connector_declaration(self.data_entities_processor.org_id, self.connector_id, text),
+                timeout=DECLARATION_WRITE_TIMEOUT_S,
+            )
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "connector_declaration.write_failed", e, include_error_text=False,
+                connector_id=self.connector_id,
+            )
+            return False
+        if written is None:
+            log_event(self.logger, "connector_declaration.no_connector", level=logging.WARNING, connector_id=self.connector_id)
+            return False
+        log_event(
+            self.logger, "connector_declaration.written" if written else "connector_declaration.unchanged",
+            level=logging.INFO if written else logging.DEBUG,
+            connector_id=self.connector_id, declaration_version=declaration.version,
+        )
+        return written
 
     @classmethod
     @abstractmethod
@@ -922,14 +1035,32 @@ class BaseConnector(ABC):
         account (the id their user sync stores as sourceUserId) and the ``listing`` that sync
         built. The link is removed when the listing shows the authenticator PRESENT and made
         otherwise. A personal connector's account is its user's own, so it needs no listing.
-        Never aborts the sync."""
-        if not email or not source_user_id:
+        The id says whether this sync identified the account. Without one (the identity read failed
+        or gave nothing) the authenticator's own link is left as it is. With one but no email (the
+        account hides it), the account is identified but cannot be linked by email, so the link to
+        whatever account came before is removed: it alone passes the connector gate with that
+        account's grants. A write that fails rolls back in its transaction and leaves the previous
+        link. Never aborts the sync."""
+        if not source_user_id:
             self.logger.warning(
-                "Connector %s: the authenticated source account's email or id could not be read "
-                "(email=%s, id=%s); the user who authenticated it will only see what their own "
-                "email is granted",
-                self.connector_id, email, source_user_id,
+                "Connector %s: could not read which source account it is authenticated as; the link from the "
+                "user who authenticated it is left as it is", self.connector_id,
             )
+        elif not email:
+            self.logger.warning(
+                "Connector %s: the source account %s it is authenticated as shows no email; the user who "
+                "authenticated it will only see what their own email is granted",
+                self.connector_id, source_user_id,
+            )
+            if self.created_by:
+                try:
+                    await self.data_entities_processor.unlink_authenticator(self.connector_id)
+                except Exception as e:
+                    self.logger.warning(
+                        "Could not remove the link from the user who authenticated connector %s: %s",
+                        self.connector_id, e,
+                    )
+        # Still asked with no email: a listing that shows the authenticator records them listed.
         result = await self._link_authenticator(
             email, source_user_id, presence=await self._authenticator_presence(listing), listing=listing,
         )
@@ -1115,19 +1246,25 @@ class BaseConnector(ABC):
         if isinstance(prepared, NotificationOutcome):
             return prepared
         svc, publish_kwargs = prepared
+        def release_reservations() -> None:
+            # The suppression check reserved each recipient's backoff before publishing.
+            for key, before in reservations_before.items():
+                if before is None:
+                    self._notification_cache.pop(key, None)
+                else:
+                    self._notification_cache[key] = before
+
         try:
             published = await svc.publish_notification(**publish_kwargs) is True
+        except asyncio.CancelledError:
+            release_reservations()  # a send the caller gave up on (a timeout, a stop) was never delivered
+            raise
         except Exception as e:
             self.logger.warning("Notification \"%s\" was not published for connector %s: %s", title, self.connector_id, e)
             published = False
         if published:
             return NotificationOutcome.SENT
-        # The suppression check reserved each recipient's backoff before publishing.
-        for key, before in reservations_before.items():
-            if before is None:
-                self._notification_cache.pop(key, None)
-            else:
-                self._notification_cache[key] = before
+        release_reservations()
         return NotificationOutcome.FAILED
 
     def _prepare_notification(

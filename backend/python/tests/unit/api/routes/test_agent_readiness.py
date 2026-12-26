@@ -187,10 +187,10 @@ class TestReadinessRoute:
                 "useAdminAuth": False,
             },
         })
-        asked: list[tuple[list[str], str]] = []
+        asked: list[tuple[list[str], str, str | None]] = []
 
-        async def unusable(attached, _config, _org, user_id):  # noqa: ANN202
-            asked.append(([s["instanceId"] for s in attached], user_id))
+        async def unusable(attached, _config, _org, user_id, *, agent=None):  # noqa: ANN202
+            asked.append(([s["instanceId"] for s in attached], user_id, (agent or {}).get("_key")))
             return frozenset({"inst-ln"})
 
         monkeypatch.setattr("app.edition_config.unusable_agent_mcp_server_ids", unusable)
@@ -201,7 +201,8 @@ class TestReadinessRoute:
         assert body["canSend"] is True
         assert body["unavailableTools"] == []
         assert "Linear" not in response.text
-        assert asked == [(["inst-ln"], "u-bob")]
+        # The agent goes with the person, for an edition that checks a service agent by its own grants.
+        assert asked == [(["inst-ln"], "u-bob", "m1")]
 
     def test_mcp_flag_off_leaves_servers_out(self) -> None:
         from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY

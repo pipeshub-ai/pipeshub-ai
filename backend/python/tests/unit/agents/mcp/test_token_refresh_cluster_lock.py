@@ -11,6 +11,7 @@ from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import token_refresh
 from app.agents.mcp.models import OAuthTokens
 from app.agents.mcp.token_refresh import MCPTokenRefreshError, refresh_credential_record
+from tests.support.config_double import bridge_cas_class
 
 CRED_PATH = "/services/mcp/credentials/inst-1/user-1"
 LOCK_PATH = "/services/mcp/refresh-locks/inst-1/user-1"
@@ -49,6 +50,8 @@ class _SharedStore:
     async def delete_config(self, key: str) -> bool:
         self.data.pop(key, None)
         return True
+
+bridge_cas_class(_SharedStore)
 
 
 def _new_tokens(access_token: str) -> OAuthTokens:

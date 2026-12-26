@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Code, Flex, Grid, Switch, Table, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import type { McpAccessTool } from '../api';
 import { kindOf, type BlockReason } from '../tool-groups';
 
@@ -133,7 +134,7 @@ export function McpToolRow({
         />
       </Flex>
 
-      {hasDetails && open && (
+      <Fold open={hasDetails && open}>
         <Flex id={detailsId} direction="column" gap="3" pb="4" pl={{ initial: '0', sm: '6' }}>
           <Grid columns={{ initial: '1', sm: '2' }} gap="3">
             <DetailBox title={t('workspace.mcpAccess.tools.details.scopes')}>
@@ -255,7 +256,7 @@ export function McpToolRow({
             )}
           </Flex>
         </Flex>
-      )}
+      </Fold>
     </Box>
   );
 }

@@ -58,7 +58,7 @@ export async function migrateOffline(
       return {
         ok: false,
         stage: 'quiesce',
-        message: `the application is still connected: ${describeClients(clients)}. Stop it first (docker compose stop <app services>; scripts/migrate-to-postgres.sh does this), or pass --allow-clients if those connections are not the application's`,
+        message: `the application is still connected: ${describeClients(clients)}. Stop it first (docker compose stop pipeshub-ai; scripts/migrate-to-postgres.sh --offline does this), or pass --allow-clients if those connections are not the application's`,
       };
   }
   const fenceBefore = await readMongoFence(rt);
@@ -123,7 +123,7 @@ export async function migrateOffline(
       preflight: pre,
       postLoad: pl,
       message:
-        'post-load checks failed; MongoDB is unchanged and still the store',
+        `post-load checks failed: ${pl.problems.join('; ')}; MongoDB is unchanged and still the store`,
     };
   }
   say('verify');

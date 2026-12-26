@@ -29,6 +29,11 @@ from app.modules.pipeline.worker import (
 )
 from app.services.messaging.config import IndexingEvent, StreamMessage
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.model_identity.errors import (
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    record_refusal,
+)
 from app.utils.user_errors import ENRICHMENT_FAILED
 from tests.support import stage_worker_harness as _harness
 from tests.unit.modules.pipeline.fakes import ClassifyStage, StubIO
@@ -2162,3 +2167,291 @@ async def test_the_stage_worker_still_lets_an_ordinary_store_failure_reach_the_c
     h.stage.result = VectorStoreError("Failed to store documents in vector store", details={"error": "boom"})
     with pytest.raises(VectorStoreError):
         await h.deliver(job)
+
+
+def _refusing_run(h: _Harness, result: StageResult, kind: GatewayPolicyKind) -> None:
+    """The stage's model call is refused by the gateway (as the identity hook records it), then the stage asks to retry."""
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        record_refusal(GatewayPolicyError(kind, 403), "background")
+        return result
+
+    h.stage.run = run  # type: ignore[method-assign]
+
+
+@pytest.mark.asyncio
+async def test_a_model_access_refusal_fails_at_once_instead_of_retrying() -> None:
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+    _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="Classification failed: 403"), GatewayPolicyKind.MODEL_ACCESS)
+    with pytest.raises(StageFailed):
+        await h.deliver(job)
+    state = h.state(job)
+    assert state.status is ProgressStatus.FAILED
+    assert state.reason is not None and state.reason.startswith(MODEL_ACCESS_REFUSED) and "Classification failed: 403" in state.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False], ids=["after-a-model-access-refusal", "plain"])
+async def test_a_run_past_its_budget_fails_only_after_a_model_access_refusal(refused: bool) -> None:
+    """The gateway records a refusal before it settles with the fleet, so the stage's deadline can cut the run after it."""
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+    h.stage.budget_s = 0.01
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        if refused:
+            record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+        await asyncio.sleep(0.2)
+        return StageResult(outcome=StageOutcome.COMPLETED)
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if refused else StageRetry):
+        await h.deliver(job)
+    state = h.state(job)
+    assert state.reason is not None and "budget" in state.reason
+    assert state.reason.startswith(MODEL_ACCESS_REFUSED) is refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False], ids=["after-a-model-access-refusal", "plain"])
+async def test_a_failure_raised_out_of_the_stage_fails_only_after_a_model_access_refusal(refused: bool) -> None:
+    """A write that embeds re-raises the refusal instead of returning a result; it must not be queued and sent again."""
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        if refused:
+            record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+        raise RuntimeError("the summary's embedding was refused")
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if refused else RuntimeError):
+        await h.deliver(job)
+    state = h.state(job)
+    if refused:
+        assert state.status is ProgressStatus.FAILED
+        assert state.reason is not None and state.reason.startswith(MODEL_ACCESS_REFUSED) and "RuntimeError" in state.reason
+    else:
+        assert state.status is ProgressStatus.QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["BUDGET", "RATE_LIMIT"])
+async def test_a_budget_or_rate_limit_refusal_still_retries(kind: str) -> None:
+    h, job = _Harness(), _job()
+    h.seed(job)
+    _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="LLM failed"), GatewayPolicyKind[kind])
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    assert h.state(job).status is ProgressStatus.QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("escapes", [False, True], ids=["handled-by-a-fallback", "escapes-the-fallback"])
+async def test_a_refusal_a_fallback_handled_does_not_fail_a_later_retry(escapes: bool) -> None:
+    """Entity resolution falls back when its model is refused; the stage then retries for another reason."""
+    from app.services.model_identity.errors import recovered_refusals
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        try:
+            with recovered_refusals():
+                record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+                if escapes:
+                    raise RuntimeError("refused")
+        except RuntimeError:
+            pass
+        return StageResult(outcome=StageOutcome.RETRY, reason="record lease busy")
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if escapes else StageRetry):
+        await h.deliver(job)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_in_an_earlier_run_does_not_fail_the_next_one() -> None:
+    h, job = _Harness(), _job()
+    h.seed(job)
+    _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="403"), GatewayPolicyKind.MODEL_ACCESS)
+    with pytest.raises(StageFailed):
+        await h.deliver(job)
+    other = _job(virtual_record_id="vr-2")
+    h.seed(other)
+    del h.stage.run  # back to the fake stage's own run
+    h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="LLM returned nothing")
+    with pytest.raises(StageRetry):
+        await h.deliver(other)
+
+
+# --- a pause whose budget store cannot be written: the paid output is kept on the stage state ----------------------------
+
+
+def _save_refusals() -> dict[str, BaseException]:
+    """What each pause path of a classify save meets after the model call was paid for."""
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import (
+        EntityLookupStoreUnavailableError,
+        EntityLookupUnavailableError,
+    )
+    from app.services.llm_gateway.wire import SendAllowanceSpent
+
+    request = httpx.Request("POST", "http://gateway/v1/embeddings")
+    body = {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}
+    budget = openai.APIStatusError("Error code: 402", response=httpx.Response(402, json=body, request=request), body=body)
+    lookup = EntityLookupUnavailableError("Entity lookup 'candidates' could not run")
+    lookup.__cause__ = budget
+    allowance = openai.APIConnectionError(request=request)
+    allowance.__cause__ = SendAllowanceSpent("the sends are used")
+    return {
+        "store outage": EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run"),
+        "budget refusal of the lookup": lookup,
+        "budget refusal of the save": budget,
+        "send allowance used": allowance,
+    }
+
+
+def _break_pause_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(self, *args, **kwargs):  # noqa: ANN202
+        raise PauseStoreUnavailable("redis blinked")
+
+    monkeypatch.setattr(PauseStore, "apply", down)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(_save_refusals()))
+async def test_a_paid_classification_survives_a_pause_the_budget_store_could_not_save(
+    path: str, fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.pipeline.stages.classify import ClassifyStage as RealClassifyStage
+    from tests.unit.modules.pipeline.test_classify_stage import _IO
+
+    h, job, real, io = _BudgetHarness(fleet), _job(), RealClassifyStage(), _IO()
+    h.seed(job)
+    h.stage.run = lambda job, _io: real.run(job, io)  # type: ignore[method-assign,assignment,return-value]
+    h.stage.resume_paused = lambda job, _io, output: real.resume_paused(job, io, output)  # type: ignore[attr-defined]
+    io.save_error = _save_refusals()[path]
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    paused = h.state(job)
+    assert paused.status is ProgressStatus.PAUSED
+    assert paused.output is None, "a paused output is never the revision's finished output"
+
+    io.save_error = None
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert io.classified == 1, "the classification already paid for is saved, not bought again"
+    assert len(io.saved) == 1
+    assert paused.paused_output
+    done = h.state(job)
+    assert done.status is ProgressStatus.COMPLETED and done.output
+    assert (done.paused_output, done.paused_fingerprint) == (None, None), "dropped once the run completes"
+
+
+async def _paused_on_the_state(h: _BudgetHarness, job: StageJob, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    assert h.state(job).paused_output == "kept-classification"
+    resume = AsyncMock(return_value=StageResult(outcome=StageOutcome.COMPLETED, output="done"))
+    h.stage.resume_paused = resume  # type: ignore[attr-defined]
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(3_600_000)
+    return resume
+
+
+@pytest.mark.asyncio
+async def test_an_output_kept_on_the_state_is_not_used_once_the_fingerprint_changed(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    h.stage.config = "model-b"
+    await h.deliver(job)
+    assert h.stage.runs == 2 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_forced_run_drops_the_output_kept_on_the_state(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="busy")
+    with pytest.raises(StageRetry):
+        await h.deliver(job.model_copy(update={"force": True}))
+    assert h.stage.runs == 2 and h.state(job).paused_output is None, "a later unforced run must not pick it up"
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert h.stage.runs == 3 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_an_output_kept_on_the_state_is_not_used_for_another_record(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Identical content shares a pause budget; the state is one record revision's own."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    twin = _job(virtual_record_id="vr-twin", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    h.seed(twin)
+    await h.deliver(twin)
+    assert h.stage.runs == 2 and resume.await_count == 0
+    assert h.state(job).paused_output == "kept-classification"
+
+
+@pytest.mark.asyncio
+async def test_a_pause_the_budget_store_saves_keeps_nothing_on_the_state(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is the usual place: once it can be written again, the copy an earlier pause left on the state goes."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    budget = await h.pause_state(job)
+    assert budget is not None and budget.kept_output == "kept-classification"
+    assert (h.state(job).paused_output, h.state(job).paused_fingerprint) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_leaves_the_output_kept_on_the_state_for_the_next_run(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = StageResult(outcome=StageOutcome.RETRY, reason="the record is busy")
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    resume.return_value = StageResult(outcome=StageOutcome.COMPLETED, output="done")
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert h.stage.runs == 1 and resume.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_pause_with_no_output_leaves_the_one_on_the_state_while_the_store_is_down(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = _store_pause(output=None)
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    assert h.state(job).paused_output == "kept-classification"

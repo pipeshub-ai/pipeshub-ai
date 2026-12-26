@@ -197,7 +197,7 @@ def check(api: FakeBoxApi, db: FakeBoxRecordsDb, pipeshub: list[str], scope: Sco
     kept = {i for i in api.items if scope.keeps(api, i)}
     declared = {i for i in api.items if i not in kept and scope.seer_placed(api, i, pipeshub)}
     if not held:
-        out = {i for i in db.records if i not in kept and i not in declared and i in api.items
+        out = {i for i in db.records if db.live(i) and i not in kept and i not in declared and i in api.items
                and not (silent_changes and unreadable_for_the_app(api, db, i))}
         if out:
             problems.append(f"{stage}: stored out of scope {sorted(out)}")

@@ -16,11 +16,13 @@ from urllib.parse import quote
 
 from app.config.constants.arangodb import CollectionNames
 from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.notification.notification_service import event_is_live
 from app.services.notification.types import (
     NotificationOrigin,
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .access import (
@@ -37,6 +39,8 @@ if TYPE_CHECKING:
     from app.services.notification.notification_service import NotificationService
 
     from .models import Actor
+
+_SHARE_EMAIL = "artifact.sharedEmail"
 
 logger = logging.getLogger(__name__)
 
@@ -144,11 +148,12 @@ class ArtifactSharingService:
     async def unshare(self, actor: Actor, artifact_id: str, user_ids: list[str]) -> int:
         """Take back direct shares only. The owner's edge is never touched, and a
         reader a shared conversation also covers keeps that conversation's grant."""
-        await self._authorize(actor, artifact_id)
+        artifact_name, _ = await self._authorize(actor, artifact_id)
         if len(user_ids) > MAX_SHARE_TARGETS:
             raise InvalidShareTargetError(f"At most {MAX_SHARE_TARGETS} users per request")
         now = get_epoch_timestamp_in_ms()
         to_delete: list[dict[str, str]] = []
+        lost_access: list[str] = []
         to_keep_for_chat: list[dict[str, Any]] = []
         for user_id in dict.fromkeys(user_ids):
             user = await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=actor.org_id)
@@ -170,6 +175,7 @@ class ArtifactSharingService:
                     )
                 )
             else:
+                lost_access.append(user_id)
                 to_delete.append(
                     {
                         "from_id": user_key,
@@ -184,7 +190,44 @@ class ArtifactSharingService:
             await self._graph.batch_delete_edges(to_delete, CollectionNames.PERMISSION.value)
         if to_keep_for_chat or to_delete:
             await notify_principals_changed(actor.org_id, user_ids=user_ids)  # a narrowing PERMISSION write
+        if lost_access and self._notifications:
+            # A reader a shared chat still covers can still open it, so only those who lost it are told.
+            await self._notifications.publish_notification(
+                org_id=actor.org_id,
+                origin=NotificationOrigin.AI,
+                type=NotificationType.ARTIFACT_UNSHARED,
+                severity=NotificationSeverity.INFO,
+                title="An artifact is no longer shared with you",
+                message=artifact_name or "An artifact",
+                recipient_user_ids=lost_access,
+            )
         return len(to_keep_for_chat) + len(to_delete)
+
+    async def audience_before_delete(self, actor: Actor, artifact_id: str) -> tuple[str, list[str]]:
+        """The artifact's name and who it was shared with, read while it still exists. Never raises, and reads
+        nothing while the notice is off."""
+        if not self._notifications or not event_is_live(NotificationType.ARTIFACT_DELETED.value, shadow=False):
+            return "", []
+        try:
+            name, _ = await self._authorize(actor, artifact_id)
+            members = await self.list_members(actor, artifact_id)
+        except Exception as exc:  # the delete decides for itself what to refuse
+            log_failure(logger, "artifact.delete_audience_failed", exc, include_error_text=False, artifact_id=artifact_id)
+            return "", []
+        return name, [m["userId"] for m in members if m["userId"] != actor.user_id]
+
+    async def notify_deleted(self, actor: Actor, artifact_name: str, recipients: list[str]) -> None:
+        if not self._notifications or not recipients:
+            return
+        await self._notifications.publish_notification(
+            org_id=actor.org_id,
+            origin=NotificationOrigin.AI,
+            type=NotificationType.ARTIFACT_DELETED,
+            severity=NotificationSeverity.INFO,
+            title="A shared artifact was deleted",
+            message=f"{artifact_name or 'An artifact'} was deleted by its owner.",
+            recipient_user_ids=recipients,
+        )
 
     async def _authorize(self, actor: Actor, artifact_id: str) -> tuple[str, int]:
         """Only the owner manages sharing, and only of an artifact the gallery
@@ -243,4 +286,6 @@ class ArtifactSharingService:
             payload={"artifactId": artifact_id},
             redirect_link=f"/artifacts/?tab=shared&artifactId={quote(artifact_id, safe='')}",
             recipient_user_ids=recipients,
+            # The inbox notice is long live; its email is new and has its own switch.
+            email_template=_SHARE_EMAIL if event_is_live(_SHARE_EMAIL, shadow=False) else None,
         )

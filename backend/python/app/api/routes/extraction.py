@@ -43,10 +43,21 @@ from app.services.extraction.client import BUDGET_REFUSED_CODE
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import JobTrace, llm_job
 from app.services.messaging.error_classifier import is_budget_refusal
+from app.services.model_identity.errors import (
+    MODEL_ACCESS_DENIED_CODE,
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    watch_refusals,
+)
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.utils.env_utils import env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -203,6 +214,7 @@ async def classify(
     org_id = service_token_org(claims, body.org_id)
     document_extraction = request.app.state.document_extraction
     trace: JobTrace | None = None
+    refusals: list[GatewayPolicyError] = []
     replay = await _refuse_replay(body.job_key, body.request_id)
     if replay is not None:
         return replay
@@ -216,7 +228,10 @@ async def classify(
                 config_service=_config_service(request),
             ):
                 try:
-                    with llm_job(body.job_key or "", allowance=body.send_allowance) as trace:
+                    with (
+                        llm_job(body.job_key or "", allowance=body.send_allowance) as trace,
+                        watch_refusals() as refusals,
+                    ):
                         metadata = await document_extraction.classify(
                             blocks=body.block_container.blocks,
                             org_id=org_id,
@@ -228,10 +243,11 @@ async def classify(
                 except (LLMUnavailableError, ExtractionLLMError) as exc:
                     # Logged here, while the call scope still binds the org; the handlers below answer. A refusal by
                     # an open breaker sent nothing: every paused job meets it on every wake, so it is not news.
+                    cls = extraction_error_class(exc) or classify_error(exc)
                     log_failure(
-                        logger, "document_classify.failed", exc, include_error_text=False,
-                        error_class=extraction_error_class(exc),
-                        level=None if getattr(exc, "sent", True) else logging.DEBUG,
+                        logger, "document_classify.failed", exc, include_error_text=False, error_class=cls,
+                        # A refused customer key alerts once an hour per org (model_key_level).
+                        level=model_key_level(cls) if getattr(exc, "sent", True) else logging.DEBUG,
                     )
                     raise
                 except AISettingsUnavailableError as exc:
@@ -264,14 +280,17 @@ async def classify(
                     success=False,
                     error=str(exc),
                     # A call the gateway refused for budget is not retried per delivery: the caller parks the job.
-                    error_code=BUDGET_REFUSED_CODE if is_budget_refusal(exc) else exc.code,
+                    # One refused for model access is named, so the caller's stage fails instead of retrying it.
+                    error_code=BUDGET_REFUSED_CODE if is_budget_refusal(exc)
+                    else MODEL_ACCESS_DENIED_CODE if any(r.kind is GatewayPolicyKind.MODEL_ACCESS for r in refusals)
+                    else exc.code,
                     usage=_usage_of(trace),
                 ).model_dump(),
             )
         except NonRetryableError as exc:
             # Not a 5xx: the client resends those, and this would refuse the
             # whole document again.
-            logger.warning("Classification for org '%s' was refused: %s", org_id, exc)
+            logger.warning("Classification for org '%s' was refused: %s", org_id, error_text(exc))
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 content=ClassifyResponse(success=False, error=str(exc), usage=_usage_of(trace)).model_dump(),

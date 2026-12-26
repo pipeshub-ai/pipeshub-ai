@@ -30,16 +30,26 @@ class TestSkillsManagerConfig:
     def test_env_overrides(self) -> None:
         from app.agents.agent_loop.skills.manager_factory import skills_manager_config
         with patch.dict(os.environ, {
-            "PIPESHUB_SKILLS_AUTO_APPROVE": "true",
             "PIPESHUB_SKILLS_WRITE_APPROVAL": "false",
             "PIPESHUB_SKILLS_LEARNING_ENABLED": "true",
             "PIPESHUB_SKILLS_CATALOG_RENDER_LIMIT": "100",
         }):
             config = skills_manager_config()
-        assert config.auto_approve is True
         assert config.write_approval is False
         assert config.learning_enabled is True
         assert config.catalog_render_limit == 100
+
+    def test_auto_approve_flag_is_ignored_and_logged_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The product never auto-approves a learned skill, whatever the operator set."""
+        from app.agents.agent_loop.skills import manager_factory
+        from app.utils import logging_fields
+        logging_fields._log_once_last.pop("skills.auto_approve_ignored", None)
+        with patch.dict(os.environ, {"PIPESHUB_SKILLS_AUTO_APPROVE": "true", "PIPESHUB_SKILLS_WRITE_APPROVAL": "false"}):
+            with caplog.at_level("WARNING", logger=manager_factory.logger.name):
+                first = manager_factory.skills_manager_config()
+                second = manager_factory.skills_manager_config()
+        assert first.auto_approve is False and second.auto_approve is False
+        assert [r.getMessage() for r in caplog.records].count("skills.auto_approve_ignored") == 1
 
 
 class TestBuildGovernor:
@@ -52,14 +62,17 @@ class TestBuildGovernor:
         gov = build_governor(config, graph_provider=None, org_id="o", user_id="u")
         assert isinstance(gov, ManualReviewGovernor)
 
-    def test_auto_approve_governor(self) -> None:
+    @pytest.mark.parametrize("write_approval", [True, False])
+    def test_never_auto_approves(self, write_approval: bool) -> None:
+        """Even a config asking for auto-approval with write approval off gets manual review."""
         from app.agent_loop_lib.modules.providers.skills.governor import (
-            AutoApproveGovernor,
+            ManualReviewGovernor,
         )
         from app.agents.agent_loop.skills.manager_factory import build_governor
-        config = SkillManagerConfig(auto_approve=True, write_approval=False)
-        gov = build_governor(config, graph_provider=None, org_id="o", user_id="u")
-        assert isinstance(gov, AutoApproveGovernor)
+        config = SkillManagerConfig(auto_approve=True, write_approval=write_approval)
+        assert isinstance(build_governor(config, graph_provider=None, org_id="o", user_id="u"), ManualReviewGovernor)
+        audited = build_governor(config, graph_provider=MagicMock(), org_id="o", user_id="u")
+        assert isinstance(audited._delegate, ManualReviewGovernor)
 
     def test_audit_governor_wraps_when_graph_provider_present(self) -> None:
         from app.agents.agent_loop.skills.audit_governor import AuditGovernor
@@ -292,6 +305,8 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
+        teams = {"key-u": [{"teamId": "ops", "role": "MEMBER"}], "key-owner": [{"teamId": "leads", "role": "OWNER"}]}
+        graph.get_user_team_roles = AsyncMock(side_effect=lambda key, _org: teams[key])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=["team-playbook"],
@@ -304,8 +319,10 @@ class TestBuildRuntimeSkillManager:
         # Stamped by the graph user key, the kind a skill's `createdBy` holds; the account id only matches a
         # skill an earlier run stamped with it, and only once no user holds it as a key.
         assert args[2] == "key-u"
-        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"])
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"], teams=["ops"])
         assert kwargs["account_id"] == "u"
+        # The run's writes are the model's: it changes no shared skill.
+        assert kwargs["run_writes"] is True
 
     @pytest.mark.asyncio
     async def test_a_key_from_the_request_is_used_only_when_it_is_the_callers_user_in_this_org(self) -> None:
@@ -340,6 +357,7 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: {**_USERS, "u": {"_key": "u", "orgId": "o"}}.get(key))
+        graph.get_user_team_roles = AsyncMock(return_value=[])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=None,
@@ -350,7 +368,7 @@ class TestBuildRuntimeSkillManager:
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
         assert args[2] == "key-u"
-        assert kwargs["visibility"] == SkillVisibility.of(["key-u"])
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u"], teams=[])
         assert kwargs["account_id"] is None
 
     @pytest.mark.asyncio
@@ -374,7 +392,7 @@ class TestBuildRuntimeSkillManager:
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
         assert args[2] == ""
-        assert kwargs["visibility"] == SkillVisibility.of([])
+        assert kwargs["visibility"] == SkillVisibility.of([], teams=[])
         assert kwargs["account_id"] is None
 
 
@@ -491,7 +509,7 @@ class TestBuildManagerInternal:
         args, kwargs = mock_store.call_args
         assert args == (gp, "org", "user")
         assert kwargs == {
-            "visibility": SkillVisibility.of(["creator-scope"]), "rights": None, "provenance": None,
+            "visibility": SkillVisibility.of(["creator-scope"]), "provenance": None,
             "also_visible": frozenset(), "origins": None, "own_skills": True,
             "is_admin": False, "reserved_names": _reserved_skill_names,
         }

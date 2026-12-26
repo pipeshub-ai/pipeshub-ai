@@ -30,6 +30,7 @@ import {
   isValidDesktopState,
 } from '../services/samlDesktopHandoff.service';
 import { ValidationMiddleware } from '../../../../libs/middlewares/validation.middleware';
+import { routerBuiltOnFirstUse } from '../../../../libs/http/serving-router';
 import {
   SamlController,
   SamlRequestContext,
@@ -71,15 +72,13 @@ import { getUserRepository } from '../../../../libs/repositories/user';
 import type { UserDto } from '../../../../libs/repositories/user/types';
 import { orgLifecycle } from '../../../../libs/org-lifecycle';
 import { IamService } from '../../../../modules/auth/services/iam.service';
-import {
-  domainFromEmail,
-  recordEvent,
-} from '../../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../../libs/platform-events';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../../../../modules/configuration_manager/config/config';
 import { configPaths } from '../../../../modules/configuration_manager/paths/paths';
 import { auditedConfigStore } from '../../../../modules/configuration_manager/utils/config-audit';
+import { replaceConfig } from '../../../../libs/secrets/updateConfig';
 import { deriveNameFromEmail } from '../../../../utils/generic-functions';
 import type { ICacheService } from '../../../../libs/services/cache/cacheService.interface';
 
@@ -106,9 +105,9 @@ export const SAML_ERROR_CODES: readonly string[] = [
 export const samlErrorCode = (code: string): string =>
   SAML_ERROR_CODES.includes(code) ? code : 'unknown';
 
-/** What every SAML route answers while the licence key does not cover SSO. */
+/** What every SAML route answers while the licence does not cover SSO, or too many users have turned it off. */
 export const SAML_NOT_AVAILABLE =
-  'SAML single sign-on is not available: the license key here does not cover SSO. Sign in another way, or ask an admin to enter a license key that covers it.';
+  'SAML single sign-on is not available: the license here does not cover it, or this installation has more users than its license covers. Sign in another way, or ask an admin to check the License page.';
 
 /** Refuses the request while the edition's sign-in gate holds SAML back; the saved settings stay as they are. */
 export const requireSamlAvailable = async (
@@ -539,13 +538,12 @@ export function createSamlRouter(container: Container): Router {
           throw error;
         });
         const isFirstLogin = !user.hasLoggedIn;
-        recordEvent('login', {
+        emitPlatformEvent('user.signed_in', {
           orgId,
           userId: user._id,
           email: user.email,
-          domain: domainFromEmail(user.email),
-          first_login: isFirstLogin,
-          auth_method: AuthMethodType.SAML_SSO,
+          firstSignIn: isFirstLogin,
+          authMethod: AuthMethodType.SAML_SSO,
         });
         if (isFirstLogin) {
           await container
@@ -725,18 +723,14 @@ export function createSamlConfigRouter(container: Container): Router {
         const body = req.body as z.input<typeof ssoConfigSchema>['body'];
         const { entryPoint, emailKey, enableJit, samlPlatform } = body;
         const certificate = cleanCertificate(body.certificate);
-        await adminStore.set<string>(
-          configPaths.auth.sso,
-          encryption().encrypt(
-            JSON.stringify({
-              certificate,
-              entryPoint,
-              emailKey,
-              enableJit: enableJit ?? true,
-              samlPlatform,
-            }),
-          ),
-        );
+        // A stored value that cannot be read answers 503 instead of being replaced (an admin's explicit replace aside).
+        await replaceConfig(adminStore, encryption(), configPaths.auth.sso, {
+          certificate,
+          entryPoint,
+          emailKey,
+          enableJit: enableJit ?? true,
+          samlPlatform,
+        });
         // Every API process reads the settings per request, so nothing is reloaded here.
         res.status(200).json({ message: 'Sso config created successfully' });
       } catch (error) {
@@ -778,23 +772,12 @@ export function mountSaml(
       .inSingletonScope();
   }
   // Built on the first request, so mounting needs nothing from the container yet.
-  const lazy = (build: () => Router): RequestHandler => {
-    let router: Router | undefined;
-    return (req, res, next) => {
-      try {
-        router ??= build();
-        void router(req, res, next);
-      } catch (error) {
-        next(error);
-      }
-    };
-  };
   app.use(
     '/api/v1/saml',
-    lazy(() => createSamlRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlRouter(container)),
   );
   app.use(
     '/api/v1/configurationManager',
-    lazy(() => createSamlConfigRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlConfigRouter(container)),
   );
 }

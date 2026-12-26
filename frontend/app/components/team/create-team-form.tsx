@@ -8,7 +8,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { Box, Flex, Text, Badge, Button } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { fieldErrorsOf, getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -156,9 +156,8 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
       setSelectedUserIds((prev) => prev.filter((id) => id !== userId));
     }, []);
 
-    // Lock a newly-selected user's role to the current defaultRole so later
-    // default-role changes don't silently retarget them. Only "Apply to all"
-    // re-applies the default to users already picked.
+    // A newly-selected user takes the role last chosen under "Apply to all"
+    // (Reader at first); a later per-person change stays theirs.
     const handleSelectionChange = useCallback(
       (ids: string[]) => {
         const prevSet = new Set(selectedUserIds);
@@ -177,15 +176,16 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
       [defaultRole, selectedUserIds]
     );
 
-    const applyRoleToAll = useCallback(() => {
+    const applyRoleToAll = useCallback((role: TeamMemberRole) => {
+      setDefaultRole(role);
       setMemberRoles((prev) => {
         const next: Record<string, TeamMemberRole> = { ...prev };
         selectedUserIds.forEach((id) => {
-          next[id] = defaultRole;
+          next[id] = role;
         });
         return next;
       });
-    }, [selectedUserIds, defaultRole]);
+    }, [selectedUserIds]);
 
     const handleSubmit = useCallback(async () => {
       if (!isFormValid || isSubmitting) return;
@@ -304,45 +304,11 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
           />
         </FormField>
 
-        {/* Add Members */}
+        {/* Add Members: search to add; the people chosen are listed once, below, each with a role */}
         <Flex direction="column" gap="2">
-          <Flex align="center" justify="between">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.teams.create.addUsersLabel', 'Add Members')}
-            </Text>
-            <Badge variant="soft" color="gray" size="1">
-              {t('workspace.common.selected', {
-                count: selectedUserIds.length,
-                defaultValue: '{{count}} Selected',
-              })}
-            </Badge>
-          </Flex>
-
-          {/* Compact inline: Default Role + Apply to all — sits above the
-              search so the dropdown expansion doesn't push these controls
-              out of view. */}
-          <Flex align="center" justify="between" gap="2" wrap="wrap">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.teams.create.roleLabel', 'Default Role')}
-            </Text>
-            <Flex align="center" gap="2">
-              <RoleDropdownMenu
-                role={defaultRole}
-                onRoleChange={(r) => setDefaultRole(r as TeamMemberRole)}
-                labels={TEAM_ROLE_LABELS}
-              />
-              <Button
-                variant="outline"
-                color="gray"
-                size="1"
-                onClick={applyRoleToAll}
-                disabled={selectedUserIds.length === 0}
-              >
-                {t('workspace.teams.create.applyToAll', 'Apply to all')}
-              </Button>
-            </Flex>
-          </Flex>
-
+          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {t('workspace.teams.create.addUsersLabel', 'Add Members')}
+          </Text>
           <SearchableCheckboxDropdown
             options={userOptions}
             selectedIds={selectedUserIds}
@@ -353,6 +319,7 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
             )}
             emptyText={t('workspace.common.noUsersAvailable', 'No users available')}
             showAvatar
+            hideChips
             onSearch={handleUserSearch}
             onLoadMore={handleUserLoadMore}
             isLoadingMore={userFilterLoading}
@@ -360,19 +327,41 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
           />
         </Flex>
 
-        {/* Selected members with per-row role (compact) */}
         {selectedUsersOrdered.length > 0 && (
-          <Flex direction="column" gap="2">
-            <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.teams.create.memberRoles', 'Member Roles')}
-            </Text>
+          <Flex
+            direction="column"
+            style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', overflow: 'hidden' }}
+          >
+            {/* One role for everyone, set from the list's own header: it also becomes the role of people added next. */}
+            <Flex
+              align="center"
+              justify="between"
+              gap="2"
+              style={{ padding: '6px 8px 6px 12px', backgroundColor: 'var(--olive-3)' }}
+            >
+              <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+                {t('workspace.common.selected', {
+                  count: selectedUserIds.length,
+                  defaultValue: '{{count}} Selected',
+                })}
+              </Text>
+              <Flex align="center" gap="2">
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  {t('workspace.teams.create.applyToAll', 'Apply to all')}
+                </Text>
+                <RoleDropdownMenu
+                  role={defaultRole}
+                  onRoleChange={(r) => applyRoleToAll(r as TeamMemberRole)}
+                  labels={TEAM_ROLE_LABELS}
+                />
+              </Flex>
+            </Flex>
             <Flex
               direction="column"
-              gap="1"
               className="team-member-scroll-area"
-              style={{ maxHeight: 220, overflowY: 'auto', paddingRight: 4 }}
+              style={{ maxHeight: 260, overflowY: 'auto' }}
             >
-              {selectedUsersOrdered.map((user) => {
+              {selectedUsersOrdered.map((user, i) => {
                 const currentRole = memberRoles[user.id] ?? defaultRole;
                 return (
                   <Flex
@@ -380,7 +369,10 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
                     align="center"
                     justify="between"
                     gap="2"
-                    style={{ padding: '2px 0' }}
+                    style={{
+                      padding: '8px 8px 8px 12px',
+                      borderTop: i === 0 ? undefined : '1px solid var(--olive-3)',
+                    }}
                   >
                     <Box style={{ flex: 1, minWidth: 0 }}>
                       <AvatarCell

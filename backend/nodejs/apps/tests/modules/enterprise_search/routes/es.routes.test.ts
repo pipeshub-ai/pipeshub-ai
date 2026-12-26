@@ -7,14 +7,18 @@ import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware
 import { turnDeps } from '../helpers/turn-deps'
 import { markingGuards } from '../helpers/guarded-chat'
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types'
+import { keepChatScopeForMcp } from '../../../../src/modules/enterprise_search/utils/mcp-chat-scope'
 import { guardMarkOf } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-guards'
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import {
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_RUN_STREAMS,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from '../../../../src/modules/agent-harness/composition'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { useRunClaims } from '../../../../src/modules/enterprise_search/utils/run-claim'
 import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck'
 
 describe('Enterprise Search Routes', () => {
@@ -56,6 +60,17 @@ describe('Enterprise Search Routes', () => {
     bare.bind<AppConfig>('AppConfig').toConstantValue(mockAppConfig as any)
     expect(() => createConversationalRouter(bare)).to.throw()
     expect(() => createAgentConversationalRouter(bare)).to.throw()
+  })
+
+  it("gives the harness its checks of a person's own answers, and keeps one bound before it", () => {
+    createConversationalRouter(container)
+    expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.be.a('function')
+    expect(container.get(AGENT_HARNESS_OWN_ANSWER_CHECK)).to.be.a('function')
+
+    const bound = async () => null
+    container.rebind(AGENT_HARNESS_SENDER_HISTORY_CHECK).toConstantValue(bound)
+    createConversationalRouter(container)
+    expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.equal(bound)
   })
 
   it('should return a valid Express router', () => {
@@ -817,6 +832,27 @@ describe('Enterprise Search Routes', () => {
       }
     })
 
+    it('every public turn route refuses a runId that was already sent, before anything is stored', async () => {
+      const turns = { conversation: ['/create', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'],
+        agent: ['', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'].map((p) => `/:agentKey/conversations${p}`) }
+      useRunClaims({ setIfAbsent: () => Promise.resolve(false) } as never)
+      try {
+        for (const [router, paths] of [
+          [createConversationalRouter(container), turns.conversation],
+          [createAgentConversationalRouter(container), turns.agent],
+        ] as const) {
+          for (const path of paths) {
+            const layer: any = router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)
+            const next = sinon.stub()
+            await layer.route.stack.at(-1).handle({ user: { orgId: 'o', userId: 'u' }, params: {}, body: { query: 'q', runId: 'r' } }, {}, next)
+            expect(next.firstCall?.args[0]?.statusCode, path).to.equal(409)
+          }
+        }
+      } finally {
+        useRunClaims(undefined)
+      }
+    })
+
     it('agent router validates the non-streaming chat routes like their streaming twins', () => {
       const router = createAgentConversationalRouter(container)
       const routes = router.stack
@@ -827,11 +863,13 @@ describe('Enterprise Search Routes', () => {
       // an existing conversation also passes the role guard (SS0). The streaming twin also has the durable
       // surface-run layer and the legacy turn metrics before its handler (C-5, DUR3), and the /command expansion (SLASH1).
       // The conversation guards add caller() to a create, and authorize() and runLease() to a follow-up.
+      // Every agent turn checks a chat model is set up right after validation (424 SETUP_REQUIRED).
+      // A follow-up's streaming twin also keeps the chat's sources for the MCP chat tool (`guard` counts it again).
       for (const [path, guard, historyGuard, conversationGuards] of [['/:agentKey/conversations', 0, 1, 1], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2]] as const) {
         const nonStreaming = routes.find((r: any) => r.path === path && r.methods.post)
         const streaming = routes.find((r: any) => r.path === `${path}/stream` && r.methods.post)
-        expect(nonStreaming?.stack.length, path).to.equal(4 + guard + historyGuard + conversationGuards)
-        expect(streaming?.stack.length, path).to.equal(7 + guard + historyGuard + conversationGuards)
+        expect(nonStreaming?.stack.length, path).to.equal(5 + guard + historyGuard + conversationGuards)
+        expect(streaming?.stack.length, path).to.equal(8 + 2 * guard + historyGuard + conversationGuards)
       }
     })
 
@@ -1243,6 +1281,20 @@ describe('Enterprise Search Routes - handler coverage', () => {
       expect(layer, path).to.exist
       return layer.route.stack.map((s: any) => s.handle)
     }
+
+    it('a follow-up keeps the sources of the chat for the MCP chat tool before the turn is admitted', () => {
+      for (const [router, path] of [
+        [createConversationalRouter(container), '/:conversationId/messages/stream'],
+        [createAgentConversationalRouter(container), '/:agentKey/conversations/:conversationId/messages/stream'],
+      ] as const) {
+        const handlers = routeHandlers(router, path).filter((handler) => guardMarkOf(handler as never) === undefined)
+        // The surface run's place is as in the cases below.
+        const ownerOnly = handlers[handlers.length - 3]?.name === 'refuseNonOwnerTurn'
+        const keeps = handlers.indexOf(keepChatScopeForMcp as never)
+        expect(keeps, path).to.be.greaterThan(0)
+        expect(keeps, path).to.be.lessThan(handlers.length - (ownerOnly ? 4 : 3))
+      }
+    })
 
     const cases: Array<[string, 'chat' | 'agent', string, 'mcp' | 'slack']> = [
       ['chat', 'chat', '/stream', 'mcp'],

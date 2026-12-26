@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from app.core.envelope import ctx_of
 from app.core.org_context import bind_optional
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -84,7 +85,7 @@ async def notify_abandoned(
         logger.error(
             "Failed to record abandonment of a message (%s): %s",
             reason,
-            e,
+            error_text(e),
             exc_info=True,
         )
 

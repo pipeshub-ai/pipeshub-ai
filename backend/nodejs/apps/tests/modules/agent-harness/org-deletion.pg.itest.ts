@@ -26,6 +26,7 @@ import {
 } from '../../../src/libs/repositories/agent-harness/principal-erasure/pg';
 import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
+import { PgWorkspaceRepository } from '../../../src/libs/repositories/agent-harness/workspace/pg';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import { usePgIdentityRepositories } from './support/harness-pg-identity';
 import { PgStack, boundStore, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg, transactAs } from './support/harness-pg';
@@ -123,7 +124,8 @@ for (const bin of pgBins()) {
 
     describe('the deletion service on PostgreSQL', () => {
       beforeEach(() => resetHarnessPg(stack));
-      const service = () => new PrincipalDeletionService(new PgPrincipalErasureJobs(), new PgErasureJobStore(), inPgDurableTransaction);
+      const service = () =>
+        new PrincipalDeletionService(new PgPrincipalErasureJobs(), new PgErasureJobStore(), inPgDurableTransaction, new PgWorkspaceRepository());
 
       it("CLEANUP-G2: a deleted user's private conversation is erased, the shared one moves to the earliest admin, in one unit with the job", async () => {
         const org = await seedOrg();
@@ -152,6 +154,12 @@ for (const bin of pgBins()) {
         expect(await boundStore(new PgErasureJobStore()).find(org, own)).to.deep.include({ reason: 'user_delete', status: 'pending' });
         const [job] = (await boundStore(new PgPrincipalErasureJobs()).due(Number.MAX_SAFE_INTEGER, 10)).filter((j) => j.orgId === org);
         expect(job).to.deep.include({ kind: 'user', userId: leaving, transfers: [{ sessionId: shared, to: admin }] });
+        const roots = await sql<{ workspace_id: string; doc: { retired?: boolean; principal?: string; revision: number } }>(
+          `SELECT workspace_id, doc FROM harness.workspace_heads WHERE org_id = $1 ORDER BY workspace_id`,
+          [org],
+        );
+        expect(roots.map((r) => r.workspace_id), 'only the moved conversation is retired').to.deep.equal([`ws:${shared}`]);
+        expect(roots[0]!.doc).to.deep.include({ retired: true, principal: admin, revision: 0 });
       });
     });
 
@@ -194,7 +202,9 @@ for (const bin of pgBins()) {
           JSON.stringify({ orgFilter: null, orgs: [{ orgId: mine }, { orgId: theirs }] }),
         ]);
         const counts = await boundStore(new PgOrgData()).eraseStores(mine);
-        expect(counts).to.deep.include({ session_events: 1, session_erasures: 1, chat_sessions: 1, chat_messages: 1, notifications: 1, outbox: 1 });
+        // outbox: the delivered dispatch, and the conversation's two change rows, still pending: its first message's, and its
+        // discard's (this erasure discards it before it erases the org's change rows).
+        expect(counts).to.deep.include({ session_events: 1, session_erasures: 1, chat_sessions: 1, chat_messages: 1, notifications: 1, outbox: 3 });
         for (const table of Object.keys(PG_ORG_TABLE_COVERAGE).filter((t) => PG_ORG_TABLE_COVERAGE[t] === 'org_stores')) {
           const [row] = await sql<{ n: number }>(`SELECT count(*)::int AS n FROM harness.${table} WHERE org_id = $1`, [mine]);
           expect(row!.n, table).to.equal(0);
@@ -205,9 +215,14 @@ for (const bin of pgBins()) {
         expect(await sql(`SELECT 1 FROM harness.session_erasures WHERE org_id = $1`, [theirs])).to.have.length(1);
         expect(await sql(`SELECT 1 FROM platform.notifications WHERE org_id = $1`, [mine])).to.deep.equal([]);
         expect(await sql(`SELECT 1 FROM platform.notifications WHERE org_id = $1`, [theirs])).to.have.length(1);
-        // WP114-FU-OUTBOX: the org's delivered events go; its own deletion event, still on its way, is left to go out.
+        // WP114-FU-OUTBOX: the org's delivered events go; its own deletion event, still on its way, is left to go out. Its
+        // conversation change rows go whatever their state: they name only the org's own conversations.
         expect(await sql(`SELECT msg_key FROM platform.outbox WHERE org_id = $1`, [mine])).to.deep.equal([{ msg_key: 'orgDeleted' }]);
-        expect(await sql(`SELECT 1 FROM platform.outbox WHERE org_id = $1`, [theirs])).to.have.length(2);
+        expect(await sql(`SELECT topic FROM platform.outbox WHERE org_id = $1 ORDER BY topic`, [theirs])).to.deep.equal([
+          { topic: 'agent-run-events' },
+          { topic: 'conversation-changes' },
+          { topic: 'entity-events' },
+        ]);
         const plans = await sql<{ digest: string; doc: { orgs: Array<{ orgId: string }> } }>(
           `SELECT digest, doc FROM harness.erasure_backfill_plans ORDER BY digest`,
         );

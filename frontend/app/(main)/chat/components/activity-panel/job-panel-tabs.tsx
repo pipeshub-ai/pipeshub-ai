@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Badge, Box, Button, Flex, Separator, Spinner, Tabs, Text } from '@radix-ui/themes';
+import { Badge, Box, Button, Flex, Separator, Tabs, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -31,6 +31,8 @@ import { StepList } from './step-row';
 import { useFollowTail } from './use-follow-tail';
 import type { PanelJob } from './use-panel-job';
 import { WorkspaceTree } from './workspace-tree';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 /** Phone hit areas: 44 px (frontend/CLAUDE.md). */
 const TOUCH_HEIGHT = 44;
@@ -140,7 +142,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
   const loading = connection !== 'unavailable' && !view;
   const pending = (): React.ReactNode => {
     if (connection === 'unavailable') return <Nothing text={t('activityPanel.unavailable')} testId="activity-unavailable" />;
-    if (loading) return <Spinner size="1" />;
+    if (loading) return <ListSkeleton variant="two-line" count={3} />;
     return null;
   };
   const commandCount = view ? view.commands.length + view.omittedCommands : 0;
@@ -153,7 +155,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
       data-testid="job-panel-body"
       style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
     >
-      <Tabs.List aria-label={t('jobPanel.sections')} size="2" data-testid="job-panel-tabs" style={{ flexShrink: 0, margin: phone ? 0 : '0 var(--space-4)' }}>
+      <AnimatedTabsList aria-label={t('jobPanel.sections')} size="2" data-testid="job-panel-tabs" style={{ flexShrink: 0, margin: phone ? 0 : '0 var(--space-4)' }}>
         {sections.map((section) => (
           <Tabs.Trigger key={section} value={section} ref={tabRefs[section]} style={phone ? { minHeight: TOUCH_HEIGHT, flex: 1 } : undefined}>
             {tabTitle(t, section)}
@@ -168,7 +170,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
             ) : null}
           </Tabs.Trigger>
         ))}
-      </Tabs.List>
+      </AnimatedTabsList>
 
       <Pane value="brief" shown={current === 'brief'} phone={phone}>
         <Flex direction="column" gap="4" data-testid="job-panel-brief">

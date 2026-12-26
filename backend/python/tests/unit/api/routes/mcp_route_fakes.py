@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
+from tests.support.config_double import bridge_cas_class
+
 
 class FakeConfigService:
     """In-memory `ConfigurationService` stand-in that records writes and deletes."""
@@ -18,6 +20,9 @@ class FakeConfigService:
         self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False,  # noqa: ANN401
         keep_in_cache: bool = True, max_age_seconds: float | None = None,
     ) -> Any:  # noqa: ANN401
+        return self.data.get(key, default)
+
+    async def get_config_for_save(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
         return self.data.get(key, default)
 
     async def set_config(
@@ -44,6 +49,8 @@ class FakeConfigService:
 
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [key for key in self.data if key.startswith(prefix)]
+
+bridge_cas_class(FakeConfigService)
 
 
 def route_request(

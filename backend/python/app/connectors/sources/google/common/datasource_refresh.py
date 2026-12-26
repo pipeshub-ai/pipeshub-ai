@@ -18,6 +18,9 @@ from google.oauth2.credentials import Credentials
 
 from app.config.configuration_service import ConfigurationService
 from app.connectors.core.base.token_service.oauth_service import OAuthToken
+from app.connectors.core.base.token_service.refresh_store import (
+    store_refreshed_credentials,
+)
 from app.connectors.core.base.token_service.token_refresh_service import (
     connector_refresh_lock,
     connector_refresh_lock_key,
@@ -180,7 +183,12 @@ async def _save_refreshed_token(
     """Write a token refreshed in memory back to settings; the caller holds the connector's refresh lock."""
     updated = {**latest, "credentials": _credentials_to_save(latest.get("credentials") or {}, memory)}
     try:
-        saved = await config_service.set_config(config_path, updated)
+        # Only into the record whose credentials still hold the refresh token this refresh started from (a disconnect or a
+        # newer sign-in meanwhile is left as it is); "already": an earlier write of this refresh holds them.
+        outcome = await store_refreshed_credentials(
+            config_service, config_path, updated["credentials"], (latest.get("credentials") or {}).get("refresh_token"),
+        )
+        saved = outcome in ("stored", "already")
     except Exception as e:
         saved = False
         logger.warning(

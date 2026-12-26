@@ -5,6 +5,8 @@
  *   PG_TEST_BINS=… PG_TEST_PGBOUNCER=… PG_TEST_MIGRATE_PYTHON=… npm run test:pg-stores
  */
 import 'reflect-metadata';
+import sinon from 'sinon';
+import { Client } from 'pg';
 import { PgNotificationRepository } from '../../src/libs/repositories/notification/pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
 import { PgMailLogRepository } from '../../src/libs/repositories/mail-log/pg';
@@ -86,6 +88,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           repo: {
             append: (e, tx) => inOrg(OUTBOX_ORG, () => repo.append(e, tx)),
             claimNext: (o) => repo.claimNext(o),
+            claimBatch: (o, limit) => repo.claimBatch(o, limit),
+            markPublishedMany: (ids) => repo.markPublishedMany(ids),
             markPublished: (id) => repo.markPublished(id),
             markFailed: (id, f) => repo.markFailed(id, f),
             statusCounts: () => repo.statusCounts(),
@@ -93,8 +97,20 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
               repo.eraseDeliveredForOrg(orgId, limit),
             deleteAllForOrg: (orgId) => repo.deleteAllForOrg(orgId),
             countForOrg: (orgId) => repo.countForOrg(orgId),
+            appendMany: (events, tx) => inOrg(OUTBOX_ORG, () => repo.appendMany(events, tx)),
+            eraseTopicForOrg: (orgId, topic, limit) => repo.eraseTopicForOrg(orgId, topic, limit),
           },
           appendIn: (orgId, e) => inOrg(orgId, () => repo.append(e)),
+          countWrites: async (fn) => {
+            const spy = sinon.spy(Client.prototype, 'query');
+            try {
+              const out = await fn();
+              const writes = spy.getCalls().filter((c) => /^\s*(?:\/\*[^*]*\*\/\s*)?insert\b/i.test(String((c.args[0] as { text?: string } | string | undefined) && typeof c.args[0] === 'object' ? (c.args[0] as { text?: string }).text : c.args[0]))).length;
+              return { out, writes };
+            } finally {
+              spy.restore();
+            }
+          },
           uow: {
             run: <R>(
               fn: (tx: Tx) => Promise<R>,
@@ -102,6 +118,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             ) => uow.run(fn, { ...opts, org: OUTBOX_ORG }),
           },
           transactional: true,
+          wakesOnlyOnCommit: true,
           idPattern: /^\d+$/,
           mailLog: scoped(new PgMailLogRepository(), ledger),
           mailLogRows: () =>

@@ -18,6 +18,9 @@ export interface OrgEraseProgress {
   attempts?: number;
   zeroCheck?: OrgZeroCheck;
   erasedAt?: Date;
+  /** Final checks that failed, and when the next request may go (`markChecked`). */
+  residualChecks?: number;
+  retryAt?: Date;
 }
 
 export interface OrgZeroCheck {
@@ -38,8 +41,11 @@ export interface OrgEraseRepository {
   listUndeactivated(limit: number): Promise<DeletedOrg[]>;
   /** Records that the deactivation completed. */
   markDeactivated(orgId: string, at: Date): Promise<void>;
-  /** Deleted on or before `cutoff` and not erased by the `deleted` track; oldest delete first. */
-  listEraseDue(cutoff: Date, limit: number): Promise<DeletedOrg[]>;
+  /**
+   * Deleted on or before `cutoff`, not erased by the `deleted` track, and not waiting out a failed final check (its
+   * `retryAt` after `now`, the current time unless given); oldest delete first. Waiting ones are left out before `limit`, so they hold no slot.
+   */
+  listEraseDue(cutoff: Date, limit: number, now?: Date): Promise<DeletedOrg[]>;
   /** The track's progress (empty when it never started, or the organisation is unknown). */
   getProgress(orgId: string, track: OrgEraseTrack): Promise<OrgEraseProgress>;
   /** Asks again: stamps `requestedAt`, and counts an attempt when `retry`. */
@@ -50,14 +56,15 @@ export interface OrgEraseRepository {
     retry: boolean,
   ): Promise<void>;
   /**
-   * Stores the final check. Passed: stamps `erasedAt` and drops `scrub` from the tombstone. Failed: clears
-   * `requestedAt`, so the next step asks again.
+   * Stores the final check. Passed: stamps `erasedAt` and drops `scrub` from the tombstone. Failed: clears `requestedAt`,
+   * so the next step asks again; with `retryAt`, also counts a residual check and stores `retryAt`, before which it waits.
    */
   markChecked(
     orgId: string,
     track: OrgEraseTrack,
     check: OrgZeroCheck,
     scrub: readonly TombstoneField[],
+    retryAt?: Date,
   ): Promise<void>;
   /** Removes every document of the organisation but its own record and those of the `retained` kinds; removed per kind. */
   deleteOrgDocs(

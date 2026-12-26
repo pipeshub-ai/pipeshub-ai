@@ -121,7 +121,7 @@ class TestCreateWithFiles:
         with patch(_POLICY, return_value=None):
             resp = _create(_client(graph), [("notes.md", b"notes"), ("assets/form.pdf", _PDF)])
         assert resp.status_code == 415
-        assert resp.json()["detail"] == {"message": "This kind of file can't be added to a skill.",
+        assert resp.json()["detail"] == {"message": "assets/form.pdf: Only text files can be added to a skill.",
                                          "path": "assets/form.pdf"}
         assert _stored(graph) is None
         assert skill_blobs.puts == 0
@@ -211,7 +211,9 @@ class TestReadBounded:
                 _req(graph, "asha"), _payload(), json.dumps(["notes.md", "assets/big.bin"]), [small, big],
             )
         assert refused.value.status_code == 413
-        assert refused.value.detail == {"message": "A skill file is at most 25 MB.", "path": "assets/big.bin"}
+        assert refused.value.detail == {
+            "message": "assets/big.bin: too large (25.0 MB, limit 25 MB)", "path": "assets/big.bin",
+        }
         big.read.assert_awaited_once_with(MAX_RESOURCE_FILE_BYTES + 1)
         assert _stored(graph) is None
         assert skill_blobs.puts == 0

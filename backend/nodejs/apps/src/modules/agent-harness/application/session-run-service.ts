@@ -93,7 +93,7 @@ export class SessionRunService {
    */
   async get(scope: SessionExecutionScope, runId: string): Promise<HarnessRun> {
     const access = await this.sessions.findStreamAccess(scope);
-    if (access === null) throw await this.notFound(scope);
+    if (access === null) throw await this.notFound(scope, runId);
     const run = await this.executions.get(scope.orgId, runId);
     if (run?.sessionId !== scope.sessionId || run.actorId !== scope.actorId) {
       throw new HarnessNotFoundError();
@@ -149,7 +149,7 @@ export class SessionRunService {
     runId: string,
   ): Promise<{ run: HarnessRun; access: SessionStreamAccess }> {
     const access = await this.sessions.findStreamAccess(scope);
-    if (access === null) throw await this.notFound(scope);
+    if (access === null) throw await this.notFound(scope, runId);
     const run = await this.executions.get(scope.orgId, runId);
     if (run?.sessionId !== scope.sessionId || run.harnessMajor !== 2) {
       throw new HarnessNotFoundError();
@@ -246,9 +246,22 @@ export class SessionRunService {
     }
   }
 
-  private async notFound(scope: SessionExecutionScope): Promise<Error> {
+  /**
+   * "Deleted" is told only to who deleted the conversation or ran `runId` in it; to anyone else it reads as one that
+   * never existed.
+   */
+  private async notFound(
+    scope: SessionExecutionScope,
+    runId?: string,
+  ): Promise<Error> {
     const erased = await this.erasures?.find(scope.orgId, scope.sessionId);
-    return erased !== undefined && erased !== null
+    if (erased === undefined || erased === null)
+      return new HarnessNotFoundError();
+    if (erased.by === principalRefFor(scope.actorId))
+      return new SessionErasedError();
+    if (runId === undefined) return new HarnessNotFoundError();
+    const run = await this.executions.get(scope.orgId, runId);
+    return run?.sessionId === scope.sessionId && run.actorId === scope.actorId
       ? new SessionErasedError()
       : new HarnessNotFoundError();
   }

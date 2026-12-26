@@ -13,7 +13,10 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.response_transformer import ResponseTransformer
-from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
+from app.agents.actions.util.attachment_delivery import (
+    attachment_display_parameter,
+    has_text,
+)
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
 from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.sign_in_rejected import note_sign_in_rejected
@@ -42,6 +45,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
+from app.utils.error_class import error_text as _error_text
 from harness_core.effects.reconcile import current_effect_tag
 
 if TYPE_CHECKING:
@@ -601,7 +605,7 @@ class Jira:
                     "data": data
                 })
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({
                     "message": success_message,
                     "data": {}
@@ -644,7 +648,7 @@ class Jira:
                     error_text = response.text() if hasattr(response, 'text') else str(response)
             except Exception as e:
                 # If parsing fails, fall back to text extraction
-                logger.debug(f"Error parsing error response: {e}")
+                logger.debug(f"Error parsing error response: {_error_text(e)}")
                 error_text = response.text() if hasattr(response, 'text') else str(response)
 
             headers = response.headers if isinstance(getattr(response, "headers", None), dict) else {}
@@ -914,7 +918,7 @@ class Jira:
                     self._site_url = base_url.rstrip('/')
                     return self._site_url
         except Exception as e:
-            logger.warning("Could not get site URL: %s", e)
+            logger.warning("Could not get site URL: %s", _error_text(e))
 
         return None
 
@@ -982,7 +986,7 @@ class Jira:
                 return self._field_schema_cache
 
         except Exception as e:
-            logger.error(f"Error fetching field schema: {e}")
+            logger.error(f"Error fetching field schema: {_error_text(e)}")
             self._field_schema_cache = {}
             return self._field_schema_cache
 
@@ -1052,7 +1056,7 @@ class Jira:
                 if name.lower() == issue_type_name.lower():
                     issue_type_id = it.get("id")
         except Exception as e:
-            logger.warning(f"Error fetching issue types for {project_key}: {e}")
+            logger.warning(f"Error fetching issue types for {project_key}: {_error_text(e)}")
             return [], types_unreadable
 
         # Fuzzy fallback: LLM may pass an approximate name (e.g. "story" for "User Story").
@@ -1101,7 +1105,7 @@ class Jira:
                     maxResults=page_size,
                 )
             except Exception as e:
-                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {e}")
+                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {_error_text(e)}")
                 return [], fields_unreadable
 
             if response.status != HttpStatusCode.SUCCESS.value:
@@ -1454,7 +1458,7 @@ class Jira:
                     break
                 payload = page.json()
             except Exception as e:
-                logger.warning("Reading the next page of Jira issues failed: %s", e)
+                logger.warning("Reading the next page of Jira issues failed: %s", _error_text(e))
                 failure = "Jira could not be reached"
                 break
             page_issues = payload.get("issues") if isinstance(payload, dict) else None
@@ -2166,7 +2170,7 @@ class Jira:
                         existing.json().get("fields", {}).get("project", {}).get("key", "")
                     )
             except Exception as e:
-                logger.warning(f"Could not fetch issue {issue_key} for project key: {e}")
+                logger.warning(f"Could not fetch issue {issue_key} for project key: {_error_text(e)}")
 
             fields: dict[str, object] = {}
 
@@ -2221,7 +2225,7 @@ class Jira:
                                             break
                     except Exception as e:
                         logger.warning(
-                            f"Could not resolve issue type for update on {issue_key}: {e}"
+                            f"Could not resolve issue type for update on {issue_key}: {_error_text(e)}"
                         )
                 fields["issuetype"] = {"name": resolved_type}
 
@@ -2291,7 +2295,7 @@ class Jira:
                             )
                             logger.warning(f"Status transition '{status}' not found for {issue_key}: {reachable}")
                 except Exception as e:
-                    logger.warning(f"Could not get transitions for {issue_key}: {e}")
+                    logger.warning(f"Could not get transitions for {issue_key}: {_error_text(e)}")
 
             notes: list[str] = [status_problem] if status_problem else []
             if status_problem and not fields:
@@ -2401,7 +2405,7 @@ class Jira:
                 except Exception as e:
                     transition_success = False
                     transition_error = "Jira could not be reached; try the status change again in a moment"
-                    logger.warning(f"Exception during transition to '{status}' for {issue_key}: {e}")
+                    logger.warning(f"Exception during transition to '{status}' for {issue_key}: {_error_text(e)}")
             if transition and not transition_success and not fields:
                 return False, json.dumps({
                     "error": f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}.",
@@ -2836,7 +2840,7 @@ class Jira:
                     logger.info(f"Response cleaned successfully - issues count: {len(cleaned_data.get('issues', [])) if isinstance(cleaned_data, dict) else 'N/A'}")
                 except Exception as e:
                     logger.error(
-                        f"Failed to clean response data - Error: {e}, "
+                        f"Failed to clean response data - Error: {_error_text(e)}, "
                         f"Traceback: {traceback.format_exc()}, "
                         f"Raw data keys: {list(data.keys()) if isinstance(data, dict) else 'Not a dict'}"
                     )
@@ -3051,7 +3055,7 @@ class Jira:
             ToolParameter(name="query", type=ParameterType.STRING, description="Search query (name or email)", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max results (default 20)", required=False),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Jira users: "{query}"', "query"),
         result_summary=list_summary(("data", "results"), _jira_user_label, "user"),
     )

@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Avatar, Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { Avatar, Badge, Box, Flex, IconButton, Text } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 import { getInitials } from '@/app/components/ui/user-avatar';
+import { pressable } from '@/app/components/ui/pressable';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Spinner } from '@/app/components/ui/spinner';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 // ========================================
 // Types
@@ -47,6 +49,8 @@ interface SearchableCheckboxDropdownProps {
   isLoadingMore?: boolean;
   /** Whether there are more options to load */
   hasMore?: boolean;
+  /** Leave chosen options out of the field, for a caller that lists them itself (with their remove control). */
+  hideChips?: boolean;
 }
 
 // ========================================
@@ -65,11 +69,14 @@ export function SearchableCheckboxDropdown({
   onLoadMore,
   isLoadingMore = false,
   hasMore = false,
+  hideChips = false,
 }: SearchableCheckboxDropdownProps) {
+  const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [openDirection, setOpenDirection] = useState<'down' | 'up'>('down');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const chevronRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const chipsContainerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -107,6 +114,8 @@ export function SearchableCheckboxDropdown({
       if (!inList && !nowhere) return;
       e.preventDefault();
       setIsOpen(false);
+      // The field or row that held the focus goes away with the list.
+      if (inList) chevronRef.current?.focus();
     };
     window.addEventListener('keydown', handleEscape, true);
     return () => window.removeEventListener('keydown', handleEscape, true);
@@ -236,6 +245,7 @@ export function SearchableCheckboxDropdown({
     if (
       e.key === 'Backspace' &&
       searchQuery === '' &&
+      !hideChips &&
       selectedIds.length > 0
     ) {
       // Remove last selected chip
@@ -243,10 +253,21 @@ export function SearchableCheckboxDropdown({
     }
   };
 
+  // Down goes from the search field into the list; Up and Down move in it, and Up from the first row goes back.
+  const handleArrowKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isOpen || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.nativeEvent.isComposing) return;
+    const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? []);
+    const at = rows.indexOf(e.target as HTMLElement);
+    if (at === -1 && e.target !== inputRef.current) return;
+    e.preventDefault();
+    if (e.key === 'ArrowDown') rows[Math.min(at + 1, rows.length - 1)]?.focus();
+    else (rows[at - 1] ?? inputRef.current)?.focus();
+  };
+
   const selectedOptions = options.filter((o) => selectedIds.includes(o.id));
 
   return (
-    <Box ref={dropdownRef} style={{ position: 'relative' }}>
+    <Box ref={dropdownRef} onKeyDown={handleArrowKeys} style={{ position: 'relative' }}>
       {/* Trigger */}
       <Box
         onClick={handleTriggerClick}
@@ -255,8 +276,9 @@ export function SearchableCheckboxDropdown({
           alignItems: 'flex-start',
           gap: 'var(--space-1)',
           width: '100%',
-          minHeight: 'var(--space-8)',
-          padding: isOpen ? 3 : 4,
+          // 32px like the text fields beside it (1px border + 3px + a 24px row); the 2px focus border eats 1px of padding.
+          minHeight: 'var(--space-6)',
+          padding: isOpen ? '2px 9px 2px 3px' : '3px 10px 3px 4px',
           backgroundColor: 'var(--color-surface)',
           border: `${isOpen ? 2 : 1}px solid ${isOpen ? 'var(--accent-8)' : 'var(--slate-a5)'}`,
           borderRadius: 'var(--radius-2)',
@@ -278,7 +300,7 @@ export function SearchableCheckboxDropdown({
             minWidth: 0,
           }}
         >
-          {selectedOptions.map((opt) => (
+          {(hideChips ? [] : selectedOptions).map((opt) => (
             <Flex
               key={opt.id}
               align="center"
@@ -307,10 +329,11 @@ export function SearchableCheckboxDropdown({
                 </Badge>
               )}
               <Box
-                onClick={(e) => {
+                {...pressable((e) => {
                   e.stopPropagation();
                   removeChip(opt.id);
-                }}
+                })}
+                aria-label={t('shareSidebar.removeSelection', { name: opt.label })}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -334,7 +357,7 @@ export function SearchableCheckboxDropdown({
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               onKeyDown={handleSearchKeyDown}
-              placeholder={selectedIds.length === 0 ? placeholder : ''}
+              placeholder={hideChips || selectedIds.length === 0 ? placeholder : ''}
               style={{
                 border: 'none',
                 outline: 'none',
@@ -349,7 +372,7 @@ export function SearchableCheckboxDropdown({
               }}
             />
           ) : (
-            selectedIds.length === 0 && (
+            (hideChips || selectedIds.length === 0) && (
               <Text
                 size="2"
                 style={{
@@ -363,31 +386,39 @@ export function SearchableCheckboxDropdown({
           )}
         </Flex>
 
-        {/* Chevron */}
-        <Box
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-            height: 'var(--space-6)',
-            marginTop: 2,
+        {/* Chevron: the way in and out of the list for the keyboard */}
+        <IconButton
+          ref={chevronRef}
+          type="button"
+          variant="ghost"
+          color="gray"
+          size="1"
+          disabled={disabled}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isOpen) setIsOpen(false);
+            else handleTriggerClick();
           }}
+          aria-label={placeholder}
+          aria-expanded={isOpen}
+          style={{ flexShrink: 0, width: 16, height: 24, padding: 0, margin: 0 }}
         >
           <MaterialIcon
             name={isOpen ? 'expand_less' : 'expand_more'}
             size={16}
             color="var(--slate-11)"
           />
-        </Box>
+        </IconButton>
       </Box>
 
       {/* Dropdown list */}
       {isOpen && (
         <Box
           ref={listRef}
-          className="no-scrollbar"
+          className="no-scrollbar menu-in"
           onScroll={handleScroll}
           style={{
+            ...(openDirection === 'up' && ({ '--menu-origin': 'bottom', '--surface-slide': '0 6px' } as React.CSSProperties)),
             position: 'absolute',
             ...(openDirection === 'down'
               ? { top: '100%', marginTop: 'var(--space-1)' }
@@ -399,30 +430,20 @@ export function SearchableCheckboxDropdown({
             backgroundColor: 'var(--olive-2)',
             border: '1px solid var(--olive-3)',
             borderRadius: 'var(--radius-2)',
-            boxShadow: '0 12px 32px -16px var(--slate-a5, rgba(217, 237, 254, 0.15)), 0 12px 60px 0 rgba(0, 0, 0, 0.15)',
+            boxShadow: 'var(--shadow-popover)',
             zIndex: 100,
           }}
         >
           {filteredOptions.length === 0 && !isLoadingMore ? (
-            <Flex
-              align="center"
-              justify="center"
-              gap="2"
-              style={{ padding: 'var(--space-4)' }}
-            >
-              {hasMore ? (
-                <>
-                  <Spinner size={14} />
-                  <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                    Loading...
-                  </Text>
-                </>
-              ) : (
+            hasMore ? (
+              <ListSkeleton variant="menu-row" count={4} style={{ padding: 'var(--space-2)' }} />
+            ) : (
+              <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
                 <Text size="2" style={{ color: 'var(--slate-11)' }}>
                   {emptyText}
                 </Text>
-              )}
-            </Flex>
+              </Flex>
+            )
           ) : (
             filteredOptions.map((option) => {
               const isChecked = selectedIds.includes(option.id);
@@ -432,7 +453,9 @@ export function SearchableCheckboxDropdown({
                   key={option.id}
                   align="center"
                   gap="3"
-                  onClick={() => toggleOption(option.id)}
+                  {...pressable(() => toggleOption(option.id))}
+                  role="checkbox"
+                  aria-checked={isChecked}
                   onMouseEnter={(e) => {
                     (e.currentTarget as HTMLElement).style.backgroundColor =
                       'var(--slate-a3)';
@@ -444,6 +467,8 @@ export function SearchableCheckboxDropdown({
                   style={{
                     padding: 'var(--space-2) var(--space-4)',
                     cursor: 'pointer',
+                    // The list clips what is drawn outside a row, the focus ring included.
+                    outlineOffset: -2,
                   }}
                 >
                   {/* Custom checkbox */}
@@ -534,12 +559,7 @@ export function SearchableCheckboxDropdown({
               );
             })
           )}
-          {isLoadingMore && (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '8px' }}>
-              <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>Loading...</Text>
-            </Flex>
-          )}
+          {isLoadingMore && <ListSkeleton variant="menu-row" count={2} style={{ padding: 'var(--space-2)' }} />}
         </Box>
       )}
     </Box>

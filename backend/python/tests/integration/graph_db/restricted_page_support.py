@@ -36,10 +36,12 @@ AUTHOR_PRIYA = [{"roles": ["author"], "ids": [PRIYA]}]
 FILTERS: dict[str, dict[str, Any]] = {"people": {"people": AUTHOR_PRIYA}}
 
 
-# PIN. Whether the store's enumeration of a member's records admits the RESTRICTED page of their space. Neo4j and ArangoDB
-# enumerate by container and leave the page's own rule to the access check; PostgreSQL applies the rule in the
-# enumeration. Pinned both ways: on a store that admits it, these cases are the ones that can fail.
-ENUMERATION_ADMITS_RESTRICTED = {"neo4j": True, "arango": True, "postgres": False}
+# PIN. Whether the store's enumeration of a member's records admits the RESTRICTED page of their space. Every store applies
+# the page's own rule in the enumeration, so a member without a grant on the page is not listed it. The search cases below
+# therefore no longer show that the access check refuses it too: ``check_delegated_checked_is_the_intersection`` hands the
+# page to the check by its id and shows that. A grant on the page itself still lists it
+# (``check_granted_restricted_page_is_listed``).
+ENUMERATION_ADMITS_RESTRICTED = {"neo4j": False, "arango": False, "postgres": False}
 
 
 def vrid(record_id: str) -> str:
@@ -141,6 +143,18 @@ class RankedIndex:
         return out[:limit]
 
 
+def stored_content() -> MagicMock:
+    """The content storage at its interface: one passage for each virtual record id, the same in every world."""
+    async def read(virtual_record_id: str, org_id: str, **_kw: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"virtual_record_id": virtual_record_id, "org_id": org_id,
+                "block_containers": {"blocks": [{"index": 0, "type": "text", "format": "txt", "data": f"passage of {virtual_record_id}"}],
+                                     "block_groups": []}}
+
+    blob = MagicMock()
+    blob.get_record_from_storage = AsyncMock(side_effect=read)
+    return blob
+
+
 def retrieval_for(store: Store, w: World, *, publications_on: bool = False,
                   excluded_apps: frozenset[str] = frozenset(),
                   excluded_for: dict[str, frozenset[str]] | None = None) -> tuple[RetrievalService, RankedIndex]:
@@ -151,7 +165,7 @@ def retrieval_for(store: Store, w: World, *, publications_on: bool = False,
     config = MagicMock()
     config.get_config = AsyncMock(return_value={})
     index = RankedIndex(w, store)
-    retrieval = RetrievalService(LOG, config, registry, index, store.provider, MagicMock())
+    retrieval = RetrievalService(LOG, config, registry, index, store.provider, stored_content())
     retrieval.publications = Publications(store, w, {}, on=publications_on)
     retrieval._execute_parallel_searches = index.search  # type: ignore[method-assign]
     if excluded_for is None:
@@ -164,7 +178,9 @@ def retrieval_for(store: Store, w: World, *, publications_on: bool = False,
 
 
 def summary(response: dict[str, Any]) -> dict[str, Any]:
-    """Everything the reader sees: hits in order, their records, the counts, status, message and notes."""
+    """Everything the reader sees: hits in order, their records, the counts, status, message and notes. A search that
+    failed is no answer: two worlds that both fail do not answer the same."""
+    assert response.get("status") != Status.ERROR.value, response
     results = [r for r in response.get("searchResults") or [] if isinstance(r, dict)]
     return {
         "status": response.get("status"),
@@ -280,6 +296,25 @@ async def check_delegated_checked_is_the_intersection(store: Store, which: str) 
     assert got == await _answers_without(store, flt, reader=ARJUN, caller=MEI)
 
 
+async def check_granted_restricted_page_is_listed(store: Store, which: str) -> None:
+    """A RESTRICTED page takes both its space and a grant of its own (docs/connectors/06-permissions.md): Arjun, granted it
+    directly, and Priya, through a group, are listed it and find it as members of the space. Outside the space the same
+    group's grant finds Priya nothing."""
+    w = world()
+    w.grants += [{"kind": "member", "user": PRIYA, "group": "g-rp-legal"}, {"kind": "group", "group": "g-rp-legal", "record": RESTRICTED}]
+    await store.load(w)
+    outside, _ = await search(store, w, FILTERS[which], reader=PRIYA)
+    assert outside["hits"] == [], outside
+    await store.clear(w)
+    w.grants.append({"kind": "space", "user": PRIYA, "space": SPACE})
+    await store.load(w)
+    for reader in (ARJUN, PRIYA):
+        assert vrid(RESTRICTED) in await _enumerated(store, reader), reader
+        got, _ = await search(store, w, FILTERS[which], reader=reader)
+        assert got["hits"] == [vrid(RESTRICTED)], (reader, got)
+    await store.clear(w)
+
+
 _MAX_ELSEWHERE = 3
 
 
@@ -302,7 +337,7 @@ async def _same_without(store: Store, flt: dict[str, Any], with_kw: dict[str, An
 
 
 async def check_entity_match_on_an_unreadable_page_changes_nothing(store: Store, which: str) -> None:
-    """The entity filter matches only the restricted page: neither the answer nor its message may tell (R28-1). Then the
+    """The entity filter matches only the restricted page: neither the answer nor its message may tell. Then the
     readable page mentions it too, and is the one hit in both worlds."""
     flt = {**FILTERS[which], "entityFilters": {"entityIds": [FALCON]}}
     got, without = await _same_without(store, flt, {"restricted_mentions": True}, {"restricted": False})
@@ -317,7 +352,7 @@ async def check_entity_match_on_an_unreadable_page_changes_nothing(store: Store,
 
 async def check_only_unreadable_records_answer_as_none(store: Store, which: str) -> None:
     """Every record in the reader's range is one they cannot open: the answer, its status and its HTTP code are those
-    of a range that holds nothing (R28-2). The time range leaves only the restricted page."""
+    of a range that holds nothing. The time range leaves only the restricted page."""
     flt = FILTERS[which]
     window = {"source_created_after_ms": 3050}
     got, without = await _same_without(store, flt, {}, {"restricted": False}, time_range=window)
@@ -327,7 +362,7 @@ async def check_only_unreadable_records_answer_as_none(store: Store, which: str)
 
 async def check_too_broad_counts_only_readable_records(store: Store, which: str, monkeypatch: Any) -> None:  # noqa: ANN401
     """With the people filter's bound lowered to one readable match (``RECORD_FILTER_K``) and the entity cap to one, the
-    org-wide records exceed them (the ``elsewhere`` records), so each filter counts inside the reader's scope. The restricted page must not count (R28-3); a second readable
+    org-wide records exceed them (the ``elsewhere`` records), so each filter counts inside the reader's scope. The restricted page must not count; a second readable
     record must (the control: the count still works)."""
     from app.modules.named_entities import graph_ops
     from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
@@ -849,6 +884,7 @@ CASES = (
     "restricted_page_never_crowds_out_readable_hits",
     "restricted_pages_here_and_in_another_org_change_nothing",
     "delegated_checked_is_the_intersection",
+    "granted_restricted_page_is_listed",
     "entity_match_on_an_unreadable_page_changes_nothing",
     "only_unreadable_records_answer_as_none",
 )

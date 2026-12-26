@@ -10,6 +10,12 @@ export interface IRedactedRecord {
   orgId: mongoose.Types.ObjectId;
   recordId: string;
   at: Date;
+  /** The `CURRENT_REDACTION_VERSION` its redaction finished at; absent while it is unfinished. */
+  version?: number;
+  /** When it finished. */
+  doneAt?: Date;
+  /** The request that reached it last: only that request's caller marks it finished. */
+  request?: string;
 }
 
 const redactedRecordSchema = new Schema<IRedactedRecord>(
@@ -18,12 +24,15 @@ const redactedRecordSchema = new Schema<IRedactedRecord>(
     orgId: { type: Schema.Types.ObjectId, required: true },
     recordId: { type: String, required: true },
     at: { type: Date, required: true },
+    version: { type: Number },
+    doneAt: { type: Date },
+    request: { type: String },
   },
   { versionKey: false, collection: 'redactedRecords' },
 );
 
-// The org's rows, for removing them with the org.
-redactedRecordSchema.index({ orgId: 1 });
+// The org's rows, for removing them with the org, and in record order for the sweep of unfinished ones.
+redactedRecordSchema.index({ orgId: 1, recordId: 1 });
 
 export const RedactedRecord: Model<IRedactedRecord> =
   mongoose.model<IRedactedRecord>('RedactedRecord', redactedRecordSchema);

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org, of_org
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -121,6 +122,7 @@ class ConnectorSweep(ABC):
         if not await self.lock.try_acquire():
             return "not_leader"
         outcome: list[str] = []
+        errors: list[BaseException] = []
         any_apps = False
 
         async def one_org(org_id: str) -> None:
@@ -142,16 +144,19 @@ class ConnectorSweep(ABC):
                 )
                 if pending:
                     outcome.append(await self._page(pending[0]))
-            except Exception:
-                self.logger.exception("%s: org %s failed; the other orgs still run", self.name, org_id)
-                raise
+            except Exception as e:
+                # The one line for this org (bound to it), at its class's level: an outage is a WARNING. Not re-raised, so
+                # for_each_org adds no second line. No text, as for_each_org's: an org's error can carry its data.
+                log_failure(self.logger, "connector_sweep.org_failed", e, include_error_text=False, sweep=self.name)
+                errors.append(e)
 
-        failed = await for_each_org(self.graph, self.name, one_org, self.logger, raise_on_error=True)
+        await for_each_org(self.graph, self.name, one_org, self.logger, raise_on_error=True)
         if outcome:
             return outcome[0]
-        if failed:
-            # Never "idle": that would end the loop with these orgs' connectors not done.
-            raise RuntimeError(f"{self.name}: {len(failed)} org(s) failed this tick")
+        if errors:
+            # Never "idle": that would end the loop with these orgs' connectors not done. Raised from the first org's error,
+            # already logged, so the loop's line keeps that class and drops to DEBUG.
+            raise RuntimeError(f"{self.name}: {len(errors)} org(s) failed this tick") from errors[0]
         return "idle" if any_apps else "no_apps"
 
     async def _connectors(self) -> list[dict[str, Any]]:
@@ -276,8 +281,8 @@ async def run_connector_sweep_loop(
                         interval = deferred_interval_seconds
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("%s: tick failed", name)
+            except Exception as e:
+                log_failure(logger, "connector_sweep.tick_failed", e, include_error_text=False, sweep=name)
                 if lock is not None:
                     await lock.close()
                     lock = None

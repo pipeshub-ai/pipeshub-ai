@@ -9,6 +9,7 @@ from app.services.messaging.config import (
 from app.services.messaging.interface.admin import IMessageAdmin
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.redis.connection_provider import IRedisConnectionProvider, RedisClient
@@ -66,7 +67,7 @@ class RedisStreamsAdmin(IMessageAdmin):
                         self.logger.debug("Redis stream already exists: %s", topic)
                 except Exception as e:
                     self.logger.error(
-                        "Failed to ensure Redis stream %s: %s", topic, e
+                        "Failed to ensure Redis stream %s: %s", topic, error_text(e)
                     )
                     failures.append(topic)
 
@@ -77,7 +78,7 @@ class RedisStreamsAdmin(IMessageAdmin):
 
             self.logger.info("All required Redis streams verified")
         except Exception as e:
-            self.logger.error("Failed to ensure Redis streams exist: %s", e)
+            self.logger.error("Failed to ensure Redis streams exist: %s", error_text(e))
             raise
         finally:
             if redis:

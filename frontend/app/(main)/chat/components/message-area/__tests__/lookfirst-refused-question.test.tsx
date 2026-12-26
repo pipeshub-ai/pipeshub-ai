@@ -295,7 +295,7 @@ describe('the jira-agent repro: a refused ask, two searches, then the asked and 
     expect(receipts).toHaveLength(1);
     expect(receipts[0]!.textContent).toContain('Do not create');
     // On the answered ask's step: after the searches and after its own row.
-    expect(precedes(screen.getByText(/2 searches/i), receipts[0]!)).toBe(true);
+    expect(precedes(screen.getAllByText('Search issues')[1]!, receipts[0]!)).toBe(true);
     expect(precedes(askRows()[0]!, receipts[0]!)).toBe(true);
     expect(document.body.textContent!.match(/Do not create/g)).toHaveLength(1);
     const summary = buildActivitySummary(steps(refused), i18n.t.bind(i18n));
@@ -309,7 +309,7 @@ describe('the jira-agent repro: a refused ask, two searches, then the asked and 
     expect(receipts).toHaveLength(1);
     const [failedRow, answeredRow] = screen.getAllByTestId('ask-row');
     // The receipt follows the answered ask, never the failed attempt above the searches.
-    expect(precedes(screen.getByText(/2 searches/i), receipts[0]!)).toBe(true);
+    expect(precedes(screen.getAllByText('Search issues')[1]!, receipts[0]!)).toBe(true);
     expect(precedes(answeredRow!, receipts[0]!)).toBe(true);
     expect(failedRow!.contains(receipts[0]!)).toBe(false);
     expect(document.body.textContent!.match(/Do not create/g)).toHaveLength(1);

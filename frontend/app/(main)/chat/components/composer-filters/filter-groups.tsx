@@ -14,12 +14,23 @@ export interface ComposerFilterRow {
 }
 
 /**
- * One more group of results under the popover's search field, after People. The group already holds only the rows
- * that match the typed text; the popover lists them, handles the keys and calls `onToggle`.
+ * One more kind of filter in the Filters popover, after Author, Last modified by and Date: a row on the home view that
+ * opens its own list, and a group among the search hits. The group already holds only the rows that match the typed
+ * text; the popover lists them, handles the keys and calls `onToggle`.
  */
 export interface ComposerFilterGroup {
   key: string;
   label: string;
+  /** A Material icon name for the kind's row on the home view. */
+  icon?: string;
+  /** What the row says while nothing of this kind is chosen ("Any tag"). */
+  anyLabel?: string;
+  /** The label of the search field inside this kind's own view ("Search tags"). */
+  searchLabel?: string;
+  /** The chosen values in words, for the row ("roadmap and 1 more"). Not limited to the rows shown for the typed text. */
+  chosenLabels?: string[];
+  /** Clears every chosen value of this kind (the row's ✕). */
+  clear?: () => void;
   rows: ComposerFilterRow[];
   status: 'ready' | 'loading' | 'error';
   /** Said in place of the rows: no match, a failed load, or why the rows cannot be ticked. */

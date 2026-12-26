@@ -3,7 +3,7 @@
 import React from 'react';
 import { Flex, Box, Text, Badge, Button } from '@radix-ui/themes';
 import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { CitationSourceIcon } from './citation-source-icon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
 import { safeRecordUrl } from '@/lib/utils/safe-record-url';
@@ -122,7 +122,7 @@ export function ReferenceCard({
           {/* Left: connector icon + label — grows to fill available space, truncates long names */}
           <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
             <Box style={{ flexShrink: 0 }}>
-              <ConnectorIcon type={citation.connector} size={18} />
+              <CitationSourceIcon citation={citation} size={18} />
             </Box>
             <Text
               size="2"
@@ -284,7 +284,7 @@ export function ReferenceCard({
                     color="gray"
                     style={{ fontWeight: 500, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)' }}
                   >
-                    {t('filePreview.page', { number: p })}
+                    {t(citation.slideNumber ? 'filePreview.slide' : 'filePreview.page', { number: p })}
                   </Badge>
                 ))}
                 {citation.blockNum?.map((b) => (

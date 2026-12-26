@@ -5,6 +5,7 @@ import { Flex } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ELEMENT_HEIGHT, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { SIDEBAR_FOCUS_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
+import { Fold } from '@/app/components/ui/fold';
 
 interface CollapsibleSectionProps {
   /** Icon name for the section header (Google Material Icon) */
@@ -94,7 +95,7 @@ export function CollapsibleSection({
       </button>
 
       {/* Children (sub-items) */}
-      {isExpanded && children}
+      <Fold open={isExpanded}>{children}</Fold>
     </Flex>
   );
 }

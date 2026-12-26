@@ -8,8 +8,8 @@ import asyncio
 import contextlib
 import json
 import logging
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,17 +25,19 @@ from app.ee.permission_sync.jira_issue_security import (
     SchemeKnowledge,
     apply_issue_access_settled,
     browse_issue_holders,
+    group_members_digest,
+    picker_group_external_id,
     unreadable_reason,
+    user_grant_key,
 )
 from app.connectors.sources.atlassian.core.read_outcome import JiraReadError
 from app.connectors.sources.atlassian.jira_cloud.connector import (
-    ANONYMOUS_GATE_KEY,
-    ANONYMOUS_READ_PAGES,
     ISSUE_PLACEMENT,
     ISSUE_SEARCH_FIELDS,
     JiraConnector,
     _ParentLevel,
 )
+from app.ee.permission_sync.jira_cloud import UNREAD_SYNCS_BEFORE_CLOSE
 from app.models.entities import AppUser, RecordType, TicketRecord
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationOutcome
@@ -84,6 +86,8 @@ def _connector() -> JiraConnector:
     c.indexing_filters = None
     c._handle_attachment_deletions_from_changelog = AsyncMock(return_value=[])
     c._fetch_issue_attachments = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
     return c
 
 
@@ -106,7 +110,7 @@ def _issue(
 
 def _present(members=None) -> IssueSecurityContext:
     return IssueSecurityContext(
-        knowledge=SchemeKnowledge.PRESENT, scheme_id="10002", members_readable=True,
+        knowledge=SchemeKnowledge.PRESENT, scheme_id="10002", members_readable=True, group_names_are_ids=False,
         members_by_level=members if members is not None else {"10102": [
             {"type": "group", "value": "group-1"},
             {"type": "user", "parameter": "acc-9", "user": {"accountId": "acc-9"}},
@@ -736,25 +740,56 @@ class TestReindexAppliesTheLevel:
         c = _reindex_connector(self.LEVELED, [_resp(200, SCHEME), _resp(200, self.MEMBERS)])
         c._read_browse_issue_holders = AsyncMock(return_value=[{"type": "reporter"}])
         saved = TestTheRetryListKeepsWhatAReindexAdds._store(c, ["7"])
-        await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        written, _ = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
         assert (json.loads(saved["issues_to_retry"]), TestTheRetryListKeepsWhatAReindexAdds._queued(saved)) == (["7"], ["1001"])
 
+        # The next sync reads group-1 (the reporter is in it). The level and Browse digests match what it saved, and the walk
+        # returns nothing: only the retry list brings the issue back, and it must write the reporter's grant before the
+        # request is cleared.
+        rep = _users()[0]
+        reporter = [{"type": "reporter"}]
         nxt = _connector()
+        nxt._group_members, nxt._role_members = {"group-1": [rep]}, {}
+        nxt._browse_issue_holders["PROJ"] = reporter
+        level = {"10102": [{"type": "group", "value": "group-1"}]}
+        digests = _present(level)
+        digests.browse_holders, digests.level_readers = reporter, nxt._level_readers(digests, "PROJ", {"acc-1": rep})
+        assert digests.level_readers["10102"] is not None
+        point = {"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
+                 "security_levels": json.dumps(digests.level_fingerprints(split=True)),
+                 "browse_holders": digests.browse_fingerprint(),
+                 "issues_to_retry": saved["issues_to_retry"], "reindex_retry": saved["reindex_retry"]}
+        events: list = []
         nxt.issues_sync_point = MagicMock()
-        nxt.issues_sync_point.read_sync_point = AsyncMock(return_value={
-            "last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
-            "issues_to_retry": saved["issues_to_retry"], "reindex_retry": saved["reindex_retry"]})
-        nxt.issues_sync_point.update_sync_point = AsyncMock()
-        nxt._load_issue_security = AsyncMock(return_value=_present())
+        nxt.issues_sync_point.read_sync_point = AsyncMock(side_effect=lambda _key: dict(point))
+
+        async def write_point(_key: str, data: dict) -> None:
+            point.update(data)
+            events.append(("queued", sorted(json.loads(point["reindex_retry"]))))
+        nxt.issues_sync_point.update_sync_point = AsyncMock(side_effect=write_point)
+        nxt._load_issue_security = AsyncMock(return_value=_present(level))
+        nxt.data_source = MagicMock()
+        # The stored issue, with the time the reindex wrote: only that time makes the next sync rebuild it.
+        nxt.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda **kw: _stored_ticket(source_updated_at=written.source_updated_at)
+            if kw.get("external_record_id") == "1001" else None)
         read: list = []
 
-        async def fetch(*_a: object, issue_ids: list | None = None, **_kw: object) -> AsyncIterator:
-            read.append(issue_ids)
-            return
-            yield
-        nxt._fetch_issues_batched = fetch
-        await nxt._sync_project_issues(MagicMock(short_name="PROJ", external_group_id=PROJECT_ID), [], 1)
-        assert read[0] == ["1001", "7"]
+        async def search(**kw: object) -> MagicMock:
+            read.append(kw["jql"])
+            return _resp(200, {"issues": [self.LEVELED] if "id in (1001, 7)" in str(kw["jql"]) else [], "isLast": True})
+        nxt._search_issues_with_retry = search
+
+        async def process(batch: list, *_a: object) -> None:
+            events.extend(("wrote", rec.external_record_id, rec.access_rule, [p.email for p in perms])
+                          for rec, perms, _changed in batch if isinstance(rec, TicketRecord))
+        nxt._process_new_records = process
+        nxt._settle_subtasks = AsyncMock(return_value=[])
+        await nxt._sync_project_issues(MagicMock(short_name="PROJ", external_group_id=PROJECT_ID), [rep], 1)
+        assert "id in (1001, 7)" in read[0]
+        wrote = events.index(("wrote", "1001", AccessRule.OPEN, ["rep@x.com"]))
+        cleared = next(i for i, e in enumerate(events) if e[0] == "queued" and "1001" not in e[1])
+        assert wrote < cleared
 
     @pytest.mark.asyncio
     async def test_a_level_set_since_the_last_sync_is_applied_by_the_reindex(self) -> None:
@@ -872,6 +907,325 @@ class TestReindexAppliesTheLevel:
         (_, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
         assert {p.external_id for p in grants} == {"group-1"}
         assert c._scheme_members["10002"][1]["10102"][0]["value"] == "removed-group"  # sync cache untouched
+
+
+TWO_LEVELS = {"id": 10002, "name": "PROJ issue security scheme",
+              "levels": [{"id": "10102", "name": "Leadership"}, {"id": "10103", "name": "Everyone"}]}
+BIG_GROUP = 10_000  # members of group-big; Jira returns at most 50 per page of /group/member
+
+
+class TestAReindexReadsOnlyTheGroupsItsIssuesNeed:
+    """A level's group members matter to a reindex only through ``_reads_alone``: for the level of the issue being written,
+    and only when Browse names people on each issue. Every other read is cost with no effect on access."""
+
+    @staticmethod
+    def _reindex(issue: dict, browse: list | None, level_a: list | None = None) -> tuple[JiraConnector, list[str], dict]:
+        """Level 10102 holds group-1 (the reporter acc-1 alone), or ``level_a``; 10103 holds group-big, whose 10,000 members include
+        acc-1. Returns the connector, the group of every /group/member page it asks for, and the project's checkpoint."""
+        values = [*({"issueSecurityLevelId": "10102", "holder": h}
+                    for h in (level_a or [{"type": "group", "value": "group-1"}])),
+                  {"issueSecurityLevelId": "10103", "holder": {"type": "group", "value": "group-big"}}]
+        sizes = {"group-1": 1, "group-big": BIG_GROUP}
+        pages: list[str] = []
+
+        async def users_from_group(*, groupId: str, startAt: int, maxResults: int, **_: object) -> MagicMock:
+            pages.append(groupId)
+            end = min(sizes[groupId], startAt + maxResults)
+            return _resp(200, {"isLast": end >= sizes[groupId], "values": [
+                {"accountId": "acc-1" if i == 0 else f"{groupId}-{i}"} for i in range(startAt, end)]})
+
+        c = _connector()
+        c.indexing_filters = MagicMock()
+        ds = MagicMock()
+        ds.get_issue = AsyncMock(return_value=_resp(200, issue))
+        ds.get_project_issue_security_scheme = AsyncMock(return_value=_resp(200, TWO_LEVELS))
+        ds.get_security_level_members = AsyncMock(return_value=_resp(200, {"isLast": True, "values": values}))
+        ds.get_users_from_group = users_from_group
+        c.data_source = ds
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._call_with_retry = lambda call, **_: call(ds)
+        c._read_browse_issue_holders = AsyncMock(return_value=browse)
+        return c, pages, TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+
+    @pytest.mark.asyncio
+    async def test_a_level_no_reindexed_issue_has_is_not_read(self) -> None:
+        """The issue is in 10102: the 10,000 members of 10103's group are not read (200 pages before)."""
+        c, pages, _ = self._reindex(TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}])
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        assert pages == ["group-1"]
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+
+    @pytest.mark.asyncio
+    async def test_the_level_of_the_issue_is_read_in_full_and_once_per_reindex(self) -> None:
+        """An issue in the big group's level: its reporter is a member, so it reads the issue alone. A second issue of that
+        level in the same reindex reads no page again."""
+        issue = _issue({"id": "10103", "name": "Everyone"}, updated="2025-01-01T00:00:00.000+0000")
+        c, pages, _ = self._reindex(issue, [{"type": "reporter"}])
+        cache: dict = {}
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, cache)
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        await c._check_and_fetch_updated_issue(_stored_ticket(id="rid-2"), {"acc-1": _users()[0]}, cache)
+        assert pages == ["group-big"] * (BIG_GROUP // 50)
+
+    @pytest.mark.asyncio
+    async def test_a_later_issue_in_another_level_reads_that_level_then(self) -> None:
+        """The project's context is shared by the reindex's issues: a level first met on the second issue is read for it."""
+        c, pages, _ = self._reindex(TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}])
+        cache: dict = {}
+        await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, cache)
+        c.data_source.get_issue = AsyncMock(return_value=_resp(
+            200, _issue({"id": "10103", "name": "Everyone"}, updated="2025-01-01T00:00:00.000+0000", issue_id="1002")))
+        record, perms = await c._check_and_fetch_updated_issue(
+            _stored_ticket(id="rid-2", external_record_id="1002"), {"acc-1": _users()[0]}, cache)
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert pages == ["group-1"] + ["group-big"] * (BIG_GROUP // 50)
+
+    @pytest.mark.asyncio
+    async def test_a_group_past_the_cap_grants_nobody_alone_and_queues_the_issue(self) -> None:
+        """Unread is never read as "not a member" nor as "a member": the reporter gets no grant and the next sync decides."""
+        c, pages, point = self._reindex(TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}])
+        cache: dict = {}
+        with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 1):
+            await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, cache)
+            c.data_source.get_issue = AsyncMock(return_value=_resp(
+                200, _issue({"id": "10103", "name": "Everyone"}, updated="2025-01-01T00:00:00.000+0000", issue_id="1002")))
+            record, perms = await c._check_and_fetch_updated_issue(
+                _stored_ticket(id="rid-2", external_record_id="1002"), {"acc-1": _users()[0]}, cache)
+        assert pages == ["group-1"]
+        assert (record.access_rule, perms, record.source_updated_at) == (AccessRule.STRICT, [], 1)
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1002"]
+
+    @pytest.mark.asyncio
+    async def test_a_sub_task_reads_no_level_members_and_leaves_the_cap_to_the_next_issue(self) -> None:
+        """A leveled sub-task holds a copy of its level's holders and never reads alone (``grouped``), so its level's
+        members change nothing for it. With room for one group, the issue after it still gets its reporter's grant."""
+        subtask = _issue({"id": "10103", "name": "Everyone"}, updated="2025-01-01T00:00:00.000+0000", issue_id="1003")
+        subtask["fields"]["issuetype"] = {"name": "Sub-task", "subtask": True, "hierarchyLevel": -1}
+        c, pages, point = self._reindex(subtask, [{"type": "reporter"}])
+        cache: dict = {}
+        with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 1):
+            await c._check_and_fetch_updated_issue(_stored_ticket(id="rid-3", external_record_id="1003"),
+                                                   {"acc-1": _users()[0]}, cache)
+            assert pages == []
+            c.data_source.get_issue = AsyncMock(return_value=_resp(200, TestReindexAppliesTheLevel.LEVELED))
+            record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]}, cache)
+        assert pages == ["group-1"]
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert "1001" not in TestTheRetryListKeepsWhatAReindexAdds._queued(point)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("browse", [[], None])
+    async def test_no_group_is_read_when_browse_names_no_one_on_each_issue(self, browse: list | None) -> None:
+        """With no per-issue Browse holder (or none read), no level member can read an issue alone, so nothing is read; the
+        record is written as it would be with every group read (``test_level_readers_change_nothing_without_browse_holders``)."""
+        issue = _issue({"id": "10103", "name": "Everyone"}, updated="2025-01-01T00:00:00.000+0000")
+        c, pages, _ = self._reindex(issue, browse)
+        out = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        assert pages == []
+        if browse == []:
+            record, perms = out
+            assert (record.access_rule, record.access_group_external_id, perms) == (AccessRule.STRICT, "level:p-1:10103", [])
+
+
+class TestAReindexResolvesProjectRolesAndLeads:
+    """A level's project role and project lead holders, which the sync expands from the roles and leads it read: a reindex
+    reads them too, once each, so a reporter Browse names who is in the level through one reads the issue alone."""
+
+    LEAD = [{"type": "projectLead"}]
+    ROLE = [{"type": "projectRole", "parameter": "10002", "projectRole": {"id": "10002", "name": "Developers"}}]
+
+    @staticmethod
+    async def _run(level_a: list, *, lead: dict | None = None, actors: list | None = None, status: int = 200,
+             issues: int = 1) -> tuple[JiraConnector, list, list[str], dict]:
+        c, pages, point = TestAReindexReadsOnlyTheGroupsItsIssuesNeed._reindex(
+            TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}], level_a)
+        c.data_source.get_project = AsyncMock(return_value=_resp(status, {"key": "PROJ", "lead": lead}))
+        c.data_source.get_project_role = AsyncMock(return_value=_resp(status, {"id": 10002, "actors": actors or []}))
+        cache: dict = {}
+        out = [await c._check_and_fetch_updated_issue(_stored_ticket(id=f"rid-{n}"), {"acc-1": _users()[0]}, cache)
+               for n in range(issues)]
+        return c, out, pages, point
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_the_level_names_as_project_lead_reads_it_after_a_reindex(self) -> None:
+        c, ((record, perms), _), _, point = await self._run(self.LEAD, lead={"accountId": "acc-1"}, issues=2)
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == []
+        assert c.data_source.get_project.await_count == 1  # once per reindex, whatever the number of issues
+
+    @pytest.mark.asyncio
+    async def test_another_lead_gives_the_reporter_nothing_and_the_issue_is_settled(self) -> None:
+        _, ((record, perms),), _, point = await self._run(self.LEAD, lead={"accountId": "acc-2"})
+        assert (record.access_rule, perms) == (AccessRule.STRICT, [])
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level_a", [LEAD, ROLE])
+    async def test_a_lead_or_role_read_that_fails_grants_nobody_and_queues_the_issue(self, level_a: list) -> None:
+        _, ((record, perms),), _, point = await self._run(level_a, lead={"accountId": "acc-1"},
+                                                     actors=[{"type": "atlassian-user-role-actor",
+                                                              "actorUser": {"accountId": "acc-1"}}], status=503)
+        assert (record.access_rule, perms, record.source_updated_at) == (AccessRule.STRICT, [], 1)
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1001"]
+
+    @pytest.mark.asyncio
+    async def test_a_role_group_without_a_known_id_leaves_the_level_unknown_and_queues_the_issue(self) -> None:
+        """The reporter is a user actor of the role too, but the role's other group cannot be read: the level is unknown."""
+        _, ((record, perms),), pages, point = await self._run(self.ROLE, actors=[
+            {"type": "atlassian-user-role-actor", "actorUser": {"accountId": "acc-1"}},
+            {"type": "atlassian-group-role-actor", "displayName": "Renamed devs"}])
+        assert (pages, record.access_rule, perms, record.source_updated_at) == ([], AccessRule.STRICT, [], 1)
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1001"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("level_a", "status", "named"), [
+        (LEAD, 403, "Get project PROJ"), (ROLE, 404, "Get project role PROJ_10002")])
+    async def test_a_refused_lead_or_role_read_is_logged_with_its_status_and_jira_s_message(
+        self, level_a: list, status: int, named: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """What failed, where, and Jira's own message (ErrorCollection.errorMessages), with an address in it masked."""
+        c, pages, point = TestAReindexReadsOnlyTheGroupsItsIssuesNeed._reindex(
+            TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}], level_a)
+        refused = _resp(status, {"errorMessages": ["Caller rep@x.com may not administer PROJ"], "errors": {"k": "v@x.com"}})
+        c.data_source.get_project = c.data_source.get_project_role = AsyncMock(return_value=refused)
+        with caplog.at_level(logging.WARNING, logger="test.jira.sec"):
+            record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        assert (record.access_rule, perms) == (AccessRule.STRICT, [])
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1001"]
+        (line,) = [r.getMessage() for r in caplog.records if named in r.getMessage()]
+        assert f"HTTP {status}" in line and "may not administer PROJ" in line
+        assert "@x.com" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_in_the_level_s_role_as_a_user_reads_it(self) -> None:
+        c, ((record, perms), _), _, _ = await self._run(
+            self.ROLE, actors=[{"type": "atlassian-user-role-actor", "actorUser": {"accountId": "acc-1"}}], issues=2)
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert c.data_source.get_project_role.await_args.kwargs == {
+            "projectIdOrKey": "PROJ", "id": 10002, "excludeInactiveUsers": True}
+        assert c.data_source.get_project_role.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_in_the_level_s_role_through_a_group_reads_it(self) -> None:
+        """The role's group is read now, through the reindex's group cache, by the id ``actorGroup`` documents."""
+        _, ((record, perms),), pages, point = await self._run(self.ROLE, actors=[{
+            "type": "atlassian-group-role-actor", "displayName": "big", "actorGroup": {"groupId": "group-big"}}])
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert pages == ["group-big"] * (BIG_GROUP // 50)
+
+    @pytest.mark.asyncio
+    async def test_a_role_group_past_the_cap_leaves_the_role_unknown(self) -> None:
+        """Never read as a role without that group's members: the reporter gets no grant and the next sync decides."""
+        with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 0):
+            _, ((record, perms),), pages, point = await self._run(self.ROLE, actors=[{
+                "type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-big"}}])
+        assert (pages, record.access_rule, perms) == ([], AccessRule.STRICT, [])
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1001"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("level_a", [LEAD, ROLE])
+    async def test_the_reindex_reads_what_the_sync_would(self, level_a: list) -> None:
+        """The readers a reindex reads equal those the sync derives from the same lead and role members."""
+        c, _, _, _ = await self._run(level_a, lead={"accountId": "acc-1"},
+                               actors=[{"type": "atlassian-user-role-actor", "actorUser": {"accountId": "acc-1"}}])
+        security = await c._load_issue_security("PROJ", cached=False)
+        security.browse_holders = [{"type": "reporter"}]
+        await c._reindex_level_readers(security, "PROJ", {"acc-1": _users()[0]}, "10102")
+        c._role_members = {"PROJ_projectLead": [_users()[0]], "PROJ_10002": [_users()[0]]}
+        assert security.level_readers["10102"] == c._level_readers(security, "PROJ", {"acc-1": _users()[0]})["10102"]
+        assert security.level_readers["10102"]
+
+
+def test_a_role_group_actor_is_found_by_the_documented_actor_group_id() -> None:
+    c = _connector()
+    members, unread = c._role_actor_members("PROJ/Developers", [
+        {"type": "atlassian-group-role-actor", "displayName": "Devs", "actorGroup": {"groupId": "group-1", "name": "devs"}}],
+        {}, {}, {"group-1": [_users()[0]]})
+    assert ([u.source_user_id for u in members], unread) == (["acc-1"], None)
+    assert c._role_actor_members("x", [{"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "g"}}],
+                                 {}, {}, {"g": None})[1] == "g"
+    # Left out of the group read on purpose, as the sync does: app accounts, no people to grant.
+    assert c._role_actor_members("x", [{"type": "atlassian-group-role-actor", "actorGroup": {
+        "groupId": "g-addons", "name": "atlassian-addons-admin"}}], {}, {}, {}) == ([], None)
+
+
+
+@pytest.mark.parametrize("actor", [
+    {"type": "atlassian-group-role-actor", "displayName": "Renamed devs"},  # no id, a name no group read resolves
+    {"type": "atlassian-group-role-actor", "actorGroup": {}},
+    {"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-not-read"}},  # an id outside the groups read
+])
+def test_a_role_group_actor_whose_members_are_not_known_leaves_the_role_unread(actor: dict) -> None:
+    """``actorGroup.groupId`` is not a required field (ProjectRoleGroup), so a group may come without one: its members are
+    not known, which is never "no members"."""
+    c = _connector()
+    members, unread = c._role_actor_members("PROJ/Developers", [actor], {}, {}, {"group-1": [_users()[0]]})
+    assert unread
+
+
+@pytest.mark.asyncio
+async def test_the_sync_keeps_a_role_whose_group_actor_it_cannot_resolve() -> None:
+    """The role is not written with that group's members missing: its stored members stay, the project is reported failed,
+    and the level readers hold no members for it (unknown, so no one reads a leveled issue alone through it)."""
+    c = _connector()
+    roles = _resp(200, {"Developers": "https://x.atlassian.net/rest/api/3/project/PROJ/role/10002"})
+    role = _resp(200, {"name": "Developers", "actors": [
+        {"type": "atlassian-user-role-actor", "actorUser": {"accountId": "acc-1"}},
+        {"type": "atlassian-group-role-actor", "displayName": "Renamed devs"}]})
+    c._call_with_retry = AsyncMock(side_effect=[roles, role])
+    users = {u.source_user_id: u for u in _users()}
+    key, project_roles, failed = await c._fetch_project_roles("PROJ", {}, users, {"group-1": [_users()[0]]})
+    assert (key, project_roles) == ("PROJ", [])
+    # Held for the caller, which reports the project as failed unless the unread bound closes the role.
+    assert [(k, r.source_role_id, g) for k, r, _, g in c._roles_unread] == [("PROJ", "PROJ_10002", "Renamed devs")]
+    assert ("role", "PROJ_10002") in c._kept_after_refusal
+
+
+GROUP_ONLY_LEVEL = {"10102": [{"type": "group", "value": "group-1"}]}
+REPORTER_AND_ASSIGNEE = frozenset({user_grant_key("rep@x.com", "acc-1"), user_grant_key("asg@x.com", "acc-2")})
+
+
+def _access_with_readers(
+    level_readers: dict | None, browse: list | None, *, subtask: bool = False, members: dict | None = None,
+) -> tuple[tuple, dict]:
+    """``(the issue's access, the level digests)`` for issue 1001 in level 10102 with these level readers."""
+    context = _present(members)
+    context.browse_holders, context.level_readers = browse, level_readers
+    record = _stored_ticket()
+    perms, skipped, settled = apply_issue_access_settled(
+        record, _issue({"id": "10102", "name": "Leadership"})["fields"], is_subtask=subtask, project_key="PROJ",
+        context=context, user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+    access = (record.access_rule, record.access_group_external_id, record.rewrite_permissions,
+              sorted((str(p.entity_type), p.email or p.external_id) for p in perms), skipped, settled)
+    return access, context.level_fingerprints(split=True)
+
+
+@pytest.mark.parametrize("browse", [[], None])
+@pytest.mark.parametrize("subtask", [False, True])
+@pytest.mark.parametrize("members", [None, GROUP_ONLY_LEVEL])
+@pytest.mark.parametrize("readers", [
+    None, {}, {"10102": None}, {"10102": frozenset()}, {"10102": REPORTER_AND_ASSIGNEE}, {"10102": frozenset({("*", "*")})},
+])
+def test_level_readers_change_nothing_without_browse_holders(
+    browse: list | None, subtask: bool, members: dict | None, readers: dict | None,
+) -> None:
+    """The proof behind the skip: with no per-issue Browse holder, an issue's access and the level digests the sync saves are
+    the same whatever the level readers hold (unread, empty, its reporter and assignee, or anyone). So not reading them
+    neither adds nor drops a reader."""
+    access, digests = _access_with_readers(readers, browse, subtask=subtask, members=members)
+    unread_access, unread_digests = _access_with_readers(None, browse, subtask=subtask, members=members)
+    assert access == unread_access
+    assert digests == unread_digests
+
+
+@pytest.mark.parametrize("readers", [REPORTER_AND_ASSIGNEE, frozenset({("*", "*")})])
+def test_the_control_level_readers_do_change_access_once_browse_names_the_reporter(readers: frozenset) -> None:
+    """The control for the proof above: the same readers do change who reads the issue once Browse names its reporter. The
+    level holds groups only, so the readers are the only way the reporter is in it."""
+    named, _ = _access_with_readers({"10102": readers}, [{"type": "reporter"}], members=GROUP_ONLY_LEVEL)
+    not_named, _ = _access_with_readers({"10102": frozenset()}, [{"type": "reporter"}], members=GROUP_ONLY_LEVEL)
+    assert (named[0], named[3]) == (AccessRule.OPEN, [("EntityType.USER", "rep@x.com")])
+    assert (not_named[0], not_named[3]) == (AccessRule.STRICT, [])
 
 
 class TestSubtasksFollowTheirParent:
@@ -2657,595 +3011,6 @@ class TestIssueGrantsNameListedAccountsOnly:
         assert order == [("note", ["acc-2", "acc-9"]), ("link",)]
 
 
-class TestAnonymousBrowseReachesEveryone:
-    """Browse held by `anyone` makes a project public only where the site allows anonymous access (not on Free, not
-    switched off in Atlassian Administration, not blocked by a "Prevent anonymous access" policy). The org's All
-    team passes the gate only while every project granting `anyone` answers a search made with no credentials."""
-
-    PUBLIC = [(MagicMock(short_name="PUB", external_group_id="10001"), [Permission(entity_type=EntityType.ORG, external_id="anyone_authenticated",
-                                                        type=PermissionType.READ)])]
-    PRIVATE = [(MagicMock(short_name="PRV", external_group_id="10002"), [Permission(entity_type=EntityType.GROUP, external_id="g-1",
-                                                         type=PermissionType.READ)])]
-
-    @staticmethod
-    def _gated(scope: str = "team", *, readable: bool | None = True, confirmed_hours_ago: float | None = None,
-               ) -> JiraConnector:
-        c = _connector()
-        c.scope = scope
-        # The All-team edge, open when a confirmation was saved; the store says whether the edge is there afterwards.
-        c.edge = confirmed_hours_ago is not None
-
-        async def open_gate(_connector_id: str) -> bool:
-            c.edge = True
-            return True
-
-        async def close_gate(_connector_id: str) -> None:
-            c.edge = False
-
-        c.data_entities_processor.open_app_to_org_team = AsyncMock(side_effect=open_gate)
-        c.data_entities_processor.withdraw_team_app_edge = AsyncMock(side_effect=close_gate)
-        c.data_entities_processor.org_team_app_edge_exists = AsyncMock(side_effect=lambda _c: c.edge)
-        c._read_anonymously = AsyncMock(return_value=readable)
-        c.notify = AsyncMock()
-        c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
-        c.stored = {}
-        if confirmed_hours_ago is not None:
-            c.stored[ANONYMOUS_GATE_KEY] = {"confirmed_at": int(time.time() * 1000 - confirmed_hours_ago * 3_600_000),
-                                            "projects": json.dumps(["10001"])}
-        c.issues_sync_point = MagicMock()
-        c.issues_sync_point.read_sync_point = AsyncMock(side_effect=lambda k: c.stored.get(k))
-        c.issues_sync_point.update_sync_point = AsyncMock(side_effect=lambda k, v: c.stored.__setitem__(k, v))
-        return c
-
-    @pytest.mark.asyncio
-    async def test_no_answer_within_a_day_of_the_last_confirmation_keeps_the_gate(self) -> None:
-        c = self._gated(readable=None, confirmed_hours_ago=23)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.notify_and_wait.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_no_answer_for_more_than_a_day_closes_the_gate_and_tells_the_owner_once(self) -> None:
-        """A project made private while every signed-out search goes unanswered must not stay open to the org."""
-        c = self._gated(readable=None, confirmed_hours_ago=25)
-        for _ in range(2):
-            await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        assert c.data_entities_processor.withdraw_team_app_edge.await_count == 2
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.notify_and_wait.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_a_confirmation_opens_the_gate_again_and_restarts_the_day(self) -> None:
-        c = self._gated(readable=None, confirmed_hours_ago=25)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c._read_anonymously = AsyncMock(return_value=True)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        await c._settle_org_gate(set())
-        c.data_entities_processor.open_app_to_org_team.assert_awaited_once_with("conn-sec")
-        c._read_anonymously = AsyncMock(return_value=None)
-        c.data_entities_processor.withdraw_team_app_edge.reset_mock()
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_no_answer_keeps_the_gate_only_for_the_projects_last_confirmed(self) -> None:
-        """A project granting `anyone` since the last confirmation was never shown public: a "Prevent anonymous
-        access" policy may cover it alone. With no answer for it the gate closes; the owner is told nothing, since
-        Jira has not gone a day unanswered."""
-        c = self._gated(readable=None, confirmed_hours_ago=1)
-        new = [(MagicMock(short_name="NEW", external_group_id="10003"), self.PUBLIC[0][1])]
-        await c._admit_everyone_to_public_projects(self.PUBLIC + new, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.notify_and_wait.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_confirmation_records_the_projects_it_covers(self) -> None:
-        c = self._gated()
-        await c._admit_everyone_to_public_projects(self.PRIVATE + self.PUBLIC, written_in_full=True)
-        await c._settle_org_gate(set())
-        assert json.loads(c.stored[ANONYMOUS_GATE_KEY]["projects"]) == ["10001"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("left_out", ["_unresolved_selected_keys", "_skipped_project_keys", "_missing_selected_keys"])
-    async def test_a_selected_project_this_sync_left_out_keeps_the_gate_closed(self, left_out: str) -> None:
-        """A selected project whose key could not be looked up, that Jira no longer finds, or that could not be built,
-        keeps its stored grants, `anyone` among them, without being asked: opening the gate would open it unchecked."""
-        c = self._gated()
-        setattr(c, left_out, ["OLD"] if left_out == "_skipped_project_keys" else {"OLD"})
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    async def test_a_project_a_signed_out_search_reads_opens_the_gate_to_the_org(self) -> None:
-        c = self._gated()
-        await c._admit_everyone_to_public_projects(self.PRIVATE + self.PUBLIC, written_in_full=True)
-        c._read_anonymously.assert_awaited_once_with("PUB")
-        await c._settle_org_gate(set())
-        c.data_entities_processor.open_app_to_org_team.assert_awaited_once_with("conn-sec")
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("readable", "written_in_full"), [(False, True), (True, False)],
-                             ids=["signed_out_search_reads_nothing", "a_project_kept_as_stored"])
-    async def test_anyone_without_proof_of_public_access_keeps_the_gate_closed(
-        self, readable: bool, written_in_full: bool,
-    ) -> None:
-        """A failed or empty signed-out search (a Free site, anonymous access off, a Guard policy) means the ORG
-        grant reaches only linked accounts; so does a sync that kept a project's access as stored."""
-        c = self._gated(readable=readable)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=written_in_full)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    async def test_a_signed_out_search_without_an_answer_leaves_the_gate_as_it_is(self) -> None:
-        """A search cut short (page bound hit on a fresh token, or no response) neither opens the gate nor removes
-        an open one confirmed within the day; the next sync asks again."""
-        c = self._gated(readable=None, confirmed_hours_ago=1)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("answers", "closed"), [([None, None], False), ([None, False], True)],
-                             ids=["both_unanswered_keep_it", "a_later_no_closes_it"])
-    async def test_one_project_signed_out_visitors_cannot_read_closes_the_gate_whatever_the_others(
-        self, answers: list, closed: bool,
-    ) -> None:
-        """Both projects were confirmed within the day, so no answer keeps the gate; a no after it still closes it."""
-        c = self._gated(confirmed_hours_ago=1)
-        c.stored[ANONYMOUS_GATE_KEY]["projects"] = json.dumps(["10001", "10004"])
-        other = [(MagicMock(short_name="PUB2", external_group_id="10004"), self.PUBLIC[0][1])]
-        c._read_anonymously = AsyncMock(side_effect=answers)
-        await c._admit_everyone_to_public_projects(self.PUBLIC + other, written_in_full=True)
-        assert c.data_entities_processor.withdraw_team_app_edge.await_count == int(closed)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("hours_ago", [1, 25], ids=["fresh", "a_day_old"])
-    async def test_an_unlicensed_sync_leaves_the_confirmation_as_saved(self, hours_ago: float) -> None:
-        """Without a licence key every project comes back with no grants and the edge stays as stored, so the saved
-        confirmation stays too: zeroed, the first licensed sync would close the open edge before reading a project,
-        and a day-old one would tell the owner of a closing that did not happen."""
-        c = self._gated(confirmed_hours_ago=hours_ago)
-        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
-        saved = dict(c.stored[ANONYMOUS_GATE_KEY])
-        await c._expire_org_gate()
-        await c._admit_everyone_to_public_projects([(self.PUBLIC[0][0], [])], written_in_full=True)
-        await c._settle_org_gate(set())
-        assert c.stored[ANONYMOUS_GATE_KEY] == saved
-        c.issues_sync_point.update_sync_point.assert_not_awaited()
-        c.notify_and_wait.assert_not_awaited()
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_project_that_answers_no_ends_the_probe(self) -> None:
-        """A no closes the gate whatever the others answer, so they are not asked (each may wait out rate limits)."""
-        c = self._gated(confirmed_hours_ago=1)
-        other = [(MagicMock(short_name="PUB2", external_group_id="10004"), self.PUBLIC[0][1])]
-        c._read_anonymously = AsyncMock(side_effect=[False, True])
-        await c._admit_everyone_to_public_projects(self.PUBLIC + other, written_in_full=True)
-        c._read_anonymously.assert_awaited_once_with("PUB")
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    async def test_a_no_closes_the_gate_before_the_gate_state_is_read(self) -> None:
-        c = self._gated(readable=False, confirmed_hours_ago=1)
-        c.issues_sync_point.read_sync_point = AsyncMock(side_effect=ConnectionError("store down"))
-        with contextlib.suppress(ConnectionError):
-            await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    async def test_no_answer_a_day_to_the_millisecond_after_the_confirmation_closes_the_gate(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        c = self._gated(readable=None, confirmed_hours_ago=1)
-        confirmed_at = c.stored[ANONYMOUS_GATE_KEY]["confirmed_at"]
-        monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", lambda: confirmed_at + module.ANONYMOUS_GATE_MAX_AGE_MS)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("failed", "opened"), [(set(), True), ({"PUB"}, False)],
-                             ids=["issue_pass_done", "issue_pass_failed"])
-    async def test_a_closed_gate_opens_only_after_the_issue_pass(self, failed: set, opened: bool) -> None:
-        """A stored issue that gained a level since its last sync still inherits its project until the issue pass
-        writes the level: the org passes the gate only after that pass, and not when it failed for a public project."""
-        c = self._gated()
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        await c._settle_org_gate(failed)
-        assert c.data_entities_processor.open_app_to_org_team.await_count == int(opened)
-        assert bool((c.stored.get(ANONYMOUS_GATE_KEY) or {}).get("confirmed_at")) is opened
-
-    @pytest.mark.asyncio
-    async def test_an_open_gate_a_search_confirms_stays_open_at_once(self) -> None:
-        c = self._gated(confirmed_hours_ago=1)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    async def test_a_project_the_last_confirmation_did_not_cover_closes_the_gate_before_its_grants_are_written(
-        self,
-    ) -> None:
-        """Written first through an open gate, a new `anyone` grant would reach the org before the search asks."""
-        c = self._gated(confirmed_hours_ago=1)
-        new = [(MagicMock(short_name="NEW", external_group_id="10003"), self.PUBLIC[0][1])]
-        await c._close_org_gate_for_unconfirmed(self.PUBLIC)
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-        await c._close_org_gate_for_unconfirmed(self.PUBLIC + new)
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        assert not c.stored[ANONYMOUS_GATE_KEY]["confirmed_at"]
-
-    @pytest.mark.asyncio
-    async def test_an_expired_confirmation_closes_the_gate_on_a_sync_that_stops_before_it(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        c = self._gated(confirmed_hours_ago=25)
-        c.data_source = MagicMock()
-        c.register_authenticated_source_user = AsyncMock()
-        monkeypatch.setattr(module, "load_connector_filters", AsyncMock(side_effect=RuntimeError("config store down")))
-        with pytest.raises(RuntimeError):
-            await c.run_sync()
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        c.notify_and_wait.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_a_closing_notice_the_broker_did_not_take_is_sent_again(self) -> None:
-        c = self._gated(confirmed_hours_ago=25)
-        c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
-        await c._expire_org_gate()
-        c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
-        await c._expire_org_gate()
-        c.notify_and_wait.assert_awaited_once()
-        await c._expire_org_gate()
-        c.notify_and_wait.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_a_saved_confirmation_without_the_edge_opens_only_after_the_issue_pass(self) -> None:
-        """A withdrawal whose state write failed leaves the time: the live edge, not the time, says the gate is open."""
-        c = self._gated(confirmed_hours_ago=1)
-        c.edge = False
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        await c._settle_org_gate(set())
-        c.data_entities_processor.open_app_to_org_team.assert_awaited_once_with("conn-sec")
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("open_already", [True, False], ids=["refresh", "first_opening"])
-    async def test_no_confirmation_is_saved_when_the_org_has_no_all_team(self, open_already: bool) -> None:
-        c = self._gated(confirmed_hours_ago=1 if open_already else None)
-        c.data_entities_processor.open_app_to_org_team = AsyncMock(return_value=False)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        await c._settle_org_gate(set())
-        assert not (c.stored.get(ANONYMOUS_GATE_KEY) or {}).get("confirmed_at")
-
-    @pytest.mark.asyncio
-    async def test_an_open_edge_with_no_saved_confirmation_closes_at_the_start_of_a_sync(self) -> None:
-        c = self._gated()
-        c.edge = True
-        await c._expire_org_gate()
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        c.notify_and_wait.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_confirmation_that_cannot_be_saved_closes_the_edge_it_opened(self) -> None:
-        c = self._gated()
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.issues_sync_point.update_sync_point = AsyncMock(side_effect=ConnectionError("store down"))
-        with pytest.raises(ConnectionError):
-            await c._settle_org_gate(set())
-        assert c.edge is False
-
-    @pytest.mark.asyncio
-    async def test_the_confirmation_is_dated_by_the_signed_out_check_not_the_issue_pass(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        clock = [1_000_000]
-        monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", lambda: clock[0])
-        c = self._gated()
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        clock[0] += 3_600_000
-        await c._settle_org_gate(set())
-        assert c.stored[ANONYMOUS_GATE_KEY]["confirmed_at"] == 1_000_000
-        c = self._gated()
-        clock[0] = 1_000_000
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        clock[0] += module.ANONYMOUS_GATE_MAX_AGE_MS
-        await c._settle_org_gate(set())
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_public_project_whose_issue_pass_skipped_an_issue_closes_an_open_gate(self) -> None:
-        """An issue that failed to build (or a partial search) may still inherit the project it gained a level in."""
-        c = self._gated(confirmed_hours_ago=1)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_awaited_once_with("conn-sec")
-        await c._settle_org_gate({"PUB"})
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        assert not c.stored[ANONYMOUS_GATE_KEY]["confirmed_at"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("stored", "selected", "granted", "left_out"), [
-        ([("10001", "PUB")], [], False, False), ([("10001", "PUB"), ("10009", "GONE")], [], False, True),
-        ([("10001", "PUB"), ("10009", "OUT")], ["PUB"], False, False),
-        ([("10001", "PUB"), ("10009", "OUT")], ["PUB"], True, True),
-        ([("10001", "PUB"), ("10009", "OUT")], ["PUB"], ConnectionError("store down"), True),
-        (ConnectionError("store down"), [], False, True)],
-        ids=["all_listed", "one_missing", "filtered_out_and_unlinked", "filtered_out_still_granted",
-             "filtered_out_unreadable", "unreadable"])
-    async def test_a_stored_project_missing_from_the_listing_keeps_the_gate_closed(
-        self, stored: object, selected: list, granted: object, left_out: bool,
-    ) -> None:
-        """It keeps its stored grants, `anyone` among them, until Jira says it is gone (a 503 keeps it). A project the filter
-        now leaves out keeps them until the full sync's unlink takes them, which runs after the gate."""
-        c = _connector()
-        c._stored_projects = AsyncMock(side_effect=stored) if isinstance(stored, Exception) else AsyncMock(return_value=stored)
-        c._project_still_selected = lambda project: not selected or project["key"] in selected
-        c.data_entities_processor.has_stored_permissions = (
-            AsyncMock(side_effect=granted) if isinstance(granted, Exception) else AsyncMock(return_value=granted))
-        assert await c._stored_projects_left_out({"10001"}) is left_out
-
-    @pytest.mark.asyncio
-    async def test_a_failed_read_of_the_stored_projects_is_not_read_as_none(self) -> None:
-        """The stores answer a failed read with no rows unless asked to raise: read as none, nothing would be left out."""
-        c = _connector()
-
-        async def nodes(*_a: object, raise_on_error: bool = False, **_k: object) -> list:
-            if raise_on_error:
-                raise ConnectionError("store down")
-            return []
-
-        c.data_entities_processor.get_nodes_by_filters = AsyncMock(side_effect=nodes)
-        assert await c._stored_projects_left_out({"10001"}) is True
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("where", ["refresh_cleanup", "first_opening_read", "first_opening_cancelled_save"])
-    async def test_an_opening_that_fails_part_way_closes_the_gate(self, where: str) -> None:
-        """The edge may be written before the failure (the cleanup, the read-back or the save): the gate is closed again
-        and the failure goes on, so no edge stays open without its saved confirmation or with a cleanup undone."""
-        import asyncio
-
-        c = self._gated(confirmed_hours_ago=1 if where == "refresh_cleanup" else None)
-
-        async def open_then_fail(_connector_id: str) -> bool:
-            c.edge = True
-            raise ConnectionError("store down")
-
-        error: type[BaseException] = ConnectionError
-        if where == "first_opening_cancelled_save":
-            error = asyncio.CancelledError
-            c.issues_sync_point.update_sync_point = AsyncMock(side_effect=asyncio.CancelledError())
-        else:
-            c.data_entities_processor.open_app_to_org_team = AsyncMock(side_effect=open_then_fail)
-        with pytest.raises(error):
-            await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-            await c._settle_org_gate(set())
-        assert c.edge is False
-
-    @pytest.mark.asyncio
-    async def test_a_live_edge_whose_confirmation_expired_closes_before_the_new_opening_waits(self) -> None:
-        """Fresh at sync start, a day old once the checks answered: the edge closes, and only a clean issue pass reopens it."""
-        c = self._gated(confirmed_hours_ago=25)
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        await c._settle_org_gate({"PUB"})
-        assert c.edge is False
-
-    @pytest.mark.asyncio
-    async def test_a_stale_confirmation_closes_the_edge_without_reading_it(self) -> None:
-        """A failed edge read must not stop the withdrawal of a gate whose confirmation is a day old."""
-        c = self._gated(confirmed_hours_ago=25)
-        c.data_entities_processor.org_team_app_edge_exists = AsyncMock(side_effect=ConnectionError("store down"))
-        with contextlib.suppress(ConnectionError):
-            await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        assert c.edge is False
-
-    @pytest.mark.asyncio
-    async def test_a_gate_kept_without_an_answer_closes_if_its_day_ends_during_the_issue_pass(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        c = self._gated(readable=None, confirmed_hours_ago=1)
-        confirmed_at = c.stored[ANONYMOUS_GATE_KEY]["confirmed_at"]
-        clock = [confirmed_at + module.ANONYMOUS_GATE_MAX_AGE_MS - 1]
-        monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", lambda: clock[0])
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        assert c.edge is True
-        clock[0] += 2
-        await c._settle_org_gate(set())
-        assert c.edge is False
-        c.notify_and_wait.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_no_public_project_closes_the_gate(self) -> None:
-        c = self._gated()
-        await c._admit_everyone_to_public_projects(self.PRIVATE, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_awaited_once_with("conn-sec")
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_personal_connector_never_opens_the_gate(self) -> None:
-        c = self._gated("personal")
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("pages", "public"), [
-        ([{"issues": [], "isLast": False, "nextPageToken": "t"}, {"issues": [{"id": "1"}], "isLast": True}], True),
-        ([{"issues": [], "isLast": True}], False),
-        ([{"issues": [], "isLast": False, "nextPageToken": "t"}, {"issues": [], "isLast": False, "nextPageToken": "t"}],
-         False),
-        ([{"issues": [], "isLast": False, "nextPageToken": f"t{i}"} for i in range(5)] + [{"issues": [{"id": "1"}]}],
-         True),
-        ([{"issues": [], "isLast": False, "nextPageToken": f"t{i}"} for i in range(ANONYMOUS_READ_PAGES)], None),
-        ([{"issues": [], "isLast": False, "nextPageToken": {"t": 1}}], False),
-        ([{"issues": [None], "isLast": True}], False),
-        ([{"issues": [{"key": "PUB-1"}], "isLast": True}], False),
-    ], ids=["issue_on_a_later_page", "terminal_empty_page", "repeated_token", "five_empty_pages_then_an_issue",
-            "page_bound_is_unknown", "token_not_a_string", "null_row", "row_without_an_id"])
-    async def test_the_signed_out_search_follows_empty_pages_that_are_not_the_last(
-        self, monkeypatch: pytest.MonkeyPatch, pages: list, public: bool,
-    ) -> None:
-        """Enhanced search can answer an empty page with isLast false and a nextPageToken before a page with issues:
-        only a terminal page or a repeated token is an answer; the page bound reached on a fresh token is none."""
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        answers = iter(pages)
-        sent: list[dict] = []
-
-        def answer(request: httpx.Request) -> httpx.Response:
-            sent.append(json.loads(request.content))
-            return httpx.Response(200, json=next(answers))
-
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
-        c = _connector()
-        c.site_url = "https://acme.atlassian.net"
-        assert await c._read_anonymously("PUB") is public
-        assert len(sent) <= module.ANONYMOUS_READ_PAGES
-        assert {body["maxResults"] for body in sent} == {module.ISSUE_ID_LISTING_PAGE_SIZE}
-        if len(sent) > 1:
-            assert sent[1]["nextPageToken"] == pages[0]["nextPageToken"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("status", "body", "public"), [
-        (200, {"issues": [{"id": "1"}]}, True), (200, {"issues": []}, False), (401, {}, False),
-        (200, "<html>log in</html>", False), (400, {}, False), (403, {}, False), (429, {}, None), (503, {}, None)],
-        ids=["issue_returned", "nothing_returned", "refused", "not_json", "invalid", "forbidden", "rate_limited",
-             "unavailable"])
-    async def test_the_signed_out_search_sends_no_credentials_and_reads_public_only_from_an_issue(
-        self, monkeypatch: pytest.MonkeyPatch, status: int, body: object, public: bool,
-    ) -> None:
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        seen: list[httpx.Request] = []
-
-        def answer(request: httpx.Request) -> httpx.Response:
-            seen.append(request)
-            return httpx.Response(status, json=body) if isinstance(body, dict) else httpx.Response(status, text=body)
-
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
-        monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
-        c = _connector()
-        c.site_url = "https://acme.atlassian.net"
-        assert await c._read_anonymously("PUB") is public
-        assert str(seen[0].url) == "https://acme.atlassian.net/rest/api/3/search/jql"
-        assert "authorization" not in {k.lower() for k in seen[0].headers}
-        assert json.loads(seen[0].content)["jql"] == 'project = "PUB"'
-
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [429, 503])
-    async def test_a_rate_limited_or_unavailable_signed_out_search_leaves_the_gate_as_it_is(
-        self, monkeypatch: pytest.MonkeyPatch, status: int,
-    ) -> None:
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(
-            transport=httpx.MockTransport(lambda _request: httpx.Response(status, json={})), **kw))
-        monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
-        c = self._gated(confirmed_hours_ago=1)
-        del c._read_anonymously
-        c.site_url = "https://acme.atlassian.net"
-        await c._admit_everyone_to_public_projects(self.PUBLIC, written_in_full=True)
-        c.data_entities_processor.withdraw_team_app_edge.assert_not_awaited()
-        c.data_entities_processor.open_app_to_org_team.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_rate_limit_that_passes_within_the_probe_is_an_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Rate limiting: Retry-After is "Only returned with 429 responses. Indicates how many seconds to wait before
-        retrying." The probe waits that long and asks again, a bounded number of times."""
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        answers = iter([httpx.Response(429, headers={"Retry-After": "2"}, json={}),
-                        httpx.Response(200, json={"issues": [{"id": "1"}], "isLast": True})])
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(
-            transport=httpx.MockTransport(lambda _request: next(answers)), **kw))
-        slept = AsyncMock()
-        monkeypatch.setattr(module.asyncio, "sleep", slept)
-        c = _connector()
-        assert await c._read_anonymously("PUB") is True
-        slept.assert_awaited_once_with(2.0)
-
-    @pytest.mark.asyncio
-    async def test_a_rate_limit_that_lasts_past_the_attempts_is_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        sent: list = []
-
-        def answer(request: httpx.Request) -> httpx.Response:
-            sent.append(request)
-            return httpx.Response(503, json={})
-
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
-        monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
-        c = _connector()
-        assert await c._read_anonymously("PUB") is None
-        assert len(sent) == module.ANONYMOUS_READ_ATTEMPTS
-
-    @pytest.mark.asyncio
-    async def test_a_signed_out_check_past_its_deadline_is_no_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A read timeout applies per chunk: a server that keeps trickling bytes would hold the check open."""
-        import asyncio
-
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        async def slow(request: httpx.Request) -> httpx.Response:
-            await asyncio.sleep(5)
-            return httpx.Response(200, json={"issues": [{"id": "1"}]})
-
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(slow), **kw))
-        monkeypatch.setattr(module, "ANONYMOUS_READ_DEADLINE_S", 0.05)
-        c = _connector()
-        c.site_url = "https://acme.atlassian.net"
-        assert await c._read_anonymously("PUB") is None
-
-    @pytest.mark.asyncio
-    async def test_a_signed_out_search_with_no_response_is_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import httpx
-
-        from app.connectors.sources.atlassian.jira_cloud import connector as module
-
-        def answer(request: httpx.Request) -> httpx.Response:
-            raise httpx.ConnectTimeout("timed out", request=request)
-
-        real = httpx.AsyncClient
-        monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
-        c = _connector()
-        c.site_url = "https://acme.atlassian.net"
-        assert await c._read_anonymously("PUB") is None
-
-
 class TestSweepAncestorReads:
     """A stub whose ancestor could not be read (not "Jira has no such issue") is not swept: the sweep says so, and
     an account listed again stays owed until a sweep reads it."""
@@ -3330,9 +3095,83 @@ class TestLevelReadersFollowTheMembersRead:
         assert self._reporter_grant(c)[0] == ["rep@x.com"]  # read in full: the reporter reads it alone
         self._group_read(c, None, cut_short=False)  # the group's member read fails
         await c._sync_user_groups([self.REP, self.OTHER])
-        assert "group-1" not in c._group_members
+        assert c._group_members.get("group-1") is None  # listed and not read: unknown, never "no member"
+        assert c._groups_complete is True
         c._role_members = {"PROJ_10003": [], "PROJ_projectLead": []}
         assert self._reporter_grant(c) == ([], [LEVEL_MEMBERS_UNREAD])
+
+    @pytest.mark.asyncio
+    async def test_members_not_read_are_marked_before_the_walk_so_a_walk_that_fails_still_rereads_the_level(self) -> None:
+        """This sync writes the level's issues without the reporter's own grant (group-1 not read). The walk then fails, so the
+        digests saved after it are not: the mark saved before it makes the next sync, which reads group-1, re-read the level."""
+        c = _connector()
+        stored = self._stored_digests(c)
+        c._group_members = {}  # group-1's member read failed this sync
+        c._browse_issue_holders["PROJ"] = self.REPORTER
+        browse = IssueSecurityContext(knowledge=SchemeKnowledge.NONE, browse_holders=self.REPORTER).browse_fingerprint()
+
+        async def walk_fails(_c: JiraConnector, _calls: list) -> None:
+            raise RuntimeError("search failed")
+
+        with pytest.raises(RuntimeError):
+            await TestMemberChangeRereadsOnlyTheAffectedLevels()._sync(
+                stored_levels=stored, connector=c, stored_browse=browse, fetch_fn=walk_fails)
+        saved = [json.loads(call.args[1]["security_levels"]) for call in c.issues_sync_point.update_sync_point.await_args_list
+                 if "security_levels" in call.args[1]]
+        assert saved and saved[-1]["10102"] != stored["10102"] and saved[-1]["10102"].endswith(":?")
+        assert saved[-1]["*"] == "retry"
+        leveled = {"resume": None, "is_new_project": True, "level_ids": None, "leveled_only": True, "stored_only": True}
+
+        nxt = _connector()
+        self._stored_digests(nxt)  # group-1 read again, with the reporter in it
+        assert await self._next_issue_pass(nxt, saved[-1]) == [leveled]
+
+        # Still not read: the digest matches the one saved, yet the marker walks the leveled issues again, now without the
+        # reporter's own grant, and a clean walk clears it.
+        still = _connector()
+        self._stored_digests(still)
+        still._group_members = {}
+        assert await self._next_issue_pass(still, saved[-1]) == [leveled]
+        assert self._reporter_grant(still) == ([], [LEVEL_MEMBERS_UNREAD])
+        after = [json.loads(call.args[1]["security_levels"]) for call in still.issues_sync_point.update_sync_point.await_args_list
+                 if "security_levels" in call.args[1]]
+        assert after and "*" not in after[-1] and after[-1]["10102"] == saved[-1]["10102"]
+
+    @pytest.mark.asyncio
+    async def test_accounts_that_stop_sharing_an_email_reread_the_level(self) -> None:
+        """The last sync withheld the reporter's own grant because two accounts held rep@x.com; neither the issue's `updated`
+        nor the holders move when that stops, so the level digest carries the shared emails and the level is read again."""
+        c = _connector()
+        self._stored_digests(c)
+        shared = _present()
+        shared.browse_holders, shared.level_readers = self.REPORTER, c._level_readers(shared, "PROJ", {})
+        unique_digests = shared.level_fingerprints(split=True)
+        shared.shared_emails = frozenset({"rep@x.com"})
+        shared_digests = shared.level_fingerprints(split=True)
+        assert shared_digests["10102"] != unique_digests["10102"]
+        assert await self._next_issue_pass(c, shared_digests) == [
+            {"resume": None, "is_new_project": True, "level_ids": ["10102"], "leveled_only": False, "stored_only": True}]
+        nxt = _connector()
+        self._stored_digests(nxt)
+        assert await self._next_issue_pass(nxt, unique_digests) == []  # nothing shared before or now: no pass
+
+    def test_a_level_holding_anyone_is_read_beside_an_application_role_that_does_not_resolve(self) -> None:
+        c = _connector()
+        c._level_roles = {}  # the role list names no groups for this role
+        ctx = _present({"10102": [{"type": "anyone"}, {"type": "applicationRole", "parameter": "jira-software"}]})
+        readers = c._level_readers(ctx, "PROJ", {})["10102"]
+        assert readers is not None and len(readers) == 1  # every reader, not unknown
+        alone = _present({"10102": [{"type": "applicationRole", "parameter": "jira-software"}]})
+        assert c._level_readers(alone, "PROJ", {})["10102"] is None  # without anyone, the role leaves it unknown
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_reads_a_level_holding_anyone_beside_an_application_role_that_does_not_resolve(self) -> None:
+        c = _connector()
+        c._level_roles = {}
+        ctx = _present({"10102": [{"type": "anyone"}, {"type": "applicationRole", "parameter": "jira-software"}]})
+        ctx.browse_holders = [{"type": "reporter"}]
+        await c._reindex_level_readers(ctx, "PROJ", {}, "10102")
+        assert ctx.level_readers["10102"] is not None
 
     @pytest.mark.asyncio
     async def test_a_group_list_that_fails_leaves_every_group_unknown(self) -> None:
@@ -3535,6 +3374,98 @@ class TestGroupMembersAreHeldByGroupId:
         assert self._reporter_grants(c, {"type": "group", "parameter": "Alpha"}) == []  # A: rep is not
         assert self._reporter_grants(c, {"type": "group", "parameter": "Nobody"}) == []  # no such group: unknown
 
+    @pytest.mark.asyncio
+    async def test_the_level_s_record_group_grants_the_group_its_readers_resolve(self) -> None:
+        c = await self._two_groups()
+
+        async def written(holder: dict) -> set:
+            await c._write_level_groups(PROJECT_ID, "PROJ", _present({"10102": [holder]}), ["10102"], {})
+            (_, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
+            return {(p.entity_type, p.external_id) for p in grants}
+
+        assert await written({"type": "group", "parameter": "gA"}) == {(EntityType.GROUP, "gB")}
+        assert await written({"type": "group", "parameter": "Alpha"}) == {(EntityType.GROUP, "gA")}
+        assert await written({"type": "group", "parameter": "Nobody"}) == {(EntityType.GROUP, "unresolved-group-name:Nobody")}
+
+    @pytest.mark.asyncio
+    async def test_an_empty_group_list_read_in_full_writes_the_level_group_of_a_name_only_holder(self) -> None:
+        """Jira lists no group at all: the name names no group, so the stored level group is written without that grant."""
+        c = _connector()
+        c._fetch_groups = AsyncMock(return_value=([], False))
+        c.notify = AsyncMock()
+        assert await c._sync_user_groups([self.REP]) == {}
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        c.data_entities_processor.note_kept_record_group = AsyncMock()
+        await c._write_level_groups(PROJECT_ID, "PROJ", _present({"10102": [{"type": "group", "parameter": "Alpha"}]}),
+                                    ["10102"], {})
+        c.data_entities_processor.note_kept_record_group.assert_not_awaited()
+        (group, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
+        assert group.external_group_id == "level:p-1:10102"
+        assert {(p.entity_type, p.external_id) for p in grants} == {(EntityType.GROUP, "unresolved-group-name:Alpha")}
+
+    @pytest.mark.asyncio
+    async def test_a_group_list_not_read_in_full_keeps_the_stored_level_group_of_a_name_only_holder(self) -> None:
+        """No name resolves while the group list is cut short: the stored record group keeps its grant to the real group, rather
+        than being written with a grant to no group."""
+        c = _connector()
+        c._fetch_groups = AsyncMock(return_value=([{"groupId": "gA", "name": "Alpha"}], True))  # cut short
+        c._group_fetch_interrupted = True
+        c._process_group = AsyncMock(side_effect=lambda g, _users: (g["groupId"], g["name"], MagicMock(), [self.REP]))
+        c.data_entities_processor.on_new_user_groups = AsyncMock()
+        c.notify = AsyncMock()
+        await c._sync_user_groups([self.REP])
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        c.data_entities_processor.note_kept_record_group = AsyncMock()
+        await c._write_level_groups(PROJECT_ID, "PROJ", _present({"10102": [{"type": "group", "parameter": "Alpha"}]}),
+                                    ["10102"], {})
+        c.data_entities_processor.on_new_record_groups.assert_not_awaited()
+        c.data_entities_processor.note_kept_record_group.assert_awaited_once_with("conn-sec", "level:p-1:10102")
+        # Read in full, the same holder resolves and the group is written.
+        c._fetch_groups = AsyncMock(return_value=([{"groupId": "gA", "name": "Alpha"}], False))
+        c._group_fetch_interrupted = False
+        await c._sync_user_groups([self.REP])
+        await c._write_level_groups(PROJECT_ID, "PROJ", _present({"10102": [{"type": "group", "parameter": "Alpha"}]}),
+                                    ["10102"], {})
+        (_, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
+        assert {(p.entity_type, p.external_id) for p in grants} == {(EntityType.GROUP, "gA")}
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_does_not_take_a_group_named_by_its_name_from_the_names_the_last_sync_read(self) -> None:
+        """Jira may have given the name to another group since: the level is unknown and its group is left to the sync."""
+        c = await self._two_groups()
+        c._fetch_group_members = AsyncMock(return_value=(["acc-1"], True))
+        c.data_entities_processor.on_new_record_groups.reset_mock()
+        ctx = _present({"10102": [{"type": "group", "parameter": "gA"}]})
+        ctx.browse_holders = [{"type": "reporter"}]
+        synced = {self.REP.source_user_id: self.REP}
+        await c._reindex_level_readers(ctx, "PROJ", synced, "10102")
+        assert ctx.level_readers["10102"] is None
+        c._fetch_group_members.assert_not_awaited()
+        assert "group" in await c._ensure_level_group(PROJECT_ID, "PROJ", ctx, "10102", synced)
+        c.data_entities_processor.on_new_record_groups.assert_not_awaited()
+        by_id = _present({"10102": [{"type": "group", "value": "gB", "parameter": "gA"}]})  # by id: read now, as before
+        by_id.browse_holders = [{"type": "reporter"}]
+        await c._reindex_level_readers(by_id, "PROJ", synced, "10102")
+        assert by_id.level_readers["10102"] is not None
+        assert await c._ensure_level_group(PROJECT_ID, "PROJ", by_id, "10102", synced) == []
+
+    @pytest.mark.asyncio
+    async def test_a_role_s_group_actor_is_taken_by_the_id_in_actor_group(self) -> None:
+        """REST v3 RoleActor holds the id in ``actorGroup.groupId`` (ProjectRoleGroup: "As a group's name can change, use of
+        `groupId` is recommended"); the actor's name is group B's, its id group A's."""
+        c = await self._two_groups()
+        ds = MagicMock()
+        ds.get_project_roles = AsyncMock(return_value=_resp(200, {"Devs": "https://x/rest/api/3/project/PROJ/role/10001"}))
+        ds.get_project_role = AsyncMock(return_value=_resp(200, {"name": "Devs", "actors": [{
+            "type": "atlassian-group-role-actor", "displayName": "gA", "name": "gA",
+            "actorGroup": {"groupId": "gA", "name": "Alpha", "displayName": "Alpha"}}]}))
+        c.data_source = MagicMock()
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c.data_entities_processor.on_new_app_roles = AsyncMock()
+        await c._sync_project_roles(["PROJ"], [self.REP, self.OTHER], dict(c._group_members))
+        (_, members), = c.data_entities_processor.on_new_app_roles.await_args.args[0]
+        assert [u.source_user_id for u in members] == [self.OTHER.source_user_id]
+
 
 class TestTheRetryReplay:
     """The issues a sync's retry pass reads first (its own list, and the reindex requests)."""
@@ -3579,3 +3510,621 @@ class TestTheRetryReplay:
         c, asked = self._connector_with(point, ["1001", "1002"], cut_short=False)
         await c._sync_project_issues(MagicMock(short_name="PROJ", external_group_id=PROJECT_ID), [], 1)
         assert asked[0] == ["1001", "1002"] and json.loads(point["reindex_retry"]) == {}
+
+
+PICKER = "customfield_10050"
+# A level holding only a group custom field: "Grant for a user in the group selected in the specified custom field
+# (`parameter` : custom field ID, `value` : custom field ID)" (api-group-permission-schemes).
+PICKER_LEVEL = {"10102": [{"type": "groupCustomField", "parameter": PICKER, "value": PICKER}]}
+PICKED = {"groupId": "g-pick", "name": "approvers", "self": "https://x.atlassian.net/rest/api/3/group?groupId=g-pick"}
+OTHER = {"groupId": "g-other", "name": "others", "self": "https://x.atlassian.net/rest/api/3/group?groupId=g-other"}
+
+
+def _picked_issue(value: object, updated: str = "2024-06-15T10:00:00.000+0000") -> dict:
+    """Issue 1001 in level 10102, reported by acc-1 (rep@x.com), whose group picker holds ``value``."""
+    issue = _issue({"id": "10102", "name": "Leadership"}, updated=updated)
+    issue["fields"][PICKER] = value
+    return issue
+
+
+def _picker_context(group_members: dict | None, *, complete: bool = True) -> IssueSecurityContext:
+    ctx = _present({lid: list(holders) for lid, holders in PICKER_LEVEL.items()})
+    ctx.browse_holders, ctx.level_readers = [{"type": "reporter"}], {}
+    ctx.group_members, ctx.groups_complete = group_members, complete
+    return ctx
+
+
+class TestAGroupPickerOnALeveledIssue:
+    """A level's ``groupCustomField`` holder grants "anyone listed in a Group picker (single or multi-select) type field on
+    a work item" (Atlassian admin guide). Someone Browse names on the issue (its reporter here) who is in a selected group
+    reads it in Jira without browsing the project, so they get a grant of their own; anyone else does not."""
+
+    @staticmethod
+    async def _access(value: object, group_members: dict | None, *, complete: bool = True) -> tuple:
+        record, perms, _ = await _build(_connector(), _picked_issue(value), _picker_context(group_members, complete=complete))
+        return record.access_rule, sorted((str(p.entity_type), p.email or p.external_id) for p in perms)
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_in_the_selected_group_reads_it_after_a_sync(self) -> None:
+        """OPEN with the reporter's own grant; the group's other members read it with the project, through a record group
+        under the project that holds the group (RESTRICTED there, as the level's own record group is)."""
+        c = _connector()
+        record, perms, _ = await _build(c, _picked_issue(PICKED), _picker_context({"g-pick": [_users()[0]]}))
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert record.access_group_external_id == picker_group_external_id(PROJECT_ID, "10102", {"g-pick"})
+        (group, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
+        assert (group.external_group_id, group.parent_external_group_id, group.access_rule, group.access_only) == (
+            record.access_group_external_id, PROJECT_ID, AccessRule.RESTRICTED, True)
+        assert [(p.entity_type, p.external_id) for p in grants] == [(EntityType.GROUP, "g-pick")]
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_outside_the_selected_group_gets_no_grant(self) -> None:
+        assert await self._access(PICKED, {"g-pick": [_users()[1]]}) == (AccessRule.STRICT, [])
+
+    @pytest.mark.asyncio
+    async def test_the_record_group_is_written_once_per_sync_and_holds_the_level_s_other_holders(self) -> None:
+        c = _connector()
+        ctx = _picker_context({"g-pick": [_users()[0]]})
+        ctx.members_by_level["10102"].append({"type": "group", "value": "group-1"})
+        await _build(c, _picked_issue(PICKED), ctx)
+        await _build(c, _picked_issue(PICKED, updated="2024-06-16T10:00:00.000+0000"), ctx)
+        (_, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
+        assert c.data_entities_processor.on_new_record_groups.await_count == 1
+        assert sorted(p.external_id for p in grants) == ["g-pick", "group-1"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("untracked", ["browse", "members"])
+    async def test_without_per_issue_browse_holders_the_issue_keeps_its_level_s_record_group(self, untracked: str) -> None:
+        """No one reads it alone, so nothing changes: the level's record group and a group grant on the issue (STRICT).
+        Likewise for a caller that does not track group members (and so writes no record group of picked groups)."""
+        ctx = _picker_context({"g-pick": [_users()[0]]})
+        if untracked == "browse":
+            ctx.browse_holders = []
+        else:
+            ctx.group_members = None
+        c = _connector()
+        record, perms, _ = await _build(c, _picked_issue(PICKED), ctx)
+        assert (record.access_rule, record.access_group_external_id, [p.external_id for p in perms]) == (
+            AccessRule.STRICT, "level:p-1:10102", ["g-pick"])
+        c.data_entities_processor.on_new_record_groups.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_multi_group_picker_counts_every_group_it_selects(self) -> None:
+        members = {"g-other": [_users()[1]], "g-pick": [_users()[0]]}
+        assert await self._access([OTHER, PICKED], members) == (AccessRule.OPEN, [("EntityType.USER", "rep@x.com")])
+        assert (await self._access([OTHER], members))[0] == AccessRule.STRICT
+
+    @pytest.mark.asyncio
+    async def test_an_unread_group_grants_nobody_alone_and_says_so(self) -> None:
+        """Never read as "not a member" nor as "a member": the issue is written without the reporter's grant, and the
+        level's members are reported unread (``LEVEL_MEMBERS_UNREAD``)."""
+        for members, complete in (({"g-pick": None}, True), ({}, False)):
+            ctx = _picker_context(members, complete=complete)
+            record = _stored_ticket()
+            perms, skipped, settled = apply_issue_access_settled(
+                record, _picked_issue(PICKED)["fields"], is_subtask=False, project_key="PROJ", context=ctx,
+                user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+            assert (record.access_rule, perms, settled) == (AccessRule.STRICT, [], True)
+            assert LEVEL_MEMBERS_UNREAD in skipped
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_group_has_no_member(self) -> None:
+        """Every group was listed and this one was not: it was deleted, so no one is in it (and nothing waits for it)."""
+        ctx = _picker_context({"g-other": [_users()[0]]})
+        record = _stored_ticket()
+        _, skipped, _ = apply_issue_access_settled(
+            record, _picked_issue(PICKED)["fields"], is_subtask=False, project_key="PROJ", context=ctx,
+            user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+        assert (record.access_rule, skipped) == (AccessRule.STRICT, [])
+
+    @pytest.mark.asyncio
+    async def test_a_renamed_group_is_matched_by_its_id_and_a_name_alone_never(self) -> None:
+        """``groupId`` "uniquely identifies the group" (GroupName); a name may be another group's id, so an entry with a
+        name only is not known: no grant, members unread."""
+        renamed = {**PICKED, "name": "approvers-renamed"}
+        assert (await self._access(renamed, {"g-pick": [_users()[0]]}))[0] == AccessRule.OPEN
+        ctx = _picker_context({"approvers": [_users()[0]]})
+        for browse in ([{"type": "reporter"}], []):  # with Browse naming people on each issue, and without
+            ctx.browse_holders = browse
+            record = _stored_ticket()
+            perms, skipped, _ = apply_issue_access_settled(
+                record, _picked_issue({"name": "approvers"})["fields"], is_subtask=False, project_key="PROJ", context=ctx,
+                user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+            # No grant to "approvers": that name may be another group's id, whose members would read the issue.
+            assert (record.access_rule, record.access_group_external_id, perms) == (AccessRule.STRICT, "level:p-1:10102", [])
+            assert "groupCustomField" in skipped
+            assert (LEVEL_MEMBERS_UNREAD in skipped) == bool(browse)  # someone Browse names may be in it: unread
+
+    @pytest.mark.asyncio
+    async def test_a_multi_picker_with_an_entry_named_only_by_name_still_holds_its_groups_named_by_id(self) -> None:
+        """One entry names g-pick by id (the reporter is in it), the other only by name. The group named by id goes to the
+        record group of picked groups and the reporter reads the issue alone; the other grants nobody and is reported."""
+        c = _connector()
+        record, perms, _ = await _build(c, _picked_issue([PICKED, {"name": "orphans"}]), _picker_context({"g-pick": [_users()[0]]}))
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert record.access_group_external_id == picker_group_external_id(PROJECT_ID, "10102", {"g-pick"})
+        ctx = _picker_context({"g-pick": [_users()[0]]})
+        _, skipped, _ = apply_issue_access_settled(
+            _stored_ticket(), _picked_issue([PICKED, {"name": "orphans"}])["fields"], is_subtask=False, project_key="PROJ",
+            context=ctx, user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+        assert "groupCustomField" in skipped
+
+    def test_data_center_names_its_groups_by_name(self) -> None:
+        """On Data Center a group's name is its id (its groups are keyed by name), so a picker entry naming one grants it."""
+        ctx = _picker_context(None)
+        ctx.group_names_are_ids, ctx.browse_holders = True, []
+        record = _stored_ticket()
+        perms, skipped, _ = apply_issue_access_settled(
+            record, _picked_issue({"name": "jira-developers"})["fields"], is_subtask=False, project_key="PROJ",
+            context=ctx, user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+        assert ([(p.entity_type, p.external_id) for p in perms], skipped) == ([(EntityType.GROUP, "jira-developers")], [])
+
+
+@pytest.mark.asyncio
+async def test_a_level_s_group_holder_without_an_id_is_never_granted_by_its_name() -> None:
+    """A group holder is "`parameter` : group name, `value` : group ID": one Jira sends without the id resolves by name to the
+    group listed with it, or to no group; a name may be another group's id, whose members would read the level's issues."""
+    c = _connector()
+    c._group_ids_by_name = {"devs": "group-1"}
+    members = {"isLast": True, "values": [
+        {"issueSecurityLevelId": "10102", "holder": {"type": "group", "parameter": "devs"}},
+        {"issueSecurityLevelId": "10102", "holder": {"type": "group", "parameter": "group-2"}}]}  # a name that is another id
+    c._call_with_retry = AsyncMock(side_effect=[_resp(200, SCHEME), _resp(200, members)])
+    ctx = await c._load_issue_security("PROJ", cached=False)
+    await c._write_level_groups(PROJECT_ID, "PROJ", ctx, ["10102"], {})
+    (_, grants), = c.data_entities_processor.on_new_record_groups.await_args.args[0]
+    assert sorted(p.external_id for p in grants) == ["group-1", "unresolved-group-name:group-2"]
+
+
+class TestAGroupPickerMembershipChange:
+    """Who is in a selected group changes no issue's `updated` and no level digest. The sync keeps a digest of the members
+    of the groups the pickers of each such level's issues select, and reads the level's issues again when one changes."""
+
+    @staticmethod
+    async def _sync(c: JiraConnector, point: dict, members: list[AppUser], ctx: IssueSecurityContext | None = None,
+                    ) -> tuple[list, list]:
+        """One incremental sync of PROJ with g-pick holding ``members``; every pass builds issue 1001."""
+        c._group_members, c._groups_complete = {"g-pick": members}, True
+        c._load_issue_security = AsyncMock(return_value=ctx or _present(PICKER_LEVEL))
+        c._browse_issue_holders["PROJ"] = [{"type": "reporter"}]
+        calls: list = []
+        built: list = []
+
+        async def fetch(*_a: object, level_ids: list | None = None, leveled_only: bool = False, **_kw: object) -> AsyncIterator:
+            calls.append((level_ids, leveled_only))
+            if len(calls) > 1:  # a re-read pass: the stored issue is read again
+                c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+                (record, perms, _), *_ = (await c._build_issue_records([_picked_issue(PICKED)], PROJECT_ID, _users(), True))[0]
+                built.append((record.access_rule, sorted(p.email or p.external_id for p in perms)))
+            return
+            yield
+        c._fetch_issues_batched = fetch
+        await c._sync_project_issues(MagicMock(short_name="PROJ", external_group_id=PROJECT_ID), [], 1)
+        return calls[1:], built
+
+    @pytest.mark.asyncio
+    async def test_a_member_who_leaves_the_group_loses_it_at_the_next_sync_and_regains_it_on_joining(self) -> None:
+        c = _connector()
+        point = TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+        point.update({"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
+                      "browse_holders": IssueSecurityContext(SchemeKnowledge.PRESENT, browse_holders=[{"type": "reporter"}])
+                      .browse_fingerprint()})
+        # First sync after the upgrade: every leveled issue is read again and the picked groups are saved.
+        rereads, built = await self._sync(c, point, [_users()[0]])
+        assert rereads == [(None, True)] and built == [(AccessRule.OPEN, ["rep@x.com"])]
+        assert set(json.loads(point["level_field_groups"])["10102"]) == {"g-pick"}
+        # Nothing changed: no second pass.
+        assert await self._sync(c, point, [_users()[0]]) == ([], [])
+        # The reporter leaves g-pick in Jira: only that level is read again, and they lose the issue.
+        rereads, built = await self._sync(c, point, [_users()[1]])
+        assert rereads == [(["10102"], False)] and built == [(AccessRule.STRICT, [])]
+        # They join again: read again, and they regain it.
+        rereads, built = await self._sync(c, point, [_users()[1], _users()[0]])
+        assert rereads == [(["10102"], False)] and built == [(AccessRule.OPEN, ["rep@x.com"])]
+
+    @pytest.mark.asyncio
+    async def test_a_change_to_a_group_no_issue_selects_costs_nothing(self) -> None:
+        c = _connector()
+        point = TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+        point.update({"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
+                      "browse_holders": IssueSecurityContext(SchemeKnowledge.PRESENT, browse_holders=[{"type": "reporter"}])
+                      .browse_fingerprint()})
+        await self._sync(c, point, [_users()[0]])
+        c._group_members = {"g-pick": [_users()[0]], "g-elsewhere": []}
+        assert await self._sync(c, point, [_users()[0]]) == ([], [])
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_cannot_read_the_levels_keeps_the_saved_groups(self) -> None:
+        c = _connector()
+        point = TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+        point.update({"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
+                      "browse_holders": IssueSecurityContext(SchemeKnowledge.PRESENT, browse_holders=[{"type": "reporter"}])
+                      .browse_fingerprint()})
+        await self._sync(c, point, [_users()[0]])
+        saved = point["level_field_groups"]
+        transient = IssueSecurityContext(SchemeKnowledge.PRESENT, scheme_id="10002", defer_checkpoint=True, read_status=503)
+        await self._sync(c, point, [_users()[1]], transient)
+        assert point["level_field_groups"] == saved
+        # The next settled sync reads every leveled issue (the retry marker), so the reporter, out of g-pick, loses it.
+        assert await self._sync(c, point, [_users()[1]]) == ([(None, True)], [(AccessRule.STRICT, [])])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_issue_keeps_the_saved_digests_so_the_next_sync_reads_the_level_again(self) -> None:
+        c = _connector()
+        point = TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+        point.update({"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
+                      "browse_holders": IssueSecurityContext(SchemeKnowledge.PRESENT, browse_holders=[{"type": "reporter"}])
+                      .browse_fingerprint()})
+        await self._sync(c, point, [_users()[0]])
+        saved = point["level_field_groups"]
+        build = c._build_issue_records
+
+        async def failing(*a: object, **kw: object) -> tuple:
+            c._issue_build_failures += 1
+            return await build(*a, **kw)
+        c._build_issue_records = failing
+        await self._sync(c, point, [_users()[1]])
+        assert point["level_field_groups"] == saved
+        c._build_issue_records = build
+        assert (await self._sync(c, point, [_users()[1]]))[0] == [(["10102"], False)]
+
+
+class TestARecordGroupOfPickedGroupsIsNeverStale:
+    """The record group of picked groups is written before any issue each sync, from the level read then: a level that no
+    longer gives one closes it at once (an issue still inheriting it, one that failed to build, reads nothing through it),
+    and the level's other holders reach it at once, as they reach the level's own record group."""
+
+    PICKER = picker_group_external_id(PROJECT_ID, "10102", {"g-pick"})
+
+    @staticmethod
+    def _point(c: JiraConnector) -> dict:
+        point = TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+        point.update({"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000, "issue_placement": ISSUE_PLACEMENT,
+                      "browse_holders": IssueSecurityContext(SchemeKnowledge.PRESENT, browse_holders=[{"type": "reporter"}])
+                      .browse_fingerprint()})
+        return point
+
+    async def _second_sync(
+        self, members_by_level: dict, *, browse_unread: bool = False, stored: list | None = None,
+    ) -> tuple[JiraConnector, list]:
+        """A first sync writes issue 1001 under the record group of g-pick; the second reads ``members_by_level`` (and, with
+        ``stored``, finds those saved picked groups). Returns the record groups the second wrote before its first issue pass,
+        as (external id, sorted grant ids); ``self.calls`` holds them per write."""
+        c = _connector()
+        point = self._point(c)
+        await TestAGroupPickerMembershipChange._sync(c, point, [_users()[0]])
+        assert json.loads(point["picker_groups"]) == [["10102", ["g-pick"]]]
+        if stored is not None:
+            point["picker_groups"] = json.dumps(stored)
+        c.data_entities_processor.on_new_record_groups.reset_mock()
+        before_walk: list = []
+        fetch = c._fetch_issues_batched
+
+        def first_pass(*a: object, **kw: object) -> AsyncIterator:
+            if not before_walk:
+                self.calls = [[g.external_group_id for g, _ in call.args[0]]
+                              for call in c.data_entities_processor.on_new_record_groups.await_args_list]
+                before_walk.extend((g.external_group_id, sorted(p.external_id for p in grants))
+                                   for call in c.data_entities_processor.on_new_record_groups.await_args_list
+                                   for g, grants in call.args[0])
+            return fetch(*a, **kw)
+        ctx = _present({lid: list(h) for lid, h in members_by_level.items()})
+        if browse_unread:
+            async def unread(security: IssueSecurityContext, _key: str, **_kw: object) -> IssueSecurityContext:
+                security.browse_holders = None
+                return security
+            c._attach_browse_holders = unread
+        c._group_members, c._groups_complete = {"g-pick": [_users()[0]]}, True
+        c._load_issue_security = AsyncMock(return_value=ctx)
+        c._browse_issue_holders["PROJ"] = [{"type": "reporter"}]
+
+        async def fetch_first(*a: object, **kw: object) -> AsyncIterator:
+            async for item in first_pass(*a, **kw):
+                yield item
+        c._fetch_issues_batched = fetch_first
+        await c._sync_project_issues(MagicMock(short_name="PROJ", external_group_id=PROJECT_ID), [], 1)
+        return c, before_walk
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("levels", [
+        {"10199": [{"type": "group", "value": "group-1"}]},  # the level was removed from the scheme
+        {"10102": [{"type": "group", "value": "group-1"}]},  # the level no longer holds a group picker holder
+    ])
+    async def test_a_level_that_no_longer_gives_one_closes_it_before_any_issue(self, levels: dict) -> None:
+        _, before_walk = await self._second_sync(levels)
+        assert (self.PICKER, []) in before_walk
+
+    @pytest.mark.asyncio
+    async def test_the_level_s_other_holders_reach_it_before_any_issue(self) -> None:
+        _, before_walk = await self._second_sync({"10102": [*PICKER_LEVEL["10102"], {"type": "group", "value": "group-new"}]})
+        assert (self.PICKER, ["g-pick", "group-new"]) in before_walk
+
+    @pytest.mark.asyncio
+    async def test_the_saved_picked_groups_are_written_in_one_write_per_level(self) -> None:
+        """Each saved (level, picked groups) was written in a write of its own before any issue, every sync: a group picker
+        that selects many combinations made as many sequential writes. Now one write per level carries them all."""
+        stored = [["10102", ["g-a"]], ["10102", ["g-b"]], ["10102", ["g-pick"]], ["10199", ["g-gone"]]]
+        _, before_walk = await self._second_sync(PICKER_LEVEL, stored=stored)
+        pickers = {picker_group_external_id(PROJECT_ID, lid, set(gids)): lid for lid, gids in stored}
+        per_write = [sorted(pickers[ext] for ext in call if ext in pickers) for call in self.calls]
+        assert sorted(w for w in per_write if w) == [["10102", "10102", "10102"], ["10199"]]
+        assert (picker_group_external_id(PROJECT_ID, "10199", {"g-gone"}), []) in before_walk, "a gone level's closes"
+        assert (self.PICKER, ["g-pick"]) in before_walk
+
+    @pytest.mark.asyncio
+    async def test_browse_holders_unread_leave_it_as_stored(self) -> None:
+        _, before_walk = await self._second_sync(PICKER_LEVEL, browse_unread=True)
+        assert all(ext != self.PICKER for ext, _ in before_walk)
+
+    @pytest.mark.asyncio
+    async def test_one_no_issue_inherits_once_its_level_was_read_in_full_is_dropped(self) -> None:
+        """The issue's picker now holds g-other: after the level's issues are all read, only that group's record group is
+        kept; the old one was written (with its grants) before the walk and is inherited by no stored issue."""
+        c = _connector()
+        point = self._point(c)
+        await TestAGroupPickerMembershipChange._sync(c, point, [_users()[0]])
+        point["level_field_groups"] = json.dumps({"10102": {"g-pick": "changed"}})  # so the level is read again
+        build = c._build_issue_records
+
+        async def other(issues: list, *a: object, **kw: object) -> tuple:
+            return await build([_picked_issue(OTHER)], *a, **kw)
+        c._build_issue_records = other
+        await TestAGroupPickerMembershipChange._sync(c, point, [_users()[0]])
+        assert json.loads(point["picker_groups"]) == [["10102", ["g-other"]]]
+
+
+APP_GROUP = {"groupId": "g-app", "name": "atlassian-addons-admin"}
+
+
+@pytest.mark.asyncio
+async def test_a_picked_add_on_group_grants_nobody_and_is_not_waited_for() -> None:
+    """An ``atlassian-addons`` group holds app accounts: the sync leaves it out of every group read, so a picker selecting it
+    makes no one a reader alone, and, every group listed, nothing is unread."""
+    c = _connector()
+    c.issues_sync_point = _KeptSyncPoints()
+    c.data_entities_processor.on_new_user_groups = AsyncMock()
+    c._fetch_groups = AsyncMock(return_value=([APP_GROUP], False))
+    c._fetch_group_members = AsyncMock(return_value=(["acc-1"], True))
+    await c._sync_user_groups(_users())
+    c._fetch_group_members.assert_not_awaited()
+    record = _stored_ticket()
+    perms, skipped, _ = apply_issue_access_settled(
+        record, _picked_issue(APP_GROUP)["fields"], is_subtask=False, project_key="PROJ",
+        context=_picker_context(c._group_members, complete=c._groups_complete),
+        user_by_account_id={u.source_user_id: u for u in _users()}, project_id=PROJECT_ID)
+    assert (record.access_rule, perms, skipped) == (AccessRule.STRICT, [], [])
+
+
+class TestAReindexReadsTheGroupsAPickerSelects:
+    MEMBERS = {"isLast": True, "values": [{"issueSecurityLevelId": "10102", "holder": h} for h in PICKER_LEVEL["10102"]]}
+
+    def _reindex(self, members: tuple[list[str], bool], value: object = PICKED) -> tuple[JiraConnector, dict]:
+        c = _reindex_connector(_picked_issue(value, updated="2025-01-01T00:00:00.000+0000"),
+                               [_resp(200, SCHEME), _resp(200, self.MEMBERS)])
+        c._read_browse_issue_holders = AsyncMock(return_value=[{"type": "reporter"}])
+        c._fetch_group_members = AsyncMock(return_value=members)
+        return c, TestTheRetryListKeepsWhatAReindexAdds._store(c, [])
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_in_the_selected_group_reads_it_after_a_reindex_and_the_sync_tracks_the_group(self) -> None:
+        c, point = self._reindex((["acc-1"], True))
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+        assert c._fetch_group_members.await_args.args[0] == "g-pick"
+        # The next sync reads it, so the group's later member changes re-read it.
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1001"]
+
+    @pytest.mark.asyncio
+    async def test_a_picked_add_on_group_is_not_read_by_a_reindex_and_grants_nobody(self) -> None:
+        c, _ = self._reindex((["acc-1"], True), value=APP_GROUP)
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        c._fetch_group_members.assert_not_awaited()
+        assert record.access_rule == AccessRule.STRICT and all(p.entity_type != EntityType.USER for p in perms)
+
+    @pytest.mark.asyncio
+    async def test_a_reporter_outside_the_selected_group_gets_no_grant_from_a_reindex(self) -> None:
+        c, _ = self._reindex((["acc-2"], True))
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0], "acc-2": _users()[1]})
+        assert record.access_rule == AccessRule.STRICT and all(p.entity_type != EntityType.USER for p in perms)
+
+    @pytest.mark.asyncio
+    async def test_a_selected_group_read_that_fails_grants_nobody_alone_and_queues_the_issue(self) -> None:
+        c, point = self._reindex(([], False))
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+        assert (record.access_rule, record.source_updated_at) == (AccessRule.STRICT, 1)
+        assert all(p.entity_type != EntityType.USER for p in perms)
+        assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == ["1001"]
+
+
+class TestALastingUnreadReadStopsKeepingStoredMembers:
+    """A group whose members, or a role whose group, cannot be read keeps its stored members for a transient failure. Read
+    so for ``UNREAD_SYNCS_BEFORE_CLOSE`` syncs in a row it is a lasting one, and the stored members may hold someone Jira
+    removed: the group is written with no members and the role with the members read. Its level readers stay unknown."""
+
+    @staticmethod
+    async def _role_sync(points: _KeptSyncPoints, *, short_user_read: bool = False, unread: bool = True,
+                         write_fails: bool = False, notice: NotificationOutcome = NotificationOutcome.SENT) -> JiraConnector:
+        c = _connector()
+        c._user_read_unfinished = short_user_read
+        c._has_stored_access = AsyncMock(return_value=True)  # stored members, which a short user read keeps
+        c.issues_sync_point, c.notify = points, AsyncMock()
+        c.notify_and_wait = AsyncMock(return_value=notice)
+        c.data_source = MagicMock()
+        c.data_entities_processor.on_new_app_roles = AsyncMock(side_effect=RuntimeError("graph down") if write_fails else None)
+        c._call_with_retry = AsyncMock(side_effect=[
+            _resp(200, {"Developers": "https://x.atlassian.net/rest/api/3/project/PROJ/role/10002"}),
+            _resp(200, {"name": "Developers", "actors": [
+                {"type": "atlassian-user-role-actor", "actorUser": {"accountId": "acc-1"}},
+                *([{"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-unread"}}] if unread else [])]})])
+        with contextlib.suppress(RuntimeError) if write_fails else contextlib.nullcontext():
+            await c._sync_project_roles(["PROJ"], _users(), {"group-unread": None})
+        return c
+
+    @staticmethod
+    def _preserved(c: JiraConnector) -> list[str]:
+        return [n.kwargs["message"] for n in c.notify.await_args_list if "couldn't sync project roles" in n.kwargs["title"]]
+
+    @staticmethod
+    def _closed_notices(c: JiraConnector) -> list[str]:
+        return [n.kwargs["message"] for n in c.notify_and_wait.await_args_list]
+
+    @staticmethod
+    def _written(c: JiraConnector) -> dict[str, list[str]]:
+        return {role.source_role_id: [u.source_user_id for u in members]
+                for call in c.data_entities_processor.on_new_app_roles.await_args_list for role, members in call.args[0]}
+
+    @pytest.mark.asyncio
+    async def test_a_role_whose_group_stays_unread_is_written_with_the_members_read_after_the_bound(self) -> None:
+        points = _KeptSyncPoints()
+        for _ in range(UNREAD_SYNCS_BEFORE_CLOSE - 1):
+            c = await self._role_sync(points)
+            assert self._written(c) == {}, "a transient failure keeps the stored members"
+            assert self._preserved(c) and "PROJ" in self._preserved(c)[0], "kept, and reported as preserved"
+        c = await self._role_sync(points)
+        assert self._written(c) == {"PROJ_10002": ["acc-1"]}  # the stored members are not kept: only those read now
+        assert self._preserved(c) == [], "a closed role is not reported as preserved"
+        (notice,) = self._closed_notices(c)
+        assert "Developers" in notice and "saved with the members read this sync" in notice
+        assert "PROJ_10002" not in c._role_members  # its level readers stay unknown, so leveled issues wait
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_reads_the_role_in_full_starts_the_count_again(self) -> None:
+        points = _KeptSyncPoints()
+        for _ in range(UNREAD_SYNCS_BEFORE_CLOSE - 1):
+            await self._role_sync(points)
+        c = _connector()
+        c.issues_sync_point = points
+        assert await c._unread_streaks("role", set(), {"PROJ_10002"}) == {}
+        c = await self._role_sync(points)
+        assert self._written(c) == {}, "one failure after a full read is transient again"
+
+    @staticmethod
+    async def _group_sync(points: _KeptSyncPoints, *, short_user_read: bool = False, unread: bool = True,
+                          write_fails: bool = False, notice: NotificationOutcome = NotificationOutcome.SENT) -> JiraConnector:
+        c = _connector()
+        c._user_read_unfinished = short_user_read
+        c._has_stored_access = AsyncMock(return_value=True)
+        c.issues_sync_point, c.notify = points, AsyncMock()
+        c.notify_and_wait = AsyncMock(return_value=notice)
+        c.data_entities_processor.on_new_user_groups = AsyncMock(side_effect=RuntimeError("graph down") if write_fails else None)
+        c._fetch_groups = AsyncMock(return_value=([{"groupId": "group-1", "name": "devs"}], False))
+        c._fetch_group_members = AsyncMock(return_value=([], False) if unread else (["acc-1"], True))
+        await c._sync_user_groups(_users())
+        return c
+
+    @pytest.mark.asyncio
+    async def test_a_group_whose_members_stay_unread_is_written_with_none_after_the_bound(self) -> None:
+        points = _KeptSyncPoints()
+        for _ in range(UNREAD_SYNCS_BEFORE_CLOSE - 1):
+            c = await self._group_sync(points)
+            assert c.data_entities_processor.on_new_user_groups.await_count == 0, "a transient failure keeps them"
+        c = await self._group_sync(points)
+        ((group, members),) = c.data_entities_processor.on_new_user_groups.await_args.args[0]
+        assert (group.source_user_group_id, members) == ("group-1", [])
+        assert c._group_members.get("group-1") is None  # unknown to level readers, not "no members"
+        (notice,) = self._closed_notices(c)  # the owner is told on the sync that closes it
+        assert "devs" in notice and "5 syncs in a row" in notice
+        c = await self._group_sync(points)
+        assert c.data_entities_processor.on_new_user_groups.await_count == 1 and self._closed_notices(c) == [], \
+            "still closed on the next unread sync, and told once"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("short_user_read", [False, True])
+    async def test_a_picked_group_unread_or_closed_after_the_bound_grants_nobody_alone(self, short_user_read: bool) -> None:
+        """The reporter is in group-1, which an issue's group picker selects. Its members cannot be read: while its stored
+        members are kept, and after the bound closes it, the reporter gets no grant of their own and the issue reports its
+        level's members unread (the sync reads it again once the group's digest moves)."""
+        points = _KeptSyncPoints()
+        for n in range(UNREAD_SYNCS_BEFORE_CLOSE):
+            c = await self._group_sync(points, short_user_read=short_user_read)
+            ctx = _picker_context(c._group_members, complete=c._groups_complete)
+            record = _stored_ticket()
+            perms, skipped, settled = apply_issue_access_settled(
+                record, _picked_issue({"groupId": "group-1", "name": "devs"})["fields"], is_subtask=False,
+                project_key="PROJ", context=ctx, user_by_account_id={u.source_user_id: u for u in _users()},
+                project_id=PROJECT_ID)
+            assert (record.access_rule, perms, settled) == (AccessRule.STRICT, [], True), n
+            assert LEVEL_MEMBERS_UNREAD in skipped
+            assert group_members_digest(c._group_members.get("group-1", [])) == "?"
+        written = [(g.source_user_group_id, m) for call in c.data_entities_processor.on_new_user_groups.await_args_list
+                   for g, m in call.args[0]]
+        assert written == [("group-1", [])]  # closed on the last sync, a short user read or not
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["role", "user_group"])
+    @pytest.mark.parametrize("failure", ["write", "notice"])
+    async def test_a_close_is_told_once_and_only_after_it_was_saved(self, kind: str, failure: str) -> None:
+        """A close whose write fails, or whose notice is not delivered, is told on the next close; then never again."""
+        points = _KeptSyncPoints()
+        sync = self._role_sync if kind == "role" else self._group_sync
+        for _ in range(UNREAD_SYNCS_BEFORE_CLOSE - 1):
+            await sync(points)
+        c = await (sync(points, write_fails=True) if failure == "write" else sync(points, notice=NotificationOutcome.FAILED))
+        assert len(self._closed_notices(c)) == (0 if failure == "write" else 1), "nothing is told before the write"
+        c = await sync(points)
+        assert len(self._closed_notices(c)) == 1, "told after the next close was saved"
+        c = await sync(points)
+        assert self._closed_notices(c) == [], "and only once"
+
+    @pytest.mark.asyncio
+    async def test_a_full_read_then_a_new_close_is_told_again(self) -> None:
+        points = _KeptSyncPoints()
+        for _ in range(UNREAD_SYNCS_BEFORE_CLOSE):
+            await self._group_sync(points)
+        await self._group_sync(points, unread=False)
+        for _ in range(UNREAD_SYNCS_BEFORE_CLOSE - 1):
+            c = await self._group_sync(points)
+            assert self._closed_notices(c) == []
+        c = await self._group_sync(points)
+        assert len(self._closed_notices(c)) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_count_that_cannot_be_saved_closes_nothing_and_the_sync_goes_on(self) -> None:
+        c = _connector()
+        c.issues_sync_point = MagicMock()
+        c.issues_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
+        assert await c._unread_streaks("role", {"PROJ_10002"}, set()) == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["role", "user_group"])
+    async def test_the_bound_closes_even_while_the_user_list_is_read_in_part(self, kind: str) -> None:
+        """A short user read keeps stored members against a partial write, but not against the bound: the stored members
+        are what the bound drops, and the user read may stay short for good."""
+        points = _KeptSyncPoints()
+        points.points["unread_streaks"] = {kind: json.dumps(
+            {"PROJ_10002" if kind == "role" else "group-1": UNREAD_SYNCS_BEFORE_CLOSE - 1})}
+        c = await (self._role_sync(points, short_user_read=True) if kind == "role"
+                   else self._group_sync(points, short_user_read=True))
+        if kind == "role":
+            assert self._written(c) == {"PROJ_10002": ["acc-1"]}
+        else:
+            ((group, members),) = c.data_entities_processor.on_new_user_groups.await_args.args[0]
+            assert (group.source_user_group_id, members) == ("group-1", [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["role", "user_group"])
+    @pytest.mark.parametrize("unread", [False, True])
+    async def test_below_the_bound_a_short_user_read_still_keeps_the_stored_members(self, kind: str, unread: bool) -> None:
+        """The control: a role or group with stored members is still left out under a short user read, read in full (an
+        ordinary write from a partial directory) or unread below the bound."""
+        points = _KeptSyncPoints()
+        c = await (self._role_sync(points, short_user_read=True, unread=unread) if kind == "role"
+                   else self._group_sync(points, short_user_read=True, unread=unread))
+        writes = c.data_entities_processor.on_new_app_roles if kind == "role" else c.data_entities_processor.on_new_user_groups
+        assert writes.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_reads_no_add_on_group_of_a_role_and_leaves_the_cap_to_the_level_s_groups() -> None:
+    """The sync never reads an ``atlassian-addons`` group (app accounts), so a reindex does not either: with room for one
+    group, the role's add-on group must not take it from the group the role really needs."""
+    c, pages, point = TestAReindexReadsOnlyTheGroupsItsIssuesNeed._reindex(
+        TestReindexAppliesTheLevel.LEVELED, [{"type": "reporter"}], TestAReindexResolvesProjectRolesAndLeads.ROLE)
+    c.data_source.get_project_role = AsyncMock(return_value=_resp(200, {"id": 10002, "actors": [
+        {"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-addons", "name": "atlassian-addons-admin"}},
+        {"type": "atlassian-group-role-actor", "actorGroup": {"groupId": "group-1", "name": "devs"}}]}))
+    with patch("app.ee.permission_sync.jira_cloud.REINDEX_GROUP_READS", 1):
+        record, perms = await c._check_and_fetch_updated_issue(_stored_ticket(), {"acc-1": _users()[0]})
+    assert pages == ["group-1"]
+    assert (record.access_rule, [p.email for p in perms]) == (AccessRule.OPEN, ["rep@x.com"])
+    assert TestTheRetryListKeepsWhatAReindexAdds._queued(point) == []

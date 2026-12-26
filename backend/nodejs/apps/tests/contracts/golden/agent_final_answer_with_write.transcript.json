@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "Export the Q3 report",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",
@@ -97,6 +98,14 @@
         }
       ],
       "labelVer": "oid-5",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": true
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-6",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

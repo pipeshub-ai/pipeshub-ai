@@ -32,6 +32,7 @@ from app.modules.parsers.code_parser.models import (
     RETURNS,
     STATIC,
 )
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator
@@ -405,7 +406,7 @@ async def _with_retry[T](coro_factory: Callable[[], Awaitable[T]], *, what: str,
             last = exc
             if delay is None:
                 break
-            log.warning("%s failed (attempt %d), retrying in %.1fs: %s", what, attempt + 1, delay, exc)
+            log.warning("%s failed (attempt %d), retrying in %.1fs: %s", what, attempt + 1, delay, error_text(exc))
             await asyncio.sleep(delay)
     raise last  # type: ignore[misc]
 

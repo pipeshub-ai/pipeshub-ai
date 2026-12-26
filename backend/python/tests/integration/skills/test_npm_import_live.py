@@ -29,6 +29,7 @@ import pytest
 
 from app.services.skills.npm_command_parser import PackageSpec, parse_npm_command
 from app.services.skills.package_importer import (
+    INTERNET_IMPORT_ENV,
     ImportPreview,
     PackageImportError,
     SkillPackageImporter,
@@ -81,6 +82,11 @@ class _PatientFetcher(PublicUrlFetcher):
 
     async def get(self, url: str, limits: PublicFetchLimits) -> PublicFetchResponse:
         return await super().get(url, replace(limits, timeout_s=_TEST_NETWORK_TIMEOUT_SECONDS))
+
+
+@pytest.fixture(autouse=True)
+def _internet_import_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(INTERNET_IMPORT_ENV, "true")
 
 
 @pytest.fixture(scope="module", autouse=True)

@@ -3,7 +3,9 @@
  * day groups: 11 PM two days back is "2 days ago" though only 34 hours have passed.
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { formatRelativeTime } from '../formatters';
+import i18next from 'i18next';
+import { appLocale } from '../app-locale';
+import { formatDate, formatRelativeTime } from '../formatters';
 
 const original = process.env.TZ;
 const at = (iso: string) => Date.parse(iso);
@@ -17,6 +19,30 @@ afterEach(() => {
   vi.useRealTimers();
   if (original === undefined) delete process.env.TZ;
   else process.env.TZ = original;
+});
+
+describe('dates in the language picked in the app', () => {
+  const before = i18next.language;
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    i18next.language = before;
+  });
+  const pick = (app: string, browser: string) => {
+    i18next.language = app;
+    vi.stubGlobal('navigator', { language: browser });
+  };
+
+  it('are not in the language of the browser', () => {
+    pick('de-DE', 'en-US');
+    expect(formatRelativeTime(at('2026-10-22T06:00:00Z'))).toMatch(/gestern|Tagen/);
+    expect(formatDate('2026-03-03T12:00:00Z')).toBe('3. März 2026');
+  });
+
+  it('keep the region of the browser when both are English', () => {
+    pick('en-US', 'en-GB');
+    expect(appLocale()).toBe('en-GB');
+    expect(formatDate('2026-03-03T12:00:00Z')).toBe('3 Mar 2026');
+  });
 });
 
 describe('formatRelativeTime', () => {

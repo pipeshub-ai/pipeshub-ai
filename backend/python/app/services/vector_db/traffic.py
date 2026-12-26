@@ -42,15 +42,12 @@ from enum import Enum
 from functools import wraps
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app import platform_events
 from app.core.db.errors import TooManyConnections
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.services.vector_db.models import SearchFailureKind, VectorWriteNotCompleted
-from app.telemetry.modules.vector_traffic_metrics import (
-    VECTOR_LANE_IN_USE,
-    VECTOR_LANE_LIMIT,
-    VECTOR_LANE_WAITING,
-)
+from app.services.vector_db.slow_log import log_if_slow
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.logging_fields import log_event
 from app.utils.loop_lag_monitor import loop_held_seconds
@@ -146,7 +143,7 @@ def lane_gate(lane: VectorLane) -> CrossLoopSemaphore | None:
             limit = lane_limit(lane)
             _Gates.gates[lane] = CrossLoopSemaphore(limit) if limit is not None else None
             if limit is not None:
-                VECTOR_LANE_LIMIT.set(lane.value, value=float(limit))
+                platform_events.emit("vector_traffic.lane.limited", lane=lane.value, limit=limit)
             logger.info("vector_traffic.lane", extra={"lane": lane.value, "limit": limit or 0})
         return _Gates.gates[lane]
 
@@ -156,6 +153,13 @@ def slow_call_seconds() -> float:
         if _Gates.slow_seconds is None:
             _Gates.slow_seconds = _env_number(SLOW_CALL_ENV, DEFAULT_SLOW_CALL_SECONDS, cast=float) or float("inf")
         return _Gates.slow_seconds
+
+
+def lane_waiting(lane: VectorLane) -> int:
+    """Calls of this process that are waiting for a permit of *lane* right now. Work that can wait (a one-time back-fill) reads it
+    to stand aside while the lane is full; ``0`` when the lane has no limit."""
+    with _Gates.lock:
+        return max(0, _Gates.waiting.get(lane, 0))
 
 
 def reset_vector_traffic() -> None:
@@ -205,7 +209,7 @@ def report_vector_failure(service: IVectorDBService, error: BaseException) -> No
 def govern_vector_traffic(store: T, lane: VectorLane | None) -> T:
     """Admit every data call of *store* through *lane* and report its outcome, in place, and return it.
 
-    Wraps per instance like ``instrument_store``, so ``type(store)`` stays exact; applied after it, the latency
+    Wraps per instance like ``announce_store_calls``, so ``type(store)`` stays exact; applied after it, the latency
     histogram keeps measuring the store and not the wait for a permit. ``lane=None`` reports health without a limit.
     """
     for op in dir(type(store)):
@@ -265,8 +269,9 @@ def _queued(lane: VectorLane, delta: int) -> None:
 
 
 def _export_lane(lane: VectorLane, gate: CrossLoopSemaphore) -> None:
-    VECTOR_LANE_IN_USE.set(lane.value, value=float(gate.in_use))
-    VECTOR_LANE_WAITING.set(lane.value, value=float(_Gates.waiting.get(lane, 0)))
+    platform_events.emit(
+        "vector_traffic.lane.measured", lane=lane.value, in_use=gate.in_use, waiting=_Gates.waiting.get(lane, 0)
+    )
 
 
 def _upsert_batches(args: tuple[Any, ...], kwargs: dict[str, Any]) -> int:
@@ -295,12 +300,24 @@ async def _observed(
         # A caller's deadline (the search retry's attempt budget, a request deadline) cancels the call it gave up
         # on; that call was slow all the same.
         _report_if_slow(store, op, slow_allowance, started)
+        _log_if_slow(fn, store, op, slow_allowance, started, args, kwargs, "cancelled")
         raise
     except Exception as error:
         report_vector_failure(store, error)
+        _log_if_slow(fn, store, op, slow_allowance, started, args, kwargs, "failure")
         raise
     _report_if_slow(store, op, slow_allowance, started)
+    _log_if_slow(fn, store, op, slow_allowance, started, args, kwargs, "success")
     return result
+
+
+def _log_if_slow(
+    fn: Callable[..., Coroutine[Any, Any, Any]], store: Any, op: str, slow_allowance: int, started: float,  # noqa: ANN401
+    args: tuple[Any, ...], kwargs: dict[str, Any], outcome: str,
+) -> None:
+    """The slow call's own record (``slow_log``), for the calls whose duration says something about the store."""
+    if slow_allowance:
+        log_if_slow(fn, _service_name(store), op, started, args, kwargs, outcome=outcome, allowance=slow_allowance)
 
 
 def _report_if_slow(store: Any, op: str, slow_allowance: int, started: float) -> None:  # noqa: ANN401

@@ -125,8 +125,10 @@ async def test_a_failed_reread_keeps_the_last_known_release(monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_reconnecting_forgets_the_release(monkeypatch: pytest.MonkeyPatch) -> None:
-    service, _ = _service()
+    service, client = _service()
     service._version, service._version_expires_at = (1, 18, 3), float("inf")
     monkeypatch.setattr(service, "_get_client_for_current_loop", lambda: None)
     await service.connect()
-    assert service._version is None
+    # Read again from the server it now reaches (connect asks, to say once whether searches get ACORN).
+    assert service._version == (1, 20, 0)
+    client.info.assert_awaited_once()

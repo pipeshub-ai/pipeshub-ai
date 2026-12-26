@@ -39,6 +39,7 @@ vi.mock('../answer-content', () => ({
 vi.mock('@/knowledge-base/api', () => ({ KnowledgeBaseApi: {} }));
 
 import { ChatResponse } from '../chat-response';
+import { answerOffers } from './answer-actions';
 
 afterEach(() => {
   cleanup();
@@ -56,16 +57,16 @@ const row = () =>
 describe('Feedback on the answer', () => {
   it('is offered by default', () => {
     row();
-    expect(screen.getByRole('button', { name: 'Like' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Dislike' })).toBeTruthy();
+    expect(answerOffers('Like')).toBe(true);
+    expect(answerOffers('Dislike')).toBe(true);
   });
 
   it('is not offered when the extension turns it off, and the other actions stay', () => {
     response.allowFeedback = false;
     row();
-    expect(screen.queryByRole('button', { name: 'Like' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Dislike' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Regenerate' })).toBeTruthy();
+    expect(answerOffers('Like')).toBe(false);
+    expect(answerOffers('Dislike')).toBe(false);
+    expect(answerOffers('Regenerate')).toBe(true);
   });
 });
 
@@ -74,12 +75,12 @@ describe('Actions under a row with no answer of its own', () => {
     response.hideActions = true;
     row();
     expect(screen.getByText('Here is the chart.')).toBeTruthy();
-    for (const name of ['Like', 'Dislike', 'Regenerate']) expect(screen.queryByRole('button', { name })).toBeNull();
+    for (const name of ['Like', 'Dislike', 'Regenerate']) expect(answerOffers(name)).toBe(false);
   });
 
   it('are all there when it does not', () => {
     response.hideActions = false;
     row();
-    for (const name of ['Like', 'Dislike', 'Regenerate']) expect(screen.getByRole('button', { name })).toBeTruthy();
+    for (const name of ['Like', 'Dislike', 'Regenerate']) expect(answerOffers(name)).toBe(true);
   });
 });

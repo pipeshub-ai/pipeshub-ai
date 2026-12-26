@@ -11,12 +11,10 @@ not appear either.
 from __future__ import annotations
 
 import logging
-import shutil
 from dataclasses import fields
 from typing import TYPE_CHECKING, Any
 
 import httpx
-import pytest
 
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.journal_node import NodeJournal
@@ -33,29 +31,19 @@ from harness_core.testing import (
 from harness_core.testing.durable import ScriptedModelPort
 from tests.unit.harness.assembly import world as w
 from tests.unit.harness.test_node_journal_contract import (
-    NODE_APP,
     _Credential,
     _NodeServer,
+    node_server,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    import pytest
 
 PROMPT = "SENTINEL-PROMPT-7f3a"
 ARGS = "SENTINEL-ARGS-19bc"
 RESULT = "SENTINEL-RESULT-c0de"
 ANSWER = "SENTINEL-ANSWER-55aa"
 TOOLSET_SECRET = "secret-jira-token"
-
-
-@pytest.fixture(scope="module")
-def node_server() -> Iterator[_NodeServer]:
-    if not (NODE_APP / "node_modules").is_dir() or shutil.which("npx") is None:
-        pytest.skip("the Node workspace is not installed (npm ci)")
-    server = _NodeServer()
-    yield server
-    server.control.close()
-    server.stop()
 
 
 class _Attach:
@@ -136,3 +124,6 @@ async def test_lg4_no_content_token_or_credential_reaches_any_log(
     )
     for secret in (PROMPT, ARGS, RESULT, ANSWER, TOOLSET_SECRET, node_server.credential, *tokens):
         assert secret not in captured, f"a log line carries {secret[:12]}..."
+
+
+__all__ = ["node_server"]

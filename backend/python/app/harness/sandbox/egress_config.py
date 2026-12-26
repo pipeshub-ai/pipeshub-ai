@@ -67,12 +67,14 @@ async def gateway_upstreams(config_service: ConfigurationService) -> dict[str, s
 
 async def internal_hosts(config_service: ConfigurationService, upstreams: dict[str, str]) -> tuple[str, ...]:
     """G-21/G-38: PipesHub's services by the names this proxy is configured with: the gateways, Node's internal API,
-    the broker and the proxy's own control plane, and the KV stores. Their addresses are never a destination."""
+    the broker and the proxy's own control plane, and the KV stores. Their addresses are never a destination.
+
+    An unreadable store raises, so a refresh keeps the refused addresses instead of dropping the ones it could not read."""
     # Imported here: ``app.harness.inline`` pulls in the run assembly, which the proxy container cannot load.
     from app.harness.inline import node_state_url
     endpoints = [
-        await configured_endpoint(config_service, "sandboxBroker", raise_on_error=False),
-        await configured_endpoint(config_service, "egressProxy", "controlEndpoint", raise_on_error=False),
+        await configured_endpoint(config_service, "sandboxBroker", raise_on_error=True),
+        await configured_endpoint(config_service, "egressProxy", "controlEndpoint", raise_on_error=True),
     ]
     named = [*upstreams.values(), node_state_url(), *(e for e in endpoints if e)]
     # The KV stores the proxy shares a network with (Compose's sandbox_kv).

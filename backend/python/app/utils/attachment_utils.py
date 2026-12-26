@@ -14,6 +14,8 @@ from app.modules.authz.chat_content_access import get_chat_content_access
 from app.modules.retrieval.selection_scope import outside_connection, resolve_user_key
 from app.utils.attachment_mime_types import DOC_ATTACHMENT_MIME_TYPES
 from app.utils.chat_helpers import ImageBudget, is_base64_image
+from app.utils.citation_fields import mark_fetched
+from app.utils.error_class import error_text
 from app.utils.image_admission import (
     ImageAdmission,
     ImageCandidate,
@@ -375,6 +377,7 @@ async def _resolve_attachment_content(
             )
             return [], ref_mapper
 
+        mark_fetched(record)
         if out_records is not None:
             out_records[virtual_record_id] = record
 
@@ -396,7 +399,7 @@ async def _resolve_attachment_content(
             "Failed to resolve attachment %s (vrid=%s): %s",
             record_name,
             virtual_record_id,
-            exc,
+            error_text(exc),
             exc_info=True,
         )
         return [], ref_mapper
@@ -639,7 +642,7 @@ async def ensure_attachment_blocks(state: dict, logger: logging.Logger) -> list:
                 if vrid not in vrmap:
                     vrmap[vrid] = rec
     except Exception as exc:
-        logger.warning("Failed to resolve attachments: %s", exc)
+        logger.warning("Failed to resolve attachments: %s", error_text(exc))
         blocks = []
 
     state["resolved_attachment_blocks"] = blocks

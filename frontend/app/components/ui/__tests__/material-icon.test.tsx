@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, screen } from '@testing-library/react';
 import { MaterialIcon, DECORATIVE_BY_DEFAULT } from '../MaterialIcon';
 
@@ -45,5 +45,22 @@ describe('MaterialIcon', () => {
     expect(el.getAttribute('role')).toBeNull();
     expect(el.getAttribute('aria-label')).toBeNull();
     expect(el.getAttribute('aria-hidden')).toBe(DECORATIVE_BY_DEFAULT ? 'true' : null);
+  });
+
+  it('turns from where the old arrow pointed when a disclosure swaps it, and only then', () => {
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    try {
+      const { rerender } = render(<MaterialIcon name="chevron_right" />);
+      expect(animate).not.toHaveBeenCalled();
+      rerender(<MaterialIcon name="expand_more" />);
+      expect(animate.mock.lastCall?.[0]).toEqual([{ rotate: '-90deg' }, { rotate: '0deg' }]);
+      rerender(<MaterialIcon name="expand_less" />);
+      expect(animate.mock.lastCall?.[0]).toEqual([{ rotate: '180deg' }, { rotate: '0deg' }]);
+      rerender(<MaterialIcon name="check" />);
+      expect(animate).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
+    }
   });
 });

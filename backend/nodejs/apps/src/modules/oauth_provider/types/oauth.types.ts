@@ -96,6 +96,10 @@ export interface GenerateTokensOptions {
   grantedKnowledgeLimit?: KnowledgeLimit | null;
   /** The resource (RFC 8707) the tokens are for; see `OAuthTokenService.audienceFor`. */
   audience?: string;
+  /** A refresh: what the new refresh token carries, when the access token was asked for with less (RFC 6749 §6). */
+  refreshScopes?: string[];
+  /** A refresh: the sign-in the tokens go on with; left out, a new refresh token starts one. */
+  signInId?: string;
 }
 
 // Token Response (RFC 6749 compliant)
@@ -105,7 +109,6 @@ export interface TokenResponse {
   expires_in: number;
   refresh_token?: string;
   scope: string;
-  id_token?: string;
   /** RFC 8693 section 2.2.1: required on a token-exchange response. */
   issued_token_type?: string;
 }
@@ -467,6 +470,8 @@ export interface AdminPatListItem extends PatListItem {
    * all) — the token still needs to be visible/revocable for cleanup,
    * even though there's no live account behind it. */
   ownerDeleted: boolean;
+  /** True for a token that stopped working when its owner was removed. */
+  isRevoked: boolean;
 }
 
 // Request with OAuth user info

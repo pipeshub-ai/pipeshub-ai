@@ -42,6 +42,7 @@ from app.harness.inline import node_state_url
 from app.harness.journal_node import NodeJournal
 from app.harness.journal_node.credentials import ConfiguredWorkerCredential
 from app.harness.livebus import RedisLiveBus
+from app.harness.livebus_node import LiveSinks
 from app.harness.mcp_hub.hub import process_mcp_hub
 from app.harness.mcp_runner.process import process_mcp_runner
 from app.harness.provider_gate import provider_admission
@@ -71,10 +72,10 @@ from app.modules.transformers.blob_storage import (
     close_shared_redis,
     close_shared_session,
 )
+from app.plugins import load_plugins
 from app.services.messaging.config import ConsumerType, Topic, get_message_broker_type
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
-from app.telemetry.pusher import MetricsPusher
 from app.utils import error_class
 from app.utils.env_flags import validate_env_flags
 from app.utils.gc_startup import freeze_startup_heap
@@ -101,7 +102,12 @@ if TYPE_CHECKING:
 WORKER_LEASE_MS = 60_000
 WORKER_RENEW_MS = 20_000
 WORKER_GROUP_ID = "agent-harness-workers"
+# One group: a wake-up needs one projector, and any worker can project any partition (wake-ups are stateless).
+MEMORY_INDEX_GROUP_ID = "memory_index_consumer_group"
 WORKER_LOGGER = "app.harness.worker"
+
+# Before anything is built: the harness's metric ports and its /metrics route come from the plug-ins (app.harness.plugin_metrics).
+plugin_host = load_plugins("agent_harness_worker")
 
 
 async def run_worker(
@@ -168,6 +174,7 @@ async def run_worker(
         lease_ms=lease_ms,
         capabilities=capabilities,
     )
+    sinks = LiveSinks(live, journal)
     clock = SystemClock()
     # What pinned runs are narrowed by while they run (CPD-6); nothing is joined or read until one is claimed.
     live_layer = worker_live_layer(services, base_url=node_state_url(), credentials=credentials, clock=clock)
@@ -179,17 +186,27 @@ async def run_worker(
     preempt = PreemptRequests() if overcommit > 0 else None
     # G-45: the loop's own model calls take the same provider slots as engine calls at the model gateway.
     admission = await provider_admission(services.config_service(), clock)
+    # MEM-V2 V1.3: the memory projector's host (production only: a scripted assembler is a test); its search also serves
+    # each run's pre-run memory packet (memory v2 B1).
+    memory = None
+    if assembler is None:
+        from app.modules.memory_index.host import (
+            memory_index_host,  # the vector and embedding code only with the host (P0.9)
+        )
+
+        memory = memory_index_host(services, run_services, credentials, logger)
     driver = driver_type(
         journal=journal,
         assembler=assembler
         or PipesHubRuntimeAssembler(
             run_services,
-            activity=live.activity_bus() if live is not None else None,
+            activity=sinks.activity(),
             policies=policies,
             admission=admission,
+            memory_search=memory.host.searcher if memory is not None else None,
         ),
         clock=clock,
-        live=live,
+        live=sinks.chat,
         children=journal,
         child_workspaces=node_child_workspaces(journal),
         renew_interval_s=renew_ms / 1000,
@@ -227,6 +244,20 @@ async def run_worker(
         broker_type=get_message_broker_type(),
         consumer_type=ConsumerType.SIMPLE,
     )
+    # MEM-V2 V1.3: the memory projector's wake-ups and reconcile round (production only: a scripted assembler is a test).
+    memory_consumer = None
+    if memory is not None:
+        memory_consumer = MessagingFactory.create_consumer(
+            logger=logger,
+            config=await MessagingUtils.create_consumer_config(
+                services,
+                client_id=f"{worker_id}-memory-index",
+                group_id=MEMORY_INDEX_GROUP_ID,
+                topics=[Topic.MEMORY_INDEX_EVENTS.value],
+            ),
+            broker_type=get_message_broker_type(),
+            consumer_type=ConsumerType.SIMPLE,
+        )
     log = HarnessLog.named(WORKER_LOGGER, workerId=worker_id, role="dispatched")
     # Before the first claim: a SIGTERM from then on drains (RU-1), however long the broker takes to join.
     stopped = asyncio.Event()
@@ -258,7 +289,7 @@ async def run_worker(
                 objects=PipesHubBinaryObjectStore(await run_services.blob_store()),
                 interactions=wakeup,
                 renew_interval_s=renew_ms / 1000,
-                activity=live.activity_bus() if live is not None else None,
+                activity=sinks.activity(),
                 policies=policies,
                 signin_relay=live.signin_relay() if live is not None else None,
                 preempt=preempt,
@@ -303,9 +334,8 @@ async def run_worker(
                 workerId=worker_id,
                 role="dispatched",
             )
-    # The Tool Gateway's request metrics leave the process as every service's do (a no-op with telemetry off).
-    pusher = MetricsPusher(services.config_service(), "agent_harness_worker", logger)
-    await pusher.start()
+    # The Tool Gateway's request metrics leave the process as every service's do (a plug-in's; none without one).
+    await plugin_host.start(config_service=services.config_service(), logger=logger)
     # Everything imported and built so far lives as long as the process: no gen-2 collection walks it again (WP-77).
     _ = freeze_startup_heap(log)
     # Right before the first claim: what a run's model spend is recorded and checked as beyond its ledger account. From
@@ -314,6 +344,7 @@ async def run_worker(
     await usage.start(services.config_service())
     engines_joining = None
     stop = None
+    memory_tasks: tuple[asyncio.Task[object], ...] = ()
     try:
         claimer.start()
         log_capabilities(log, capabilities)
@@ -323,10 +354,15 @@ async def run_worker(
             "worker.started",
             slots=slots,
             leaseMs=lease_ms,
-            livebus="redis" if live is not None else "none",
+            livebus=sinks.transport,
         )
         # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
         hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
+        if memory is not None and memory_consumer is not None:
+            memory_tasks = (
+                spawn_detached(memory_consumer.start(memory.host.wake_up_handler())),
+                spawn_detached(memory.host.run(stopped)),
+            )
         stop = spawn_in_request(stopped.wait())
         _ = await asyncio.wait({hints, stop}, return_when=asyncio.FIRST_COMPLETED)
         if hints.done() and (failure := hints.exception()) is not None:
@@ -363,15 +399,18 @@ async def run_worker(
             await consumer.stop()
         except Exception as exc:
             log.warning("worker.hints_stop_failed", errorType=type(exc).__name__)
+        if memory is not None:
+            await memory.stop(memory_consumer, memory_tasks, logger)
         await serving.aclose()
         await revocations.stop()
-        await pusher.stop()
+        await plugin_host.stop()
         try:
             await live_layer.aclose()
         except Exception as exc:
             log.warning("worker.live_layer_stop_failed", errorType=type(exc).__name__)
         if ready is not None:
             await ready.aclose()
+        await sinks.aclose()
         await journal.aclose()
         if live is not None:
             await live.aclose()

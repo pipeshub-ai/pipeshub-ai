@@ -678,6 +678,7 @@ class TestFetchThreadRecordsImplAccess:
         ))
         graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "by-them"}, {"id": "by-another"}])
         graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, ids, **_: [{"id": i, "isFile": True} for i in ids])
+        graph.org_node_kinds = AsyncMock(side_effect=lambda org, ids: {i: "records" for i in ids if org == "org1"})
         retrieval = MagicMock()
         mine = {"v-rid": "rid", "v-them": "by-them"}
         retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True))
@@ -1034,6 +1035,18 @@ class TestCreateFetchSlackThreadTool:
         await tool_fn.ainvoke({"record_id": "rec-1"})
         await mock_impl.await_args.kwargs["gate"].decide("rec-1")
         assert access.asked_about[-1] == ("user-1", "o", "rec-1")
+
+    @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
+    async def test_the_time_a_record_was_read_stays_in_the_record_map_and_out_of_the_answer(self, mock_impl):
+        vmap: dict = {}
+        tool_fn = fst.create_fetch_slack_thread_tool(vmap, org_id="o", graph_provider=AsyncMock(), blob_store=MagicMock())
+        answers = []
+        for read_at in ("2026-12-26T09:00:00.000Z", "2026-12-26T09:00:00.001Z"):
+            vmap["vr-1"] = {"id": "r1", "record_name": "Reply", "fetched_at": read_at}
+            mock_impl.return_value = {"ok": True, "records": [vmap["vr-1"]], "record_count": 1}
+            answers.append(await tool_fn.ainvoke({"record_id": "r1"}))
+            assert vmap["vr-1"]["fetched_at"] == read_at
+        assert answers[0] == answers[1] == {"ok": True, "records": [{"id": "r1", "record_name": "Reply"}], "record_count": 1}
 
     @patch.object(fst, "_fetch_thread_records_impl", new_callable=AsyncMock)
     async def test_tool_exception_returns_error_dict(self, mock_impl):
@@ -1621,7 +1634,7 @@ class TestAConnectedAppsLimit:
             patch("app.utils.chat_helpers.enrich_read_records_with_address_links", new_callable=AsyncMock),
             patch("app.utils.chat_helpers.keep_record_text_inside_connection", new_callable=AsyncMock),
             patch("app.agents.actions.knowledge_graph.ops.scope.ids_within_scope",
-                  AsyncMock(side_effect=lambda _s, _g, _k, _o, ids: set(ids))),
+                  AsyncMock(side_effect=lambda _s, _g, _k, _o, ids, **_: set(ids))),
         )
 
     @staticmethod
@@ -1695,14 +1708,14 @@ class TestAConnectedAppsLimit:
 
 @pytest.mark.asyncio
 class TestThePeopleScopeReachesTheLinks:
-    """The links named beside a thread's records keep to the turn's people; a read with no turn names none."""
+    """The links named beside a thread's records keep to the turn's people and dates; a read with no turn names none."""
 
     @pytest.mark.parametrize("scope_state", [None, _LIMITED_TURN])
     async def test_a_thread_read_passes_the_turns_people_on(self, scope_state):
         links, text, scoped = TestAConnectedAppsLimit._patched()
         gate = AsyncMock(return_value={"reply"})
         with links as mock_links, text as mock_text, scoped, \
-                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch("app.agents.actions.knowledge_graph.ops.scope.ids_by_turn_filters", gate), \
                 patch.object(fst, "_resolve_thread_record_group", AsyncMock(return_value={
                     "record_group_id": "trg", "connector_id": "c", "org_id": "org-1",
                 })), \
@@ -1746,7 +1759,7 @@ class TestThePeopleScopeReachesTheLinks:
         links, text, scoped = TestAConnectedAppsLimit._patched()
         gate = AsyncMock(return_value={"r-1"})
         with links as mock_links, text as mock_text, scoped, \
-                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch("app.agents.actions.knowledge_graph.ops.scope.ids_by_turn_filters", gate), \
                 patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
                 patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
                 patch("app.utils.chat_helpers.get_record", TestAConnectedAppsLimit._blob_read(hydrated)):

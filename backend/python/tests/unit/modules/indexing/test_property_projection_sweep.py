@@ -22,6 +22,7 @@ from app.modules.indexing.property_projection_sweep import (
 )
 from app.modules.record_metadata.projection import ScopeUnionCache
 from app.services.graph_db import property_projection_queries as queries
+from tests.support.platform_event_capture import captured_events, facts
 from tests.unit.modules.indexing.sweep_world import (
     KB,
     FakeLeases,
@@ -626,9 +627,9 @@ async def test_a_page_that_moves_no_cursor_ends_the_lap_and_counts_it() -> None:
         return copy.deepcopy(page)
 
     world.graph.get_records_needing_projection = same_page
-    before = _lap_count("walk", "stalled")
-    assert await asyncio.wait_for(world.sweep(page_size=2).run_pass(), 5) == {"stalled": 1}
-    assert _lap_count("walk", "stalled") == before + 1
+    with captured_events("record.property_sweep.lap_finished") as laps:
+        assert await asyncio.wait_for(world.sweep(page_size=2).run_pass(), 5) == {"stalled": 1}
+    assert facts(laps, "record.property_sweep.lap_finished") == [{"kind": "walk", "outcome": "stalled"}]
 
 
 async def test_one_scope_cannot_hold_the_pass_for_ever() -> None:
@@ -752,13 +753,3 @@ async def test_resume_after_a_kill_leaves_no_gap_without_the_skew_overlap() -> N
     await _settle(world, sweeper)
     assert world.projected() == len(ids), "no record is left behind the cursor"
 
-
-def _lap_count(kind: str, outcome: str) -> float:
-    """The counter's value as the exposition text states it (0 when the series does not exist yet)."""
-    from app.telemetry.backend import METRICS_BACKEND
-
-    prefix = f'pipeshub_record_property_sweep_laps_total{{kind="{kind}",outcome="{outcome}"}}'
-    for line in METRICS_BACKEND.serialize().splitlines():
-        if line.startswith(prefix):
-            return float(line.split()[-1])
-    return 0.0

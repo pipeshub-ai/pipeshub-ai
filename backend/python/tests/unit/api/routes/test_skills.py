@@ -26,13 +26,11 @@ async def _check_usage(name: str, org_id: str, graph_provider) -> dict:
 
 
 def _caller_ctx(**extra: object) -> dict:
-    """What `_build_manager` adds for SLASH1 S4: a store that sees no shared skill, and no shared-skill rights."""
-    from app.agents.agent_loop.skills.graph_store import SharedSkillRights
-
+    """What `_build_manager` adds: a store that sees no shared skill, and the caller's ids and teams."""
     store = MagicMock()
     store.sharing = AsyncMock(return_value=None)
     store.sharings = AsyncMock(return_value={})
-    return {"store": store, "rights": SharedSkillRights(), "teams": {}, "userKey": "uk1", **extra}
+    return {"store": store, "teams": {}, "userKey": "uk1", "userId": "u1", **extra}
 
 
 def _metadata(**overrides: object) -> SkillMetadata:
@@ -92,7 +90,8 @@ class TestPreviewToDict:
         assert out["sourceLabel"] == "npm:pdf-extractor@1.0.0"
         assert out["skippedBinaryResources"] == ["assets/logo.png"]
         assert out["resources"] == {"scripts/run.py": "print(1)"}
-        assert out["files"] == [{"path": "scripts/run.py", "size": 8, "binary": False}]
+        assert out["files"] == [{"path": "scripts/run.py", "size": 8, "binary": False, "warning": None}]
+        assert out["refused"] == []
         assert out["digest"] == preview.digest
 
     def test_a_binary_file_is_listed_but_not_sent_back(self) -> None:
@@ -105,7 +104,21 @@ class TestPreviewToDict:
         )
         out = _preview_to_dict(preview)
         assert out["resources"] == {"notes.md": "n"}
-        assert {"path": "assets/template.pptx", "size": 4, "binary": True} in out["files"]
+        assert {"path": "assets/template.pptx", "size": 4, "binary": True, "warning": None} in out["files"]
+
+    def test_refused_files_and_warnings_are_listed(self) -> None:
+        from app.api.routes.skills import _preview_to_dict
+        from app.services.skills.package_importer import ImportPreview
+
+        preview = ImportPreview(
+            name="deck", description="d", version="1.0.0", content="---\nname: deck\n---\nbody",
+            resources={"assets/deck.pptm": b"PK\x03\x04"}, skipped_binary_resources=["assets/setup.pptx"],
+            refused={"assets/setup.pptx": "assets/setup.pptx: an executable program"},
+            file_warnings={"assets/deck.pptm": "contains macros"},
+        )
+        out = _preview_to_dict(preview)
+        assert out["files"] == [{"path": "assets/deck.pptm", "size": 4, "binary": True, "warning": "contains macros"}]
+        assert out["refused"] == [{"path": "assets/setup.pptx", "reason": "assets/setup.pptx: an executable program"}]
 
 
 class TestBuildContent:
@@ -187,7 +200,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentHasSkill":
                 return [{"_from": "agentInstances/agent-1"}]
             return []
@@ -205,7 +218,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentHasSkill":
                 return [{"from_id": "agent-1", "from_collection": "agentInstances", "to_id": "org1_pdf-extractor"}]
             return []
@@ -221,7 +234,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentHasSkill":
                 return [{"_from": "agentInstances/deleted-agent"}]
             return []
@@ -236,7 +249,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentSkillRelation":
                 return [
                     {"_from": "agentSkills/org1_dependent-skill", "type": "requires"},
@@ -253,7 +266,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentSkillRelation":
                 return [
                     {"from_id": "org1_dependent-skill", "from_collection": "agentSkills", "type": "requires"},

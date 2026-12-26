@@ -74,6 +74,31 @@ class Store:
     async def deactivate(self, world: World, user: str) -> None:
         await cases.deactivate(self.provider, world, user)
 
+    async def _run(self, cypher: str, aql: str, params: dict) -> None:
+        if hasattr(self.provider, "http_client"):
+            await self.provider.http_client.execute_aql(aql, params)
+        else:
+            await self.provider.client.execute_query(cypher, params)
+
+    async def remove_node_only(self, org: str, key: str, collection: str) -> None:
+        """Remove one document and leave its edges, as a store that does not cascade does (Neo4j detaches them)."""
+        await self._run("MATCH (n:User {id: $k}) DETACH DELETE n", f"REMOVE @k IN {collection}", {"k": key})
+
+    async def add_user_node(self, org: str, key: str, email: str, name: str) -> None:
+        first, _, last = name.partition(" ")
+        await self._run(
+            "CREATE (n:User {id: $k, orgId: $org, email: $e, fullName: $n, firstName: $f, lastName: $l})",
+            "INSERT {_key: @k, orgId: @org, email: @e, fullName: @n, firstName: @f, lastName: @l} INTO users",
+            {"k": key, "org": org, "e": email, "n": name, "f": first, "l": last},
+        )
+
+    async def add_stray_membership(self, org: str, user: str) -> None:
+        await self._run(
+            "MATCH (u:User {id: $u}), (o:Organization {id: $o}) CREATE (u)-[:BELONGS_TO {entityType: 'ORGANIZATION'}]->(o)",
+            "INSERT {_from: CONCAT('users/', @u), _to: CONCAT('organizations/', @o), entityType: 'ORGANIZATION'} INTO belongsTo",
+            {"u": user, "o": org},
+        )
+
     def org(self, org: str) -> str:
         return org
 
@@ -97,6 +122,26 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 async def test_prefix_returns_only_readable_people(store: Store) -> None:
     await cases.check_prefix_returns_only_readable_people(store)
+
+
+async def test_members_listed_after_linked_people(store: Store) -> None:
+    await cases.check_members_listed_after_linked_people(store)
+
+
+async def test_member_whose_node_is_gone(store: Store) -> None:
+    await cases.check_member_whose_node_is_gone(store)
+
+
+async def test_other_orgs_dangling_member(store: Store) -> None:
+    await cases.check_other_orgs_dangling_member(store)
+
+
+async def test_reused_key_of_a_dangling_member(store: Store) -> None:
+    await cases.check_reused_key_of_a_dangling_member(store)
+
+
+async def test_stray_membership_edge_from_another_org(store: Store) -> None:
+    await cases.check_stray_membership_edge_from_another_org(store)
 
 
 async def test_outsider_only_for_readers_of_p2(store: Store) -> None:
@@ -141,7 +186,7 @@ async def test_connector_ids_narrow(store: Store) -> None:
 
 
 async def test_matching_parity_with_the_lookup_it_replaces(store: Store) -> None:
-    """R1-10: exact before prefix, word and email-prefix matching, email widening and caller-first order unchanged."""
+    """Exact before prefix, word and email-prefix matching, email widening and caller-first order unchanged."""
     await cases.check_matching_parity(store)
 
 
@@ -153,6 +198,11 @@ async def test_any_order_probe_decides_as_the_ordered_one(store: Store) -> None:
 async def test_by_key_walk_and_email_pages(store: Store) -> None:
     """A by-key window resumes after the last id of the one before, never capped; the email read pages by keyset."""
     await cases.check_by_key_walk_and_email_pages(store)
+
+
+async def test_a_time_range_holds_every_window(store: Store) -> None:
+    """The turn's dates bound the candidates before the cap, window and offset in every mode; other orgs stay out."""
+    await cases.check_time_range_holds_every_window(store)
 
 
 async def test_three_copies_order(store: Store) -> None:

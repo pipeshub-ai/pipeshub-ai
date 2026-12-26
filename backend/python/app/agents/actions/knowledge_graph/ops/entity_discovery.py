@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
     remember_entities,
@@ -30,7 +31,11 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.config.constants.arangodb import CollectionNames, EntityRelations
 from app.models.source_dates import RecordDates
 from app.modules.agents.context.named_sources import nameable_source_ids
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import (
+    note_named,
+    note_unnamed,
+    remember_named,
+)
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.kinds import (
     VALUE_KINDS,
@@ -51,6 +56,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchHits,
     EntitySearchTimedOut,
+    admit,
     admitted_node_ids,
     search_entities_for_user,
 )
@@ -351,12 +357,27 @@ def _show(
         (r["_key"], r.get("recordName") or "") for h in hits for r in h.records if r.get("_key")
     )
     remember_record_ids(state, shown_record_ids, names=names)
-    note_shown(nodes=apps_named_alone)
+    note_named(state, nodes=apps_named_alone)
+    _name_sources(state, hits)
     shown = set(shown_record_ids)
     note_retrieved_by(state, "entity", graph_record_refs(
         row for hit in hits for row in hit.records if row.get("_key") in shown
     ))
     return results
+
+
+def _name_sources(state: "ChatState", hits: list[EntityHit]) -> None:
+    """Name the records the entities were found in, those the result does not list included: who can open them can read
+    the entities' names. A container found with no record is named itself; anything else has no source to name."""
+    for hit in hits:
+        ids = [str(r["_key"]) for r in hit.records if r.get("_key")]
+        if hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
+            # The hit's own name is shown: a group's readers are not all its records' readers.
+            ids.append(hit.entity_id)
+        if ids:
+            remember_named(state, ids)
+        else:
+            note_unnamed(state)
 
 
 def _error(message: str, *, retryable: bool = False) -> str:
@@ -459,7 +480,8 @@ async def execute_search_entities(
         1, min(top_k if top_k is not None else _DEFAULT_TOP_K, _MAX_TOP_K)
     )
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold every record a hit or a preview shows, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
         search_deadline = time.monotonic() + SEARCH_DEADLINE_SECONDS
         hits = await search_entities_for_user(
             entity_vector_store,
@@ -506,7 +528,7 @@ async def execute_search_entities(
     payload: dict[str, Any] = {"status": "success"}
     if hits:
         payload["results"] = _show(state, context, hits, with_kind=entity_search_offered,
-                                   details=await _kind_details(graph_provider, context, hits, nameable),
+                                   details=await _kind_details(state, graph_provider, context, hits, nameable),
                                    count_unnamed=nameable is not None)
     else:
         payload["results"] = []
@@ -534,6 +556,8 @@ async def execute_search_entities(
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
     _mark_more(payload, [*cut, *others.cut])
+    if note := dates_note(context):
+        payload["datesNote"] = note
     return True, json.dumps(payload)
 
 
@@ -568,7 +592,7 @@ async def _search_many(
     for q, answer in zip(asked, raw):
         if isinstance(answer, Exception):
             # One query failing must not lose the others' results.
-            logger.warning("search_entities: query %r failed", q, exc_info=answer)
+            logger.warning("search_entities: a query of %d characters failed (%s)", len(q), type(answer).__name__)
             answers.append((False, _error("Entity search failed — try again.")))
         elif isinstance(answer, BaseException):
             raise answer
@@ -632,7 +656,7 @@ _LEAD_EDGE = EntityRelations.LEAD_BY.value
 
 
 async def _kind_details(
-    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
+    state: "ChatState", graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
     nameable: frozenset[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """What tells kind hits of one name apart, by entity id: state category, status,
@@ -647,7 +671,10 @@ async def _kind_details(
     if not ids or not graph_provider.serves("get_record_query_rows"):
         return {}
     try:
-        rows = await graph_provider.get_record_query_rows(context.org_id, record_ids=ids, pushdown={})
+        proof = await admit(graph_provider, context, ids)
+        rows = await graph_provider.get_record_query_rows(
+            context.org_id, admitted=proof, pushdown={},
+        ) if proof.ids else []
         container_ids = sorted({str(r["recordGroupId"]) for r in rows or [] if r.get("recordGroupId")})
         admitted = await admitted_node_ids(graph_provider, context, container_ids) if container_ids else frozenset()
         groups = await graph_provider.get_nodes_by_field_in(
@@ -663,6 +690,7 @@ async def _kind_details(
         for g in groups or [] if (name := g.get("groupName") or g.get("name"))
     }
     details: dict[str, dict[str, Any]] = {}
+    containers: set[str] = set()
     for row in rows or []:
         typed = row.get("ticket") or row.get("project") or row.get("pullRequest") or {}
         project = row.get("project") or {}
@@ -678,7 +706,11 @@ async def _kind_details(
             "container": container_names.get(str(row.get("recordGroupId") or ""))
             if _may_name_container(row, nameable) else None,
         }
+        if detail["container"]:
+            containers.add(str(row["recordGroupId"]))
         details[str(row.get("_key"))] = {k: v for k, v in detail.items() if v}
+    # Who can open the record may not open its container: its name has a source of its own.
+    remember_named(state, containers)
     return details
 
 

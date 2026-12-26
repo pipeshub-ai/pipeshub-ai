@@ -49,6 +49,8 @@ from app.models.citation_source import LIVE_SOURCE_KIND, is_live_record_id
 from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.fold import FoldIncompatible, fold_run
+from harness_core.memories import MEMORY_LABEL_PREFIX
+from harness_core.memories.packet import PACKET_SLOT, gave_passages
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -307,9 +309,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # which the chat loop's label leaves out too): the entity search's record hits and previews, the records of an
     # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
     # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
-    # citation state does not hold: they stay unknown.
-    # shortcut: an entity search also names the apps of records it does not show, which the chat loop's label names as
-    # nodes and this one has no kind for; add a node kind to the label when app names must decide who reads an answer.
+    # citation state does not hold: they stay unknown. An entity search's apps are surfaced ids too (``note_named``).
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,
@@ -686,6 +686,24 @@ def spec_pins_history(spec: RunSpec) -> bool:
     return _pins_history({"extensions": spec.extensions or {}})
 
 
+MEMORY_SOURCE_PREFIX: Final = "memory:"
+
+
+def _names_memory(entry: Mapping[str, JsonValue]) -> bool:
+    """A ``skillLabels`` entry of a memory the run looked up: named by its skill, or by a key of its own, as before."""
+    return "memory" in entry or str(entry.get("skill")).startswith(MEMORY_LABEL_PREFIX)
+
+
+def _gave_memory(entries: JsonValue | None, *, looked_up: bool = False) -> bool:
+    """A recall slot or a tool call that handed the model at least one memory; ``looked_up``: only entries naming one
+    (a call's ``skillLabels`` also carries skills). Anything unreadable counts as given: the safe side."""
+    if entries is None:
+        return False
+    if not isinstance(entries, list):
+        return True
+    return any(not isinstance(e, dict) or not looked_up or _names_memory(e) for e in entries)
+
+
 class SessionSourceLedger:
     """``SourceLedger`` for PipesHub runs: P3.5's conservative rule over the session's journal.
 
@@ -723,6 +741,9 @@ class SessionSourceLedger:
         self._pinned: set[str] = {pinned_run} if pinned_run is not None else set()
         self._ended: set[str] = set()
         self._titled: dict[LabelSource, AskSource] = {}
+        # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
+        self._principals: dict[str, str] = {}
+        self._memory: set[str] = set()
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -736,6 +757,17 @@ class SessionSourceLedger:
             if event.type == "run.admitted":
                 parent = event.data.get("parentRunId")
                 self._parents[run] = parent if isinstance(parent, str) else None
+                principal = event.data.get("principalRef")
+                if isinstance(principal, str):
+                    self._principals[run] = principal
+            elif event.type == MEMORY_RECALLED_EVENT:
+                if _gave_memory(event.data.get("entries")):
+                    self._memory.add(self._memory_source(run))
+            elif event.type == "loop.state_saved":
+                # The pre-run packet (memory v2 B1) gave the run passages of the person's other conversations.
+                slots = event.data.get("slots")
+                if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
+                    self._memory.add(self._memory_source(run))
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -746,6 +778,8 @@ class SessionSourceLedger:
             elif event.type == CITATIONS_EVENT:
                 for source, described in described_sources(event.data):
                     _ = self._titled.setdefault(source, described)
+                if _gave_memory(event.data.get("skillLabels"), looked_up=True):
+                    self._memory.add(self._memory_source(run))
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for
@@ -821,10 +855,18 @@ class SessionSourceLedger:
         return self.provenance.untrusted()
 
     def source_records(self, run_id: str) -> frozenset[str] | None:
+        """The run's sources for the flow rule's sensitivity, with a ``memory:`` fact once the session was given memory
+        (memory v2 I12): a memory may hold what no record names, so a run that saw one is private, not public. The
+        facts are never part of a label (``label_for``, ``answer_label``), so an answer written after a memory serve
+        stays readable by everyone its own sources allow, and no reader check is ever asked about them."""
         label = self.label_for(run_id)
         if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
             return None
-        return frozenset(s.record_id for s in label.sources)
+        return frozenset(s.record_id for s in label.sources) | self._memory
+
+    def _memory_source(self, run_id: str) -> str:
+        principal = self._principals.get(run_id)
+        return f"{MEMORY_SOURCE_PREFIX}{principal}" if principal is not None else f"{MEMORY_SOURCE_PREFIX}run:{run_id}"
 
     def _parent_unseen(self, run_id: str) -> bool:
         """A child run's own stream holds none of its parent's work (the goal it wrote came from there)."""
@@ -841,6 +883,7 @@ class SessionSourceLedger:
 
 
 __all__ = [
+    "MEMORY_SOURCE_PREFIX",
     "LabelSource",
     "SessionSourceLedger",
     "TurnLabel",

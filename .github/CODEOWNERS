@@ -13,3 +13,4 @@
 /deployment/                                     @pipeshub-ai/maintainers
 /scripts/supply_chain.py                         @pipeshub-ai/maintainers
 /scripts/workflow_lint.py                        @pipeshub-ai/maintainers
+/scripts/security/                               @pipeshub-ai/maintainers

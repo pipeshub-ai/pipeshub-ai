@@ -1,11 +1,13 @@
 """Unit tests for app.modules.parsers.image_parser.image_parser.ImageParser."""
 
 import base64
+import io
 import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from PIL import Image
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.modules.parsers.image_parser import image_parser as image_parser_module
@@ -21,6 +23,25 @@ def logger():
 @pytest.fixture
 def parser(logger):
     return ImageParser(logger)
+
+
+def _picture(mode: str, file_format: str, *, see_through: bool, ink: int = 0) -> bytes:
+    """A square of *ink* on a 20 x 20 ground that is see-through or, when not, solid grey."""
+    image = Image.new("RGBA", (20, 20), (0, 0, 0, 0) if see_through else (90, 90, 90, 255))
+    image.paste((ink, ink, ink, 255), (5, 5, 15, 15))
+    options: dict[str, object] = {"lossless": True} if file_format == "webp" else {}
+    if mode == "P":
+        palette = Image.new("P", image.size, 0)
+        palette.putpalette([*([0, 0, 0] if see_through else [90, 90, 90]), ink, ink, ink])
+        palette.paste(1, (5, 5, 15, 15))
+        image = palette
+        if see_through:
+            options["transparency"] = 0
+    elif mode != "RGBA":
+        image = image.convert(mode)
+    buffer = io.BytesIO()
+    image.save(buffer, format=file_format, **options)
+    return buffer.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -46,6 +67,32 @@ class TestParseImage:
         # Verify base64 round-trip
         b64_part = block.data["uri"].split(",", 1)[1]
         assert base64.b64decode(b64_part) == content
+
+    @pytest.mark.parametrize(("mode", "file_format"), [("RGBA", "png"), ("P", "png"), ("LA", "png"), ("RGBA", "webp")])
+    def test_a_see_through_picture_gets_a_white_background(self, parser: ImageParser, mode: str, file_format: str) -> None:
+        block = parser.parse_image(_picture(mode, file_format, see_through=True), file_format).blocks[0]
+
+        header, payload = block.data["uri"].split(",", 1)
+        assert header == "data:image/png;base64"
+        shown = Image.open(io.BytesIO(base64.b64decode(payload)))
+        assert shown.mode == "RGB"
+        assert shown.getpixel((0, 0)) == (255, 255, 255)
+        assert shown.getpixel((10, 10)) == (0, 0, 0)
+
+    @pytest.mark.parametrize(("mode", "file_format"), [("RGBA", "png"), ("P", "png"), ("RGB", "png"), ("RGBA", "webp")])
+    def test_a_picture_without_a_see_through_pixel_is_kept_as_it_is(
+        self, parser: ImageParser, mode: str, file_format: str
+    ) -> None:
+        content = _picture(mode, file_format, see_through=False)
+
+        uri = parser.parse_image(content, file_format).blocks[0].data["uri"]
+
+        assert uri == f"data:image/{file_format};base64,{base64.b64encode(content).decode()}"
+
+    def test_white_text_made_for_a_dark_page_is_kept_as_it_is(self, parser: ImageParser) -> None:
+        content = _picture("RGBA", "png", see_through=True, ink=255)
+
+        assert base64.b64decode(parser.parse_image(content, "png").blocks[0].data["uri"].split(",", 1)[1]) == content
 
     def test_block_index_is_zero(self, parser):
         result = parser.parse_image(b"data", "png")
@@ -397,6 +444,13 @@ class TestSvgBase64ToPngBase64:
             result = ImageParser._svg_to_png_in_process(svg_b64)
         expected = base64.b64encode(b"fake-png").decode()
         assert result == expected
+
+    def test_a_see_through_svg_gets_a_white_background(self) -> None:
+        """Black text on nothing became a black square for the model."""
+        svg_b64 = base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text>a</text></svg>').decode()
+        with patch("app.modules.parsers.image_parser.image_parser.svg2png", return_value=b"p") as render:
+            ImageParser._svg_to_png_in_process(svg_b64)
+        assert render.call_args.kwargs["background_color"] == "white"
 
     def test_svg_with_data_uri_prefix(self, parser):
         """SVG with data:image/svg+xml;base64, prefix works."""

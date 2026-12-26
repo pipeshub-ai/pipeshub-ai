@@ -25,16 +25,18 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "search_deadline_seconds", "seconds_left"]
+__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "request_deadline", "search_deadline_seconds", "seconds_left"]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
 
 # Inside the MCP server's default 60 s, with room for the gateway to save the
 # search and send it on.
 _DEFAULT_SEARCH_DEADLINE_SECONDS = 50.0
-# Inside the web app's 90 s request timeout (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts), with room for
-# the gateway to send the answer on. Past it nobody reads the listing: the browser has already shown a failure.
-_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 80.0
+# Inside the 60 s the gateway waits for a listing (`KNOWLEDGE_HUB_NODES_TIMEOUT_MS` in
+# backend/nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts), with room for it to send the answer
+# on; the web app's own 90 s (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts) is longer still. Past the gateway's
+# wait nobody reads the listing: the gateway has answered 504, and the "busy, try again" 503 is sent to no one.
+_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 50.0
 
 
 def _deadline_from_env(name: str, default: float) -> float | None:
@@ -76,6 +78,12 @@ def deadline_after(seconds: float | None) -> Iterator[None]:
         yield
     finally:
         _DEADLINE.reset(token)
+
+
+def request_deadline() -> float | None:
+    """When the current deadline is, on ``time.monotonic``'s clock, or ``None`` when no deadline is set. Two callers under one
+    deadline read the same value, which ``seconds_left`` added to the clock does not give."""
+    return _DEADLINE.get()
 
 
 def seconds_left() -> float | None:

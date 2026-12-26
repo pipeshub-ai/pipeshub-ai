@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { AgentBuilder } from '@/config';
 import { ServiceGate } from '@/app/components/ui/service-gate';
+import { RouteLoadingFallback } from '@/app/(main)/components/route-loading';
 
 /**
  * Edit an existing agent. Uses query param because `output: 'export'` disallows
@@ -31,22 +32,12 @@ function EditAgentContent() {
   return <AgentBuilder agentKey={agentKey} />;
 }
 
-function EditPageSuspenseFallback() {
-  const { t } = useTranslation();
-  return (
-    <Box p="4">
-      <Text size="2" color="gray">
-        {t('agents.loading')}
-      </Text>
-    </Box>
-  );
-}
-
 export default function EditAgentPage() {
   return (
     <ServiceGate services={['query']}>
       <Box style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        <Suspense fallback={<EditPageSuspenseFallback />}>
+        {/* The app's own page loader, as on a reload: not a list skeleton shaped like no part of the builder. */}
+        <Suspense fallback={<RouteLoadingFallback />}>
           <EditAgentContent />
         </Suspense>
       </Box>

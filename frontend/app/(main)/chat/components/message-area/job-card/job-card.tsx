@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { AgentTile, StatusGlyph } from '@/app/components/harness-jobs';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -318,7 +319,7 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
           {asks}
         </Flex>
       ) : null}
-      {expanded ? (
+      <Fold open={expanded}>
         <Box style={{ padding: '0 var(--space-3) var(--space-3)' }}>
           <ChildRunPanel
             session={session}
@@ -333,7 +334,7 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
             renderParts={renderSteps}
           />
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

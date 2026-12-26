@@ -44,7 +44,7 @@ ports=$("$b/node/bin/node" -e 'const s = JSON.parse(require("fs").readFileSync(p
 missing=$ports
 for _ in $(seq 1 90); do
   now=$(listeners | sort -u)
-  missing=$(for p in $ports; do echo "$now" | grep -qx "127.0.0.1:$p" || echo "$p"; done)
+  missing=$(for p in $ports; do echo "$now" | grep -x "127.0.0.1:$p" >/dev/null || echo "$p"; done)
   [ -z "$missing" ] && break
   sleep 2
 done

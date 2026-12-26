@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
 import {
+  aliveDuring,
   buildAIResponseMessage,
   appendMessages,
   buildUserQueryMessage,
@@ -613,6 +614,23 @@ describe('Saving chat answers (enterprise search utils)', () => {
         expect(await takeover).to.be.instanceOf(ConflictError)
         expect(Date.now() - (thread.lastActivityAt as number)).to.be.lessThan(2 * 60 * 1000)
         stream.destroy()
+      }))
+
+      it('beats while the AI stream is still being opened too, and stops once it is', () => asOwner(async () => {
+        const clock = beat()
+        const thread = addThread({ status: CONVERSATION_STATUS.COMPLETE })
+        const reservation = await reserveMine(thread._id)
+        const started = thread.lastActivityAt as number
+        let opened: () => void = () => undefined
+        const opening = aliveDuring(new Promise<void>((resolve) => { opened = resolve }), thread._id, reservation?.runId)
+
+        await clock.tickAsync(5 * 60 * 1000)
+        const stamped = thread.lastActivityAt as number
+        expect(stamped - started).to.be.greaterThan(4 * 60 * 1000)
+        opened()
+        await opening
+        await clock.tickAsync(5 * 60 * 1000)
+        expect(thread.lastActivityAt).to.equal(stamped)
       }))
 
       it('stops when the stream closes, and no longer changes the thread', () => asOwner(async () => {

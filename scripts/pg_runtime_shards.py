@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 12
+SHARDS = 14
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -75,8 +75,9 @@ SETUP_MINUTES = 7
 RUNNER_SPREAD = 1.8
 BUDGET_SECONDS = (JOB_LIMIT_MINUTES - SETUP_MINUTES) * 60 / RUNNER_SPREAD
 # Time a shard spends outside the folder's cases that the plan cannot see: shard 2 also runs tests/integration/db and pg_runtime
-# (about 12 min on python (17, 2): 26.5 min job, 10.4 min of folder cases, 4 min set-up).
-SHARD_EXTRA_SECONDS = {2: 12 * 60}
+# (about 12 min on python (17, 2): 26.5 min job, 10.4 min of folder cases, 4 min set-up). Shard 4 also runs the source-account and licence
+# gate suites (about a minute) and the deletion log and claim write suites (about two).
+SHARD_EXTRA_SECONDS = {2: 12 * 60, 4: 3 * 60}
 HEAVY_SECONDS = 45.0
 SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a
@@ -97,9 +98,9 @@ UNMEASURED_WORST_SECONDS = 20.0
 BASE_SHARD = 1
 # The files that assert on a plan (they run EXPLAIN or read plan_gate) are placed only in shards 1..PLAN_SHARDS (the pinned files in shard 1, the rest packed over
 # 2..PLAN_SHARDS), so a pull request can run PostgreSQL 17, the version whose plans differ, on those shards alone and skip it on the others (pg-runtime.yml
-# `exclude`, #7518). Every other unit may go to any shard but 1. 57 min of such cases (the generated worlds of the pinned files included) fit in shards 2-5 with
+# `exclude`, #7518). Every other unit may go to any shard but 1. 57 min of such cases (the generated worlds of the pinned files included) fit in shards 2-6 with
 # shard 2's 12 min of other suites; fewer shards would go over the budget.
-PLAN_SHARDS = 5
+PLAN_SHARDS = 6
 PLAN_MARKERS = ("EXPLAIN", "plan_gate")
 STATS_FILES = tuple(
     f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants", "test_kh_browse", "test_kg_read")
@@ -428,7 +429,7 @@ def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tu
     """(problems, table) for {run name: seconds per case of one job}: each job's time at the committed runner speed."""
     table, found = [], []
     for name, measured in sorted(runs.items()):
-        # a case with no committed time that took long is the one `check` cannot see: it was estimated at a few seconds (R43-3)
+        # a case with no committed time that took long is the one `check` cannot see: it was estimated at a few seconds
         found += [f"{name}: {i} has no committed time and took {t:.0f} s (over {HEAVY_SECONDS:.0f} s): refresh {DURATIONS.name}" for i, t in sorted(measured.items()) if i not in reference and t > HEAVY_SECONDS]
         speed = runner_speed(measured, reference)
         raw = sum(measured.values())

@@ -116,6 +116,18 @@ describe('loading schema and saved config into the form', () => {
     expect(store().formData.sync.selectedStrategy).toBe('SCHEDULED');
   });
 
+  it('keeps a connector that syncs by hand off a schedule when no strategy was ever saved', () => {
+    const saved = { authType: 'CUSTOM', config: { auth: {}, sync: {}, filters: {} } } as unknown as ConnectorConfig;
+    store().openPanel(connector({ lastSyncFinishedAtTimestamp: 1 }), 'c1');
+    store().setSchemaAndConfig(schema(), saved);
+    expect(store().formData.sync.selectedStrategy).toBe('MANUAL');
+
+    // Before the first sync it is still being set up: the connector's own default is offered.
+    store().openPanel(connector(), 'c1');
+    store().setSchemaAndConfig(schema(), saved);
+    expect(store().formData.sync.selectedStrategy).toBe('SCHEDULED');
+  });
+
   it('falls back to the schema default when the saved auth type was migrated away', () => {
     store().openPanel(connector({ type: 'Gmail Workspace' }), 'c1');
     store().setPanelActiveTab('authorize');

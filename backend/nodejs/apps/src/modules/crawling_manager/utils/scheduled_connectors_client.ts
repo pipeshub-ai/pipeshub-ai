@@ -22,6 +22,11 @@ export interface ScheduledConnectorsPage {
   hasMore: boolean;
   /** A config read failed, so `items` is not the full page. */
   partial: boolean;
+  /**
+   * How many orgs the connector service could not read at all. With `partial`, 0 means single
+   * connector configs were unreadable instead. A count only: the service's own log names the orgs.
+   */
+  failedOrgs?: number;
 }
 
 export interface ScheduledConnectorListing {
@@ -85,12 +90,16 @@ export const fetchScheduledConnectorsPage = async (
     items?: ScheduledConnectorRecord[];
     hasMore?: boolean;
     partial?: boolean;
+    failedOrgs?: unknown;
   } | null;
+
+  const failedOrgs: unknown = data?.failedOrgs;
 
   return {
     items: data?.items ?? [],
     hasMore: data?.hasMore ?? false,
     partial: data?.partial === true,
+    failedOrgs: Array.isArray(failedOrgs) ? failedOrgs.length : 0,
   };
 };
 

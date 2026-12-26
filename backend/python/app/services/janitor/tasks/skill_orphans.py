@@ -1,9 +1,9 @@
 """``skillOrphans``: skill versions no live skill owns, and skill suggestions nobody acted on.
 
-A version belongs to the live skill of its name. It is an orphan when the org has no skill of that name, or when it
-is older than that skill (left by an earlier skill of the same name, deleted before deletes took the versions with
-them). Orphans older than ``orphanGraphNodeMinAgeDays`` go, with the stored files only they name, as do candidates
-older than ``skillCandidateMaxAgeDays``. Ships in dry run.
+A version belongs to the live skill of its name that archived it, told by the generation both carry
+(`GraphSkillStore._belongs_to`), never by a clock. It is an orphan when no live skill of the org archived it: an
+earlier skill of the same name left it, or a delete whose file purge failed did. Orphans older than ``orphanGraphNodeMinAgeDays`` go, with the stored files only they name, as do candidates
+older than ``skillCandidateMaxAgeDays``. Runs for real by default: it is the safety net behind a skill delete.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ class SkillOrphansTask:
     interval_seconds = 86400.0
     leased = True
     default_enabled = True
-    default_dry_run = True
+    default_dry_run = False
     setting_keys: tuple[str, ...] = ("orphanGraphNodeMinAgeDays", "skillCandidateMaxAgeDays")
 
     async def run_batch(self, ctx: JanitorContext) -> BatchResult:
@@ -74,21 +74,34 @@ class SkillOrphansTask:
 
 
 async def orphan_versions(graph: IGraphDBProvider, org_id: str, versions: list[dict[str, Any]], cutoff: int) -> list[str]:
-    """The keys among ``versions`` (one org's) that no live skill owns and that are older than ``cutoff``."""
-    born: dict[str, int | None] = {}
+    """The keys among ``versions`` (one org's) that no live skill archived and that are older than ``cutoff``."""
+    from app.agents.agent_loop.skills.graph_store import _of_creation
+
+    live: dict[str, list[dict[str, Any]]] = {}
     doomed: list[str] = []
     for version in versions:
         key, name = _key(version), version.get("name")
         if not key or not isinstance(name, str) or not _older(version, cutoff):
             continue
-        if name not in born:
-            skills = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True)
-            stamps = [s.get("createdAtTimestamp") for s in skills or []]
-            born[name] = min((t for t in stamps if _is_ms(t)), default=0) if skills else None
-        skill_born = born[name]
-        if skill_born is None or version["createdAtTimestamp"] < skill_born:
+        if name not in live:
+            live[name] = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True) or []
+        if any(_of_creation(org_id, version, skill) for skill in live[name]):
+            continue
+        # Read again, after the skills: the first edit of a skill from before generations stamps its history and
+        # then the skill, so a page read before that edit would not match the skill as read now.
+        fresh = await graph.get_document(key, _VERSIONS, raise_on_error=True)
+        if fresh is None or _unstamped_under(fresh, live[name]):
+            continue
+        if not any(_of_creation(org_id, fresh, skill) for skill in live[name]):
             doomed.append(key)
     return doomed
+
+
+def _unstamped_under(version: dict[str, Any], skills: list[dict[str, Any]]) -> bool:
+    """A version from before generations while a skill of its name is live. Its writer may not be the skill's
+    author (an owner change, or a share withdrawn, before any edit stamped the history), and its date proves
+    nothing (two servers' clocks): only a different generation proves it another creation's, so it is kept."""
+    return version.get("generation") is None and bool(skills)
 
 
 async def _purge_files(graph: IGraphDBProvider, org_id: str, versions: list[dict[str, Any]], logger: Any) -> list[str]:  # noqa: ANN401

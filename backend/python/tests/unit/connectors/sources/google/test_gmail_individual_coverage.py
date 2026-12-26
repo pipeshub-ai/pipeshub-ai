@@ -345,7 +345,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
 
         assert result is not None
@@ -371,7 +370,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
 
         assert result is not None
@@ -392,7 +390,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
         # SENT should take precedence
         assert result.record.external_record_group_id == "user@test.com:SENT"
@@ -412,7 +409,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
         assert result.record.external_record_group_id == "user@test.com:OTHERS"
 
@@ -427,7 +423,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
         assert result is None
 
@@ -446,7 +441,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
         assert result.new_permissions == []
 
@@ -465,7 +459,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
         assert result.new_permissions == []
 
@@ -487,7 +480,6 @@ class TestProcessGmailMessage:
             user_email="user@test.com",
             message=message,
             thread_id="thread-1",
-            previous_message_id=None,
         )
         assert result is not None
         assert result.is_new is False

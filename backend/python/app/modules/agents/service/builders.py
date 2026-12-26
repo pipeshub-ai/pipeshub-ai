@@ -36,6 +36,7 @@ from app.modules.agents.service.errors import AgentError, InvalidRequestError
 from app.modules.retrieval.selection_scope import max_selection_nodes
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils import error_class
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import is_live_identity
@@ -701,7 +702,7 @@ async def _resolve_mcp_attachments(
         try:
             personal = await _attached_personal_instances(kept, config_service, org_id)
         except Exception as e:
-            logger.error(f"Could not check the MCP servers of agent {agent.get('_key')} before saving it: {e}")
+            logger.error(f"Could not check the MCP servers of agent {agent.get('_key')} before saving it: {error_text(e)}")
             raise _mcp_attachments_unreadable() from e
     for instance_id in kept:
         stored = existing[instance_id]
@@ -1388,11 +1389,15 @@ async def _create_skill_edges(
     earlier_creations = earlier_creations or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
+    from app.agents.agent_loop.skills.graph_store import SkillVisibility, member_teams
     from app.core.org_context import current_org_id
     from app.edition_services import skill_store
 
     org_id = current_org_id()
-    store = skill_store(graph_provider, org_id, user_key)
+    # A skill shared with the user (by name, a team of theirs or the org) can be linked as their own can.
+    store = skill_store(graph_provider, org_id, user_key, visibility=SkillVisibility.of(
+        [user_key], teams=await member_teams(graph_provider, org_id, [user_key]),
+    ))
     skills_collection = CollectionNames.AGENT_SKILLS.value
     time = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = []
@@ -1629,23 +1634,34 @@ def _assert_no_personal_toolsets(
 
 
 async def _assert_knowledge_sources_exist(
-    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str,
+    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, *, user_id: str, user_key: str,
 ) -> None:
     """Every knowledge source attached to an agent must exist and be visible in the caller's
     organisation. A connectorId that resolves to nothing would be stored and then resolve to an
-    unknown source on every turn, so it is refused here, as a missing action or MCP server is."""
+    unknown source on every turn, so it is refused here, as a missing action or MCP server is.
+    A collection or a personal connector the caller cannot open is refused in the same words: the
+    agent would show them its name. Give only the sources a save adds, so that an editor can still
+    save an agent somebody else gave such a source."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
     try:
         apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=ids)
+        found = {str(a.get("_key") or a.get("id")) for a in apps}
+        private = {
+            str(a.get("_key") or a.get("id")) for a in apps
+            if (a.get("type") == Connectors.KNOWLEDGE_BASE.value or a.get("scope") == ConnectorScope.PERSONAL.value)
+            and a.get("createdBy") not in (user_id, user_key)
+        }
+        if private:
+            opens = await graph_provider.get_user_apps(user_key)
+            found -= private - {str(a.get("_key") or a.get("id")) for a in opens}
     except Exception as e:
         error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
         raise AgentError(
             "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
             status_code=503,
         ) from e
-    found = {str(a.get("_key") or a.get("id")) for a in apps}
     missing = [cid for cid in ids if cid not in found]
     if missing:
         raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(missing)}.")

@@ -11,6 +11,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillFormatError,
     SkillValidator,
 )
+from app.utils.error_class import error_text
 
 """Parses SKILL.md files per the agentskills.io spec
 (https://agentskills.io/specification) — the same format used by
@@ -144,7 +145,7 @@ def read_resources(skill_dir: str, listing: dict[str, list[str]]) -> dict[str, s
                     data = f.read()
                 contents[rel] = data.decode("utf-8")
             except (OSError, UnicodeDecodeError) as e:
-                logger.warning("Skipping unreadable/binary resource %s: %s", full, e)
+                logger.warning("Skipping unreadable/binary resource %s: %s", full, error_text(e))
     return contents
 
 
@@ -224,5 +225,5 @@ def load_skills_from_dir(root: str, *, max_category_depth: int = 2) -> list[Skil
         try:
             skills.append(load_skill_file(skill_path, category=category, subcategory=subcategory))
         except (SkillFormatError, OSError) as e:
-            logger.warning("Skipping invalid skill at %s: %s", skill_path, e)
+            logger.warning("Skipping invalid skill at %s: %s", skill_path, error_text(e))
     return skills

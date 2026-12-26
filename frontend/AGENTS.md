@@ -76,7 +76,7 @@ File and folder names are kebab-case (`kb-data-table.tsx`), hooks are `use-*.ts`
 ## State
 
 - Zustand. Page stores live in the page's `store.ts`; global stores in `lib/store/`. Most stores use the `immer` and `devtools` middleware; follow the store next to yours.
-- `lib/store/auth-store.ts` holds the access token in memory and is read by the API client; the refresh token is an HttpOnly cookie (desktop: the OS keychain), never in web storage (ADR-WEB-02, enforced by `lib/__tests__/no-token-in-web-storage.test.ts`). Use stores instead of prop drilling across more than a couple of levels.
+- `lib/store/auth-store.ts` holds the access token in memory and is read by the API client; the refresh token is an HttpOnly cookie (desktop: the OS keychain), never in web storage (ADR-WEB-02, enforced by `lib/__tests__/no-token-in-web-storage.test.ts`). At page load `restoreSession` keeps asking while the server gives no verdict on the session (429, 408, 5xx, offline): `isHydrated` stays false and `sessionCheck` is set, so a guard shows `LoadingScreen` and never `/login`; only a refusal ends the session (a 401, or a 400, 403 or 404 with this server's error code). `lib/api/refresh-cycle.ts` decides when to ask again: always once more within the 60 s the server takes a replaced refresh token. Use stores instead of prop drilling across more than a couple of levels.
 
 ## API and data fetching
 

@@ -34,7 +34,7 @@ SLOPE = {"text": 80.0, "csv": 16.0, "code": 64.0}
 def oracle(kind: str, size: int, covered: bool = False) -> int:
     """LLD 2.20 with the 6.1 amendments, from scratch."""
     if kind == "pdf_layout":
-        return int(1.25 * GIB + size)
+        return int(1.5 * GIB + size)
     if kind == "render":
         return int(0.65 * GIB)
     if kind == "ocr":
@@ -87,7 +87,7 @@ def test_pdf_layout_charge_adds_the_input_size() -> None:
     small = lane_charge_bytes(ParseKind.PDF_LAYOUT, 1 * MIB)
     big = lane_charge_bytes(ParseKind.PDF_LAYOUT, 101 * MIB)
     assert big - small == 100 * MIB
-    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0) == int(1.25 * GIB)
+    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0) == int(1.5 * GIB)
 
 
 def test_text_charge_scales_and_clamps() -> None:
@@ -128,7 +128,7 @@ def test_charge_is_never_below_the_floor_or_above_the_bound() -> None:
             value = lane_charge_bytes(kind, size)
             if kind in (ParseKind.EXCEL_LOAD, ParseKind.DOCLING_DOCX):
                 continue
-            assert 64 * MIB <= value <= max(int(1.25 * GIB) + size, 1792 * MIB)
+            assert 64 * MIB <= value <= max(int(1.5 * GIB) + size, 1792 * MIB)
 
 
 @pytest.mark.parametrize(
@@ -322,7 +322,7 @@ def test_a_raised_scale_raises_the_charge() -> None:
     after = lane_charge_bytes(ParseKind.TEXT, 5 * MIB, scale=1.5)
     assert after > before
     assert after <= int(1.25 * GIB)
-    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0, scale=1.5) == int(1.25 * GIB * 1.5)
+    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0, scale=1.5) == int(1.5 * GIB * 1.5)
 
 
 def test_scale_is_bounded() -> None:

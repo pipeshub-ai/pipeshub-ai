@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from app.utils.logger import create_logger
 from app.utils.request_context import (
     HEADER_ADMITTED_IN,
+    HEADER_CHANNEL,
     HEADER_REQUEST_ID,
     new_anon_root,
     reset_admitted_in,
@@ -49,7 +50,7 @@ class RequestContextMiddleware:
         sanitized = sanitize_root_id(raw_id)
         root_id = sanitized or new_anon_root()
 
-        token = set_context(root_id)
+        token = set_context(root_id, _header(headers, HEADER_CHANNEL))
         # Set by an upstream service that already admitted this parse under a memory brake.
         admitted_token = set_admitted_in(sanitize_root_id(_header(headers, HEADER_ADMITTED_IN)))
         try:

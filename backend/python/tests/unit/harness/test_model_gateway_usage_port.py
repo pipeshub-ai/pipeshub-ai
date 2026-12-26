@@ -91,12 +91,9 @@ async def test_on_stop_the_cut_calls_lookups_record_before_the_usage_port_stops(
         async def stop(self) -> None:
             port.events.append("server_stopped")
 
-    class _Pusher:
-        def __init__(self, *_args: object) -> None:
-            pass
-
-        async def start(self) -> None:
-            raise RuntimeError("telemetry down")  # a startup step after the bind: the shutdown path runs from here
+    class _Plugins:
+        async def start(self, **_kwargs: object) -> None:
+            raise RuntimeError("plug-in down")  # a startup step after the bind: the shutdown path runs from here
 
         async def stop(self) -> None:
             pass
@@ -113,7 +110,7 @@ async def test_on_stop_the_cut_calls_lookups_record_before_the_usage_port_stops(
     monkeypatch.setattr(gateway_main, "run_usage", lambda: port)
     monkeypatch.setattr(gateway_main, "create_gateway", gateway)
     monkeypatch.setattr(gateway_main, "ModelGatewayServer", _Started)
-    monkeypatch.setattr(gateway_main, "MetricsPusher", _Pusher)
+    monkeypatch.setattr(gateway_main, "plugin_host", _Plugins())
     monkeypatch.setattr(gateway_main, "worker_metrics_exposition", lambda _cs: None)
 
     with pytest.raises(RuntimeError):

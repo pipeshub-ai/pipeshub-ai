@@ -40,7 +40,8 @@ import { AuditedJournalStore } from '../../../src/modules/agent-harness/applicat
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { ChildRunService } from '../../../src/modules/agent-harness/application/child-run-service';
 import { AdmissionQuotas } from '../../../src/modules/agent-harness/domain/admission-quotas';
-import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
+import { HarnessConflictError, HistoryUncheckedError } from '../../../src/modules/agent-harness/domain/errors';
 import {
   HarnessRun,
   StoreClock,
@@ -66,9 +67,28 @@ import {
 import { describeJournalTailContract } from './support/journal-tail-contract';
 import { describeControlPlaneLivenessContract } from './support/control-plane-liveness-contract';
 import { describeWorkerFeatureSightingsContract } from './support/worker-feature-sightings-contract';
-import { describeCollaboratorTurnsContract } from './support/collaborator-turns-contract';
+import {
+  CollaboratorBackend,
+  describeCollaboratorTurnsContract,
+} from './support/collaborator-turns-contract';
+import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
+
+/** Each memory store method takes the org as its first argument. */
+const MEMORY_ORG_ARGS = {
+  get: 0,
+  byIds: 0,
+  list: 0,
+  update: 0,
+  delete: 0,
+  eraseSession: 0,
+  eraseUser: 0,
+  eraseOrg: 0,
+  eraseAgent: 0,
+};
 import { PgHarnessSessionRoles } from '../../../src/libs/repositories/agent-harness/session-roles/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE, shareRowPut } from '../../support/edition-stores';
 import { describePendingReapsContract } from './support/pending-reaps-contract';
 import { position, turnStarted, workerEvent } from './support/journal-fixtures';
 import { PgJournalTail } from '../../../src/libs/repositories/agent-harness/journal-tail/pg';
@@ -296,7 +316,7 @@ for (const bin of pgBins()) {
 
       describeChildRunContract('postgres', (clock) => pgBackend(clock));
 
-      describeCollaboratorTurnsContract('postgres', (clock) => {
+      const pgCollaborators = (clock: StoreClock): CollaboratorBackend => {
         const base = pgBackend(clock);
         return {
           ...base,
@@ -306,13 +326,7 @@ for (const bin of pgBins()) {
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {
-              await c.query(
-                `INSERT INTO conversation.chat_session_members (org_id, session_id, user_id, access_level, pos, entry_id)
-                SELECT $1::text, $2::conversation.oid24, $3::conversation.oid24, $4::text, count(*)::int,
-                       $5::conversation.oid24
-                  FROM conversation.chat_session_members WHERE org_id = $1::text AND session_id = $2::conversation.oid24`,
-                [orgId, sessionId, userId, accessLevel, newObjectId()],
-              );
+              await c.query(...shareRowPut(orgId, sessionId, userId, accessLevel));
               await c.query(
                 `UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2`,
                 [orgId, sessionId],
@@ -322,8 +336,17 @@ for (const bin of pgBins()) {
           unshare: async (orgId, sessionId, userId) => {
             await stack.admin((c) =>
               c.query(
-                `DELETE FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
+                `DELETE FROM ${SHARE_ROW_TABLE} WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
                 [orgId, sessionId, userId],
+              ),
+            );
+          },
+          openToProject: async (orgId, sessionId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE conversation.chat_sessions SET project_id = $3::conversation.oid24, project_visibility = 'project'
+                  WHERE org_id = $1 AND id = $2`,
+                [orgId, sessionId, newObjectId()],
               ),
             );
           },
@@ -340,7 +363,12 @@ for (const bin of pgBins()) {
               ...(row.sender_id !== null ? { senderId: row.sender_id } : {}),
             })),
         };
-      });
+      };
+      describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
+      describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
+        scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),
+      );
 
       describe('PostgreSQL execution invariants', () => {
         let h: ContractHarness;
@@ -986,6 +1014,7 @@ for (const bin of pgBins()) {
           query: string,
           pinnedHistory?: Array<Record<string, unknown>>,
           turnRows?: TurnRowFields,
+          senderHistory?: SenderHistoryCheck,
         ) => {
           const outcome = await new RunAdmissionService({
             store: backend.admissionStore,
@@ -993,6 +1022,7 @@ for (const bin of pgBins()) {
             clock,
             agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
             modelAccess: testModelAccess(),
+            senderHistory: () => senderHistory,
           }).submit({
             orgId,
             actorId: owner,
@@ -1041,6 +1071,33 @@ for (const bin of pgBins()) {
           await answer(first.run, 'One.');
           return first.sessionId;
         };
+
+        it('an answer written after the check of the history is checked before the run is given it', async () => {
+          const given = { recordIds: ['rec-1'], complete: true };
+          const turns = [{ role: 'user_query', content: 'first' }];
+          const sessionId = await firstTurn();
+          // The first check read the chat before the answer was there.
+          let asked = 0;
+          const { run } = await send(sessionId, 'next', undefined, undefined, async () => {
+            asked += 1;
+            return asked === 1 ? { given: { recordIds: [], complete: true }, through: 0 } : { withheld: { turns, key: 'k' }, given, through: 2 };
+          });
+          expect(asked).to.equal(2);
+          const stored = await backend.executionStore.get(orgId, run.runId);
+          expect(await admittedHistory(backend, run)).to.deep.equal(turns);
+          expect(stored?.sourcesGiven).to.deep.equal(given);
+
+          // Never checked: nothing is written.
+          const { sessionId: other, run: first } = await send(undefined, 'other');
+          await answer(first, 'One.');
+          const before = (await messages(other)).length;
+          let refused: unknown;
+          await send(other, 'never', undefined, undefined, async () => ({ given, through: 0 })).catch((error: unknown) => {
+            refused = error;
+          });
+          expect(refused).to.be.instanceOf(HistoryUncheckedError);
+          expect(await messages(other)).to.have.length(before);
+        });
 
         it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
           const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });

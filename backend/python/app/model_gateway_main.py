@@ -47,13 +47,13 @@ from app.harness.journal_node.credentials import ConfiguredWorkerCredential
 from app.harness.journal_node.live_layer import NodeLiveLayerSource
 from app.harness.metrics_exposition import worker_metrics_exposition
 from app.harness.placement import model_regions
+from app.harness.plugin_metrics import gateway_metrics
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import worker_live_layer
 from app.harness.run_policy.select import org_access_policies as policy_source
 from app.harness.run_usage import run_usage
 from app.harness.telemetry import harness_tracer
-from app.telemetry.modules.harness_gateway_metrics import BackendGatewayMetrics
-from app.telemetry.pusher import MetricsPusher
+from app.plugins import load_plugins
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.output_limits import model_output_limits
 from harness_core.access.guard import GuardedModelAccess
@@ -93,6 +93,9 @@ ENV_DEFAULT_ALLOWANCE = "MODEL_GATEWAY_DEFAULT_OUTPUT_TOKENS"
 ENV_CONTROL_PLANE_PIN = "CONTROL_PLANE_PIN"
 CONTROL_PLANE_PIN_MODES = ("off", "shadow", "on")
 _LOG = HarnessLog.named("app.model_gateway")
+
+# Before anything is built: the harness's metric ports and its /metrics route come from the plug-ins (app.harness.plugin_metrics).
+plugin_host = load_plugins("model_gateway")
 
 
 def output_allowance() -> OutputAllowance:
@@ -240,7 +243,26 @@ async def create_gateway(
         # G-48 (WP-100, HARNESS_MODEL_FALLBACK): an engine's call moves to the run's pinned alternate as the loop's kernel moves.
         fallback=model_fallback_enabled(),
         usage=usage,
+        # Each call's system prompt opens with a line keyed to the run's org and person: the gateway's transports
+        # serve every run of a model, so none carries a salt of its own that fits.
+        cache_scope_line=provider_cache_scope_line,
     )
+
+
+def provider_cache_scope_line(org_id: str, principal_id: str) -> str:
+    """``cache_scope_line`` for the gateway's calls; without a usable deployment secret, a line keyed to nothing, so a
+    provider that caches prefixes on its own shares this call's prefix with no one (as the query service does)."""
+    from app.ai_mode.cache_params import (
+        SaltSecretMissing,
+        cache_scope_line,
+        random_cache_scope_line,
+    )
+    from harness_core.security.derived_keys import SecretKeyRingError
+
+    try:
+        return cache_scope_line(org_id, principal_id)
+    except (SaltSecretMissing, SecretKeyRingError):
+        return random_cache_scope_line()
 
 
 async def run_gateway(port: int | None = None) -> None:
@@ -262,16 +284,15 @@ async def run_gateway(port: int | None = None) -> None:
         gateway = await create_gateway(config_service, container=services, usage=metering.gateway_usage())
         server = ModelGatewayServer(
             gateway,
-            metrics=BackendGatewayMetrics(),
+            metrics=gateway_metrics(),
             # C9.04: what Node's control-plane metrics route scrapes, with the worker credential.
             exposition=worker_metrics_exposition(config_service),
         )
         bound = await server.start(host="0.0.0.0", port=port or int(os.getenv(ENV_PORT) or MODEL_GATEWAY_PORT))
         _LOG.info("model_gateway.started", port=bound)
         try:
-            # Its request metrics leave the process as every service's do (a no-op with telemetry off).
-            pusher = MetricsPusher(config_service, "model_gateway", services.logger())
-            await pusher.start()
+            # Its request metrics leave the process as every service's do (a plug-in's; none without one).
+            await plugin_host.start(config_service=config_service, logger=services.logger())
             try:
                 # As the worker's (WP-77): a gen-2 collection over the imported app paused every stream in flight.
                 _ = freeze_startup_heap(_LOG)
@@ -282,7 +303,7 @@ async def run_gateway(port: int | None = None) -> None:
                         loop.add_signal_handler(signum, stopped.set)
                 _ = await stopped.wait()
             finally:
-                await pusher.stop()
+                await plugin_host.stop()
         finally:
             await server.stop()
             # The lookups of the calls the server cut while draining record their usage before the port stops.

@@ -1460,6 +1460,7 @@ def _store_outages() -> list:
     """One outage of each of PipesHub's own stores, built by the code that raises it where that is cheap."""
     from neo4j.exceptions import (
         ConnectionAcquisitionTimeoutError,
+        Neo4jError,
         ServiceUnavailable,
         SessionExpired,
     )
@@ -1483,6 +1484,10 @@ def _store_outages() -> list:
         pytest.param(ServiceUnavailable("Unable to retrieve routing information"), id="neo4j_service_unavailable"),
         pytest.param(SessionExpired("connection lost"), id="neo4j_session_expired"),
         pytest.param(ConnectionAcquisitionTimeoutError("pool exhausted"), id="neo4j_pool_exhausted"),
+        pytest.param(Neo4jError._hydrate_neo4j(code="Neo.ClientError.Cluster.NotALeader", message="not a leader"),
+                     id="neo4j_not_a_leader"),
+        pytest.param(Neo4jError._hydrate_neo4j(code="Neo.ClientError.General.ForbiddenOnReadOnlyDatabase",
+                                               message="read-only"), id="neo4j_read_only_member"),
         pytest.param(GraphUnavailableError("Could not read records/r-1: ArangoDB answered 503"), id="arango_503"),
         pytest.param(connect_failure(ConnectionRefusedError(111, "Connection refused")), id="postgres_cannot_connect"),
         pytest.param(TooManyConnections(), id="postgres_too_many_connections"),

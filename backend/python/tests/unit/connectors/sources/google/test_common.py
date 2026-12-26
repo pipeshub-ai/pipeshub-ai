@@ -41,6 +41,7 @@ from app.connectors.sources.google.common.scopes import (
     GOOGLE_PARSER_SCOPES,
     GOOGLE_SERVICE_SCOPES,
 )
+from tests.support.config_double import bridge_cas_class
 
 # ---------------------------------------------------------------------------
 # Apps
@@ -583,6 +584,8 @@ class _Settings:
 
     async def delete_config(self, path: str) -> bool:
         return True
+
+bridge_cas_class(_Settings)
 
 
 def _oauth_client(credentials: Credentials) -> tuple[MagicMock, MagicMock]:

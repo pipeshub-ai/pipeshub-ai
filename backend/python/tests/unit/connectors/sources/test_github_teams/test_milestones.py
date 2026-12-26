@@ -6,8 +6,10 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import pytest
 
-from app.config.constants.arangodb import MimeTypes, OriginTypes
+from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
+from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.core.work_periods import remembered_work_period_ids
 from app.connectors.sources.github_teams.milestones import MilestonesSync
 from app.connectors.sources.github_teams.projects import ProjectsSync
@@ -116,6 +118,26 @@ async def test_each_milestone_is_one_release_in_the_repos_issues_container() -> 
     assert remembered_work_period_ids(c.record_sync_point.update_sync_point.await_args.args[1]) == {
         "github-milestone-9876501", "github-milestone-9876502",
     }
+
+
+@pytest.mark.parametrize("issues_indexed", [True, False])
+async def test_milestones_follow_the_issues_indexing_filter(issues_indexed: bool) -> None:
+    """With the issues left out (manual indexing), the milestones are too: indexing marks one COMPLETED
+    (fields only), which would make it searchable while its issues are not."""
+    c, _ = _connector([_SHIPPED, _NEXT])
+    c.indexing_filters = MagicMock()
+    c.indexing_filters.is_enabled = MagicMock(return_value=issues_indexed)
+
+    assert await MilestonesSync(c).sync_milestones(make_repo(repo_id=1001)) is True
+
+    written = [r for call in c.data_entities_processor.on_new_records.await_args_list for r, _ in call.args[0]]
+    assert len(written) == 2
+    c.indexing_filters.is_enabled.assert_called_with(IndexingFilterKey.ISSUES)
+    statuses = {r.indexing_status for r in written}
+    if issues_indexed:
+        assert ProgressStatus.AUTO_INDEX_OFF.value not in statuses
+    else:
+        assert statuses == {ProgressStatus.AUTO_INDEX_OFF.value}
 
 
 async def test_a_second_run_with_nothing_changed_writes_nothing() -> None:

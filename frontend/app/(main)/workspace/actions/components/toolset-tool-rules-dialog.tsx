@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
 import {
   McpToolRulesList,
@@ -107,9 +108,7 @@ export function ToolsetToolRulesDialog({
               {loadFailureText(t('workspace.actions.toolRules.toolsError'), toolsFailure.error)}
             </Text>
           ) : tools === null ? (
-            <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.mcpServers.toolRules.loading')}
-            </Text>
+            <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.toolRules.loading')} />
           ) : tools.length === 0 ? (
             <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.mcpServers.toolRules.noTools')}
@@ -123,7 +122,7 @@ export function ToolsetToolRulesDialog({
           {editable ? (
             <>
               <Dialog.Close>
-                <Button type="button" variant="soft" color="gray" size="2" disabled={editor.saving}>
+                <Button type="button" variant="outline" color="gray" size="2" disabled={editor.saving}>
                   {t('common.cancel')}
                 </Button>
               </Dialog.Close>

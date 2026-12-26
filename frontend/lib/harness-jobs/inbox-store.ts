@@ -85,14 +85,16 @@ export const useWorkingJobsCount = (): number => useInboxStore((s) => s.counts.w
 /**
  * The server's counts, from a push or a read. A change of `waiting` means an ask came or went somewhere: the
  * sidebar's dots and the Jobs list are read again, and an open Needs you list too (its row drops at the push, never
- * before: the server decides whether an answer settled it).
+ * before: the server decides whether an answer settled it). A change of `working` is a job that started or ended:
+ * the Jobs list only.
  */
 export function takeCounts(counts: InboxCounts): void {
   const { counts: before, countsKnown, open } = useInboxStore.getState();
   useInboxStore.setState({ counts, countsKnown: true });
-  if (!countsKnown || before.waiting === counts.waiting) return;
-  refreshJobLists();
-  if (open) void reloadInbox();
+  if (!countsKnown) return;
+  const asked = before.waiting !== counts.waiting;
+  if (asked || before.working !== counts.working) refreshJobLists();
+  if (asked && open) void reloadInbox();
 }
 
 export async function refreshCount(): Promise<void> {

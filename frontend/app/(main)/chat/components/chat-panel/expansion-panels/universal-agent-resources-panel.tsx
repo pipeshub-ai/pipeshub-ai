@@ -17,11 +17,13 @@ import {
   Flex,
   IconButton,
   Text,
-  VisuallyHidden,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
+import { SkeletonBar, SkeletonGlyph } from '@/app/components/ui/list-skeleton';
+import { SrLabel } from '@/app/components/data-display/page-skeletons';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { UniversalToolsetRowIcon } from './universal-toolset-row-icon';
 import { PanelSearchInput } from './panel-search-input';
@@ -105,38 +107,38 @@ const OLIVE_ROW = {
   borderRadius: '3px',
 } as const;
 
-const SHIMMER: React.CSSProperties = {
-  flexShrink: 0,
-  backgroundColor: 'var(--olive-4)',
-  animation: 'shimmer-pulse 1.4s ease-in-out infinite',
-};
 const GROUP_SKELETON_WIDTHS = [150, 104, 182, 128];
 
 /**
  * Placeholder rows while the Actions or MCP list loads: the same box and padding as a group row, with
  * its checkbox, icon, name, count badge and expand button, so nothing moves when the real rows arrive.
  */
-function ResourceGroupsSkeleton() {
+function ResourceGroupsSkeleton({ label }: { label: string }) {
   return (
-    <Flex direction="column" gap="2" role="status" aria-busy="true">
-      {GROUP_SKELETON_WIDTHS.map((width, i) => {
-        const delay = { animationDelay: `${i * 80}ms` };
-        return (
-          <Flex key={i} align="center" justify="between" gap="2" style={{ ...OLIVE_ROW, padding: 'var(--space-2)' }}>
-            <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
-              <Box style={{ ...SHIMMER, ...delay, width: 16, height: 16, borderRadius: 4 }} />
-              <Box style={{ ...SHIMMER, ...delay, width: 20, height: 20, borderRadius: 4 }} />
-              <Box style={{ ...SHIMMER, ...delay, width, maxWidth: '60%', height: 10, borderRadius: 4 }} />
-            </Flex>
-            <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
-              <Box style={{ ...SHIMMER, ...delay, width: 56, height: 20, borderRadius: 'var(--radius-2)' }} />
-              <Box style={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}>
-                <Box style={{ ...SHIMMER, ...delay, width: 12, height: 12, borderRadius: 3 }} />
-              </Box>
-            </Flex>
+    <Flex direction="column" gap="2" role="status" aria-busy="true" style={{ position: 'relative' }}>
+      <SrLabel label={label} />
+      {GROUP_SKELETON_WIDTHS.map((width, i) => (
+        <Flex
+          key={i}
+          aria-hidden="true"
+          align="center"
+          justify="between"
+          gap="2"
+          style={{ ...OLIVE_ROW, padding: 'var(--space-2)' }}
+        >
+          <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+            <SkeletonGlyph size={16} />
+            <SkeletonGlyph size={20} />
+            <SkeletonBar width={width} style={{ maxWidth: '60%' }} />
           </Flex>
-        );
-      })}
+          <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
+            <SkeletonBar width={56} style={{ height: 20 }} />
+            <Box style={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}>
+              <SkeletonGlyph size={12} />
+            </Box>
+          </Flex>
+        </Flex>
+      ))}
     </Flex>
   );
 }
@@ -529,9 +531,14 @@ export function UniversalAgentResourcesPanel({
 
   // When internalSearch is turned off, snap tab to 'actions' if currently on a disabled tab.
   const internalSearchEnabled = agentCapabilities.internalSearch;
+  // The "+" menu's Actions switch (toolsets and MCP servers) turns both tabs off the same way.
+  const actionsOn = agentCapabilities.actions !== false;
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections', 'extra'] : []),
-    [internalSearchEnabled]
+    () => [
+      ...(!internalSearchEnabled ? (['connectors', 'collections', 'extra'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions', 'mcp'] as TabValue[]) : []),
+    ],
+    [internalSearchEnabled, actionsOn]
   );
   const hasExtraTab = extraTab !== null;
   const hiddenTabs = useMemo<TabValue[]>(
@@ -550,6 +557,9 @@ export function UniversalAgentResourcesPanel({
       if (fallback) setTab(fallback);
     }
   }, [disabledTabs, hiddenTabs, tab]);
+
+  // Every tab off (Internal search and Actions both switched off): say so instead of a disabled tab's body.
+  const allTabsOff = TAB_VALUES.every((v) => disabledTabs.includes(v) || hiddenTabs.includes(v));
 
   // ── Filtered views ──
 
@@ -736,10 +746,7 @@ export function UniversalAgentResourcesPanel({
   }) => {
     if (loading) {
       return (
-        <>
-          <ResourceGroupsSkeleton />
-          <VisuallyHidden>{loadingText}</VisuallyHidden>
-        </>
+        <ResourceGroupsSkeleton label={loadingText} />
       );
     }
 
@@ -850,8 +857,9 @@ export function UniversalAgentResourcesPanel({
                 </Flex>
               </Flex>
 
-              {expanded &&
-                group.fullNames.map((internalKey) => {
+              <Fold open={expanded}>
+                <Flex direction="column" gap="1">
+                {group.fullNames.map((internalKey) => {
                   // Strip instanceId prefix for display and icon resolution
                   const fn = bareToolFullName(internalKey);
                   const shortRaw =
@@ -890,6 +898,8 @@ export function UniversalAgentResourcesPanel({
                     </Flex>
                   );
                 })}
+                </Flex>
+              </Fold>
             </Flex>
           );
         })}
@@ -969,8 +979,16 @@ export function UniversalAgentResourcesPanel({
         </IconButton>
       </Flex>
 
+      {allTabsOff && (
+        <Text size="2" role="note" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-1)' }}>
+          {t('chat.agentResources.allTabsOff', {
+            defaultValue: 'Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses.',
+          })}
+        </Text>
+      )}
+
       {/* Search (Actions + MCP tabs only) */}
-      {(tab === 'actions' || tab === 'mcp') && (
+      {!allTabsOff && (tab === 'actions' || tab === 'mcp') && (
         <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
           <PanelSearchInput value={search} onChange={setSearch} placeholder={searchPlaceholder} />
         </Flex>
@@ -989,7 +1007,7 @@ export function UniversalAgentResourcesPanel({
       <Flex
         direction="column"
         gap="2"
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%', display: allTabsOff ? 'none' : undefined }}
       >
         {/* Connectors + Collections share one CollectionsTab instance. Switching between the
             two tabs changes filterMode (a prop), which refetches the roots of that origin.

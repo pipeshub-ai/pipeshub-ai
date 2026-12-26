@@ -6,13 +6,14 @@ a request body. A call with no such context (a chat upload, a query) has no key,
 """
 
 import asyncio
+import contextlib
 import logging
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from app.core.org_context import spawn_detached
+from app.core.org_context import for_org, spawn_detached
 from app.services.model_identity.call_context import peek_call_context
 from app.services.paid_cache.cache import (
     NotCached,
@@ -178,6 +179,20 @@ def set_ambient_cache(cache: "PaidResultCache | NullPaidResultCache | None") -> 
 T = TypeVar("T")
 
 
+#: Awaited with the call's kind before the site's ``call()`` runs, on every call that reaches the provider (a miss, and a
+#: call with no cache at all). The trusted core binds it to count the grant's spend; nothing else sets it.
+_miss_hook: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar("paid_cache_miss_hook", default=None)
+
+
+@contextlib.contextmanager
+def bound_miss_hook(hook: Callable[[str], Awaitable[None]]) -> Iterator[None]:
+    token = _miss_hook.set(hook)
+    try:
+        yield
+    finally:
+        _miss_hook.reset(token)
+
+
 async def cached_model_call(
     kind: str,
     *,
@@ -198,6 +213,14 @@ async def cached_model_call(
     record in flight, or no cache, this is just ``call()``. ``config_service`` names the storage the cache
     uses; without it the ambient cache (``remember_cache``) is used.
     """
+    hook = _miss_hook.get()
+    if hook is not None:
+        paid_call = call
+
+        async def call() -> T | None:
+            await hook(kind)
+            return await paid_call()
+
     cache = paid_cache_for(config_service) if config_service is not None else ambient_cache()
     key = None if cache is None else cache_key(
         kind, llm=llm, prompt=template_text_of(template), input_digest=sha256_hex(rendered), params=params,
@@ -243,6 +266,13 @@ def start_run(
         identity[0], identity[1], content_rev, writer, refresh=refresh or inherited, stage_deadline_s=stage_deadline_s,
         reuse_prior_attempt=reuse, refresh_token=prior.refresh_token if inherited and prior is not None else None,
     )
+
+
+def retry_buys_nothing_twice() -> bool:
+    """Whether the record in flight can be handed back and retried without paying again for an answer it already has:
+    each one worth storing so far is stored. False with no record in flight (nothing to hand back) and with the cache off."""
+    identity, run = ambient_identity(), current_run()
+    return identity is not None and run is not None and run.matches(*identity) and run.unstored == 0
 
 
 async def complete_run(
@@ -305,6 +335,8 @@ async def abandon_run(
 
 async def _sweep(cache: PaidResultCache, run: RunScope, log: logging.Logger) -> None:
     try:
-        await sweep_record(cache.store, run.org_id, run.record_id, logger=log)
+        # Detached, so no org is bound here: the store's reads are this org's and are made inside its scope.
+        with for_org(run.org_id, job="paid_cache_sweep"):
+            await sweep_record(cache.store, run.org_id, run.record_id, logger=log)
     except Exception as exc:
         log.warning("Paid-result sweep failed for record %s (%s); the next revision retries it", run.record_id, type(exc).__name__)

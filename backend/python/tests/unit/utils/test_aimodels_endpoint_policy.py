@@ -127,7 +127,7 @@ class TestSwitch:
         monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, value)
         assert private_addresses_blocked() is expected
 
-    def test_off_when_unset(self, default_mode: None) -> None:
+    def test_off_mode(self, default_mode: None) -> None:
         assert private_addresses_blocked() is False
 
 

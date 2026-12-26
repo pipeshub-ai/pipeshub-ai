@@ -22,6 +22,7 @@ import {
   createMessageAdmin,
   createMessageProducerFromConfig,
   createMailMessageConsumer,
+  createDedicatedMessageConsumer,
   REQUIRED_TOPICS,
 } from '../../../src/libs/services/message-broker.factory';
 import { Kafka } from 'kafkajs';
@@ -70,7 +71,7 @@ describe('MessageBrokerFactory', () => {
     // Redis-path factories build real `BaseRedisStreamsProducerConnection` /
     // `...ConsumerConnection` / `RedisStreamsAdminService` instances, which
     // resolve their client through `getRedisProvider()` -- stub the
-    // provider (R18), not the `ioredis` module it would otherwise
+    // provider, not the `ioredis` module it would otherwise
     // construct a real client from.
     stubGetRedisProvider(createFakeRedisProvider());
   });
@@ -465,6 +466,16 @@ describe('MessageBrokerFactory', () => {
         await c.connect();
         expect(c.isConnected()).to.equal(true);
       }
+    });
+
+    it('a dedicated consumer keeps the group it has always had on PostgreSQL unless its caller asks for its own', () => {
+      process.env.MESSAGE_BROKER = 'postgres';
+      const app = { kafka: { brokers: [] }, redis: { host: '', port: 0 } } as any;
+      // Existing callers (connector triggers): an install's pending deliveries are in this group.
+      const legacy = createDedicatedMessageConsumer(app, mockLogger as any, 'agent-harness-triggers', 'agent-harness-triggers') as any;
+      expect(legacy.groupId).to.equal('notification-consumer-group');
+      const own = createDedicatedMessageConsumer(app, mockLogger as any, 'parts-1', 'memory-part-registry', { postgresOwnGroup: true }) as any;
+      expect(own.groupId).to.equal('memory-part-registry');
     });
 
     it('gives the mail consumer its own group and a claim that outlives one send', () => {

@@ -33,6 +33,7 @@ from app.agents.actions.storage_search.storage_search import (
     score_text,
 )
 from app.modules.retrieval.lexical_search import LexicalSearchResult
+from app.utils.error_class import error_text
 
 # Chunks asked of the index per stage: the most one vector query leg may take
 # (retrieval_service._OVERFETCH_ABSOLUTE_CAP). A stage whose words fill it is
@@ -409,7 +410,7 @@ async def run_index_pattern_match(
                 limit=INDEX_CANDIDATE_CHUNKS, virtual_record_ids=[vrid for vrid, _lacking in follow_up],
             )
         except Exception as exc:
-            logger_instance.warning("pattern_match index: the follow-up lookup failed: %s", exc)
+            logger_instance.warning("pattern_match index: the follow-up lookup failed: %s", error_text(exc))
             lookup_failed = True
         else:
             capped = capped or len(missing) > len(follow_up) or any(follow.capped)

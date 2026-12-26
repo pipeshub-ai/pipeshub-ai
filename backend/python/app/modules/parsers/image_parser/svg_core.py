@@ -350,7 +350,7 @@ def convert(
         output_width: Desired output width in pixels (optional)
         output_height: Desired output height in pixels (optional)
         scale: Scale factor for the output (default: 1.0)
-        background_color: Background color for transparent areas (e.g., 'white', '#FFFFFF')
+        background_color: Background color for transparent areas (white when not given)
 
     Returns:
         Base64 encoded PNG string
@@ -421,7 +421,7 @@ def convert(
             output_width=final_width,
             output_height=final_height,
             scale=scale,
-            background_color=background_color
+            background_color=background_color or "white"  # black text on a see-through picture reads as a black square
         )
 
         # Encode PNG to base64

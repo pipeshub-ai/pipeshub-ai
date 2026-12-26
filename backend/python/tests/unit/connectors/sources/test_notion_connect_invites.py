@@ -30,6 +30,7 @@ from app.connectors.core.base.user_access_invites import (
     send_connect_request,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.config_double import bridge_cas
 
 _DAY = 24 * 60 * 60 * 1000
 _MOD = "app.connectors.sources.notion.connector"
@@ -47,6 +48,7 @@ class _Store:
 
     def __init__(self) -> None:
         self.data: dict[str, object] = {}
+        bridge_cas(self)  # these keys are written with update_config; the double keeps what it saved
         # A connection saved for a connector whose config is gone undoes itself; c1's is there unless deleted.
         self.connector_deleted = False
 
@@ -168,10 +170,12 @@ class TestRemovalAcrossProcesses:
         calls = {"n": 0}
 
         async def get_config(key: str, *a: object, **kw: object) -> object:
-            # The stale writer read the marker; another process connects before its cleanup runs.
-            if key == user_access.connection_path("c1", "u1") and calls["n"] == 0:
+            # The stale writer read the marker; another process connects before its cleanup runs. The first read of
+            # the key is the write's own (update_config reads before it writes), the second is the cleanup's.
+            if key == user_access.connection_path("c1", "u1"):
                 calls["n"] += 1
-                await store.set_config(key, fresh.to_dict())
+                if calls["n"] == 2:
+                    await store.set_config(key, fresh.to_dict())
             return await real_get(key, *a, **kw)
 
         store.get_config = get_config

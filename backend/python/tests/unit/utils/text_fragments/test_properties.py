@@ -121,3 +121,33 @@ def test_term_encoding_round_trips_and_has_no_raw_delimiters(term: str) -> None:
     assert encoded.isascii()
     assert not any(ch in encoded for ch in "-,&")
     assert decode_term(encoded) == term
+
+
+_invisible_mix = st.text(
+    alphabet=st.one_of(
+        st.characters(blacklist_categories=("Cs",)),
+        # Invisibles beside combining marks and Hangul jamo: the inputs where the order of the steps matters.
+        st.sampled_from(list("­​‎﻿⁠́̈각eA ")),
+    ),
+    max_size=200,
+)
+
+
+@given(_invisible_mix)
+@_SETTINGS
+def test_normalising_twice_changes_nothing(text: str) -> None:
+    from app.utils.text_fragments.normalize import TextNormalizer
+
+    normalizer = TextNormalizer()
+    once = normalizer.normalize(text)
+    assert normalizer.normalize(once) == once
+    assert unicodedata.is_normalized("NFC", once)
+
+
+def test_an_invisible_between_a_letter_and_its_mark_does_not_block_composition() -> None:
+    from app.utils.text_fragments.normalize import TextNormalizer
+
+    normalize = TextNormalizer().normalize
+    assert normalize("Cafe­́ plan") == "Café plan"
+    assert normalize("e​́t") == "ét"
+    assert normalize("ᄀ​ᅡ 한") == "가 한"

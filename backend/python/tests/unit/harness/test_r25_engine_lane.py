@@ -29,8 +29,7 @@ SCRIPTED_MODEL_TS = REPO / "frontend" / "tests" / "e2e" / "harness" / "support" 
 
 @pytest.fixture(scope="module")
 def engines() -> ModuleType:
-    # Loaded by its path: `import engines` found the test packages of that name (tests/unit/harness/engines,
-    # tests/unit/harness_core/engines) whenever an earlier test in the worker had imported one (R26-FU).
+    # Loaded by its path, so the lane's folder need not go on `sys.path`.
     spec = importlib.util.spec_from_file_location("e2e_engines", E2E / "engines.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

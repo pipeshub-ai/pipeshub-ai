@@ -577,14 +577,14 @@ class TestTestConnectionAndAccess:
             ConnectorInitError,
         )
 
-        with pytest.raises(ConnectorInitError, match="Access denied"):
+        with pytest.raises(ConnectorInitError, match="Could not list buckets"):
             await s3_connector.test_connection_and_access()
 
     @pytest.mark.asyncio
     async def test_exception(self, s3_connector):
         s3_connector.data_source = MagicMock()
         s3_connector.data_source.list_buckets = AsyncMock(side_effect=Exception("err"))
-        with pytest.raises(ConnectorInitError, match="err"):
+        with pytest.raises(ConnectorInitError, match="Exception"):
             await s3_connector.test_connection_and_access()
 
 

@@ -19,3 +19,6 @@ fields:
   language:
     required: false
     type: string
+  source_over_size_limit:
+    required: false
+    type: boolean

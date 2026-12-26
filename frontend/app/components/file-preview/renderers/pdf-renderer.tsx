@@ -10,9 +10,12 @@ import {
   Popup,
 } from 'react-pdf-highlighter';
 import type { IHighlight } from 'react-pdf-highlighter';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { OwnedPdfLoader } from './owned-pdf-loader';
 import type { PDFRendererProps, PreviewCitation } from '../types';
 import { RECORD_RANGE_LOADER_OPTIONS } from '@/lib/record-content/range-options';
+import type { RecordRangeHandle, RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
+import { warmPages } from '@/lib/record-content/warm-pages';
 
 // Constants matching the demo (scaled "paper" space for citation rects)
 const PDF_PAGE_WIDTH = 967;
@@ -34,13 +37,29 @@ const RANGE_MODE_URL = 'record-range:';
 
 const PDF_WORKER_SRC = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
+// Longer than OwnedPdfLoader's WORKER_GRACE_MS (1 s): by then the closed document's worker has ended, so no page
+// fetch can still be answered.
+const VIEWER_RELEASE_TIMEOUT_MS = 2000;
+
 type PdfJsViewer = {
   currentPageNumber: number;
   currentScaleValue: string;
   currentScale?: number;
   pagesCount?: number;
   container?: HTMLElement;
+  eventBus?: {
+    on(name: 'pagerendered' | 'pagechanging', listener: (event: { pageNumber: number }) => void): void;
+    off(name: 'pagerendered' | 'pagechanging', listener: (event: { pageNumber: number }) => void): void;
+  };
+  getPageView?: (index: number) => { renderingState?: number } | undefined;
 };
+
+// pdf.js viewer's RenderingStates.
+const RENDERING_INITIAL = 0;
+const RENDERING_FINISHED = 3;
+
+// Inputs by which a user moves the viewer: scroll, scrollbar drag, keys, touch, toolbar and citation clicks.
+const USER_INPUT_EVENTS = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const;
 
 /**
  * PdfHighlighter with pdf.js's default text layer.
@@ -68,6 +87,27 @@ class CopyablePdfHighlighter extends PdfHighlighter<IHighlight> {
     linkService.setViewer(this.viewer);
     this.viewer.setDocument(pdfDocument);
     this.attachRef(eventBus);
+  }
+
+  componentWillUnmount() {
+    super.componentWillUnmount();
+    // pdf.js removes the viewer's `document` copy listener only on a reset; without one, every closed preview keeps
+    // all its page views alive. The reset waits for the viewer's page fetches, as one answered after it throws.
+    const { viewer } = this;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, VIEWER_RELEASE_TIMEOUT_MS);
+    });
+    // A first page that failed to load rejects pagesPromise for good; the viewer is still released.
+    void Promise.race([viewer?.pagesPromise?.catch(() => undefined), timeout]).then(() => {
+      clearTimeout(timer);
+      // Mounted again (React Strict Mode): the viewer is in use.
+      if (this.containerNodeRef.current) return;
+      // The library never unmounts its per-page highlight roots, and one that renders after the reset throws.
+      for (const { reactRoot } of Object.values(this.highlightRoots)) reactRoot.unmount();
+      this.highlightRoots = {};
+      viewer?.setDocument(null);
+    });
   }
 }
 
@@ -107,6 +147,102 @@ function PageCountReporter({
   useEffect(() => {
     onReport(numPages);
   }, [numPages, onReport]);
+  return null;
+}
+
+/**
+ * For a PDF read by ranges, once the page the viewer opened at (the cited page, else the host's page, else its
+ * current page) has been drawn: tells the viewer's range handle (`openedPageShown`), so a fast scroll is not taken
+ * for pdf.js reading the whole file, and fetches the other cited pages in idle time (`warmPages`), so jumping to
+ * another citation does not wait on the network. The page opened is read when the wait starts, so a later click does not restart it.
+ * A user who moves the view off that page before it is drawn also tells the handle, but does not start the warm-up.
+ */
+function OpenedPageDrawnEffects({
+  pdfDocument,
+  transport,
+  rangeHandle,
+  pagesKey,
+  openedAt,
+  ready,
+  getViewer,
+}: {
+  pdfDocument: PDFDocumentProxy;
+  transport: RecordRangeSource;
+  rangeHandle: RecordRangeHandle | undefined;
+  /** The cited pages, comma-joined, so a new citations array with the same pages does not restart warming. */
+  pagesKey: string;
+  /** The page the viewer is being opened at (the active citation's, else the host's), if known. */
+  openedAt: number | null;
+  ready: boolean;
+  getViewer: () => PdfJsViewer | undefined;
+}) {
+  const openedAtRef = useRef(openedAt);
+  useEffect(() => {
+    openedAtRef.current = openedAt;
+  });
+
+  useEffect(() => {
+    const viewer = getViewer();
+    const eventBus = viewer?.eventBus;
+    if (!ready || !eventBus) return undefined;
+    // Not the viewer's current page alone: this runs before PDFRenderer's pagination effect moves the viewer there.
+    // Clamped: a cited page past the end (stale citation data) is never drawn, so the limit would never lift.
+    const openedPage = clampToPageBounds(
+      openedAtRef.current ?? toValidPageNumber(viewer.currentPageNumber) ?? 1,
+      pdfDocument.numPages,
+    );
+    const pages = pagesKey ? pagesKey.split(',').map(Number).filter((n) => n !== openedPage) : [];
+    const controller = new AbortController();
+    const renderingState = (n: number) => viewer.getPageView?.(n - 1)?.renderingState ?? RENDERING_INITIAL;
+    // pdf.js draws only pages in view, so a user who moves off the opened page before it draws may never draw it, and a
+    // fast scroll would then trip the limit. Only a move after user input counts: the open's own scroll to a citation can
+    // land on the next page, and lifting then would let a shared-/Resources file read most of itself by ranges.
+    let userActed = false;
+    const onUserInput = (event: Event) => {
+      // Typing text (the chat box) never moves the PDF.
+      const target = event.target as HTMLElement | null;
+      if (event.type === 'keydown' && (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA')) return;
+      userActed = true;
+    };
+    const onPageChanging = ({ pageNumber }: { pageNumber: number }) => {
+      if (!userActed || pageNumber === openedPage) return;
+      stopWatchingMoves();
+      rangeHandle?.openedPageShown();
+    };
+    const stopWatchingMoves = () => {
+      eventBus.off('pagechanging', onPageChanging);
+      for (const type of USER_INPUT_EVENTS) document.removeEventListener(type, onUserInput, true);
+    };
+    const start = () => {
+      stopWatchingMoves();
+      rangeHandle?.openedPageShown();
+      if (pages.length === 0) return;
+      void warmPages(pdfDocument, transport, pages, {
+        signal: controller.signal,
+        // A page the viewer has drawn keeps its decoded data: cleaning it would cost a re-parse on the next zoom.
+        canCleanUp: (n) => renderingState(n) === RENDERING_INITIAL,
+      });
+    };
+    // Warming before the opened page is drawn would put its requests ahead of the page the user is waiting for.
+    const onRendered = ({ pageNumber }: { pageNumber: number }) => {
+      if (pageNumber !== openedPage) return;
+      eventBus.off('pagerendered', onRendered);
+      start();
+    };
+    if (renderingState(openedPage) === RENDERING_FINISHED) start();
+    else {
+      eventBus.on('pagerendered', onRendered);
+      if (rangeHandle) {
+        eventBus.on('pagechanging', onPageChanging);
+        for (const type of USER_INPUT_EVENTS) document.addEventListener(type, onUserInput, { capture: true, passive: true });
+      }
+    }
+    return () => {
+      controller.abort();
+      eventBus.off('pagerendered', onRendered);
+      stopWatchingMoves();
+    };
+  }, [pdfDocument, transport, rangeHandle, pagesKey, ready, getViewer]);
   return null;
 }
 
@@ -179,7 +315,7 @@ function citationToHighlight(citation: PreviewCitation): IHighlight | null {
 export function PDFRenderer({
   fileUrl,
   fileName,
-  rangeTransport,
+  rangeSource,
   pagination,
   citations,
   activeCitationId,
@@ -279,6 +415,12 @@ export function PDFRenderer({
       .map(citationToHighlight)
       .filter((h): h is IHighlight => h !== null);
   }, [citations]);
+
+  const citedPagesKey = useMemo(
+    () => [...new Set(highlights.map((h) => h.position.pageNumber))].join(','),
+    [highlights],
+  );
+  const activePage = highlights.find((h) => h.id === activeCitationId)?.position.pageNumber ?? null;
 
   // react-pdf-highlighter 7 builds its viewer after an async import, and draws highlights on
   // every change of this prop: a change before the viewer exists throws reading getPageView.
@@ -409,7 +551,7 @@ export function PDFRenderer({
     }
     setViewerReady(false);
     setViewerReadyEpoch((n) => n + 1);
-  }, [fileUrl, rangeTransport]);
+  }, [fileUrl, rangeSource]);
 
   // When toolbar prev/next (or any host-driven page change) updates `currentPage`,
   // use pdf.js `currentPageNumber` so navigation works for pages that are not yet
@@ -466,7 +608,7 @@ export function PDFRenderer({
     } catch {
       // Ignore transient pdf.js layout errors while the viewer is mounting/unmounting.
     }
-  }, [scale, scaleValue, fileUrl, rangeTransport, viewerReadyEpoch, onScaleChange, getPdfJsViewer]);
+  }, [scale, scaleValue, fileUrl, rangeSource, viewerReadyEpoch, onScaleChange, getPdfJsViewer]);
 
   // Scroll to a citation when activeCitationId changes or when highlights load.
   // If the viewer isn't ready yet (PDF still loading), park the scroll in
@@ -492,7 +634,7 @@ export function PDFRenderer({
 
     return () => clearTimeout(timer);
     // fileUrl: a new document re-parks its own matching citation after the reset above.
-  }, [fileUrl, rangeTransport, activeCitationId, highlights, navigateToHighlightSafely]);
+  }, [fileUrl, rangeSource, activeCitationId, highlights, navigateToHighlightSafely]);
 
   // Detect page count for pagination
   const handleDocumentLoaded = useCallback(
@@ -502,7 +644,7 @@ export function PDFRenderer({
     [pagination],
   );
 
-  if (!fileUrl && !rangeTransport) {
+  if (!fileUrl && !rangeSource) {
     return (
       <Flex
         align="center"
@@ -538,11 +680,11 @@ export function PDFRenderer({
       }}
     >
       <OwnedPdfLoader
-        url={rangeTransport ? RANGE_MODE_URL : fileUrl}
+        url={rangeSource ? RANGE_MODE_URL : fileUrl}
         workerSrc={PDF_WORKER_SRC}
         {...PDF_LOADER_SAFE_OPTIONS}
-        {...(rangeTransport
-          ? { range: rangeTransport, length: rangeTransport.length, ...RECORD_RANGE_LOADER_OPTIONS }
+        {...(rangeSource
+          ? { rangeSource, ...RECORD_RANGE_LOADER_OPTIONS }
           : {})}
         beforeLoad={
           <Flex
@@ -581,12 +723,23 @@ export function PDFRenderer({
           </Flex>
         }
       >
-        {(pdfDocument) => (
+        {(pdfDocument, rangeHandle) => (
           <>
             <PageCountReporter
               numPages={pdfDocument.numPages}
               onReport={handleDocumentLoaded}
             />
+            {rangeSource && (
+              <OpenedPageDrawnEffects
+                pdfDocument={pdfDocument}
+                transport={rangeSource}
+                rangeHandle={rangeHandle}
+                pagesKey={citedPagesKey}
+                openedAt={activePage ?? toValidPageNumber(pagination?.currentPage)}
+                ready={viewerReady}
+                getViewer={getPdfJsViewer}
+              />
+            )}
             <CopyablePdfHighlighter
               ref={highlighterRef}
               pdfDocument={pdfDocument}

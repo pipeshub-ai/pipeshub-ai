@@ -1,3 +1,6 @@
+import { compareAndSetConfig } from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { setMigrationFlag } from '../../../libs/secrets/migrationFlag';
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -24,6 +27,7 @@ import { DelegationLogRetentionMigration } from './migrations/delegation_log_ret
 import { ServiceAccountKindBackfillMigration } from './migrations/service_account_kind_backfill.migration';
 import { WebSearchDuckDuckGoDefaultMigration } from './migrations/web_search_duckduckgo_default.migration';
 import { InstanceAppOwnerMigration } from './migrations/instance_app_owner.migration';
+import { AgentChatsOutOfProjectsMigration } from './migrations/agent_chats_out_of_projects.migration';
 
 const DEFAULT_CHAT_SESSIONS_MIGRATION_BATCH_SIZE = 10;
 
@@ -99,12 +103,13 @@ export class MigrationService {
     for (const migrate of conversationMigrations) {
       await migrate(this.logger, this.keyValueStoreService);
     }
+    await this.agentChatsOutOfProjectsMigration();
     await this.adminRoleMigration();
     await this.userGroupNameIndexMigration();
     await this.delegationLogRetentionMigration();
     await this.supersededChatIndexesMigration();
     await this.documentOrgIdMigration();
-    this.logger.info('✅ Migration completed');
+    this.logger.info('Migration completed');
   }
 
   async serviceAccountKindBackfillMigration(): Promise<void> {
@@ -119,7 +124,7 @@ export class MigrationService {
       if (result.skipped) return;
 
       this.logger.info(
-        '✅ Service accounts staged for the connector service to mark in the graph',
+        'Service accounts staged for the connector service to mark in the graph',
         result,
       );
     } catch (error) {
@@ -156,11 +161,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Admin-role migration finished with errors — will retry on next boot',
+          'Admin-role migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Admin role migrated', result);
+        this.logger.info('Admin role migrated', result);
       }
     } catch (error) {
       this.logger.error('Admin-role migration failed', {
@@ -181,11 +186,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Sign-in methods removal finished with errors — will retry on next boot',
+          'Sign-in methods removal finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Sign-in methods removed', result);
+        this.logger.info('Sign-in methods removed', result);
       }
     } catch (error) {
       this.logger.error('Sign-in methods removal failed', {
@@ -206,11 +211,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Web search default migration finished with errors — will retry on next boot',
+          'Web search default migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Web search default handled', result);
+        this.logger.info('Web search default handled', result);
       }
     } catch (error) {
       this.logger.error('Web search default migration failed', {
@@ -255,11 +260,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Chat KB-filters migration finished with errors — will retry on next boot',
+          'Chat KB-filters migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Chat KB filters migrated', result);
+        this.logger.info('Chat KB filters migrated', result);
       }
     } catch (error) {
       this.logger.error('Chat KB-filters migration failed', {
@@ -288,17 +293,29 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Chat sessions migration finished with errors — will retry unmigrated documents on next boot',
+          'Chat sessions migration finished with errors — will retry unmigrated documents on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Chat sessions migrated', result);
+        this.logger.info('Chat sessions migrated', result);
       }
     } catch (error) {
       this.logger.error('Chat sessions migration failed', {
         error: error instanceof Error ? error.message : 'Unknown error',
       });
     }
+  }
+
+  /** Every start, on both document stores: an agent chat is never in a project (after the chat sessions migration). */
+  async agentChatsOutOfProjectsMigration(): Promise<void> {
+    // run() logs its own counts; a failure is logged and the start goes on.
+    await new AgentChatsOutOfProjectsMigration(this.logger)
+      .run()
+      .catch((error: unknown) =>
+        this.logger.error('project.agent_chats_move_out_failed', {
+          error_type: error instanceof Error ? error.name : typeof error,
+        }),
+      );
   }
 
   async documentOrgIdMigration(): Promise<void> {
@@ -312,11 +329,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Document orgId migration finished with errors — will retry on next boot',
+          'Document orgId migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Document orgId migrated', result);
+        this.logger.info('Document orgId migrated', result);
       }
     } catch (error) {
       this.logger.error('Document orgId migration failed', {
@@ -342,7 +359,8 @@ export class MigrationService {
           'No organisation found — fresh setup detected. ' +
             'Marking connector sync schedule migration as done without backfill.',
         );
-        await this.keyValueStoreService.set(
+        await setMigrationFlag(
+          this.keyValueStoreService,
           configPaths.connectorSyncScheduledJobsMigrationV2,
           'true',
         );
@@ -358,11 +376,11 @@ export class MigrationService {
 
       if (result.errored > 0) {
         this.logger.warn(
-          '⚠️  Connector sync schedule migration finished with errors — will retry on next boot',
+          'Connector sync schedule migration finished with errors — will retry on next boot',
           result,
         );
       } else {
-        this.logger.info('✅ Connector sync schedules migrated', result);
+        this.logger.info('Connector sync schedules migrated', result);
       }
     } catch (error) {
       this.logger.error('Connector sync schedule migration failed', {
@@ -448,12 +466,15 @@ export class MigrationService {
     aiModels['llm'] = llmConfigs;
     aiModels['embedding'] = embeddingConfigs;
 
-    const encryptedAiModels = EncryptionService.getInstance(
-      this.configManagerConfig.algorithm,
-      this.configManagerConfig.secretKey,
-    ).encrypt(JSON.stringify(aiModels));
-    await this.keyValueStoreService.set(configPaths.aiModels, encryptedAiModels);
+    // Written only if the document is still the bytes that were migrated.
+    await compareAndSetConfig(
+      this.keyValueStoreService,
+      configCipher(),
+      configPaths.aiModels,
+      encryptedAIConfig,
+      aiModels,
+    );
 
-    this.logger.info('✅ Ai models configurations migrated');
+    this.logger.info('Ai models configurations migrated');
   }
 }

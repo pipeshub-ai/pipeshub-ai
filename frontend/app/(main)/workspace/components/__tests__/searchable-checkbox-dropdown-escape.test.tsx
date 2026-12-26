@@ -15,6 +15,27 @@ const OPTIONS = [
 beforeEach(() => installBrowserShims());
 afterEach(cleanup);
 
+describe('SearchableCheckboxDropdown by keyboard', () => {
+  it('opens, picks a person and closes without a mouse', async () => {
+    const onChange = vi.fn();
+    render(<SearchableCheckboxDropdown options={OPTIONS} selectedIds={['u1']} onSelectionChange={onChange} placeholder="Pick people" />);
+    const opener = screen.getByRole('button', { name: 'Pick people' });
+    fireEvent.click(opener); // what Enter does on a button
+    expect(opener.getAttribute('aria-expanded')).toBe('true');
+
+    expect(screen.getByRole('checkbox', { name: /Rita Reader/ }).getAttribute('aria-checked')).toBe('true');
+    const walter = screen.getByRole('checkbox', { name: /Walter Writer/ });
+    expect(walter.tabIndex).toBe(0);
+    walter.focus();
+    fireEvent.keyDown(walter, { key: ' ' });
+    expect(onChange).toHaveBeenCalledWith(['u1', 'u2']);
+
+    fireEvent.keyDown(walter, { key: 'Escape' });
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+});
+
 describe('SearchableCheckboxDropdown Escape', () => {
   it('closes only the open list and leaves the Escape handled for the panel around it', () => {
     const panelEscape = vi.fn();

@@ -262,7 +262,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
           : t('workspace.personalAccessTokens.create.createButton')
       }
       secondaryLabel={
-        createdToken ? undefined : t('workspace.personalAccessTokens.create.cancel')
+        createdToken ? null : t('workspace.personalAccessTokens.create.cancel')
       }
       primaryDisabled={primaryDisabled}
       primaryLoading={createdToken ? false : isCreating}
@@ -495,14 +495,16 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
               return (
                 <Box key={category} style={{ ...CARD_STYLE, padding: 'var(--space-3)' }}>
                   <Flex align="center" justify="between" gap="3" wrap="wrap">
-                    <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                      <Checkbox
-                        checked={groupChecked}
-                        onCheckedChange={(c) => toggleCategory(items, c as CheckedState)}
-                      />
-                      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                        {category}
-                      </Text>
+                    <Flex align="center" gap="2" style={{ minWidth: 0 }} asChild>
+                      <label style={{ cursor: 'pointer' }}>
+                        <Checkbox
+                          checked={groupChecked}
+                          onCheckedChange={(c) => toggleCategory(items, c as CheckedState)}
+                        />
+                        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                          {category}
+                        </Text>
+                      </label>
                     </Flex>
                     <Text size="2" style={{ color: 'var(--slate-11)' }}>
                       {selectedInCat}/{totalInCat}
@@ -519,20 +521,23 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
                           borderRadius: 'var(--radius-2)',
                           border: '1px solid var(--olive-4)',
                         }}
+                        asChild
                       >
-                        <Checkbox
-                          checked={selectedScopes.has(scope.name)}
-                          onCheckedChange={(c) => toggleScope(scope.name, Boolean(c))}
-                          style={{ marginTop: 2 }}
-                        />
-                        <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                          <Text size="2" weight="medium" style={{ ...CREDENTIAL_MONO, color: 'var(--slate-12)' }}>
-                            {scope.name}
-                          </Text>
-                          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                            {scope.description}
-                          </Text>
-                        </Flex>
+                        <label style={{ cursor: 'pointer' }}>
+                          <Checkbox
+                            checked={selectedScopes.has(scope.name)}
+                            onCheckedChange={(c) => toggleScope(scope.name, Boolean(c))}
+                            style={{ marginTop: 2 }}
+                          />
+                          <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+                            <Text size="2" weight="medium" style={{ ...CREDENTIAL_MONO, color: 'var(--slate-12)' }}>
+                              {scope.name}
+                            </Text>
+                            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                              {scope.description}
+                            </Text>
+                          </Flex>
+                        </label>
                       </Flex>
                     ))}
                   </Flex>

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,9 @@ from app.core.org_context import OrgContext, bind
 from app.migrations.code_graph_backfill import run_code_graph_backfill
 from app.migrations.nextcloud_user_app_edges_migration import (
     run_nextcloud_user_app_edges_migration,
+)
+from app.migrations.returned_kb_members_migration import (
+    run_returned_kb_members_migration,
 )
 from app.migrations.s3_created_date_filter_migration import (
     run_s3_created_date_filter_migration,
@@ -38,6 +42,7 @@ from app.modules.code_graph.edge_build_reconciler import (
     reconcile_once,
     request_due_full_rebuilds,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Coroutine
@@ -52,6 +57,7 @@ def _org() -> str | None:
     return ctx.org_id if ctx else None
 
 
+@bridge_cas_class  # update_config and the compare-and-set reads, over get_config / set_config
 class _Config:
     """A config store that records the org bound at each write."""
 
@@ -59,7 +65,8 @@ class _Config:
         self.values, self.writes = dict(values or {}), []
 
     async def get_config(self, key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
-        return self.values.get(key)
+        # A copy, as a real store decodes one: a caller that edits what it read must not edit what is stored.
+        return copy.deepcopy(self.values.get(key))
 
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
         self.values[key] = value
@@ -177,6 +184,32 @@ async def test_the_nextcloud_edge_cleanup_reaches_every_org(pg_provider, org_ctx
             edges = await pg_provider.get_edges_to_node(
                 f"{CollectionNames.APPS.value}/nc-{org}-{tag}", CollectionNames.USER_APP_RELATION.value, raise_on_error=True)
         assert {str(e.get("from_id") or e.get("_from")).rsplit("/", 1)[-1] for e in edges} == {f"creator-{org}"}
+
+
+async def test_leftover_members_of_returned_collections_go_in_every_org(pg_provider, org_ctx, orgs, caplog) -> None:
+    a, b, tag = orgs
+    users, apps = CollectionNames.USERS.value, CollectionNames.APPS.value
+    for org in (a, b):
+        kb = f"kb-{org}-{tag}"
+        people = {name: f"{name}-{org}" for name in ("owner", "heir", "reader", "guest")}
+        await _apps(pg_provider, org_ctx, org, [{"_key": kb, "name": "Private", "type": "KB", "createdBy": f"id-{people['owner']}"}])
+        with org_ctx(org):
+            await pg_provider.batch_upsert_nodes(
+                [{"_key": u, "userId": f"id-{u}", "orgId": org, "email": f"{u}@example.com", "isActive": True} for u in people.values()], users)
+            for name in people:
+                await pg_provider.ensure_app_membership(people[name], users, kb, is_external=name == "guest")
+            await pg_provider.batch_create_edges(
+                [{"from_id": people["reader"], "from_collection": users, "to_id": kb, "to_collection": apps, "type": "USER", "role": "READER"}],
+                collection=CollectionNames.PERMISSION.value)
+
+    assert await _detached(run_returned_kb_members_migration(pg_provider, _Config(), _LOG)) == 2
+
+    assert not _no_org_context_errors(caplog, a, b)
+    for org in (a, b):
+        with org_ctx(org):
+            edges = await pg_provider.get_edges_to_node(
+                f"{apps}/kb-{org}-{tag}", CollectionNames.USER_APP_RELATION.value, raise_on_error=True)
+        assert {str(e.get("from_id") or e.get("_from")).rsplit("/", 1)[-1] for e in edges} == {f"{n}-{org}" for n in ("owner", "reader", "guest")}
 
 
 async def test_the_code_edge_reconcile_sweep_reaches_every_org(pg_provider, org_ctx, orgs, caplog) -> None:

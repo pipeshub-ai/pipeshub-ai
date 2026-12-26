@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
-from app.connectors.services.event_service import EventService
+from app.connectors.services.event_service import EventService, ReindexBatchesFailed
 from tests.unit.connectors.services.coordinator_stub import (
     current,
     installed_stub,
@@ -319,7 +319,7 @@ class TestReindexBatchPaging:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("force", [True, False])
     async def test_a_users_force_is_set_for_the_length_of_the_walk_and_no_longer(self, service, force) -> None:
-        """D-180: the reindex events a walk publishes carry ``refreshPaidOutputs`` only for a user's Force reindex."""
+        """The reindex events a walk publishes carry ``refreshPaidOutputs`` only for a user's Force reindex."""
         from app.connectors.services.reindex_force import user_forced_reindex
 
         seen: list[bool] = []
@@ -416,12 +416,13 @@ class TestReindexBatchPaging:
         )
         service.graph_provider.update_indexing_status_for_record_ids = AsyncMock()
 
-        with pytest.raises(Exception, match="reindex boom"):
+        with pytest.raises(ReindexBatchesFailed) as raised:
             await service._run_reindex(
                 connector=mock_conn, connector_name="gmail", connector_id="c1",
                 org_id="org1", record_id=None, record_group_id=None, depth=0,
                 user_key=None, status_filters=["FAILED"],
             )
+        assert str(raised.value.__cause__) == "reindex boom"
 
 
 # ===========================================================================

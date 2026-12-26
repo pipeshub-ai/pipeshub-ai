@@ -17,6 +17,9 @@ from app.models.blocks import (
     TableMetadata,
     summary_with_captions,
 )
+from app.modules.parsers.pptx.chat_presentation import SPEAKER_NOTES_PREFIX
+from app.services.paid_calls.accessors import tables_allowed
+from app.utils.error_class import error_text
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.register_diagram import apply_register_pairs, register_pairs
 from app.utils.table_enrichment import (
@@ -97,6 +100,14 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
     return table_refs
 
 
+
+
+def _is_speaker_notes(item: dict[str, Any], doc_dict: dict[str, Any]) -> bool:
+    """Docling keeps a slide's notes and its comments in one layer, and Word comments too."""
+    if item.get("content_layer") != "notes" or "presentation" not in ((doc_dict.get("origin") or {}).get("mimetype") or ""):
+        return False
+    parent = _resolve_ref(doc_dict, (item.get("parent") or {}).get(DOCLING_REF_NODE, "")) or {}
+    return parent.get("label") != "comment_section"
 
 
 def table_row_citation(
@@ -238,7 +249,7 @@ class DoclingDocToBlocksConverter():
                                 bounding_boxes = [Point(x=corner[0], y=corner[1]) for corner in normalized_corners]
                                 block.citation_metadata.bounding_boxes = bounding_boxes
                             except Exception as e:
-                                self.logger.warning(f"Failed to process bounding boxes: {e}")
+                                self.logger.warning(f"Failed to process bounding boxes: {error_text(e)}")
                                 # Don't set bounding_boxes if processing fails
                 elif isinstance(prov, dict) and DOCLING_REF_NODE in prov:
                     # Handle legacy reference format if needed
@@ -259,13 +270,16 @@ class DoclingDocToBlocksConverter():
 
         async def _handle_text_block(item: dict[str, Any], doc_dict: dict[str, Any], parent_index: int | None, ref_path: str,level: int,doc: DoclingDocument) -> Block | None:
             block = None
+            text = item.get("text", "")
+            if text and _is_speaker_notes(item, doc_dict):
+                text = f"{SPEAKER_NOTES_PREFIX}{text}"
             if item.get("text") != "":
                 block = Block(
                         id=str(uuid.uuid4()),
                         index=len(blocks),
                         type=BlockType.TEXT,
                         format=DataFormat.TXT,
-                        data=item.get("text", ""),
+                        data=text,
                         comments=[],
                         source_creation_date=None,
                         source_update_date=None,
@@ -571,7 +585,7 @@ class DoclingDocToBlocksConverter():
             elif item_type == DOCLING_TABLE_BLOCK_TYPE:
                 result = await _handle_table_block(item, doc_dict, parent_index, ref_path,level,doc)
             else:
-                self.logger.error(f"❌ Unknown item type: {item_type} {item}")
+                self.logger.error(f"Unknown item type: {item_type} {item}")
                 return None
 
             return result
@@ -601,9 +615,7 @@ class DoclingDocToBlocksConverter():
                 valid_refs.append(ref_path)
 
             if grids:
-                from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
-
-                if not await indexing_allows(TABLE_LLM):
+                if not await tables_allowed():
                     # The org's AI mode turns table summaries off: no model will say which row is the header.
                     results = [header_first_table_enrichment(grid) for grid in grids]
                 elif skip_table_enrichment:

@@ -58,6 +58,9 @@ class Scope:
     # A search under people on a caller's behalf: each hit is checked for the caller again when it is cited, as a
     # publication scope's caller is (the engine checked them when it decided; access may change in between).
     caller_checked: bool = False
+    # Under people, the person refs the engine matched (``resolve_people_refs``), for the records the search's scope
+    # misses (a record a hit links to that was not indexed when the scope was read). None otherwise.
+    people_refs: tuple[Mapping[str, Any], ...] | None = None
     early: Mapping[str, Any] | None = None
     early_notices: tuple[dict[str, str], ...] = ()
 

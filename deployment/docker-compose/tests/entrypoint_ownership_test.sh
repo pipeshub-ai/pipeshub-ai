@@ -236,7 +236,7 @@ else echo "  FAIL - entrypoint parses as POSIX sh"; STATIC_FAILS=1; fi
 # The marker paths are spelled out where the entrypoint cannot run; keep them in
 # step with the volumes it walks.
 for v in "${VOLUMES[@]}"; do
-  grep -E '^for dir in' "$ENTRYPOINT" | grep -qF " $v" \
+  grep -E '^for dir in' "$ENTRYPOINT" | grep -F " $v" >/dev/null \
     || { echo "  FAIL - entrypoint walks $v"; STATIC_FAILS=1; }
   for f in "$PROCESS_MONITOR" "$COMPOSE_DIR/docker-compose.yml"; do
     grep -qF "$v/$MARKER" "$f" || { echo "  FAIL - ${f#"$ROOT"/} drops $v/$MARKER"; STATIC_FAILS=1; }

@@ -59,7 +59,7 @@ export function RotateCredentialsDialog({ model, onClose, onSaved }: RotateCrede
             <Text size="2" style={{ color: 'var(--red-11)' }}>{error}</Text>
           ) : null}
           <Flex justify="end" gap="2">
-            <Button type="button" variant="soft" color="gray" onClick={close}>
+            <Button type="button" variant="outline" color="gray" onClick={close}>
               {t('workspace.aiModels.cancel')}
             </Button>
             <Button type="button" disabled={!apiKey.trim() || saving} onClick={() => void save()}>

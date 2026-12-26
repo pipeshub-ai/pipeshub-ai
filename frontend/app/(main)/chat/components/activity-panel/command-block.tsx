@@ -8,6 +8,7 @@ import { skillReadLabel } from '../../utils/tool-display';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ActivityCommand } from '../../types';
 import { TERMINAL_COLORS, TerminalOutput, terminalLines } from './terminal-output';
+import { Fold } from '@/app/components/ui/fold';
 
 function StatusBadge({ command }: { command: ActivityCommand }) {
   const { t } = useTranslation();
@@ -72,7 +73,9 @@ export function CommandBlock({ command, onOpenLog }: { command: ActivityCommand;
         <MaterialIcon name="auto_stories" size={14} color="var(--gray-11)" />
         <span style={{ flex: 1, minWidth: 0 }}>{skillReadLabel(command.skills, command.status === 'running')}</span>
       </button>
-      {open ? <TerminalBlock command={command} onOpenLog={onOpenLog} /> : null}
+      <Fold open={open}>
+        <TerminalBlock command={command} onOpenLog={onOpenLog} />
+      </Fold>
     </Box>
   );
 }

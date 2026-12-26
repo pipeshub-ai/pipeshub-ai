@@ -74,8 +74,9 @@ async def test_an_unreadable_folder_next_to_a_readable_one_only_warns(cls: type)
     connector.notify.assert_awaited_once()
     notice = connector.notify.await_args.kwargs
     assert notice["title"].endswith("Some folders cannot be read")
-    assert "folder 'a-private/' of bucket 'shared'" in notice["message"]
-    assert "s3:GetObject on arn:aws:s3:::shared/a-private/*" in notice["message"]
+    # The folder and the store's error code only; never the store's own text.
+    assert "shared/a-private/ (AccessDenied)" in notice["message"] and "arn:aws" not in notice["message"]
+    assert "s3:ListBucket and s3:GetObject" in notice["message"]
 
 
 @CONNECTORS

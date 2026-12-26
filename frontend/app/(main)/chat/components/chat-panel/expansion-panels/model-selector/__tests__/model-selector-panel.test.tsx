@@ -156,7 +156,7 @@ describe('Configured models', () => {
     const tag = screen.getByText('Default');
     expect(tag.className).toContain('rt-variant-soft');
     expect(tag.getAttribute('data-accent-color')).not.toBe('jade');
-    expect(screen.getByText('Multimodal').className).toContain('rt-high-contrast');
+    expect(screen.getByText('Multimodal').getAttribute('data-accent-color')).toBe('gray');
   });
 
   it('shows no effort setting for a non-reasoning model', () => {

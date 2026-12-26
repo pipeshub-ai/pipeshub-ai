@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import {
   AGENT_STRATEGIES,
   AGENT_STRATEGY_ICONS,
@@ -67,7 +68,7 @@ function StrategyModeRow({ id, isActive, onSelect }: StrategyModeRowProps) {
     <Flex
       align="center"
       justify="between"
-      onClick={() => onSelect(id)}
+      {...pressable(() => onSelect(id))} aria-pressed={isActive}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{

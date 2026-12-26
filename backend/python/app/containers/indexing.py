@@ -15,6 +15,7 @@ from app.services.vector_db.const.const import (
     VECTOR_DB_ENTITIES_COLLECTION_NAME,
 )
 from app.services.vector_db.traffic import VectorLane
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 load_dotenv(find_dotenv(usecwd=True), override=True)
@@ -213,19 +214,19 @@ async def _backfill_indexed_copy_flags(graph_provider: IGraphDBProvider, logger:
             marked = await graph_provider.backfill_indexed_copy_flags()
     except Exception:
         logger.warning(
-            "⚠️ Could not mark existing indexed records; an edit may hide one "
+            "Could not mark existing indexed records; an edit may hide one "
             "from search until it is indexed again",
             exc_info=True,
         )
         return
     if marked:
-        logger.info("✅ Marked %d indexed record(s) as having an indexed copy", marked)
+        logger.info("Marked %d indexed record(s) as having an indexed copy", marked)
 
 
 async def initialize_container(container: IndexingAppContainer) -> bool:
     """Initialize container resources"""
     logger = container.logger()
-    logger.info("🚀 Initializing application resources")
+    logger.info("Initializing application resources")
 
     try:
         # Ensure connector service is healthy before starting indexing service
@@ -240,7 +241,7 @@ async def initialize_container(container: IndexingAppContainer) -> bool:
 
         # Store the resolved graph_provider in the container to avoid coroutine reuse
         container._graph_provider = graph_provider
-        logger.info("✅ Graph Database Provider initialized and connected")
+        logger.info("Graph Database Provider initialized and connected")
 
         # Idempotent, and not only the connector service's job: this service
         # writes taxonomy nodes and alias nodes whose uniqueness constraints
@@ -248,17 +249,17 @@ async def initialize_container(container: IndexingAppContainer) -> bool:
         # starts first after an upgrade. Not fatal: the connector service runs
         # the same bootstrap.
         if await graph_provider.ensure_schema():
-            logger.info("✅ Schema ensured")
+            logger.info("Schema ensured")
         else:
             logger.warning(
-                "⚠️ Graph schema bootstrap failed; taxonomy and alias constraints "
+                "Graph schema bootstrap failed; taxonomy and alias constraints "
                 "may be missing until a service that runs it starts successfully"
             )
         # Unlike a missing constraint, a records schema without this field refuses
         # every finished-indexing write, so indexing must not start on it.
         if not await graph_provider.records_accept_indexed_copy():
             logger.error(
-                "❌ The graph database's records schema does not allow hasIndexedCopy yet, so "
+                "The graph database's records schema does not allow hasIndexedCopy yet, so "
                 "it would refuse every finished-indexing write. Check that this service or "
                 "the connector service can update collection properties, then restart."
             )
@@ -269,5 +270,5 @@ async def initialize_container(container: IndexingAppContainer) -> bool:
         return True
 
     except Exception as e:
-        logger.error(f"❌ Failed to initialize resources: {str(e)}")
+        logger.error(f"Failed to initialize resources: {error_text(e)}")
         raise

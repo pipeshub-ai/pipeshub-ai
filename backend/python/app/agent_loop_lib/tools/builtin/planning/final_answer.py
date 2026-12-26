@@ -76,6 +76,8 @@ def _answer_markdown_description() -> str:
         "- Use a Citation ID ONLY inside `[source](...)` — it is an opaque system token, "
         "not a URL the user can open. The system replaces `[source](...)` with a numbered "
         "citation carrying the real link.\n"
+        "- The link text is always the word `source`, never the document's or site's name: the "
+        "numbered citation already shows it, and a name written there is left loose in your sentence.\n"
         "- Cite the block each fact actually came from, only for what it states; use a distinct "
         "ID for each distinct claim.\n"
         "- One ID per link, inline right after the key claim it supports. Omit the citation "
