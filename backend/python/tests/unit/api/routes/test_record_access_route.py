@@ -306,6 +306,19 @@ def test_artifact_provenance_is_checked_with_the_token_identity() -> None:
     assert _ask(client, "viewer", {"artifactIds": ["art-1"], "userId": "u-owner"}).status_code == 422
 
 
+def test_the_open_versions_of_an_artifact_are_named_while_another_is_closed() -> None:
+    graph = _with_artifacts(_Graph(), {"art-1": ["kb-open"], "art-2": ["kb-open"]})
+    graph.records["art-1"].version = graph.records["art-2"].version = 2
+    graph.get_nodes_by_field_in.return_value = [  # type: ignore[attr-defined]
+        {"id": "art-1", "provenance": stored_provenance(["kb-open"], ["kb-closed"])},
+        {"id": "art-2", "provenance": stored_provenance(["kb-open"], ["kb-open"])},
+    ]
+    assert _ask(_client(graph), "viewer", {"artifactIds": ["art-1", "art-2"]}).json()["artifacts"] == [
+        {"artifactId": "art-1", "status": "readable", "openVersions": [1]},
+        {"artifactId": "art-2", "status": "readable"},
+    ]
+
+
 def test_artifacts_count_toward_the_cap() -> None:
     body = {"recordIds": ["kb-open"], "artifactIds": [f"a{i}" for i in range(MAX_RECORD_IDS)]}
     assert _ask(_client(_Graph()), "viewer", body).status_code == 422

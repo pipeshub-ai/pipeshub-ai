@@ -74,6 +74,7 @@ import {
   describeCollaboratorTurnsContract,
 } from './support/collaborator-turns-contract';
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { describeRegeneratedHistoryContract } from './support/regenerated-history-contract';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 
 /** Each memory store method takes the org as its first argument. */
@@ -370,6 +371,17 @@ for (const bin of pgBins()) {
       // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
       describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
         scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),
+      );
+
+      describeRegeneratedHistoryContract(
+        'postgres',
+        async () => {
+          const clock = contractClock();
+          const backend = pgBackend(clock);
+          await backend.reset?.();
+          return createContractHarness(backend, clock);
+        },
+        inOrg,
       );
 
       describe('PostgreSQL execution invariants', () => {

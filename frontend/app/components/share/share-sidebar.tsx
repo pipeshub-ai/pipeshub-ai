@@ -740,6 +740,11 @@ export function ShareSidebar({
                   })}
                 </Flex>
               )}
+              {adapter.teamNotice && selectedItems.some((s) => s.type === 'team') && (
+                <Text as="p" size="1" color="gray" role="status" style={{ marginTop: 'var(--space-2)' }}>
+                  {adapter.teamNotice}
+                </Text>
+              )}
               {adapter.notice && (
                 <Flex
                   align="start"

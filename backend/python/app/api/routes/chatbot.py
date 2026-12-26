@@ -1999,6 +1999,21 @@ async def readable_for_reader(
     return readable
 
 
+async def _file_names_shown(
+    graph_provider: IGraphDBProvider, user_id: str, org_id: str, names: dict[str, str],
+) -> dict[str, str]:
+    """``names`` as the reader may be told them: a file made in a chat goes by a neutral one while its first version,
+    which it was named with, is not open to them."""
+    from app.services.artifact_registry.source_access import shown_names
+
+    try:
+        return await shown_names(graph_provider, Actor(org_id=org_id, user_id=user_id), names)
+    except TimeoutError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+
+
 async def published_to_reader(
     graph_provider: IGraphDBProvider, record_ids: list[str], user_id: str, org_id: str, *, timeout: float,
 ) -> set[str] | None:
@@ -2176,6 +2191,7 @@ async def check_viewer_record_access(
                     if any(limit.values()) else set(readable)
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
+            readable = await _file_names_shown(graph_provider, viewer_id, org_id, readable)
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
             # A request limited to some sources reaches only what lies inside them, which a publication does not say.
             # Asked of a missing id too: when it can't be read, that is said of every id alike, and never tells one that

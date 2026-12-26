@@ -2586,6 +2586,9 @@ async def _authorize_record_read(
             graph_provider, config_service, org_id, user_id, record_id, allow_full=True, denied=denied,
         )
     version = served_version(granted, version)
+    if record.record_type == RecordType.ARTIFACT and granted:
+        # A converted file is saved under the record's name: the one the reader is told.
+        record.record_name = (granted.get("record") or {}).get("recordName") or record.record_name
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
     if isinstance(record, ArtifactRecord):
