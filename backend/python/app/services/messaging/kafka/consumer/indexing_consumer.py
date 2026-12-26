@@ -3109,55 +3109,55 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
         with log_fields(topic=message.topic, message_id=message_id):
             try:
+                # Alone in its try: an error of a plug-in's store below is not the message's.
                 if isinstance(message_value, bytes):
                     message_value = message_value.decode("utf-8")
-
-                if isinstance(message_value, str):
-                    try:
-                        # Offloaded above a size threshold: a connector can emit a
-                        # record whose whole body rides in the envelope, and
-                        # parsing it inline blocks every other in-flight record on
-                        # this one worker loop.
-                        parsed = await offload_if_large(decode_message, message_value)
-                        return await open_stream_message(
-                            message.topic, parsed, StreamMessage, accepted_at=_broker_time(message),
-                        )
-                    except EnvelopeRejected as e:
-                        self.logger.error(f"Envelope rejected for {message_id}: {e.describe()}")
-                        if (
-                            e.reason == "stale" and e.event_type in WAIT_TOLERANT_EVENT_TYPES and _broker_time(message) is None
-                            and log_once(f"kafka:producer-time:{message.topic}", 3600)
-                        ):
-                            self.logger.warning(
-                                "Topic %s keeps the producer's timestamps, so a message that only waited in it cannot be told from a "
-                                "stale one: set message.timestamp.type=LogAppendTime on the topic", message.topic,
-                            )
-                        # The caller settles what this answers None for. A failure to keep it raises: it is read again.
-                        await dead_letters.keep_value(
-                            message.topic, self.kafka_config.group_id, message_id, message_value,
-                            reason="envelope_rejected", attempts=1,
-                        )
-                        return None
-                    except (ValidationError, TypeError) as e:
-                        # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.
-                        # The type only: a ValidationError's text quotes the payload's values.
-                        self.logger.error(f"Failed to parse message {message_id} as StreamMessage: {type(e).__name__}")
-                        return None
-                    except json.JSONDecodeError as e:
-                        # The cause names nesting or a too-long number when the text is valid JSON.
-                        self.logger.error(
-                            f"JSON parsing failed for message {message_id}",
-                            extra={"size_bytes": size_bytes, "error_type": type(e.__cause__ or e).__name__},
-                        )
-                        return None
-                else:
-                    self.logger.error(
-                        f"Unexpected message value type for {message_id}: {type(message_value)}"
-                    )
-                    return None
-
             except UnicodeDecodeError:
                 self.logger.error(f"Failed to decode message {message_id}", extra={"size_bytes": size_bytes})
+                return None
+
+            if isinstance(message_value, str):
+                try:
+                    # Offloaded above a size threshold: a connector can emit a
+                    # record whose whole body rides in the envelope, and
+                    # parsing it inline blocks every other in-flight record on
+                    # this one worker loop.
+                    parsed = await offload_if_large(decode_message, message_value)
+                    return await open_stream_message(
+                        message.topic, parsed, StreamMessage, accepted_at=_broker_time(message),
+                    )
+                except EnvelopeRejected as e:
+                    self.logger.error(f"Envelope rejected for {message_id}: {e.describe()}")
+                    if (
+                        e.reason == "stale" and e.event_type in WAIT_TOLERANT_EVENT_TYPES and _broker_time(message) is None
+                        and log_once(f"kafka:producer-time:{message.topic}", 3600)
+                    ):
+                        self.logger.warning(
+                            "Topic %s keeps the producer's timestamps, so a message that only waited in it cannot be told from a "
+                            "stale one: set message.timestamp.type=LogAppendTime on the topic", message.topic,
+                        )
+                    # The caller settles what this answers None for. A failure to keep it raises: it is read again.
+                    await dead_letters.keep_value(
+                        message.topic, self.kafka_config.group_id, message_id, message_value,
+                        reason="envelope_rejected", attempts=1,
+                    )
+                    return None
+                except (ValidationError, TypeError) as e:
+                    # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.
+                    # The type only: a ValidationError's text quotes the payload's values.
+                    self.logger.error(f"Failed to parse message {message_id} as StreamMessage: {type(e).__name__}")
+                    return None
+                except json.JSONDecodeError as e:
+                    # The cause names nesting or a too-long number when the text is valid JSON.
+                    self.logger.error(
+                        f"JSON parsing failed for message {message_id}",
+                        extra={"size_bytes": size_bytes, "error_type": type(e.__cause__ or e).__name__},
+                    )
+                    return None
+            else:
+                self.logger.error(
+                    f"Unexpected message value type for {message_id}: {type(message_value)}"
+                )
                 return None
 
     async def __start_processing_task(

@@ -377,6 +377,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/trash.py', 'dict', "f'User not found: {user_id}'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', 'str(e)'): 2,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'attempts_exhausted'"): 1,
+    ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'keep_failed'"): 2,  # a field of index.end, never a record's
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,

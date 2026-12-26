@@ -208,3 +208,22 @@ async def test_an_indexing_event_neither_kept_nor_sent_again_is_buffered_not_com
     settle.assert_awaited_once()
     [letter] = store.letters.values()
     assert "SomeError" in letter.reason
+
+
+async def test_a_store_error_that_looks_like_bad_text_is_not_taken_for_poison(monkeypatch) -> None:
+    from app.services.messaging.kafka.consumer import indexing_consumer
+    from tests.unit.services.messaging import (
+        test_kafka_indexing_poison_offset as on_kafka,
+    )
+
+    async def refused(*_args, **_kwargs) -> None:
+        raise envelope.EnvelopeRejected("stale")
+
+    async def keep_value(*_args, **_kwargs) -> None:
+        raise UnicodeDecodeError("utf-8", b"x", 0, 1, "the store's own")
+
+    monkeypatch.setattr(indexing_consumer, "open_stream_message", refused)
+    monkeypatch.setattr(dead_letters, "keep_value", keep_value)
+    event = {"eventType": "deleteRecord", "payload": {"orgId": "org-1", "recordId": "r"}}
+    with pytest.raises(UnicodeDecodeError):
+        await on_kafka._parse(on_kafka._consumer(fair=True), on_kafka._record(event))
