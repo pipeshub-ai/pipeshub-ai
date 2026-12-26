@@ -41,6 +41,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -271,6 +272,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
         w = _World(graph, uuid.uuid4().hex[:10])
+        await cleanup.enter_async_context(org_document(graph, w.org))
         cleanup.push_async_callback(w.remove)
         await w.seed()
         await w.seed_legacy_link()
