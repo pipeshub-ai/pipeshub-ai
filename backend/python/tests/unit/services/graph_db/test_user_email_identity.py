@@ -66,14 +66,14 @@ class _Reads(list):
         super().__init__(answers)
 
 
-async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False):
+async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False, rollback_error=None):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
     provider.get_user_by_user_id = AsyncMock(return_value=keep)
     provider._list_graph_users_by_email = AsyncMock(side_effect=list(peers)) if isinstance(peers, _Reads) else AsyncMock(return_value=peers)
     provider._absorb_graph_user_stub = AsyncMock(side_effect=absorb_error)
     provider.begin_transaction = AsyncMock(return_value="txn")
     provider.commit_transaction = AsyncMock()
-    provider.rollback_transaction = AsyncMock()
+    provider.rollback_transaction = AsyncMock(side_effect=rollback_error)
     provider.batch_upsert_nodes = AsyncMock(return_value=True)
     provider.update_node_fields_if_match = AsyncMock(return_value=not changed)
     provider.get_edge = AsyncMock(side_effect=lambda key, *_a, **_k: {"role": "READER"} if key in in_all_team else None)
@@ -533,13 +533,16 @@ class TestARemovedAccountIsNoStub:
         asyncio.run(_run())
 
     @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
-    def test_a_cancelled_write_closes_its_transaction(self, provider_cls) -> None:
+    @pytest.mark.parametrize("rollback_error", [None, ValueError("already closed")])
+    def test_a_cancelled_write_closes_its_transaction(self, provider_cls, rollback_error: Exception | None) -> None:
         async def _run() -> None:
             provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
             keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
             stub = {"id": "stub-key", "_key": "stub-key", "userId": "google-99"}
             with pytest.raises(asyncio.CancelledError):
-                await _run_apply(provider, keep=keep, peers=[keep, stub], absorb_error=asyncio.CancelledError())
+                await _run_apply(
+                    provider, keep=keep, peers=[keep, stub], absorb_error=asyncio.CancelledError(), rollback_error=rollback_error,
+                )
             provider.rollback_transaction.assert_awaited_once_with("txn")
             provider.commit_transaction.assert_not_awaited()
 

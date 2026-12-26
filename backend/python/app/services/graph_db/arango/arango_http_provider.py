@@ -11267,7 +11267,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             )
             await self.commit_transaction(txn)
         except BaseException:  # a cancellation too: the open transaction holds its locks and a connection
-            await self.rollback_transaction(txn)
+            try:
+                await self.rollback_transaction(txn)
+            except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
+                self.logger.warning("Rollback of an address change failed: %s", type(rollback_error).__name__)
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}
 
