@@ -427,6 +427,61 @@ class PartEdgeTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--gitleaks-ignore-path") + 1], str(HERE / "gitleaksignore"))
         self.assertTrue((HERE / "gitleaksignore").is_file())
 
+    def _gitleaks_with(self, config_dir: Path, fingerprint: str) -> tuple[gate.Result, list[str]]:
+        """Run the part against a fake gitleaks that reports one finding unless its ignore file lists ``fingerprint``."""
+        ctx = gate.Ctx(repo=Path("."), base="b" * 40, config_dir=config_dir)
+        read: list[str] = []
+
+        def fake_run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess:
+            ignores = Path(cmd[cmd.index("--gitleaks-ignore-path") + 1]).read_text(encoding="utf-8").splitlines()
+            read.extend(ignores)
+            finding = {"File": "a.json", "StartLine": 7, "RuleID": "generic-api-key", "Fingerprint": fingerprint}
+            Path(cmd[cmd.index("--report-path") + 1]).write_text(json.dumps([] if fingerprint in ignores else [finding]))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
+                mock.patch.object(gate, "run", side_effect=fake_run):
+            return gate.part_gitleaks(ctx), read
+
+    def _config_dir(self, root: Path, overlay: str | None) -> Path:
+        (root / "gitleaks.toml").write_text("[extend]\nuseDefault = true\n")
+        (root / "gitleaksignore").write_text("# shared\n" + "a" * 40 + ":x.py:generic-api-key:1\n")
+        if overlay is not None:
+            (root / "overlay").mkdir()
+            (root / "overlay" / "gitleaksignore").write_text(overlay)
+        return root
+
+    def test_a_fingerprint_in_the_optional_ignore_overlay_silences_its_finding(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        with tempfile.TemporaryDirectory() as tmp:
+            res, read = self._gitleaks_with(self._config_dir(Path(tmp), f"# reviewed\n{fp}\n"), fp)
+        self.assertEqual(res.status, "pass")
+        # The shared list still applies: the overlay adds to it, never replaces it.
+        self.assertIn("a" * 40 + ":x.py:generic-api-key:1", read)
+        self.assertIn(fp, read)
+
+    def test_without_the_overlay_the_shared_list_alone_applies(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(gate.GateError, "a.json:7 generic-api-key"):
+            self._gitleaks_with(self._config_dir(Path(tmp), None), fp)
+
+    def test_the_overlay_holds_only_fingerprints(self) -> None:
+        # Anything else (a path, a rule, a regex) would widen what the scan skips beyond one reviewed finding.
+        for line in ("backend/config/x.json", "[allowlist]", "paths = ['.*']", "generic-api-key", "a.json:generic-api-key"):
+            with self.subTest(line), tempfile.TemporaryDirectory() as tmp, \
+                    self.assertRaisesRegex(gate.GateError, "only fingerprints"):
+                self._gitleaks_with(self._config_dir(Path(tmp), line + "\n"), "c" * 40 + ":a.json:generic-api-key:7")
+
+    def test_an_overlay_that_is_a_symlink_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), None)
+            (root / "overlay").mkdir()
+            target = root / "elsewhere"
+            target.write_text("c" * 40 + ":a.json:generic-api-key:7\n")
+            (root / "overlay" / "gitleaksignore").symlink_to(target)
+            with self.assertRaisesRegex(gate.GateError, "not a regular file"):
+                self._gitleaks_with(root, "c" * 40 + ":a.json:generic-api-key:7")
+
     def test_a_gitleaksignore_in_the_scanned_tree_fails_the_part(self) -> None:
         # gitleaks reads ./.gitleaksignore even with --gitleaks-ignore-path, so a change could hide a secret with one.
         with tempfile.TemporaryDirectory() as tmp:
