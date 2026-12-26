@@ -68070,6 +68070,15 @@ paths:
                     type: string
                     minLength: 1
                     maxLength: 128
+                uploaders:
+                  type: object
+                  description: |
+                    Who uploaded each file, by record id, where its record says so. Of a file named here, a
+                    message carries it when that person sent the message or the message is a copy.
+                  additionalProperties:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
       responses:
         '200':
           description: The ids among those asked that a message carries.
