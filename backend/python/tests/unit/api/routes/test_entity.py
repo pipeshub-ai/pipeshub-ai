@@ -360,6 +360,25 @@ class TestCreateTeam:
         assert content["data"] == {"team": "data"}
 
     @pytest.mark.asyncio
+    async def test_the_log_holds_no_team_text_and_no_member_ids(self) -> None:
+        req = _make_request({"name": "Project Falcon", "description": "Secret deal",
+                             "userRoles": [{"userId": MEMBER_MONGO_ID_2, "role": "READER"}]})
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "user-key-1"}
+        gp.get_graph_user_keys_by_mongo_user_ids.side_effect = _mock_get_graph_user_keys_by_mongo_user_ids
+        gp.begin_transaction.return_value = "tx-1"
+        gp.batch_upsert_nodes.return_value = True
+        gp.batch_create_edges.return_value = True
+        gp.commit_transaction.return_value = True
+        gp.get_team_with_users.return_value = {"team": "data"}
+
+        assert (await create_team(req)).status_code == 200
+
+        said = str(_logger(req).mock_calls)
+        assert "Creating team" in said
+        assert not [w for w in ("Falcon", "Secret deal", MEMBER_MONGO_ID_2, "graph-key-2", "user-key-1") if w in said]
+
+    @pytest.mark.asyncio
     async def test_name_is_trimmed_and_checked_against_the_org(self) -> None:
         req = _make_request({"name": "  QA Dup Team  "})
         gp = _graph_provider(req)

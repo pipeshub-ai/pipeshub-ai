@@ -976,6 +976,18 @@ class TestOptionalComponentRetry:
         assert len(loud) == cm._RETRY_ALERT_AT_ATTEMPT
         assert [r.levelno for r in loud] == [logging.WARNING] * (cm._RETRY_ALERT_AT_ATTEMPT - 1) + [logging.ERROR]
 
+    async def test_health_names_the_error_and_not_its_text(self) -> None:
+        """Anyone may read /health: a driver's message can hold an internal address or a password."""
+        import app.connectors_main as cm
+
+        cm._start_retrying("code_graph", AsyncMock(), logging.getLogger("t"), RuntimeError("bolt://neo4j:pw@10.0.0.5"))
+        try:
+            assert cm._component_status["code_graph"]["error"] == "RuntimeError"
+            assert b"10.0.0.5" not in (await cm.health_check()).body
+        finally:
+            cm._retry_tasks.pop().cancel()
+            cm._component_status.clear()
+
     async def test_shutdown_cancels_a_pending_retry(self) -> None:
         import asyncio
 

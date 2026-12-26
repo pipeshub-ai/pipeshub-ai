@@ -205,9 +205,12 @@ class TestValidateConnectorPermissions:
         inst = _make_instance(scope="personal", created_by="u1")
         _validate_connector_permissions(inst, "u1", is_admin=False, action="access")
 
-    def test_personal_connector_admin_passes(self):
+    def test_an_admin_may_not_act_on_anothers_personal_connector(self) -> None:
+        """Sharing it with them shows it in lists; its credentials and content stay the creator's."""
         inst = _make_instance(scope="personal", created_by="other")
-        _validate_connector_permissions(inst, "admin1", is_admin=True, action="access")
+        with pytest.raises(HTTPException) as refused:
+            _validate_connector_permissions(inst, "admin1", is_admin=True, action="access")
+        assert refused.value.status_code == 403
 
     def test_personal_connector_non_creator_non_admin_raises(self):
         inst = _make_instance(scope="personal", created_by="other_user")
@@ -1568,6 +1571,19 @@ class TestGetOAuthAuthorizationUrl:
             with pytest.raises(HTTPException) as exc_info:
                 await get_oauth_authorization_url("c1", req, graph_provider=AsyncMock())
         assert exc_info.value.status_code == 403
+
+    async def test_an_admin_gets_no_sign_in_url_for_anothers_personal_connector(self) -> None:
+        from app.connectors.api.router import get_oauth_authorization_url
+
+        req = _make_request(user_id="admin1", is_admin=True)
+        req.app.state.connector_registry.get_connector_instance = AsyncMock(
+            return_value=_make_instance(scope="personal", created_by="other_user", auth_type="OAUTH"))
+        with (
+            patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock),
+            pytest.raises(HTTPException) as refused,
+        ):
+            await get_oauth_authorization_url("c1", req, graph_provider=AsyncMock())
+        assert refused.value.status_code == 403
 
     async def test_success_returns_url(self):
         from app.connectors.api.router import get_oauth_authorization_url

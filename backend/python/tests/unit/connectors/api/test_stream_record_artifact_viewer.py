@@ -110,3 +110,35 @@ async def test_a_record_that_is_not_an_artifact_is_unchanged() -> None:
     gp = _graph(_record(RecordType.FILE), {})
     assert (await _stream("viewer", gp)).body == b"bytes"
     gp.get_edge.assert_not_awaited()
+
+
+async def _mint(user_id: str, gp: AsyncMock) -> Any:  # noqa: ANN401 - the route's response
+    from app.connectors.api.router import get_signed_url
+
+    handler = MagicMock(get_signed_url=AsyncMock(return_value="https://files.example/x"))
+    with patch("app.connectors.api.router.refuse_outside_connection", AsyncMock()):
+        return await get_signed_url(
+            _request(user_id), "org-1", user_id, "drive", "art-1", signed_url_handler=handler, graph_provider=gp)
+
+
+async def _follow(user_id: str, gp: AsyncMock) -> Any:  # noqa: ANN401 - the route's response
+    from app.connectors.api.router import download_file
+
+    handler = MagicMock(validate_token=MagicMock(
+        return_value=SimpleNamespace(user_id=user_id, record_id="art-1", additional_claims={"org_id": "org-1"})))
+    return await download_file(
+        _request(user_id), "org-1", "art-1", "drive", "tok", signed_url_handler=handler, graph_provider=gp)
+
+
+@pytest.mark.parametrize("route", [_mint, _follow])
+async def test_a_reader_edge_alone_opens_no_link_to_an_artifact(route: Any) -> None:  # noqa: ANN401
+    """A signed link answers as the stream does: minting it and following it are both refused."""
+    gp = _graph(_record(), {("key-owner", "art-1"): "OWNER", ("key-viewer", "art-1"): "READER"})
+    with pytest.raises(HTTPException) as refused:
+        await route("viewer", gp)
+    assert refused.value.status_code == 403
+
+
+async def test_the_owner_still_gets_a_link_to_their_artifact() -> None:
+    gp = _graph(_record(), {("key-owner", "art-1"): "OWNER"})
+    assert await _mint("owner", gp) == {"signedUrl": "https://files.example/x"}

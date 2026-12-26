@@ -10,7 +10,10 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.api.router import (
+    _authorize_link_read,
     _authorize_record_read,
+    download_file,
+    get_signed_url,
     stream_record,
     stream_record_internal,
 )
@@ -18,6 +21,7 @@ from app.models.entities import (
     ArtifactRecord,
     ArtifactType,
     ArtifactVisibility,
+    LifecycleStatus,
     RecordType,
 )
 from tests.support.record_access import InMemoryRecordAccess
@@ -129,7 +133,9 @@ def test_internal_stream_source_does_not_apply_display_policy():
     """STAGING artifacts remain readable on the agent-internal path."""
     # The user-facing gate is shared by the stream and the download link.
     assert "_authorize_record_read(" in inspect.getsource(stream_record)
-    assert "ArtifactDisplayPolicy" in inspect.getsource(_authorize_record_read)
+    assert "_refuse_artifact_not_served(" in inspect.getsource(_authorize_record_read)
+    assert "_refuse_artifact_not_served(" in inspect.getsource(_authorize_link_read)
+    assert "_refuse_artifact_not_served(" not in inspect.getsource(stream_record_internal)
     assert "ArtifactDisplayPolicy" not in inspect.getsource(stream_record_internal)
     assert "_authorize_record_read(" not in inspect.getsource(stream_record_internal)
 
@@ -145,3 +151,34 @@ async def test_user_stream_of_an_artifact_whose_source_was_deleted_is_gone_and_r
         resolve.assert_not_awaited()
     assert exc.value.status_code == HttpStatusCode.GONE.value
     assert exc.value.detail["code"] == "ARTIFACT_SOURCE_REMOVED"
+
+
+async def _mint(record: ArtifactRecord, graph_provider: AsyncMock) -> object:
+    handler = MagicMock(get_signed_url=AsyncMock(return_value="https://files.example/x"))
+    with patch("app.connectors.api.router.refuse_outside_connection", AsyncMock()):
+        return await get_signed_url(
+            _request(), "org-1", "u1", "drive", record.id, signed_url_handler=handler, graph_provider=graph_provider)
+
+
+async def _follow(record: ArtifactRecord, graph_provider: AsyncMock) -> object:
+    token = SimpleNamespace(user_id="u1", record_id=record.id, additional_claims={"org_id": "org-1"})
+    return await download_file(
+        _request(), "org-1", record.id, "drive", "tok",
+        signed_url_handler=MagicMock(validate_token=MagicMock(return_value=token)), graph_provider=graph_provider)
+
+
+@pytest.mark.parametrize("route", [_mint, _follow])
+@pytest.mark.parametrize(("over", "status"), [
+    ({"visibility": ArtifactVisibility.STAGING}, 404), ({"is_temporary": True}, 404),
+    ({"lifecycle_status": LifecycleStatus.SOURCE_REMOVED}, 410),
+])
+async def test_a_signed_link_opens_no_artifact_the_stream_does_not_serve(route, over: dict, status: int) -> None:
+    record = _artifact_record(**over)
+    graph = AsyncMock()
+    graph.get_record_by_id = AsyncMock(return_value=record)
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u1"})
+    graph.get_edge = AsyncMock(return_value={"role": "OWNER"})
+    InMemoryRecordAccess().user("u1", "org-1").record(record.id, "org-1").grant(record.id, user="u1", role="OWNER").serve(graph)
+    with pytest.raises(HTTPException) as refused:
+        await route(record, graph)
+    assert refused.value.status_code == status
