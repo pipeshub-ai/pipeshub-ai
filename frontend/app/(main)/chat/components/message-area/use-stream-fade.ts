@@ -11,42 +11,36 @@ const STAGES = [
 
 type Arrival = { start: number; end: number; at: number };
 
-/** Ranges over `root`'s text for character offsets `[start, end)` in its text order. */
-export function textRanges(root: Node, spans: ReadonlyArray<readonly [number, number]>): Range[] {
-  const ranges: Range[] = [];
-  if (spans.length === 0) return ranges;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let offset = 0;
-  let i = 0;
-  let range: Range | null = null;
-  for (let node = walker.nextNode() as Text | null; node && i < spans.length; node = walker.nextNode() as Text | null) {
-    const length = node.data.length;
-    // One text node can hold the end of a span and the start of the next.
-    while (i < spans.length) {
-      const [start, end] = spans[i];
-      if (!range) {
-        if (start >= offset + length) break;
-        range = document.createRange();
-        range.setStart(node, Math.max(0, start - offset));
-      }
-      if (end > offset + length) break;
-      range.setEnd(node, end - offset);
-      ranges.push(range);
-      range = null;
-      i += 1;
-    }
-    if (range && i < spans.length) range.setEnd(node, length);
-    offset += length;
-  }
-  if (range) ranges.push(range);
-  return ranges;
-}
+const textLength = (root: Node): number => (root.textContent ?? '').length;
 
-function textLength(root: Node): number {
+/**
+ * Ranges over `root`'s text for character offsets `[start, end)` in its text order. New text stands at the end, so it is
+ * looked for from there: a frame costs what was added, not all the answer holds.
+ */
+export function textRanges(root: Node, spans: ReadonlyArray<readonly [number, number]>, length = textLength(root)): Range[] {
+  const ranges: Range[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let length = 0;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) length += (node as Text).data.length;
-  return length;
+  let node = walker.lastChild() as Text | null;
+  /** Where `node` ends in the text. */
+  let at = length;
+  const back = () => {
+    at -= node?.data.length ?? 0;
+    node = walker.previousNode() as Text | null;
+  };
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const [start, end] = spans[i];
+    // Its text went again, as a correction takes some back: nothing is there to fade.
+    if (start >= length) continue;
+    while (node && at - node.data.length >= end) back();
+    if (!node) break;
+    const range = document.createRange();
+    range.setEnd(node, Math.min(end, at) - at + node.data.length);
+    while (node && at - node.data.length > start) back();
+    if (!node) break;
+    range.setStart(node, start - at + node.data.length);
+    ranges.unshift(range);
+  }
+  return ranges;
 }
 
 const supported = () =>
@@ -69,6 +63,11 @@ export function useStreamFade(box: RefObject<HTMLElement | null>, streaming: boo
       return;
     }
     const length = textLength(root);
+    // Drawn text may go again (a correction). What came in past the new end goes with it: the words that come next take
+    // its place, and two pieces over each other cannot be drawn.
+    if (length < s.length) {
+      s.arrivals = s.arrivals.filter((a) => a.start < length).map((a) => ({ ...a, end: Math.min(a.end, length) }));
+    }
     // The first draw is what was there already (a reload, a remount): it does not come in again.
     if (s.length >= 0 && length > s.length) s.arrivals.push({ start: s.length, end: length, at: performance.now() });
     s.length = length;
@@ -81,13 +80,16 @@ export function useStreamFade(box: RefObject<HTMLElement | null>, streaming: boo
         s.frame = 0;
         return;
       }
+      // Asked for before this one draws: if that fails, the next still clears it. The first stage is see-through.
+      s.frame = requestAnimationFrame(paint);
+      // Of the text as it is now: the last words still fade once the answer is done.
+      const length = textLength(el);
       let from = 0;
       for (const stage of STAGES) {
         const spans = s.arrivals.filter((a) => now - a.at >= from && now - a.at < stage.until).map((a) => [a.start, a.end] as const);
-        if (spans.length) CSS.highlights.set(stage.name, new Highlight(...textRanges(el, spans)));
+        if (spans.length) CSS.highlights.set(stage.name, new Highlight(...textRanges(el, spans, length)));
         from = stage.until;
       }
-      s.frame = requestAnimationFrame(paint);
     };
     s.frame = requestAnimationFrame(paint);
   });

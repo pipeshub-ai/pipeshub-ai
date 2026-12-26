@@ -48,6 +48,29 @@ describe('repairStreamingMarkdown', () => {
     expect(repairStreamingMarkdown(content)).toBe(content);
   });
 
+  const HEAD = '| Task | Owner | Status |\n| --- | --- | --- |\n';
+
+  it('holds a row back until it has all its cells: a | ends each of them, not only the last', () => {
+    for (const row of ['|', '| Landing page |', '| Landing page | Priya', '| Landing page | Priya Nair |', '| a \\| b | Priya |']) {
+      expect(repairStreamingMarkdown(`${HEAD}| One | Tom | Done |\n${row}`)).toBe(`${HEAD}| One | Tom | Done |`);
+    }
+    expect(repairStreamingMarkdown(`${HEAD}| a \\| b | Priya | Done |`)).toBe(`${HEAD}| a \\| b | Priya | Done |`);
+    // A short row is whole once the next line starts.
+    expect(repairStreamingMarkdown(`${HEAD}| Landing page |\n`)).toBe(`${HEAD}| Landing page |\n`);
+    expect(repairStreamingMarkdown('| Task | Owner\n| --- | ---\n| One | Tom |')).toBe('| Task | Owner\n| --- | ---\n| One | Tom |');
+  });
+
+  it('never takes a row away again, whatever the next piece brings', () => {
+    const table = `${HEAD}| Landing page | Priya \\| Nair | At risk |  \n| Short |\n| One | [Tom](https://x.example/t) | Done | extra | more |\n| Two | Mei | Late |\n\nThat is all.`;
+    let shown = repairStreamingMarkdown(HEAD);
+    for (let end = HEAD.length; end <= table.length; end += 1) {
+      const next = repairStreamingMarkdown(table.slice(0, end));
+      expect({ end, kept: next.trimEnd().startsWith(shown.trimEnd()) }).toEqual({ end, kept: true });
+      shown = next;
+    }
+    expect(shown).toBe(table);
+  });
+
   it('leaves plain prose (no leading pipe) untouched', () => {
     const content = 'Just a partial sentence still bei';
     expect(repairStreamingMarkdown(content)).toBe(content);

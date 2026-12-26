@@ -1,4 +1,4 @@
-import { create } from 'zustand';
+import { create, useStore, type StateCreator, type StoreApi } from 'zustand';
 import { debugLog } from './debug-logger';
 import {
   forgetUnreadConversation,
@@ -6,6 +6,7 @@ import {
   rememberUnreadConversation,
 } from '@/lib/storage/chat-unread';
 import { getCurrentUserId } from './utils/current-user-id';
+import { keepShownRows } from './utils/keep-shown-rows';
 import { orderPinnedFirst, withPinned } from './utils/pinned-conversations';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { onSessionEnd } from '@/lib/api/session-cache';
@@ -1360,7 +1361,27 @@ const initialState = {
 
 // ── Store creation ──────────────────────────────────────────────────
 
-export const useChatStore = create<ChatState>((set, get) => ({
+/** What an answer being written changes in its slot, up to sixty times a second. */
+type StreamedFields = Pick<ChatSlot, 'streamingContent' | 'streamingParts' | 'streamingCitationMaps'>;
+const STREAMED_FIELDS: ReadonlySet<string> = new Set<keyof StreamedFields>([
+  'streamingContent',
+  'streamingParts',
+  'streamingCitationMaps',
+]);
+
+/** The `slots` that differ from the ones before them in one slot's `STREAMED_FIELDS` alone. */
+const streamedSlots = new WeakSet<ChatState['slots']>();
+
+/** What the selectors of `useChatStore(selector)` subscribe to; `useChatStore.subscribe` is the store's own. */
+let selectors!: Pick<StoreApi<ChatState>, 'subscribe'>;
+const keepingApi =
+  (creator: StateCreator<ChatState>): StateCreator<ChatState> =>
+  (set, get, api) => {
+    selectors = api;
+    return creator(set, get, api);
+  };
+
+export const useChatStore = create<ChatState>(keepingApi((set, get) => ({
   ...initialState,
 
   // ── Slot actions ─────────────────────────────────────────────────
@@ -1428,18 +1449,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((state) => {
       const existing = state.slots[slotId];
       if (!existing) return state;
+      // An update that changes nothing is told to nobody: each piece of an answer clears the status line, clear or not.
+      if (Object.entries(patch).every(([field, value]) => Object.is(existing[field as keyof ChatSlot], value))) return state;
       // Live approval cards belong to the run the slot follows: a new run, or its end, drops them (UXINT-0 R6).
       const runChanged = 'durableRun' in patch && patch.durableRun?.runId !== existing.durableRun?.runId;
-      return {
-        slots: {
-          ...state.slots,
-          [slotId]: {
-            ...existing,
-            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
-            ...patch,
-          },
+      const slots = {
+        ...state.slots,
+        [slotId]: {
+          ...existing,
+          ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
+          ...patch,
+          ...(patch.messages ? { messages: keepShownRows(existing.messages, patch.messages) } : {}),
         },
       };
+      if (Object.keys(patch).every((field) => STREAMED_FIELDS.has(field))) streamedSlots.add(slots);
+      return { slots };
     });
   },
 
@@ -2616,7 +2640,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // snapshot taken at module load may be older than what was chosen since.
     set({ ...initialState, settings: { ...initialState.settings, agentCapabilities: lsGetAgentCapabilities() } });
   },
-}));
+})));
+
+/**
+ * Every selector of the app runs on every change of the store, and each row of a chat holds dozens of them: with a few
+ * hundred messages loaded, one more word of an answer cost tens of milliseconds, and the page stuttered under a reader's
+ * scroll. So the words of an answer are told only to what draws them (`useStreamedSlot`), and to who asks the store
+ * itself (`getState`, `subscribe`).
+ */
+selectors.subscribe = (listener) =>
+  useChatStore.subscribe((state, prev) => {
+    if (state.slots === prev.slots || !streamedSlots.has(state.slots)) listener(state, prev);
+  });
+
+/** Follows what an answer being written changes in its slot (`STREAMED_FIELDS`), which `useChatStore(selector)` is not told of. */
+export function useStreamedSlot<T>(selector: (state: ChatState) => T): T {
+  return useStore(useChatStore, selector);
+}
 
 // Electron signs out without a page load: a stream or list left from the last
 // user must not reach the next one's chats.

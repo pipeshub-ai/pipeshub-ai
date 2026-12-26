@@ -90,7 +90,8 @@ export function GettingStartedCard() {
 
   // A failed read writes nothing: it is asked again next time rather than read as "no chats".
   useEffect(() => {
-    if (!undecided || belowDesktop) return;
+    // `undecided` is from before `hydrate` ran, just above: this browser may have decided on an earlier visit.
+    if (!undecided || belowDesktop || useGettingStartedStore.getState().progress) return;
     let live = true;
     ChatApi.fetchConversations(1, 1, {
       source: 'owned',

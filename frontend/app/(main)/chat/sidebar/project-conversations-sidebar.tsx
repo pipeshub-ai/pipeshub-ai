@@ -32,7 +32,7 @@ import { Link } from '@/lib/navigation';
 import { SidebarItem } from './sidebar-item';
 import { ChatItemSkeleton } from './chat-section-element';
 import { ChatSection } from './chat-section';
-import { useRailMoreMark } from './chat-sections';
+import { capRows, useRailMoreMark } from './chat-sections';
 import { MoreChatsSidebar } from './more-chats-sidebar';
 import { groupConversationsWithPinned } from './time-group';
 import { projectRowToConversation } from './project-rail-rows';
@@ -144,17 +144,14 @@ function sectionListOf(
 }
 
 /**
- * A section's chats as the rail shows them, as the main rail does: its first `cap`, then "More" when it has more,
- * loaded past the cap or on the server, which opens all of them in the More chats panel. `hidden`: the loaded chats past
- * the cap, whose strongest mark More carries. A next page counts even when every chat the section listed has moved out
- * of it since: More still reaches the rest.
+ * A section's chats as the rail shows them, as the main rail does: its first `cap` and the open one (`capRows`), then
+ * "More" when it has more, loaded past the cap or on the server, which opens all of them in the More chats panel.
+ * `hidden`: the loaded chats More stands for, whose strongest mark it carries. A next page counts even when every chat
+ * the section listed has moved out of it since: More still reaches the rest.
  */
-function railSectionOf(conversations: Conversation[], list: ProjectRailSection, cap: number) {
-  return {
-    rows: conversations.slice(0, cap),
-    hidden: conversations.slice(cap),
-    hasMore: conversations.length > cap || list.page < list.totalPages,
-  };
+function railSectionOf(conversations: Conversation[], list: ProjectRailSection, cap: number, openId: string | null) {
+  const { rows, hidden } = capRows(conversations, cap, openId);
+  return { rows, hidden, hasMore: hidden.length > 0 || list.page < list.totalPages };
 }
 
 interface ProjectConversationsSidebarProps {
@@ -329,6 +326,10 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     () =>
       listenForSectionChanges({
         accepts: (change) => change.projectId === projectId,
+        leftBehind: () => {
+          const kept = cachedProjectRail(projectId);
+          if (kept) useChatStore.getState().setProjectRail({ ...kept, loadedAt: 0 });
+        },
         reread: async (changed) => {
           if (!(await load())) return;
           const { slots } = useChatStore.getState();
@@ -462,10 +463,10 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
         sectionOf(listedIn, conversation, conversation.agentKey ? undefined : live.get(id)) === section ? [conversation] : [],
       );
     return {
-      shared: railSectionOf(rowsIn('shared'), lists.shared, RAIL_SHARED_UNPINNED_ROWS),
-      own: railSectionOf(rowsIn('own'), lists.own, RAIL_UNPINNED_ROWS),
+      shared: railSectionOf(rowsIn('shared'), lists.shared, RAIL_SHARED_UNPINNED_ROWS, currentConversationId),
+      own: railSectionOf(rowsIn('own'), lists.own, RAIL_UNPINNED_ROWS, currentConversationId),
     };
-  }, [rows, live, lists]);
+  }, [rows, live, lists, currentConversationId]);
   // Your chats by the day of their last activity, as in the main rail; Group chats as one list.
   const ownDays = useMemo(() => groupConversationsWithPinned(sections.own.rows, today), [sections.own.rows, today]);
   const sharedMoreMark = useRailMoreMark(sections.shared.hidden, currentConversationId);

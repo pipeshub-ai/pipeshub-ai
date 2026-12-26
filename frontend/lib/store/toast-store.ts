@@ -57,9 +57,14 @@ export interface Toast {
    * for a notice the reader did not ask for: far enough from the edge to leave the page's header and footer buttons free.
    */
   placement?: ToastPlacement;
+  /**
+   * Toasts on one topic follow each other: a new one takes the place of the one before, its Undo included, so Undo takes back
+   * what the reader did last. Without a topic a toast waits for an Undo that shows.
+   */
+  topic?: string;
   createdAt: number;                // Timestamp for ordering
   isExiting?: boolean;              // For exit animation
-  /** Raised while an Undo toast showed; it comes up, in order, once that one has gone. */
+  /** Raised while an Undo toast showed, or news that made way for the reader's own toast; it comes up, in order, once that one has gone. */
   isWaiting?: boolean;
   /**
    * Called once, with the reason, when the toast ends by any route (see `ToastCloseReason`). Held outside the immer state, like
@@ -77,6 +82,7 @@ export interface ToastOptions {
   duration?: number | null;         // Override default duration
   contentLayout?: 'default' | 'expanded';
   placement?: ToastPlacement;
+  topic?: string;
   onClose?: (reason: ToastCloseReason) => void;
 }
 
@@ -310,11 +316,17 @@ function exitMs(): number {
   return raw.endsWith('ms') ? value : value * 1000;
 }
 
-// A toast with an action (Undo, View) is never replaced: the reader could lose
-// the only way back from what they just did. Toasts raised while one shows stay
-// in the store marked `isWaiting`, and come up in order, one at a time, once it
-// has gone. Only the newest toast that is not waiting is drawn.
+// A toast with an action (Undo, View) is never replaced, but by the next one on
+// its topic: the reader could lose the only way back from what they just did.
+// Toasts raised while one shows stay in the store marked `isWaiting`, and come
+// up in order, one at a time, once it has gone. Only the newest toast that is
+// not waiting is drawn.
 const isShowing = (t: Toast) => !t.isExiting && !t.isWaiting;
+
+// News of something elsewhere that its link opens ("Answer ready"). Nobody
+// pressed anything for it, so it holds up other news only: it makes way for the
+// reader's own toasts, and comes up again after them.
+const isNews = (t: Toast) => t.variant === 'info' && Boolean(t.action?.href);
 
 /** Whether a toast is on screen or waiting for its turn. */
 export function isToastActive(id: string): boolean {
@@ -362,12 +374,31 @@ export const useToastStore = create<ToastStore>()(
           duration,
         };
 
-        const holdsUndo = get().toasts.some((t) => isShowing(t) && t.action && t.variant !== 'loading');
-        if (holdsUndo || get().toasts.some((t) => t.isWaiting)) {
+        const before = toast.topic ? get().toasts.find((t) => !t.isExiting && t.topic === toast.topic) : undefined;
+        if (before && !before.isWaiting) {
+          get().presentToast(toast);
+          return id;
+        }
+        if (before) get().removeToast(before.id);
+
+        const { toasts, isHovered } = get();
+        // News the reader points at stays: their press must not land on a card that took its place.
+        const makesWay = (t: Toast) => !isNews(toast) && isNews(t) && (t.isWaiting || !isHovered);
+        const holdsUp = (t: Toast) => !makesWay(t) && (t.isWaiting || (isShowing(t) && t.action && t.variant !== 'loading'));
+        if (toasts.some(holdsUp)) {
           set((state) => {
-            state.toasts.push({ ...toast, isWaiting: true });
+            const firstNews = state.toasts.findIndex((t) => t.isWaiting && makesWay(t));
+            state.toasts.splice(firstNews === -1 ? state.toasts.length : firstNews, 0, { ...toast, isWaiting: true });
           });
           return id;
+        }
+        const news = toasts.find((t) => isShowing(t) && makesWay(t));
+        if (news) {
+          scheduleRemoval(news.id, null, () => {});
+          set((state) => {
+            const shown = state.toasts.find((t) => t.id === news.id);
+            if (shown) shown.isWaiting = true;
+          });
         }
         get().presentToast(toast);
         return id;
@@ -443,8 +474,8 @@ export const useToastStore = create<ToastStore>()(
           }
         });
 
-        // The next waiting toast comes up as this one leaves, with its full lifetime from now.
-        const next = get().toasts.find((t) => t.isWaiting);
+        // The next waiting toast comes up as this one leaves, with its full lifetime from now; not into a place already taken.
+        const next = reason === 'replaced' ? undefined : get().toasts.find((t) => t.isWaiting);
         if (next) get().presentToast({ ...next, createdAt: Date.now() });
         // After the next one is up, so a handler that raises a toast of its own queues behind it instead of cutting in.
         closeOrDefer(id, reason);

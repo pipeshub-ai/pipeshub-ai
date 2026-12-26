@@ -9,26 +9,31 @@ import {
 import { logoutAndRedirect, useAuthStore, notificationExtension } from '@/config';
 import { useNotificationStore } from './store';
 import { NotificationsApi, type NotificationListItem } from './api';
-import { isCatchUpPrimed, noteSeen, resetCatchUp, takeMissed } from './catch-up';
+import { isCatchUpPrimed, keepUnreadAtStart, noteSeen, resetCatchUp, takeMissed } from './catch-up';
 import { popUpChatShared } from './chat-shared';
 import { useReadOpenedChatNotices } from './read-with-chat';
 
 /**
  * On every (re)connect: the counts, the open panel's list, and the unread notices pushed while the socket was down,
  * which get what their push would have given them (`onMissedNotifications`). The first connect after a load or
- * sign-in hands the unread page to `onUnreadAtStart` instead: what came while no tab was open.
+ * sign-in hands the unread page to `onUnreadAtStart` instead: what came while no tab was open. When that page holds all
+ * there is, it is the count too, the only one shown, and nothing more is asked.
  */
 async function catchUpOnConnect(): Promise<void> {
-  const { isPanelOpen, setInitialPage, setStats, mergeMissed } = useNotificationStore.getState();
-  const unread = await NotificationsApi.list({ status: 'unread' });
+  const { isPanelOpen, setInitialPage, setStats, setAllUnread, mergeMissed } = useNotificationStore.getState();
+  const reading = NotificationsApi.list({ status: 'unread' });
+  if (!isCatchUpPrimed()) keepUnreadAtStart(reading);
+  const unread = await reading;
   const first = !isCatchUpPrimed();
   const missed = takeMissed(unread.notifications);
   if (missed.length > 0) mergeMissed(missed);
+  const allUnread = first && !unread.hasMore;
   const [stats, page] = await Promise.all([
-    NotificationsApi.getStats(),
+    allUnread ? null : NotificationsApi.getStats(),
     isPanelOpen ? NotificationsApi.list() : Promise.resolve(null),
   ]);
-  setStats(stats);
+  if (stats) setStats(stats);
+  else setAllUnread(unread.notifications);
   if (page) setInitialPage(page);
   if (first) notificationExtension.onUnreadAtStart(unread.notifications);
   else if (missed.length > 0) notificationExtension.onMissedNotifications(missed);

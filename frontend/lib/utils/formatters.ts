@@ -58,27 +58,59 @@ export function formatConversationDateForSearch(createdAt: string, updatedAt: st
   return target.toLocaleDateString(appLocale() ?? 'en-US', { month: 'long', year: 'numeric' });
 }
 
+// Code, as the page reads it. A block: its fence starts a line (after the indent or `>` it stands at), and the same fence
+// alone on a line ends it, else the text does. Or a span: between as many backticks, on one line. A number in it is an
+// index, never a citation, and a star is code.
+const CODE =
+  /^([ \t>]*)(`{3,}(?![^\n]*`)|~{3,})[^\n]*(?:\n(?![ \t>]*\2[`~]*[ \t]*$)[^\n]*)*(?:\n[ \t>]*\2[`~]*[ \t]*$)?|(?<!`)(`+)(?!`)([^\n]*?[^`\n])\3(?!`)/gm;
+
+/** What `CODE` finds: the text of a block or span, then a block's indent and fence, or a span's backticks and words. */
+type Code = [text: string, indent?: string, fence?: string, ticks?: string, span?: string];
+
+/** `text` with `change` made to the words outside its code; `code` says what becomes of a block or span (itself). */
+export function outsideCode(text: string, change: (words: string) => string, code = (...[block]: Code): string => block): string {
+  const held: string[] = [];
+  const words = text.replace(CODE, (...found) => `\u0001${held.push(code(...(found.slice(0, 5) as Code))) - 1}\u0001`);
+  return change(words).replace(/\u0001(\d+)\u0001/g, (_place, i: string) => held[Number(i)]);
+}
+
+/** Code as the page shows it: a span without its backticks, a block without its fences and the indent they stand at. */
+function codeText(...[block, indent = '', fence, ticks = '', span = '']: Code): string {
+  if (fence === undefined) return ticks.length > 1 ? span.trim() : span;
+  const lines = block.split('\n').slice(1);
+  const last = lines.at(-1)?.replace(/[ \t\r>]/g, '') ?? '';
+  if (last.startsWith(fence) && /^[`~]+$/.test(last)) lines.pop();
+  return lines
+    .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
+    .join('\n')
+    .trimEnd();
+}
+
 /**
- * Strip citation markers like [1], [2] etc. and remove markdown formatting.
+ * Strip citation markers like [1], [2] etc. and remove markdown formatting; code keeps its text as it is.
+ * `isCitation` says which numbers are citations: without it, every one outside code.
  * Returns plain text suitable for clipboard copy.
  */
-export function stripMarkdownAndCitations(text: string): string {
-  return text
-    // Remove citation markers e.g. [1], [2]
-    .replace(/\s*\[\d+\]/g, '')
-    // Remove heading markers
-    .replace(/^#{1,6}\s+/gm, '')
-    // Remove bold/italic markers
-    .replace(/\*{1,3}(.*?)\*{1,3}/g, '$1')
-    // Remove inline code backticks
-    .replace(/`([^`]+)`/g, '$1')
-    // Remove links, keep text
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    // Remove horizontal rules
-    .replace(/^---+$/gm, '')
-    // Collapse multiple newlines
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+export function stripMarkdownAndCitations(text: string, isCitation: (n: number) => boolean = () => true): string {
+  const strip = (words: string) =>
+    words
+      // Remove citation markers e.g. [1], [2], with the link a stored answer gives them
+      .replace(/\s*\[{1,2}(\d+)\]{1,2}(?:\((?:[^()\n]|\([^()\n]*\))*\))?/g, (marker, n: string) =>
+        isCitation(Number(n)) ? '' : marker,
+      )
+      // Remove heading markers
+      .replace(/^#{1,6}\s+/gm, '')
+      // Remove bold/italic markers, one inside the other too; a star with a space beside it is a sum's
+      .replace(/(\*{1,3})(?=\S)(.*?\S)\1/g, '$2')
+      .replace(/(\*{1,2})(?=\S)(.*?\S)\1/g, '$2')
+      // Remove links, keep text
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      // Remove horizontal rules
+      .replace(/^---+$/gm, '')
+      // Collapse multiple newlines
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  return outsideCode(text, strip, codeText);
 }
 
 /**

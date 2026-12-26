@@ -88,6 +88,7 @@
     "react-pdf-highlighter": "^7.0.0",
     "react-player": "^3.4.0",
     "react-syntax-highlighter": "^16.1.2",
+    "refractor": "^5.0.0",
     "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
     "rehype-sanitize": "^6.0.0",

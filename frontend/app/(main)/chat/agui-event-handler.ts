@@ -72,6 +72,8 @@ export interface AGUIHandlerCheckpoint {
   textBuffer: string;
   /** How much of `textBuffer` the server had tidied; absent in a state saved before this was kept. */
   settledLength?: number;
+  /** Where in the raw text that tidied part ends; absent in a state saved before this was kept. */
+  tidiedUpTo?: number;
   rawTextReceived: number;
   state: AGUIStreamState;
   parts: MessagePart[];
@@ -743,6 +745,10 @@ export function createAGUIEventHandler(
   // How much of `textBuffer` is the server's tidied answer; the rest is raw text streamed since.
   let settledLength = resume?.settledLength ?? 0;
   let rawTextReceived = resume?.rawTextReceived ?? 0;
+  // Where in the raw text that tidied answer ends. It can be ahead of the raw text: a line of code is sent once it is whole.
+  let tidiedUpTo = resume?.tidiedUpTo ?? 0;
+  // The answer's words are still coming; after a reload, once the next ones do.
+  let writing = false;
   let awaitingRetryAfterDiscard = false;
   let state: AGUIStreamState = resume
     ? { ...resume.state }
@@ -768,9 +774,18 @@ export function createAGUIEventHandler(
    * each citation once the server has numbered it.
    */
   const shownText = (): string => settledAnswerText(textBuffer, settledLength);
-  const resetText = (text = '') => {
+  const resetText = (text = '', upTo = 0) => {
     textBuffer = text;
     settledLength = text.length;
+    tidiedUpTo = upTo;
+  };
+  /** What of the next raw words is not on the screen: those the tidied answer was ahead with stand there already. */
+  const notShownYet = (delta: string, points: readonly string[]): string => {
+    const ahead = tidiedUpTo - rawTextReceived;
+    if (ahead <= 0) return delta;
+    const known = Math.min(ahead, points.length);
+    const shown = Array.from(textBuffer.slice(-2 * ahead)).slice(-ahead, known - ahead || undefined);
+    return shown.join('') === points.slice(0, known).join('') ? points.slice(known).join('') : delta;
   };
 
   const handle = (event: SSEEvent) => {
@@ -851,9 +866,11 @@ export function createAGUIEventHandler(
         if (!delta) break;
         const runId = typeof data?.runId === 'string' ? data.runId : undefined;
         if (partsBuilder.isRootRun(runId)) {
-          textBuffer += delta;
           // In code points, as the server counts `rawLength`: an emoji is two UTF-16 units but one character there.
-          rawTextReceived += Array.from(delta).length;
+          const points = Array.from(delta);
+          textBuffer += notShownYet(delta, points);
+          rawTextReceived += points.length;
+          writing = true;
           callbacks.onChunk?.({ chunk: delta, accumulated: shownText(), citations: state.citations });
         }
         if (data) partsBuilder.handleTextContent(data);
@@ -876,6 +893,7 @@ export function createAGUIEventHandler(
         // final answer (RUN_FINISHED follows) — TOOL_CALL_START clears it.
         const runId = typeof data?.runId === 'string' ? data.runId : undefined;
         if (partsBuilder.isRootRun(runId)) {
+          writing = false;
           callbacks.onStatus?.({ status: 'calling_llm', message: thinking() });
         }
         emitParts();
@@ -996,8 +1014,16 @@ export function createAGUIEventHandler(
           state.rawLength > 0
             ? state.rawLength >= rawTextReceived
             : state.normalizedAnswer.length >= textBuffer.length;
-        if (normalizationCurrent) {
-          resetText(state.normalizedAnswer);
+        const copy = state.normalizedAnswer;
+        // Word for word the start of what stands here: it was made before the last words came, whatever the numbers say.
+        // Not where they are level, nor once the words have ended: that one takes something back (the confidence line).
+        const behind =
+          writing && state.rawLength !== rawTextReceived && copy.length < textBuffer.length && textBuffer.startsWith(copy);
+        if (normalizationCurrent && !behind) {
+          // The two numbers part where the relay takes something out (a tag, a Windows line end). Where the copy goes on
+          // from what stands here, its own words say how far ahead it is, beside those it was ahead with already.
+          const more = copy.startsWith(textBuffer) ? Math.max(0, tidiedUpTo - rawTextReceived) + Array.from(copy.slice(textBuffer.length)).length : null;
+          resetText(copy, more === null ? state.rawLength : rawTextReceived + more);
         }
         callbacks.onChunk?.({
           chunk: '',
@@ -1239,6 +1265,7 @@ export function createAGUIEventHandler(
     checkpoint: (): AGUIHandlerCheckpoint => ({
       textBuffer,
       settledLength,
+      tidiedUpTo,
       rawTextReceived,
       state: { ...state },
       endedRootMessageId,

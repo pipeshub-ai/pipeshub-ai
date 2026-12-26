@@ -147,9 +147,11 @@ vi.mock('../share-adapter', () => ({
   toChatSharedMembers: (sharedWith: unknown) => getSharedMembers(sharedWith),
 }));
 vi.mock('@/app/components/share', () => ({
-  ShareSidebar: ({ open, initialSearch }: { open: boolean; initialSearch?: string }) =>
+  ShareSidebar: ({ open, initialSearch, onShareSuccess }: { open: boolean; initialSearch?: string; onShareSuccess?: () => void }) =>
     open ? (
-      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''} />
+      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''}>
+        <button type="button" onClick={onShareSuccess}>Add people</button>
+      </div>
     ) : null,
   ShareHeaderGroup: ({ members, onShareClick }: { members: { name: string }[]; onShareClick: () => void }) => (
     <div>
@@ -394,6 +396,31 @@ describe('Chat page — new chat', () => {
     expect(screen.getByText('Hey, Asha Rao 👋')).toBeTruthy();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('the box a person types in is the same one when the chat gets its list: nothing typed is lost, nor the focus', () => {
+    renderPage();
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message composer' });
+    box.focus();
+    box.value = 'please b';
+
+    // The first question went out while they type on: the greeting gives way to the list.
+    act(() => {
+      const store = useChatStore.getState();
+      const slotId = store.createSlot(null);
+      store.updateSlot(slotId, {
+        isInitialized: true,
+        messages: [{ id: 'q1', role: 'user', content: [{ type: 'text', text: 'What do we eat?' }] }] as never,
+      });
+      store.setActiveSlot(slotId);
+    });
+
+    expect(screen.getByText('What do we eat?')).toBeTruthy();
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+    const docked = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message composer' });
+    expect(docked).toBe(box);
+    expect(docked.value).toBe('please b');
+    expect(document.activeElement).toBe(docked);
   });
 
   it('a workspace still being set up shows the setup chat in place of the greeting, its question above the composer', () => {
@@ -1122,6 +1149,36 @@ describe('Chat page — opening a conversation', () => {
     });
   });
 
+  it("an extension's empty state gives way to its list in the middle of a word: the box stays, with its text and focus", async () => {
+    const { chatSlots } = await import('@/config');
+    let empty = true;
+    const emptyState = vi.spyOn(chatSlots, 'useEmptyState').mockImplementation(() => (empty ? <p>Nobody wrote yet</p> : null));
+    try {
+      fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, messages: [] }));
+      renderPage('conversationId=conv-1');
+      await screen.findByText('Nobody wrote yet');
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message composer' });
+      box.focus();
+      box.value = 'please b';
+
+      empty = false;
+      act(() => {
+        const { activeSlotId, updateSlot } = useChatStore.getState();
+        updateSlot(activeSlotId as string, {
+          messages: [{ id: 'n1', role: 'user', content: [{ type: 'text', text: 'I start: who comes?' }] }] as never,
+        });
+      });
+
+      expect(screen.getByText('I start: who comes?')).toBeTruthy();
+      expect(screen.queryByText('Nobody wrote yet')).toBeNull();
+      expect(screen.getByRole('textbox', { name: 'Message composer' })).toBe(box);
+      expect(box.value).toBe('please b');
+      expect(document.activeElement).toBe(box);
+    } finally {
+      emptyState.mockRestore();
+    }
+  });
+
   it('lets the owner see who it is shared with and open sharing', async () => {
     const sharedWith = [{ userId: 'u2', accessLevel: 'read', _id: 's1' }];
     fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, sharedWith }));
@@ -1139,6 +1196,56 @@ describe('Chat page — opening a conversation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Share' }));
     expect(screen.getByRole('dialog', { name: 'Share conversation' })).toBeTruthy();
+  });
+
+  describe('another chat shown while Share is open, as Back does on a phone', () => {
+    const goTo = async (view: ReturnType<typeof renderPage>, id: string) => {
+      searchParams = new URLSearchParams(`conversationId=${id}`);
+      view.rerender(<Theme><ChatPage /></Theme>);
+      await waitFor(() => {
+        const { slots, activeSlotId } = useChatStore.getState();
+        expect(slots[activeSlotId ?? '']?.convId).toBe(id);
+      });
+    };
+    const openShare = async () => fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    const panel = () => screen.queryByRole('dialog', { name: 'Share conversation' });
+
+    beforeEach(() => {
+      fetchConversation.mockImplementation(async (id: string) => {
+        const detail = conversationDetail({ isOwner: true });
+        return { ...detail, conversation: { ...detail.conversation, id, title: id } };
+      });
+    });
+
+    it('closes the panel: what is added next would go to the other chat', async () => {
+      const view = renderPage('conversationId=conv-secret');
+      await screen.findByRole('button', { name: 'Share' });
+      await goTo(view, 'conv-party');
+      await openShare();
+      expect(panel()).toBeTruthy();
+
+      await goTo(view, 'conv-secret');
+      expect(panel()).toBeNull();
+      // Nor does it open by itself on return.
+      await goTo(view, 'conv-party');
+      expect(panel()).toBeNull();
+      await openShare();
+      expect(panel()).toBeTruthy();
+    });
+
+    it('a share that is through only then puts nobody in the header of the other chat', async () => {
+      const view = renderPage('conversationId=conv-party');
+      await openShare();
+      let answered!: () => void;
+      getSharedMembers.mockReturnValueOnce(
+        new Promise((resolve) => (answered = () => resolve([{ id: 'u2', name: 'Ben Cho', isOwner: false, type: 'user', avatarUrl: '' }]))),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Add people' }));
+
+      await goTo(view, 'conv-secret');
+      await act(async () => answered());
+      expect(screen.queryByText('Ben Cho')).toBeNull();
+    });
   });
 
   it('PR1-DK-1: no "Continue privately" while the server says the deployment cannot serve it', async () => {

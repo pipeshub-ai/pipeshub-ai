@@ -274,6 +274,21 @@ describe('useComposerDraft — moving between conversations', () => {
     expect(stored(KEY_NEW)).toBeNull();
   });
 
+  it('keeps the text of one agent’s new chat out of another’s, which shows its own', () => {
+    const KEY_AGENT_A = 'pipeshub-chat-draft:u1:agent-a:new';
+    const KEY_AGENT_B = 'pipeshub-chat-draft:u1:agent-b:new';
+    saveDraft(KEY_AGENT_B, 'for agent b');
+    // Neither chat has a thread yet.
+    const { rerender } = render(<Harness draftKey={KEY_AGENT_A} slotId={null} />);
+    type('for agent a');
+
+    rerender(<Harness draftKey={KEY_AGENT_B} slotId={null} />);
+
+    expect(box().value).toBe('for agent b');
+    expect(loadDraft(KEY_AGENT_A)).toBe('for agent a');
+    expect(loadDraft(KEY_AGENT_B)).toBe('for agent b');
+  });
+
   it('leaves no draft behind on the new-chat key once the chat has an id', () => {
     saveDraft(KEY_NEW, 'stale');
     const { rerender } = render(<Harness draftKey={KEY_NEW} slotId="s1" />);

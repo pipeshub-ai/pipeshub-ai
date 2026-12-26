@@ -344,6 +344,22 @@ describe('MessageList — what the reader sees', () => {
     expect(screen.getByRole('status').getAttribute('data-size')).toBe('32');
   });
 
+  it('draws older messages from the place they are let in to, and all of them in the end', () => {
+    thread.messages = [user('u0', 'What about lunch?'), assistant('a0', 'It is covered.'), ...TWO_TURNS];
+    const slotId = openConversation('conv-1', {
+      messagePagination: { currentPage: 1, hasOlderMessages: true, isLoadingOlder: true },
+      drawnFrom: TWO_TURNS[0].id,
+    });
+
+    render(<MessageList />);
+    expect(scroller().querySelectorAll('article')).toHaveLength(2);
+    expect(screen.queryByText('What about lunch?')).toBeNull();
+
+    act(() => useChatStore.getState().updateSlot(slotId, { drawnFrom: undefined }));
+    expect(scroller().querySelectorAll('article')).toHaveLength(3);
+    expect(screen.getAllByText('What about lunch?').length).toBeGreaterThan(0);
+  });
+
   it('gives the live answer only to the question being answered', () => {
     thread.messages = [
       ...TWO_TURNS,
@@ -910,6 +926,90 @@ describe('MessageList — scrolling', () => {
       useChatStore.getState().updateSlot(slotId, { streamingContent: 'Part one. Part two. Part three' });
     });
     expect(scroller().scrollTop).toBe(2600 - 500);
+  });
+
+  describe('a small step up from the end of an answer being written', () => {
+    /** An answer followed to its end, and the end of its text one more word on. */
+    const followed = () => {
+      thread.messages = [user('u1', 'Summarise the policy'), assistant('a1', '')];
+      geometry.rowTop = { 'Summarise the policy': 0 };
+      geometry.rowHeight = { 'Summarise the policy': 900 };
+      const slotId = openConversation('conv-1', { isStreaming: true, streamingQuestion: 'Summarise the policy', streamingContent: 'Part one' });
+      render(<MessageList />);
+      settle();
+      expect(scroller().scrollTop).toBe(1500);
+      let words = 'Part one';
+      return (height = geometry.contentHeight + 22) =>
+        act(() => {
+          geometry.contentHeight = height;
+          words += ' more';
+          useChatStore.getState().updateSlot(slotId, { streamingContent: words });
+        });
+    };
+    const scrollTo = (top: number) => {
+      scroller().scrollTop = top;
+      fireEvent.scroll(scroller());
+    };
+
+    it('leaves the end at once: a pixel of a slow trackpad, of a finger, or of a key', () => {
+      const write = followed();
+      scrollTo(1500);
+      fireEvent.wheel(scroller(), { deltaY: -1 });
+      scrollTo(1499);
+      write();
+      write();
+      expect(scroller().scrollTop).toBe(1499);
+    });
+
+    it('and is followed again once the reader is back at the end', () => {
+      const write = followed();
+      scrollTo(1500);
+      scrollTo(1499);
+      write();
+      scrollTo(geometry.contentHeight - 500);
+      settle();
+      write();
+      expect(scroller().scrollTop).toBe(geometry.contentHeight - 500);
+    });
+
+    it('is not the end springing back after a flick past it, as Safari does', () => {
+      const write = followed();
+      scrollTo(1500);
+      scrollTo(1499);
+      write(2022);
+      // Back down to the end with a flick: past it, and back.
+      for (const top of [1522, 1552, 1540, 1522]) scrollTo(top);
+      settle();
+      write(2044);
+      expect(scroller().scrollTop).toBe(1544);
+    });
+
+    it('is not a line that comes in and goes again within one frame', async () => {
+      const write = followed();
+      scrollTo(1500);
+      write(2022);
+      expect(scroller().scrollTop).toBe(1522);
+      // The text gets shorter (a link closes, a table's columns settle), and the browser pulls the view up with it.
+      geometry.contentHeight = 2012;
+      scroller().scrollTop = 1512;
+      write(2012);
+      // It tells of the scroll in the next frame.
+      await Promise.resolve();
+      await Promise.resolve();
+      fireEvent.scroll(scroller());
+      write(2044);
+      expect(scroller().scrollTop).toBe(1544);
+    });
+
+    it('is not what the list getting shorter does to the view', () => {
+      const write = followed();
+      scrollTo(1500);
+      // A step folded away: the browser pulls the view up with the end.
+      geometry.contentHeight = 1900;
+      scrollTo(1400);
+      write(1940);
+      expect(scroller().scrollTop).toBe(1440);
+    });
   });
 
   it("keeps a chat's first question where it rests while its answer streams (no 16px slide under the column padding)", () => {

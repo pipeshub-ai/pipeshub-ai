@@ -4,6 +4,7 @@ import useSWR from 'swr';
 
 import { apiClient } from '@/lib/api';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
+import { usePageSettled } from '@/lib/utils/page-opening';
 
 interface SpeechCapabilitySummary {
   provider: string;
@@ -85,10 +86,15 @@ const CHECK_RETRY = {
  * breaking the mic / speaker button. It is not the same as "unconfigured":
  * `checkFailed` says the answer is unknown, for the UI that must not then tell
  * the user to configure a model.
+ *
+ * It only picks what plays or listens once a button is pressed, so a page that
+ * opens asks once it has settled. `shown`: a button looks different until it is
+ * known (a browser that cannot listen by itself), so it is asked at once.
  */
-export function useChatSpeechConfig(): ChatSpeechConfig {
+export function useChatSpeechConfig({ shown = false }: { shown?: boolean } = {}): ChatSpeechConfig {
+  const settled = usePageSettled();
   const { data, error, isLoading } = useSWR<SpeechCapabilitiesResponse>(
-    CAPABILITIES_KEY,
+    shown || settled ? CAPABILITIES_KEY : null,
     silentCapabilitiesFetcher,
     { ...SWR_POLICY.sessionStable, ...CHECK_RETRY },
   );

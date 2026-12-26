@@ -7,6 +7,7 @@ import {
   QUESTION_CHAR_LIMIT,
   EXPANDED_MAX_HEIGHT_PX,
 } from '../expandable-user-query';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { formatQuotedSelection } from '@/chat/utils/quoted-selection';
 import '@/lib/__tests__/test-i18n';
 
@@ -264,6 +265,16 @@ describe('ExpandableUserQuery', () => {
     renderQuery({ question: q });
     // In the heading: "Save as command" beside it is a link too.
     expect(within(screen.getByTestId('user-query-heading')).getByRole('link').getAttribute('href')).toBe(url);
+  });
+
+  it('offers "Save as command" only where typing / calls one', () => {
+    for (const harnessOn of [false, true]) {
+      useFeatureFlagsStore.setState({ agentHarness: { harnessOn } as never });
+      const view = renderQuery({ question: 'Write the weekly report', messageId: 'msg-1' });
+      expect(screen.queryAllByRole('link', { name: 'Save as command' })).toHaveLength(harnessOn ? 1 : 0);
+      view.unmount();
+    }
+    useFeatureFlagsStore.setState({ agentHarness: null });
   });
 
   it('copies the original URL, not its short label', () => {

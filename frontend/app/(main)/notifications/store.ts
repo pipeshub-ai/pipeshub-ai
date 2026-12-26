@@ -49,7 +49,7 @@ interface NotificationState {
   unreadCount: number;
   readCount: number;
   archivedCount: number;
-  /** The counts above have been read from the server; until then 0 says nothing. */
+  /** What is unread is known from the server (its counts, or a page of all of it); until then 0 says nothing. */
   statsLoaded: boolean;
   cursor: string | null;
   hasMore: boolean;
@@ -62,6 +62,8 @@ interface NotificationState {
   setListFilter: (filter: NotificationListFilter) => void;
   setInitialPage: (response: NotificationListResponse) => void;
   setStats: (stats: NotificationStatsResponse) => void;
+  /** `rows` is everything the server has unread: with what came live since, that is the count. */
+  setAllUnread: (rows: readonly NotificationListItem[]) => void;
   appendPage: (response: NotificationListResponse) => void;
   loadMore: () => Promise<void>;
   ensureBackfill: () => Promise<void>;
@@ -131,6 +133,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       archivedCount: stats.archivedCount,
       statsLoaded: true,
     }),
+
+  setAllUnread: (rows) =>
+    set((state) => ({
+      unreadCount: new Set([...rows, ...state.notifications].flatMap((n) => (n.status === 'unread' ? [n._id] : []))).size,
+      statsLoaded: true,
+    })),
 
   appendPage: (response) =>
     set((state) => ({

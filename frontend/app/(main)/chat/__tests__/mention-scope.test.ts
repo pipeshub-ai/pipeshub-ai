@@ -33,6 +33,7 @@ vi.mock('@/lib/api', () => ({
 }));
 
 const { useChatStore } = await import('../store');
+const { chatExtension } = await import('@/config');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
 const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 const { queueSend, queueOf } = await import('../utils/queued-send');
@@ -116,6 +117,17 @@ describe('a source both picked for the chat and named with @', () => {
     const next = reopenAfter(asked?.appliedFilters);
     expect(next?.filters.apps).toEqual(['a1']);
     expect(next?.filters.records ?? []).toEqual([]);
+  });
+
+  it('is not kept for the chat when it was picked for that message alone', () => {
+    const picked = vi.spyOn(chatExtension.send, 'pickedForMessage').mockReturnValue(new Set(['a1']));
+    const slotId = useChatStore.getState().createSlot(null);
+    const asked = buildStreamChatRequestForSlot(slotId, 'q', question(['a1']));
+    expect(picked).toHaveBeenCalledWith(slotId);
+    expect(asked?.filters.apps).toEqual(['a1']);
+    expect(asked?.appliedFilters?.apps[0]).toMatchObject({ mentioned: true, picked: false });
+    expect(reopenAfter(asked?.appliedFilters)?.filters.apps).toEqual([]);
+    picked.mockRestore();
   });
 
   it('stays so when the question is sent again', () => {

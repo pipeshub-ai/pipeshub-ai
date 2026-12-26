@@ -187,6 +187,33 @@ describe('useNotificationSocket', () => {
       expect(onStartMock).toHaveBeenCalledTimes(2);
     });
 
+    it('the first connect asks for no counts when its page is all there is unread: that is the count, live ones included', async () => {
+      useNotificationStore.setState({ unreadCount: 0, statsLoaded: false });
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      let answer: (rows: NotificationListItem[]) => void = () => {};
+      listMock.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = (notifications) => resolve({ notifications, cursor: null, hasMore: false }))),
+      );
+      const connected = connectEvent();
+      socketHandlers.get('newNotification')?.(row('live', '2026-10-22T14:00:00.000Z'));
+      answer([row('b', '2026-10-22T13:30:00.000Z'), row('a', '2026-10-22T13:00:00.000Z')]);
+      await connected;
+      expect(getStatsMock).not.toHaveBeenCalled();
+      expect(useNotificationStore.getState()).toMatchObject({ unreadCount: 3, statsLoaded: true });
+    });
+
+    it('asks for them when more is unread than the page holds', async () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      getStatsMock.mockResolvedValueOnce({ unreadCount: 57, readCount: 0, archivedCount: 0 });
+      listMock.mockResolvedValueOnce({ notifications: [row('a', '2026-10-22T13:00:00.000Z')], cursor: 'next' as never, hasMore: true });
+      await connectEvent();
+      expect(useNotificationStore.getState().unreadCount).toBe(57);
+    });
+
     it('a row that already came live is not handed on again', async () => {
       renderHook(() => {
         useNotificationSocket();

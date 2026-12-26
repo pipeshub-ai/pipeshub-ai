@@ -1,19 +1,18 @@
 'use client';
 
 import { useEffect, useMemo, useRef } from 'react';
-import type { ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore } from '../../store';
 import type { ChatCollectionAttachment } from '../../types';
+import { useDrawnMessages } from '../../utils/older-rows';
 import { buildMessagePairs, keepUnchangedPairs, type MessagePair } from '../message-area/message-pairs';
 import { emptyCitationMaps } from '../message-area/response-tabs/citations';
 
-const NO_MESSAGES: ThreadMessageLike[] = [];
 const NO_COLLECTIONS: ChatCollectionAttachment[] = [];
 const EMPTY_CITATION_MAPS = emptyCitationMaps();
 
 /** A chat slot's turns (question and answer), as the column beside the chat reads them. */
 export function useSlotPairs(slotId: string | null | undefined): MessagePair[] {
-  const messages = useChatStore((s) => (slotId ? s.slots[slotId]?.messages : undefined) ?? NO_MESSAGES);
+  const messages = useDrawnMessages(slotId);
   const isStreaming = useChatStore((s) => (slotId ? s.slots[slotId]?.isStreaming : undefined) ?? false);
   const streamingQuestion = useChatStore((s) => (slotId ? s.slots[slotId]?.streamingQuestion : undefined) ?? '');
   const pendingCollections = useChatStore((s) => (slotId ? s.slots[slotId]?.pendingCollections : undefined) ?? NO_COLLECTIONS);
