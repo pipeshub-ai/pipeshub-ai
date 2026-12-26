@@ -11,6 +11,8 @@ import sinon from 'sinon';
 import {
   ORG_JOB_WITHOUT_STEPS_WAIT_MS,
   PrincipalErasureRunner,
+  LIVE_ACCOUNT_LIMIT_MS,
+  LIVE_ACCOUNT_RECHECK_MS,
   UNSENT_SETTLE_MS,
   type OrgErasureSteps,
 } from '../../../src/modules/agent-harness/application/principal-erasure';
@@ -188,7 +190,7 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 function fullWorld(
   job: PrincipalErasureJob,
   carriedBy: (orgId: string, ids: readonly string[], ownerOf?: ReadonlyMap<string, string>) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
-  options: { workspaces?: boolean } = {},
+  options: { workspaces?: boolean; isMember?: (orgId: string, userId: string) => Promise<boolean> } = {},
 ) {
   let stored: PrincipalErasureJob | null = { ...job };
   const info = sinon.stub();
@@ -214,6 +216,7 @@ function fullWorld(
     jobs,
     orgSteps: null,
     recorder: { ownerChanged: record('ownerChanged') },
+    members: { isMember: record('isMember', options.isMember ?? (() => Promise.resolve(false))) },
     unsent: {
       uploads: {
         unsent: record('unsent', (_org: unknown, _before: unknown, _limit: unknown, after: unknown) =>
@@ -324,6 +327,67 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
   });
 
+  const personalData = (w: ReturnType<typeof fullWorld>) =>
+    ['eraseAttachments', 'eraseUserCp', 'eraseUserCosts', 'eraseUserEngineChoices'].flatMap((name) => w.named(name));
+
+  it('an account restored during the wait keeps its files, access, costs and choices, and the job ends', async () => {
+    let restored = false;
+    const w = fullWorld(
+      uploadsJob({
+        step: 'journal_transfers',
+        requestedAt: NOW,
+        transfers: [{ sessionId: 's-shared', to: 'admin-1' }],
+      }),
+      undefined,
+      { isMember: () => Promise.resolve(restored) },
+    );
+    await w.runner.tick(NOW);
+    // The conversations that moved are the admin's: that work is done whatever happens to the account.
+    expect(w.named('ownerChanged')).to.have.length(1);
+    expect(w.named('reopenRetired')).to.have.length(1);
+    restored = true;
+    await w.runner.tick(NOW + UNSENT_SETTLE_MS);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.named('isMember')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
+    await w.runner.tick(NOW + LIVE_ACCOUNT_LIMIT_MS);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('an account still live when the wait ends may yet be marked deleted: the job looks again, and then erases', async () => {
+    let live = true;
+    const w = fullWorld(uploadsJob(), undefined, { isMember: () => Promise.resolve(live) });
+    await w.runner.tick(NOW);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 0, nextAttemptAt: NOW + LIVE_ACCOUNT_RECHECK_MS });
+    live = false;
+    await w.runner.tick(NOW + LIVE_ACCOUNT_RECHECK_MS);
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
+    expect(w.named('eraseUserCp')).to.have.length(1);
+    expect(w.stored()).to.equal(null);
+  });
+
+  for (const step of ['control_plane', 'cost_ledger', 'engine_choices'] as const)
+    it(`an account restored while the job waits at ${step} loses nothing more`, async () => {
+      const w = fullWorld(uploadsJob({ step, requestedAt: NOW - LIVE_ACCOUNT_LIMIT_MS }), undefined, { isMember: () => Promise.resolve(true) });
+      await w.runner.tick(NOW);
+      expect(personalData(w)).to.deep.equal([]);
+      expect(w.stored()).to.equal(null);
+    });
+
+  it('erases nothing while the account can not be looked up, and tries the step again', async () => {
+    const w = fullWorld(uploadsJob(), undefined, { isMember: () => Promise.reject(new TypeError('down')) });
+    await w.runner.tick(NOW);
+    expect(personalData(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 1 });
+  });
+
+  it('the account is looked up only after the wait: the job is written before the deletion ends', async () => {
+    const w = fullWorld(uploadsJob({ requestedAt: NOW }), undefined, { isMember: () => Promise.resolve(true) });
+    await w.runner.tick(NOW);
+    expect(w.named('isMember')).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', nextAttemptAt: NOW + UNSENT_SETTLE_MS });
+  });
 });
 
 describe('a step that fails after writing part of its progress keeps that progress', () => {

@@ -15029,6 +15029,7 @@
       "engineChoices": "fake:codingEnginePreferences",
       "jobs": "MongoPrincipalErasureJobs",
       "logger": "fake:logger",
+      "members": "null",
       "orgSteps": "ImmediateOrgErasureSteps",
       "ownerWorkspaces": "WorkspaceService",
       "recorder": "SessionParticipantJournal",
