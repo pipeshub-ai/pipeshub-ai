@@ -1747,7 +1747,9 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 kept.add(email)         # still known, so the next run tries it again
                 log_skipped_part(self.logger, e, f"Could not take the grant off the mailbox of a departed user: {e}")
                 self._sync_health.record(email, e, "departed mailbox")
-        await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {"emails": sorted({*current, *kept})})
+        # Kept by a full sync's preparation, or a grant that could not be taken off would be forgotten there.
+        await self.user_sync_point.update_sync_point(
+            _MAILBOXES_SYNC_POINT_KEY, {"keepOnFullSync": True, "emails": sorted({*current, *kept})})
         await self._remove_earlier_mailboxes(users)
 
     async def _grant_mailbox_to_nobody(self, email: str, external_group_id: str) -> None:

@@ -442,7 +442,9 @@ async def test_an_address_that_cannot_be_settled_does_not_stop_the_others_or_the
     assert "bobs-mail" in ws.records.records
 
 
-async def test_a_departed_users_mailbox_that_failed_is_tried_again_and_stops_nobody(ws: Harness) -> None:
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_departed_users_mailbox_that_failed_is_tried_again_and_stops_nobody(ws: Harness, *, full: bool) -> None:
+    """Also when the next run is a full sync, which starts by deleting sync points."""
     ws.gmail.deliver(ALICE, "alices-mail", sender=OUTSIDER)
     await ws.sync()
     assert ws.records.record_group_permissions[f"mailbox:{ALICE}"]
@@ -461,6 +463,8 @@ async def test_a_departed_users_mailbox_that_failed_is_tried_again_and_stops_nob
     assert "bobs-mail" in ws.records.records
 
     ws.records.on_new_record_groups = write
+    if full:
+        ws.sync_points.prepare_full_sync()
     await ws.sync()
     assert ws.records.record_group_permissions[f"mailbox:{ALICE}"] == []
 
