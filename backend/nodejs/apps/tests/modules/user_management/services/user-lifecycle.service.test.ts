@@ -490,7 +490,7 @@ describe('user lifecycle service', () => {
       const changed = world('upsertMembers');
       await changed.run().catch(() => undefined);
       changed.projects[0]!.members.push(member(A1, 'editor'));
-      expect((await changed.run())[0]).to.deep.equal({ id: 'kb-p1', heirRole: 'WRITER' });
+      expect((await changed.run())![0]).to.deep.equal({ id: 'kb-p1', heirRole: 'WRITER' });
       expect(changed.projects[0]!.members).to.deep.equal([member(A2, 'editor'), member(A1, 'editor')]);
     });
   });
