@@ -16,6 +16,7 @@ import { UserCredentials } from '../../../../src/modules/auth/schema/userCredent
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
+import { MongoGroupRepository } from '../../../../src/libs/repositories/group/mongo';
 import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
 import { MongoCredentialRepository } from '../../../../src/libs/repositories/credential/mongo';
 import { DEFAULT_BRAND, setBrandResolver } from '../../../../src/libs/branding';
@@ -2839,6 +2840,52 @@ describe('UserController', () => {
       expect(tokenRepo.revokeAllForUser.called).to.be.false;
     });
 
+    for (const failing of [false, true]) {
+      it(`with transactions and no chats to hand over, records it in the one that removes the account${failing ? '; when that fails the delete does' : ''}`, async () => {
+        const mockUser = memberRow();
+        sinon.stub(Users, 'findOne').resolves(mockUser as any);
+        stubSteps();
+        // Every unit of work gets its own session, and undoes what a failed one wrote.
+        const sessions: object[] = [];
+        sinon.stub(mongoose, 'startSession').callsFake((async () => {
+          const session = {
+            withTransaction: async (work: () => Promise<unknown>) => {
+              const before = { ...mockUser };
+              try {
+                return await work();
+              } catch (error) {
+                Object.assign(mockUser, before);
+                throw error;
+              }
+            },
+            endSession: async () => undefined,
+          };
+          sessions.push(session);
+          return session;
+        }) as any);
+        mockConfig.rsAvailable = 'true';
+        const failure = new Error('write conflict');
+        const markDeleted = sinon.stub(MongoUserRepository.prototype, 'markDeleted').callsFake(async () => {
+          Object.assign(mockUser, { isDeleted: true, deletedAt: new Date() });
+          return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId) } as any;
+        });
+        const record = sinon.stub(MongoActivityRepository.prototype, 'record').resolves();
+        if (failing) record.rejects(failure);
+
+        await controller.deleteUser(req, res, next);
+
+        expect(record.calledOnce && record.calledAfter(markDeleted)).to.be.true;
+        const [entry, tx] = record.firstCall.args as any[];
+        expect(entry).to.deep.include({ userId: String(mockUser._id), activityType: userActivitiesType.ACCOUNT_DELETED });
+        expect(sessions).to.include(tx.session);
+        expect(markDeleted.firstCall.args[3]).to.equal(tx);
+        expect(mockUser.isDeleted).to.equal(!failing);
+        expect(tokenRepo.revokeAllForUser.called).to.equal(!failing);
+        if (failing) expect(next.firstCall.args[0]).to.equal(failure);
+        else expect(next.called).to.be.false;
+      });
+    }
+
     it('with transactions, records it in the one that removes the account, and lets a failure of it undo both', async () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
@@ -5089,20 +5136,29 @@ describe('UserController', () => {
       expect(end.secondCall.calledBefore(restore.firstCall)).to.be.true;
     });
 
-    for (const failing of [false, true]) {
-      it(`ends what a delete that stopped had left before the person is back${failing ? '; when that fails nobody is' : ''}`, async () => {
+    for (const [what, step] of [
+      ['', ''],
+      ['; when the groups fail nobody is', 'groups'],
+      ['; when the password fails nobody is', 'password'],
+    ]) {
+      it(`ends what a delete that stopped had left before the person is back${what}`, async () => {
         req.body = { emails: ['deleted@test.com', 'off@test.com'], groupIds: [] };
         stubActorAsOrgAdmin();
         sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
         const row = { orgId: req.user.orgId, isDeleted: true, role: 'member' };
+        const gone = { ...row, _id: 'du1', email: 'deleted@test.com', deletedBy: 'admin-1' };
         sinon.stub(Users, 'find').resolves([
-          { ...row, _id: 'du1', email: 'deleted@test.com', deletedBy: 'admin-1' },
+          gone,
           // Removed another way: may come back whole.
           { ...row, _id: 'du2', email: 'off@test.com' },
         ] as any);
+        sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(gone as any);
+        sinon.stub(MongoUserRepository.prototype, 'holdRemoved').resolves({});
         sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+        const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
         const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
-        if (failing) clear.rejects(new Error('mongo timeout'));
+        if (step === 'groups') leave.rejects(new Error('mongo timeout'));
+        if (step === 'password') clear.rejects(new Error('mongo timeout'));
         const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
         sinon.stub(UserGroups, 'updateMany').resolves({} as any);
         sinon.stub(UserGroups, 'updateOne').resolves({} as any);
@@ -5110,12 +5166,32 @@ describe('UserController', () => {
 
         await controller.addManyUsers(req, res, next);
 
-        expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(['du1']);
-        expect(clear.args).to.deep.equal([['du1', 'deleted@test.com']]);
-        expect(restore.called).to.equal(!failing);
-        if (!failing) expect(clear.calledBefore(restore)).to.be.true;
+        expect(leave.args.map((args) => args.slice(0, 2))).to.deep.equal([[req.user.orgId, 'du1']]);
+        expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(step === 'groups' ? [] : ['du1']);
+        expect(clear.args).to.deep.equal(step === 'groups' ? [] : [['du1', 'deleted@test.com']]);
+        expect(restore.called).to.equal(!step);
+        if (!step) expect(leave.calledBefore(restore) && clear.calledBefore(restore)).to.be.true;
       });
     }
+
+    it('takes nothing from a person another invite has brought back meanwhile', async () => {
+      req.body = { emails: ['deleted@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const gone = { _id: 'du1', orgId: req.user.orgId, email: 'deleted@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      sinon.stub(Users, 'find').resolves([gone] as any);
+      sinon.stub(MongoUserRepository.prototype, 'getAny').resolves({ ...gone, isDeleted: false } as any);
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
+      const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
+      sinon.stub(Users, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(leave.called || clear.called || tokenRepo.revokeAllForUser.called).to.be.false;
+    });
 
     it('restores nothing when the restore cannot be recorded', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };

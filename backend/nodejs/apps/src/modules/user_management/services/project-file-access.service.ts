@@ -60,9 +60,11 @@ export class ProjectFileAccessService {
       const owned = await ownedProjects(orgId, userId);
       // Read after the owned ones: a project handed over meanwhile is then in one of the two.
       const account = await getUserRepository().getAny(orgId, userId);
-      const handedOver = account?.isDeleted
-        ? (account.purge?.handedOverProjects ?? [])
-        : [];
+      // Also while a restore is open: the projects may still be the heir's.
+      const handedOver =
+        account?.isDeleted || account?.purge?.restoredAt !== undefined
+          ? (account.purge?.handedOverProjects ?? [])
+          : [];
       if (handedOver.length === 0) return owned;
       return [
         ...owned,
@@ -139,6 +141,7 @@ export class ProjectFileAccessService {
           return true;
         }
         // They left a project or have another role there since it was read: that goes again, and what is given now comes.
+        // Not seen: somebody being taken out of a project right now, whose access goes before the list is saved.
         const now = await this.givenNow(orgId, userId);
         const same = (id: string): boolean => now.get(id) === given.get(id);
         if (back.every(({ id }) => same(id))) return true;

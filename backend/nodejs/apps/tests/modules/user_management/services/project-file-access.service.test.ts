@@ -83,10 +83,15 @@ describe('ProjectFileAccessService', () => {
     await ProjectFileAccessService.endForRemoval(config, ORG, U);
     expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-moved'], restore: false });
 
+    // The restore is not finished: they may still be with the heir.
+    account = { isDeleted: false, purge: { heirUserId: HEIR, handedOverProjects: ['moved'], restoredAt: 7 } };
+    await ProjectFileAccessService.endForRemoval(config, ORG, U);
+    expect(JSON.parse(calls[1]!.body).keep).to.deep.equal(['kb-moved']);
+
     // Of an earlier removal: the person is back, and what the heir still has is not theirs.
     account = { isDeleted: false, purge: { heirUserId: HEIR, handedOverProjects: ['moved'] } };
     await ProjectFileAccessService.endForRemoval(config, ORG, U);
-    expect(JSON.parse(calls[1]!.body).keep).to.deep.equal([]);
+    expect(JSON.parse(calls[2]!.body).keep).to.deep.equal([]);
   });
 
   it('a project handed over while the removal reads what they own is kept', async () => {

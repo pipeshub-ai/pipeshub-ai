@@ -184,6 +184,7 @@ import {
   projectCollections,
   removedByDelete,
   type RemovalStep,
+  endEarlierAccess,
   revokeUserAccess,
   revokeUserSessions,
   runRemovalSteps,
@@ -2306,16 +2307,18 @@ export class UserController {
                 removal,
                 atomic ? record : undefined,
               )
-            : createUnitOfWork(atomic).run(async (tx) => {
-                const gone = await getUserRepository().markDeleted(
-                  orgId,
-                  userId,
-                  removal,
-                  tx,
-                );
-                if (gone && atomic) await record(tx);
-                return gone;
-              });
+            : createUnitOfWork(this.config.rsAvailable === 'true').run(
+                async (tx) => {
+                  const gone = await getUserRepository().markDeleted(
+                    orgId,
+                    userId,
+                    removal,
+                    tx,
+                  );
+                  if (gone && atomic) await record(tx);
+                  return gone;
+                },
+              );
         },
       );
       auditUserChange('user.delete', userId);
@@ -3060,13 +3063,7 @@ export class UserController {
         readAt,
       );
       // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones.
-      if (removedByDelete(removed)) {
-        await revokeUserAccess(orgId, removed._id);
-        await getCredentialRepository().clearPassword(
-          removed._id,
-          removed.email,
-        );
-      }
+      await endEarlierAccess(removed, this.config.rsAvailable === 'true');
     }
 
     if (deletedUsers.length > 0) {

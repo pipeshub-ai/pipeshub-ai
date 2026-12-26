@@ -3,6 +3,7 @@ import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { withCause } from '../../../libs/errors/base.error';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import {
   createUnitOfWork,
@@ -243,6 +244,24 @@ export async function leaveGroups(
     return removed;
   });
   if (!left) throw new RemovedNoLongerError();
+}
+
+/**
+ * Before an account a delete removed comes back: its groups, tokens and password end again, as a delete that stopped may
+ * not have come to them. The project memberships stay, with the projects' own lists. `account` is as it was read; one
+ * that is live by now is left alone. Any failure keeps the account from coming back.
+ */
+export async function endEarlierAccess(
+  account: UserDto,
+  rsAvailable: boolean,
+): Promise<void> {
+  if (!removedByDelete(account)) return;
+  const { orgId, _id: userId, email } = account;
+  const now = await getUserRepository().getAny(orgId, userId);
+  if (!now?.isDeleted) return;
+  await leaveGroups(now, rsAvailable);
+  await revokeUserAccess(orgId, userId);
+  await getCredentialRepository().clearPassword(userId, email);
 }
 
 /** Takes a removed account out of its projects, in one transaction with the check that it is still removed, as above. */
