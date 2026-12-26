@@ -4798,6 +4798,31 @@
       }
     },
     {
+      "name": "archived content, which no source marks yet",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "field": "content_state",
+            "in": [
+              "archived"
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "not_offered",
+        "path": "queries.q.where[0].field"
+      }
+    },
+    {
       "name": "an amount that is missing",
       "form": "draft",
       "base": "draft",
