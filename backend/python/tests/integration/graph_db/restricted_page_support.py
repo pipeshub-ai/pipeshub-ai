@@ -302,7 +302,7 @@ async def _same_without(store: Store, flt: dict[str, Any], with_kw: dict[str, An
 
 
 async def check_entity_match_on_an_unreadable_page_changes_nothing(store: Store, which: str) -> None:
-    """The entity filter matches only the restricted page: neither the answer nor its message may tell (R28-1). Then the
+    """The entity filter matches only the restricted page: neither the answer nor its message may tell. Then the
     readable page mentions it too, and is the one hit in both worlds."""
     flt = {**FILTERS[which], "entityFilters": {"entityIds": [FALCON]}}
     got, without = await _same_without(store, flt, {"restricted_mentions": True}, {"restricted": False})
@@ -317,7 +317,7 @@ async def check_entity_match_on_an_unreadable_page_changes_nothing(store: Store,
 
 async def check_only_unreadable_records_answer_as_none(store: Store, which: str) -> None:
     """Every record in the reader's range is one they cannot open: the answer, its status and its HTTP code are those
-    of a range that holds nothing (R28-2). The time range leaves only the restricted page."""
+    of a range that holds nothing. The time range leaves only the restricted page."""
     flt = FILTERS[which]
     window = {"source_created_after_ms": 3050}
     got, without = await _same_without(store, flt, {}, {"restricted": False}, time_range=window)
@@ -327,7 +327,7 @@ async def check_only_unreadable_records_answer_as_none(store: Store, which: str)
 
 async def check_too_broad_counts_only_readable_records(store: Store, which: str, monkeypatch: Any) -> None:  # noqa: ANN401
     """With the people filter's bound lowered to one readable match (``RECORD_FILTER_K``) and the entity cap to one, the
-    org-wide records exceed them (the ``elsewhere`` records), so each filter counts inside the reader's scope. The restricted page must not count (R28-3); a second readable
+    org-wide records exceed them (the ``elsewhere`` records), so each filter counts inside the reader's scope. The restricted page must not count; a second readable
     record must (the control: the count still works)."""
     from app.modules.named_entities import graph_ops
     from app.modules.retrieval.entity_filters import TOO_BROAD_MESSAGE
