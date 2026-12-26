@@ -26,6 +26,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.indexing.connector_off_events import indexing_stopped
 from app.utils.user_errors import INDEXING_STOPPED
 
 pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
@@ -784,6 +785,23 @@ class TestUnchangedRecordsAreNotRepublished:
         assert proc.messaging_producer.send_messages.await_count == (0 if status else 1)
         if status:
             assert (record.indexing_status, record.reason) == (status, INDEXING_STOPPED)
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_upload_save_keeps_a_record_stopped_by_hand(self) -> None:
+        existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
+        existing.origin = OriginTypes.UPLOAD
+        existing.reason = INDEXING_STOPPED
+        proc, tx_store = self._proc_with_existing(existing)
+        record = _make_record(origin=OriginTypes.UPLOAD, external_revision_id="rev-1")
+
+        await proc.on_new_records([(record, [])])
+
+        proc.messaging_producer.send_messages.assert_not_awaited()
+        # The row every graph store is given; a None in it deletes the stored reason on Neo4j and PostgreSQL.
+        (saved,) = tx_store.batch_upsert_records.await_args.args[0]
+        row = saved.to_arango_base_record()
+        assert (row["indexingStatus"], row["reason"]) == (ProgressStatus.AUTO_INDEX_OFF.value, INDEXING_STOPPED)
+        assert indexing_stopped({"forceReindex": True}, row)
 
     @pytest.mark.asyncio
     async def test_turning_indexing_on_still_backfills_auto_index_off_records(self):

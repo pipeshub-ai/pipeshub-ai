@@ -4165,6 +4165,9 @@ class DataSourceEntitiesProcessor:
                     # would erase them. They come from this row, the one whose status
                     # decides the skip.
                     self._preserve_indexing_state(record, existing_record)
+                elif keeps_stored_indexing and not reindex_restored:
+                    # The kept status and its reason belong together: an upsert of None would erase it.
+                    record.reason = existing_record.reason
                 record.indexing_status = saved.status
             if not record.weburl:
                 record.weburl = existing_record.weburl
