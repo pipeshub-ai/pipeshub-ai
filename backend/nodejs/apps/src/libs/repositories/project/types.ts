@@ -80,11 +80,14 @@ export interface ProjectRepository {
   /**
    * Writes the patch on the live project; null when there is none. With `expected`, only while each field in it still
    * holds what the caller read, and a ConflictError otherwise: of two saves that read the same lists, one is told.
+   * `bumpAcl` moves the access version (`bumpAclVersion`) in the same write, so neither is stored without the other; a
+   * store that keeps none (`refusesAclVersions`) is not asked for it.
    */
   update(
     id: string,
     patch: ProjectPatch,
     expected?: ProjectPatch,
+    bumpAcl?: boolean,
   ): Promise<ProjectDto | null>;
   /**
    * Pins or unpins the project in one person's own list; atomic, so two people

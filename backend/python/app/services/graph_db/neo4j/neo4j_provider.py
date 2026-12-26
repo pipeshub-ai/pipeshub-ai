@@ -64,6 +64,12 @@ from app.services.graph_db.common.inheritance_walk import (
     read_pages,
     walk_inheritance,
 )
+from app.services.graph_db.common.people_merge import (
+    MERGED_KEY_PREFIX,
+    merged_key,
+    merged_prefix,
+    plan_mark,
+)
 from app.services.graph_db.common.query_shape import (
     check_max_generation_text_inputs,
     clamp_hops,
@@ -306,6 +312,7 @@ from app.services.graph_db.common.utils import (
     EntityCandidateRows,
     PermittedEntityRows,
     agent_refs_by_id,
+    agents_using_by_id,
     build_connector_stats_response,
     check_records_matching_ids,
     check_window_mode,
@@ -454,6 +461,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
     TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
     Neo4jClient,
+    is_constraint_failure,
     is_write_conflict,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
@@ -22026,6 +22034,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first gallery listing. ``user_id`` is the graph user key."""
         try:
@@ -22065,8 +22075,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 + '\n            RETURN coalesce(perm.role = "OWNER", false) AS owned, count(rec) AS total\n            '
             )
             results = await self.client.execute_query(query, parameters=params)
-            count_results = await self.client.execute_query(count_query, parameters=params)
             records = [row.get("result", row) for row in (results or [])]
+            if not with_counts:
+                return records, {}
+            count_results = await self.client.execute_query(count_query, parameters=params)
             counts = {"mine": 0, "shared": 0}
             for row in count_results or []:
                 counts["mine" if row.get("owned") else "shared"] += int(row.get("total") or 0)
@@ -22902,6 +22914,159 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="upsert_person_by_source_key")
             return None
+
+    _PERSON_ROW = (
+        "p.id AS id, p.sourceKey AS sourceKey, p.email AS email, p.createdAtTimestamp AS createdAtTimestamp, "
+        "p.updatedAtTimestamp AS updatedAtTimestamp"
+    )
+
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        if not prefix:
+            raise ValueError("a source key range needs a prefix")
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            RETURN {self._PERSON_ROW}
+            ORDER BY p.sourceKey LIMIT $limit
+            """,
+            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
+        keys = sorted({k for k in source_keys if k})
+        if not keys:
+            return []
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey IN $keys RETURN {self._PERSON_ROW} ORDER BY p.id",
+            parameters={"org_id": org_id, "keys": keys},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """See :meth:`IGraphDBProvider.mark_people_merged`. The persons are write-locked first, so two merges of one
+        group serialise; a holder written meanwhile fails the key constraint, which answers None."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        ids = sorted({into_id, *(f for f in from_ids if f)})
+        txn = await self.begin_transaction([], [CollectionNames.PEOPLE.value])
+        try:
+            rows = await self.client.execute_query(
+                f"""
+                CALL {{
+                    MATCH (p:{label}) WHERE p.id IN $ids RETURN p
+                    UNION
+                    MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey = $source_key RETURN p
+                }}
+                WITH p WHERE p.orgId = $org_id
+                SET p.orgId = p.orgId
+                RETURN p.id AS id, p.email AS email, p.sourceKey AS sourceKey,
+                       EXISTS {{ (p)-[x]-() WHERE type(x) <> '{entity_rel}' }} AS other_edges
+                """,
+                parameters={"ids": ids, "org_id": org_id, "source_key": source_key}, txn_id=txn,
+            )
+            plan = plan_mark(into_id, from_ids, source_key=source_key, holder_id=holder_id,
+                             persons={str(r["id"]): dict(r) for r in rows or []})
+            if plan is None or not plan.writes:
+                await self.rollback_transaction(txn)
+                return None if plan is None else plan.result()
+            now = get_epoch_timestamp_in_ms()
+            if plan.marked:
+                await self.client.execute_query(
+                    f"""
+                    UNWIND $marks AS m
+                    MATCH (p:{label} {{id: m.id}}) WHERE p.orgId = $org_id
+                    SET p.sourceKey = m.key, p.updatedAtTimestamp = $now
+                    """,
+                    parameters={"marks": [{"id": f, "key": merged_key(into_id, f)} for f in plan.marked],
+                                "org_id": org_id, "now": now}, txn_id=txn,
+                )
+                # Folded earlier into one now folded: their survivor is ours.
+                await self.client.execute_query(
+                    f"""
+                    UNWIND $prefixes AS pre
+                    MATCH (q:{label}) WHERE q.orgId = $org_id AND q.sourceKey STARTS WITH pre
+                    SET q.sourceKey = $merged + $into_id + ':' + q.id
+                    """,
+                    parameters={"prefixes": [merged_prefix(f) for f in plan.marked], "org_id": org_id,
+                                "into_id": into_id, "merged": MERGED_KEY_PREFIX}, txn_id=txn,
+                )
+            if plan.rekey:
+                await self.client.execute_query(
+                    f"MATCH (p:{label} {{id: $into_id}}) WHERE p.orgId = $org_id "
+                    "SET p.sourceKey = $source_key, p.updatedAtTimestamp = $now",
+                    parameters={"into_id": into_id, "org_id": org_id, "source_key": source_key, "now": now}, txn_id=txn,
+                )
+            await self.commit_transaction(txn)
+            return plan.result()
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            if is_constraint_failure(exc):
+                return None
+            raise
+
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        rows = await self.client.execute_query(
+            f"""
+            OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
+            OPTIONAL MATCH (into:{label} {{id: $into_id}})
+                WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
+            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
+            CALL {{
+                WITH p, into, ok
+                WITH p, into WHERE ok
+                MATCH (p)-[r:{entity_rel}]-()
+                WITH DISTINCT p, into, r LIMIT $limit
+                WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
+                        CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
+                CALL {{
+                    WITH r, a, b
+                    OPTIONAL MATCH (a)-[d:{entity_rel}]->(b)
+                        WHERE d <> r AND (d.edgeType = r.edgeType OR (d.edgeType IS NULL AND r.edgeType IS NULL))
+                    WITH r, a, b, count(d) AS same
+                    // A person-to-person edge between the two would join the survivor to itself: dropped.
+                    FOREACH (_ IN CASE WHEN same = 0 AND a <> b THEN [1] ELSE [] END |
+                        CREATE (a)-[m:{entity_rel}]->(b) SET m = properties(r))
+                    DELETE r
+                    RETURN 1 AS one
+                }}
+                RETURN count(one) AS moved
+            }}
+            RETURN ok, moved
+            """,
+            parameters={"from_id": from_id, "into_id": into_id, "org_id": org_id, "marked": merged_key(into_id, from_id),
+                        "merged": MERGED_KEY_PREFIX, "limit": max(1, limit)},
+        )
+        if not rows or not rows[0]["ok"]:
+            return None
+        return int(rows[0]["moved"] or 0)
+
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.delete_merged_person`."""
+        label = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (p:{label} {{id: $id}})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            DELETE p
+            RETURN count(*) AS deleted
+            """,
+            parameters={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},
+        )
+        return bool(rows and rows[0]["deleted"])
+
     async def ensure_app_membership(
         self,
         principal_id: str,
@@ -30991,7 +31156,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "org_id": org_id,
             "connector_ids": list(connector_ids),
             "within": within_param(within),
-            "scan_cap": cap,
+            # One past the cap: a scope holding exactly ``cap`` candidates is then not read as capped, which made a
+            # caller that grows the cap scan the same candidates again.
+            "scan_cap": cap + 1,
         }
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
@@ -31003,7 +31170,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         else:
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
-        return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+        return RecordCandidates(keys[:cap], capped=len(keys) > cap, walk=walk, walk_capped=walk_capped)
 
     async def get_recent_record_keys(
         self,
@@ -33716,42 +33883,44 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         )
         return agent_refs_by_id(rows)
 
-    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
+    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
         """
         Check if a connector is currently in use by any active agents.
 
         Finds AgentKnowledge nodes referencing the given connectorId and returns
-        the names of non-deleted agents linked to them via AGENT_HAS_KNOWLEDGE.
+        the names of non-deleted agents of the bound organization linked to them via AGENT_HAS_KNOWLEDGE.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id: Connector ID to check.
             transaction: Optional transaction ID.
 
         Returns:
-            List of agent names using the connector. Empty list if not in use.
+            One entry per agent: ``id``, ``name``, and what says whom it searches as
+            (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
+        org_id = current_org_id()
         try:
             knowledge_label = collection_to_label(CollectionNames.AGENT_KNOWLEDGE.value)
             agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
             agent_has_knowledge_rel = edge_collection_to_relationship(CollectionNames.AGENT_HAS_KNOWLEDGE.value)
 
-            # Return agent id alongside name so we can dedupe by id in Python.
-            # Cypher's RETURN DISTINCT agent.name would collapse two distinct agents
-            # with the same display name into one row, under-counting the blockers.
             query = f"""
             MATCH (k:{knowledge_label} {{connectorId: $connector_id}})
             MATCH (agent:{agent_label})-[r:{agent_has_knowledge_rel}]->(k)
             WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
-            RETURN DISTINCT elementId(agent) AS agentId, agent.name AS agentName
+            AND {cypher_agent_in_org('agent', '$org_id')}
+            RETURN DISTINCT agent.id AS agentId, agent.name AS agentName, agent.createdBy AS createdBy,
+                   agent.isServiceAccount AS isServiceAccount, agent.serviceAccountUserId AS serviceAccountUserId
             """
 
             results = await self.client.execute_query(
                 query,
-                parameters={"connector_id": connector_id},
+                parameters={"connector_id": connector_id, "org_id": org_id},
                 txn_id=transaction
             )
 
-            return dedupe_agents_by_id(results)
+            return agents_using_by_id(results)
 
         except Exception:
             raise

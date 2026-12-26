@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
+import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -292,6 +293,7 @@ import {
   parseChatMode,
   searchedScopeOf,
 } from '../utils/ai-chat-payload';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
@@ -3611,6 +3613,9 @@ async function regenerateAnswersInternal(
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
       historyLabel: historyLabel(regenHistory),
+      ...(turnRun.sourcesGiven !== undefined && {
+        sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
+      }),
       filters: req.body.filters || {},
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:
@@ -3636,6 +3641,16 @@ async function regenerateAnswersInternal(
       ...(isAGUI(protocol) ? { protocol: AGUI_PROTOCOL } : {}),
     };
     assignTurnDatesToPayload(aiPayload, req.body as Record<string, unknown>);
+    if (regenGuest !== undefined || agentKey) {
+      // As the turn it answers again (`buildAiChatRequest`), read off its stored question.
+      const brought = broughtWithQuestion({
+        appliedFilters: (asked ?? shownQuestion).appliedFilters as
+          Record<string, unknown> | undefined,
+        filters: aiPayload.filters,
+        attachments: aiPayload.attachments,
+      });
+      if (brought.length > 0) aiPayload.askerSources = brought;
+    }
     if (regenGuest === undefined && (agentKey || regenIsAgentMode)) {
       assignToolsToPayload(aiPayload, req.body.tools);
       assignAgentCapabilitiesToPayload(

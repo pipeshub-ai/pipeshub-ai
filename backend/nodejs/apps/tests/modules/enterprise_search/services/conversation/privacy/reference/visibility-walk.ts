@@ -1764,7 +1764,7 @@ class Judge {
     }
     for (const project of listOf<string>(direct.projects)) {
       const read = this.projects.get(project);
-      // The asker keeps an answer whose project was deleted, as one whose sources were; nobody else does.
+      // The asker keeps an answer whose project was deleted; nobody else does.
       if (read === 'deleted' && isAsker && this.opts.forModel !== true) continue;
       outcomes.push(
         read === true
@@ -1789,10 +1789,8 @@ class Judge {
       else unsettled = true;
     }
     if (denied.length > 0) {
-      const allDeleted = denied.every((id) => this.readable.deleted.has(id));
-      // The asker keeps an answer whose only missing sources were deleted; nobody else does.
-      if (!(allDeleted && isAsker && this.opts.forModel !== true))
-        outcomes.push(allDeleted ? 'deleted' : 'sources');
+      // A deleted record counts for its asker as for anyone.
+      outcomes.push(denied.every((id) => this.readable.deleted.has(id)) ? 'deleted' : 'sources');
     }
     if (unsettled) outcomes.push('unchecked');
     return combine(outcomes);

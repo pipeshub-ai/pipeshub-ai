@@ -4111,7 +4111,11 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
         viewWriter: (row) => row,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
       },
     })
     try {
@@ -4141,7 +4145,11 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
         viewWriter: (row) => row,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
       },
     })
     try {

@@ -33,9 +33,12 @@ import {
 } from './frames';
 import {
   ArtifactAccess,
-  cardArtifactId,
-  markerArtifactIds,
+  artifactVersionKey,
+  cardArtifactRef,
+  MarkerArtifactRef,
+  markerArtifactRefs,
   messageArtifactIds,
+  messageArtifactRefs,
 } from './artifact-access';
 import { CitationAccess } from './citation-access';
 import {
@@ -260,7 +263,7 @@ class RunStream implements StreamHandle {
   private readonly citedSources = new Map<string, CheckedSource>();
   /** A shared view's artifact access (SS0), widened as new artifacts appear. */
   private artifacts = ArtifactAccess.hideAll();
-  /** Artifacts already decided for this subscription, so each is asked about once. */
+  /** Artifact versions already decided for this subscription, so each is asked about once. */
   private readonly decidedArtifacts = new Set<string>();
   /**
    * The owner's access to what an ended run's tools read, re-checked when the stream reads the journal (C-6 for the
@@ -665,7 +668,7 @@ class RunStream implements StreamHandle {
   }
 
   /**
-   * A shared view decides each artifact once, before any frame naming it is
+   * A shared view decides each artifact version once, before any frame naming it is
    * projected: the card a tool presented, the markers of the finalized answer
    * and, at the end, those of the finished conversation. One batched check
    * per journal read that brings new artifacts.
@@ -675,23 +678,24 @@ class RunStream implements StreamHandle {
   ): Promise<void> {
     if (this.request.audience !== 'shared') return;
     const run = this.request.run;
-    const named: string[] = [];
+    const named: MarkerArtifactRef[] = [];
     for (const event of events) {
       if (event.runId !== run.runId) continue;
       if (event.type === ARTIFACT_PRESENTED) {
-        const id = cardArtifactId(event.data);
-        if (id !== undefined) named.push(id);
+        const ref = cardArtifactRef(event.data);
+        if (ref !== undefined) named.push(ref);
       }
-      named.push(...markerArtifactIds(event.data?.['answer']));
+      named.push(...markerArtifactRefs(event.data?.['answer']));
     }
     named.push(
-      ...messageArtifactIds(this.finished?.conversation?.['messages']),
+      ...messageArtifactRefs(this.finished?.conversation?.['messages']),
     );
-    const fresh = [...new Set(named)].filter(
-      (id) => !this.decidedArtifacts.has(id),
+    // A later version than the one decided is asked about again: it is judged by its own sources.
+    const fresh = named.filter(
+      (ref) => !this.decidedArtifacts.has(artifactVersionKey(ref)),
     );
     if (fresh.length === 0) return;
-    for (const id of fresh) this.decidedArtifacts.add(id);
+    for (const ref of fresh) this.decidedArtifacts.add(artifactVersionKey(ref));
     const decided = await this.deps.sharedArtifacts.decide(
       {
         authorization: this.request.authorization,
@@ -703,7 +707,7 @@ class RunStream implements StreamHandle {
           : {}),
         surface: 'stream',
       },
-      fresh,
+      fresh.map((ref) => ref.artifactId),
     );
     this.artifacts = this.artifacts.with(decided);
   }
