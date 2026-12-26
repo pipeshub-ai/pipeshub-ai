@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from app.agents.versions import AgentVersionStore
 from app.connectors.api import router
 from tests.support.agent_routes import (
     AGENTS,
@@ -120,6 +121,20 @@ async def test_a_service_agent_holds_up_a_collection_its_account_can_open(graph,
     assert (await _delete(graph, "collection", monkeypatch))[0] == status
 
 
+@pytest.mark.parametrize("account_now", [None, "u-other"])
+@pytest.mark.parametrize(("opens", "status"), [(True, 409), (False, 202)])
+async def test_a_service_agent_holds_up_what_its_published_version_searches(
+    graph, monkeypatch, account_now: str | None, opens: bool, status: int,
+) -> None:
+    graph.add_node(USERS_COLL, {"_key": "k-other", "userId": "u-other", "orgId": "org-1", "kind": "service"})
+    _attach(graph, "collection", "sa-bound")
+    if opens:
+        graph.let_open("svc", "collection")
+    await AgentVersionStore(graph).publish("org-1", "sa-bound", graph.nodes[AGENTS]["sa-bound"], published_by=None)
+    graph.nodes[AGENTS]["sa-bound"]["serviceAccountUserId"] = account_now
+    assert (await _delete(graph, "collection", monkeypatch))[0] == status
+
+
 @pytest.mark.parametrize("created_by", [None, "k-gone", "k-removed", "k-elsewhere"])
 @pytest.mark.parametrize("connector", ["personal", "limited", "team"])
 async def test_an_agent_whose_owner_is_gone_holds_it_up(graph, monkeypatch, created_by: str | None, connector: str) -> None:
@@ -167,6 +182,14 @@ async def test_a_check_that_cannot_be_made_refuses_the_delete(graph, monkeypatch
     assert status in (500, 503)
     assert "again" in detail
     assert "Agent" not in detail
+
+
+async def test_published_versions_that_cannot_be_read_refuse_the_delete(graph, monkeypatch) -> None:
+    _attach(graph, "collection", "sa-bound")
+    graph.fail("get_nodes_by_filters", GraphOutage("connection refused"))
+    status, detail = await _delete(graph, "collection", monkeypatch)
+    assert status in (500, 503)
+    assert "again" in detail
 
 
 @pytest.mark.parametrize("connector", ["personal", "collection"])

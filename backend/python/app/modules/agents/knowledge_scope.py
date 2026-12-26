@@ -30,6 +30,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.agents.versions import AgentVersionStore
 from app.config.constants.arangodb import AccessLimit, CollectionNames, Connectors
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     gated,
@@ -599,7 +600,8 @@ async def agents_that_can_use(
 ) -> list[dict[str, Any]]:
     """Of the agents that name a connector (``check_connector_in_use``), those whose keeper can use it: the one the agent
     belongs to, by their own access also when an admin (``sources_not_open_to``). A service agent searches what is shared with
-    the whole organization (``service_account_knowledge``), or a collection its bound account can open. An agent in
+    the whole organization (``service_account_knowledge``), or a collection its bound account can open: the account it has now
+    or the one of its published version, which its chats go by until the change is published. An agent in
     ``agents`` whose keeper is gone counts: others may still use it. A store may already leave out one without a creator, or
     whose creator's user record is gone. A failed read raises."""
     apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
@@ -613,15 +615,20 @@ async def agents_that_can_use(
     ):
         return list(agents)
 
-    def keeper(agent: dict[str, Any]) -> tuple[str, bool] | None:
-        """The id of who the agent belongs to, and whether it is an account's ``userId`` rather than a user key. None for a
-        service agent that never searches this connector."""
-        if agent.get("isServiceAccount"):
-            account = str(agent.get("serviceAccountUserId") or "").strip()
-            return (account, True) if account and collection else None
-        return str(agent.get("createdBy") or "").strip(), False
-
     gate = asyncio.Semaphore(_KEEPERS_AT_ONCE)
+    versions = AgentVersionStore(graph_provider)
+
+    async def keepers_of(agent: dict[str, Any]) -> list[tuple[str, bool]]:
+        """The id of who the agent belongs to, and whether it is an account's ``userId`` rather than a user key. Empty for a
+        service agent that never searches this connector."""
+        if not agent.get("isServiceAccount"):
+            return [(str(agent.get("createdBy") or "").strip(), False)]
+        if not collection:
+            return []
+        async with gate:
+            published = await versions.latest(org_id, agent["id"])
+        accounts = (agent.get("serviceAccountUserId"), published and published.definition.get("serviceAccountUserId"))
+        return [(account, True) for a in accounts if (account := str(a or "").strip())]
 
     async def opens(who: str, *, is_account: bool) -> bool:
         if not who:
@@ -641,10 +648,11 @@ async def agents_that_can_use(
             )
             return not closed
 
-    keepers = list(dict.fromkeys(k for a in agents if (k := keeper(a))))
+    by_agent = await asyncio.gather(*(keepers_of(a) for a in agents))
+    keepers = list(dict.fromkeys(k for ks in by_agent for k in ks))
     answers = await asyncio.gather(*(opens(who, is_account=is_account) for who, is_account in keepers))
     using = {k for k, can in zip(keepers, answers, strict=True) if can}
-    return [a for a in agents if keeper(a) in using]
+    return [a for a, ks in zip(agents, by_agent, strict=True) if using.intersection(ks)]
 
 
 async def hide_gone_nodes(
