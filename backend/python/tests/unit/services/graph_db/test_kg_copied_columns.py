@@ -590,7 +590,7 @@ def read_statements() -> list[str]:
 def gone_statements() -> list[str]:
     """The cleanup of gone nodes and connectors: composed once, at import, from one list of the columns that can name a key (``kg.gone._NAMED``)."""
     g = importlib.import_module("app.services.graph_db.postgres.kg.gone")
-    return [g.PAGE_FREE, g.GONE_APPS]
+    return [g.PAGE_FREE, g.LEFT_OVER, g.GONE_APPS]
 
 
 def kh_listing_statements() -> list[str]:

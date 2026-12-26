@@ -5259,6 +5259,17 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """Take away what users, teams and the organization hold on a project's file collection beyond ``users`` (user id to highest role)
+        and ``team_ids`` (``common.project_files_limit``), deactivated people's grants included. Never adds a grant or raises a role.
+
+        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft, owned}``, ``owned`` when
+        the owner ``users`` names holds the role. Until they do, the organization's other owners stay; none does when ``users`` names no
+        owner. None when ``org_id`` has no such project collection. A failure raises."""
+
+    @abstractmethod
     async def remove_kb_permission(
         self,
         kb_id: str,
@@ -9523,9 +9534,10 @@ class IGraphDBProvider(ABC):
         return []
 
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
-        """Run once, off the request path, the read of a user's grants in one App that a flat listing or search starts
-        with, so that its plan is made before a person asks: no browse runs it, and the listing itself walks the whole
-        connector, too much to run as a warm-up. Nothing for a backend with no plan cache to keep. Raises what the read raises."""
+        """Run once, off the request path, the reads of a user's grants in one App that a flat listing or search starts
+        with (one from the App, one from a folder or record group below it), so that their plans are made before a person
+        asks: no browse runs them, and the listing itself walks the whole connector, too much to run as a warm-up. Called
+        with the App's org bound. Nothing for a backend with no plan cache to keep. Raises what the reads raise."""
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;

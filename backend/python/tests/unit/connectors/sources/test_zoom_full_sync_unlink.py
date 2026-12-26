@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
+from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.sources.zoom.connector import ZoomConnector, ZoomIncompleteSyncError
@@ -26,6 +27,7 @@ from app.services.graph_db.common.full_sync_unlink import (
     unseen_node_keys,
 )
 from app.sources.client.zoom.zoom import ZoomResponse
+from tests.support.in_memory_config import InMemoryConfigService
 
 TODAY = date(2026, 11, 24)
 CONNECTOR_ID = "zoom-conn-1"
@@ -175,6 +177,14 @@ class FakeStore:
         self.failing_record_writes_for: set[str] = set()
         self.failing_group_reads_for: set[str] = set()
         self.group_reads: list[tuple[str, Optional[str]]] = []
+        self.accounts: dict[str, SourceAccounts] = {}
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        return self.accounts.setdefault(connector_id, SourceAccounts(
+            self, connector_id, InMemoryConfigService(), logging.getLogger("test.zoom.full_sync")))
+
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        return []       # nobody is linked: on_new_app_users stores no user here
 
     def store_group(self, user_id: str, email: str) -> None:
         self.nodes[user_id] = StoredNode(id=f"rg-{user_id}", collection=RECORD_GROUPS, grants={email})
