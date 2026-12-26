@@ -270,7 +270,7 @@ class TestARefusalIsTypedApart:
 
 
 class TestAnExceptionCarryingAStatusIsTyped:
-    """QA-P1-4: an error raised with the wiki's 401/403 response attached is an auth error."""
+    """An error raised with the wiki's 401/403 response attached is an auth error."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [401, 403])

@@ -32,6 +32,7 @@ from tests.integration.graph_db.test_claim_writes_real_backends import (
     _ticket,
     store_with_claims,
 )
+from tests.integration.real_graph import org_document
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -45,7 +46,7 @@ APPS = CollectionNames.APPS.value
 
 @pytest.fixture
 async def arango(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str]]:
-    async with store_with_claims("arango", monkeypatch) as store:
+    async with store_with_claims("arango", monkeypatch) as store, org_document(*store):
         yield store
 
 

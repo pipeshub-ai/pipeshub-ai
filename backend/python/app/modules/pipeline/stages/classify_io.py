@@ -37,7 +37,8 @@ if TYPE_CHECKING:
     from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 
 # (blocks, org id, departments, record name, record type) -> the classification.
-Classifier = Callable[[BlocksContainer, str, list[str], str, str], Awaitable[SemanticMetadata | None]]
+# (blocks, org id, departments, record name, record type, record id); the id picks the prompt-cache shard.
+Classifier = Callable[[BlocksContainer, str, list[str], str, str, str], Awaitable[SemanticMetadata | None]]
 
 __all__ = ["Classifier", "GraphClassifyIO", "RecordFromDocument"]
 
@@ -90,9 +91,11 @@ class GraphClassifyIO(RecordStageIO):
         return indexing_model_identity(await load_ai_models(self._config_service))
 
     async def _record_header(self, job: StageJob) -> tuple[str, str]:
-        """The owner's name and type, which the prompt sends with the content."""
+        """The owner's name and type, which the prompt sends with the content; for content a copy can share (an md5),
+        only what decides the type (``file_types.prompt_record_name``)."""
         document = await self._document(job.record_ids[0]) or {}
-        return str(document.get("recordName") or ""), str(document.get("recordType") or "")
+        name = file_types.prompt_record_name(str(document.get("recordName") or ""), document.get("md5Checksum"))
+        return name, str(document.get("recordType") or "")
 
     async def classify_config(self, job: StageJob) -> dict[str, Any]:
         name, record_type = await self._record_header(job)
@@ -107,7 +110,7 @@ class GraphClassifyIO(RecordStageIO):
             # The classifier refuses it too; returning here also saves the call to the extraction service.
             return None  # the stage records "nothing to classify"
         with stage("extract"):
-            return await self._classifier(blocks, org_id, departments, name, record_type)
+            return await self._classifier(blocks, org_id, departments, name, record_type, self._job.record_ids[0])
 
     async def stored_metadata_present(self, job: StageJob) -> bool:
         stored = await self._stored_record(job)

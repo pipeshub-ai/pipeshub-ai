@@ -4,6 +4,7 @@
  * own row writes (`setMessageFields`) come through here.
  */
 import mongoose, { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
+import { PART_AUTHOR_FIELD } from '../../../../modules/agent-harness/domain/memory-parts';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -26,8 +27,13 @@ import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import { orgOfCall } from '../mongo-org';
-import { filesPutByAfterEdit, type QuestionFiles } from '../chat-files';
-import type { MessageDto, NewMessage } from '../types';
+import {
+  questionAfterEdit,
+  type EditedQuestion,
+  type QuestionFiles,
+} from '../chat-files';
+import { handedOverChats } from '../hand-overs/mongo';
+import type { MessageDto, NewMessage, QuestionWriter } from '../types';
 import { appendChanges, inChangeUnit } from '../change-rows/mongo';
 
 type Session = ClientSession | null | undefined;
@@ -494,15 +500,20 @@ const textAfter = (
   return draft;
 };
 
-/** Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. */
+/**
+ * Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. New text is
+ * `writer.saidBy`'s words for the memory parts registry. Null text leaves it as it is stored.
+ */
 export async function rewriteQuestion(
   messageId: string,
   orgId: string,
   sessionId: string,
-  content: string,
+  content: string | null,
   files: QuestionFiles | undefined,
   tx?: Tx,
-  onRewritten?: (textChanged: boolean) => void,
+  /** Told whether its words, or whose question it is, changed. */
+  onRewritten?: (changed: boolean) => void,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // Only a session of the org takes the stamp: an id from elsewhere changes nothing.
@@ -521,24 +532,64 @@ export async function rewriteQuestion(
     ...NOT_REMOVED,
   };
   const before =
-    typeof files?.putBy === 'string'
+    typeof files?.putBy === 'string' || writer !== undefined
       ? await ChatSessionMessage.findOne(question, {
           'attachments.recordId': 1,
           filesPutBy: 1,
+          seq: 1,
+          senderId: 1,
+          authorUserId: 1,
+          requestedBy: 1,
+          copied: 1,
         })
           .session(session ?? null)
-          .lean<{ attachments?: unknown; filesPutBy?: unknown }>()
+          .lean<EditedQuestion>()
       : null;
+  const chat =
+    writer &&
+    (await handedOverChats([sessionId], orgId, session)).get(sessionId);
+  const { becomes, filesPutBy } = questionAfterEdit(
+    before ?? { seq: 0 },
+    before ? chat : undefined,
+    files,
+    writer?.userId,
+  );
   const $set: Record<string, unknown> = {
-    content,
+    ...(content !== null && { content }),
     changeRev,
-    ...(files && {
-      attachments: files.attachments,
-      filesPutBy:
-        typeof files.putBy === 'string'
-          ? filesPutByAfterEdit(before ?? {}, files.attachments, files.putBy)
-          : files.putBy,
+    ...(files && { attachments: files.attachments }),
+    ...(filesPutBy && { filesPutBy }),
+    ...(becomes && {
+      authorUserId: writer?.userId,
+      referenceData: writer?.referenceData ?? [],
+      ...(writer?.appliedFilters && { appliedFilters: writer.appliedFilters }),
     }),
+  };
+  const note = `metadata.${PART_AUTHOR_FIELD}`;
+  const saidBy = writer?.saidBy;
+  // A field cannot be set inside a stored null.
+  if (saidBy)
+    await ChatSessionMessage.updateOne(
+      { ...question, metadata: { $type: 'null' } },
+      { $set: { metadata: {} } },
+      { session },
+    );
+  /** The write, with whose words they are when they are new or the question is somebody else's now. */
+  const writeOf = (newText: boolean): Record<string, unknown> => {
+    const noted = becomes || (newText && saidBy !== undefined);
+    const $unset = {
+      ...(noted && !saidBy && { [note]: 1 }),
+      ...(becomes && {
+        senderId: 1,
+        requestedBy: 1,
+        ...(!writer?.appliedFilters && { appliedFilters: 1 }),
+      }),
+    };
+    return {
+      $set: noted && saidBy ? { ...$set, [note]: saidBy } : $set,
+      ...(Object.keys($unset).length > 0 && { $unset }),
+      ...(newText && { $inc: { contentRev: 1 } }),
+    };
   };
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.
@@ -554,24 +605,27 @@ export async function rewriteQuestion(
           },
         },
         // A literal: text that reads like `$content` is text, not a field path.
-        { $literal: content.split('\u0000').join('') },
+        { $literal: (content ?? '').split('\u0000').join('') },
       ],
     };
-    const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
-      { ...question, $expr: { $not: [same] } },
-      { $set, $inc: { contentRev: 1 } },
-      { returnDocument: 'after', session },
-    );
+    const rewritten: unknown =
+      content === null
+        ? null
+        : await ChatSessionMessage.findOneAndUpdate(
+            { ...question, $expr: { $not: [same] } },
+            writeOf(true),
+            { returnDocument: 'after', session },
+          );
     const updated: unknown =
       rewritten ??
       (await ChatSessionMessage.findOneAndUpdate(
-        { ...question, $expr: same },
-        { $set },
+        content === null ? question : { ...question, $expr: same },
+        writeOf(false),
         { returnDocument: 'after', session },
       ));
     // In a transaction both tries read one snapshot: a miss there is a question that is not there.
     if (updated) {
-      onRewritten?.(rewritten !== null);
+      onRewritten?.(rewritten !== null || becomes);
       return messageOf(updated);
     }
     if (session) return null;
@@ -675,6 +729,19 @@ export async function retireRows(
     }
   }
   return { retired: ids.length, citationIds, ids };
+}
+
+/** Records on an answer that a failed try to generate it again acted (`markAnswerActed`). Not stamped. */
+export async function putActed(
+  messageId: string,
+  orgId: string,
+  tx?: Tx,
+): Promise<void> {
+  await ChatSessionMessage.findOneAndUpdate(
+    { _id: messageId, orgId, ...NOT_REMOVED },
+    { $set: { 'metadata.ranAction': 'yes' } },
+    { session: sessionOf(tx) },
+  );
 }
 
 /**

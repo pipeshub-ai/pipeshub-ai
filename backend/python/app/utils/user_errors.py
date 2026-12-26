@@ -37,6 +37,10 @@ from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 
@@ -89,10 +93,22 @@ EMBEDDING_UNAVAILABLE = (
     "Try Reindex; if it keeps failing, an admin can check the embedding model in "
     "Workspace → AI Models."
 )
+# The write was refused because the search index's entry names no embedding model (EmbedderLabelMissingError).
+INDEX_MODEL_LABEL_MISSING = (
+    "This file wasn't indexed because the search index is missing its embedding-model label. "
+    "An admin can restore the label, then Reindex the file."
+)
+# The write was refused because the index holds vectors of another embedding model (EmbedderMismatchError).
+INDEX_BUILT_WITH_ANOTHER_MODEL = (
+    "This file wasn't indexed because the knowledge base was indexed with a different embedding model than the one "
+    "now configured. An admin can switch back to that model, or reindex."
+)
 CONNECTOR_OFF = (
     "This file's connector is turned off, so it wasn't indexed. Turn the connector on "
     "again (or ask your admin to), and the file will be indexed."
 )
+# The reason of a record whose indexing was stopped by hand (AUTO_INDEX_OFF). Its queued messages are then skipped.
+INDEXING_STOPPED = "Indexing of this file was stopped by an administrator. Reindex it to start again."
 CONNECTOR_REMOVED = "The connector this file came from was removed, so the file won't be indexed."
 ENRICHMENT_STOPPED_CONNECTOR_OFF = (
     "This file is searchable, but its connector was turned off before PipesHub finished "
@@ -320,6 +336,21 @@ def page_detection_failed_note() -> str:
 
 def is_page_detection_failed_note(value: object) -> bool:
     return value == _PAGE_DETECTION_FAILED_NOTE
+
+
+_IMAGES_WITHOUT_ADDRESS_NOTE = (
+    "Some images could not be read because their full web address (starting with https://) is not given, "
+    "so they are missing from search and chat."
+)
+
+
+def images_without_address_note() -> str:
+    """The note on a record whose images were left out because it does not say where on the web they are."""
+    return _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
+def is_images_without_address_note(value: object) -> bool:
+    return value == _IMAGES_WITHOUT_ADDRESS_NOTE
 
 
 def is_unreadable_pages_note(value: object) -> bool:
@@ -1022,6 +1053,10 @@ def _reason(exc: BaseException | None) -> str:
             return e.args[0]
         if isinstance(e, EmbeddingNotConfiguredError):
             return EMBEDDING_NOT_CONFIGURED
+        if isinstance(e, EmbedderLabelMissingError):
+            return INDEX_MODEL_LABEL_MISSING
+        if isinstance(e, EmbedderMismatchError):
+            return INDEX_BUILT_WITH_ANOTHER_MODEL
         if isinstance(e, MultimodalModelNotConfiguredError):
             return SCANNED_DOCUMENT_NEEDS_OCR
         if isinstance(e, AISettingsUnavailableError):

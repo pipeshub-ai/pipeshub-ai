@@ -10,6 +10,7 @@ EKS_SCRIPTS_ROOT runs the same cases against another checkout.
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -278,6 +279,8 @@ def kubectl():
         finish("secret annotated")
     if args[:2] == ["get", "ingress"]:
         finish(state["alb"] if state["release"] and "-o" in args else "")
+    if args[:2] == ["get", "deployment"] and args[2] == "pipeshub-ai":
+        finish(state.get("app_image", ""))
     if args[:2] == ["get", "storageclass"]:
         finish("WaitForFirstConsumer" if any("volumeBindingMode" in a for a in args) else "gp3")
     if args[:2] == ["get", "nodes"]:
@@ -438,6 +441,11 @@ class SavedKey(EksCase):
         self.assertEqual(self.state["secrets"][SAVED], self.state["k8s"]["secret-key"])
         self.assertEqual(len(self.state["k8s"]), 6)
         self.assertEqual(self.state["k8s"]["mongodb-username"], "root")
+
+    def test_the_image_it_reports_is_the_one_the_cluster_runs(self):
+        self.state["app_image"] = "pipeshubai/pipeshub-ai:9.9.9"
+        self.assert_ok(self.deploy())
+        self.assertRegex(self.output, r"Image +pipeshubai/pipeshub-ai:9\.9\.9\n")
 
     def test_same_key_is_reported_and_left_alone(self):
         self.installed(KEY_A)
@@ -1084,6 +1092,22 @@ class Bucket(EksCase):
     def test_the_help_says_which_named_bucket_is_still_configured(self):
         out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
         self.assertRegex(" ".join(out.split()), "--configure-bucket .*Not needed for a bucket this script created")
+
+    def test_the_recovery_window_is_not_promised_for_a_key_already_scheduled(self):
+        out = subprocess.run(["bash", str(DEPLOY), "--help"], capture_output=True, text=True, timeout=60).stdout
+        guide = (ROOT / "docs/deployment/aws-eks.md").read_text()
+        for source, text, at_least in (("--help", out, 1), ("the guide", guide, 3)):
+            promises = [
+                sentence
+                for sentence in re.split(r"(?<=[.;:]) ", " ".join(text.split()))
+                if "30 days" in sentence and re.search(r"restor|recover", sentence)
+            ]
+            self.assertGreaterEqual(len(promises), at_least, (source, promises))
+            for sentence in promises:
+                with self.subTest(source=source, sentence=sentence):
+                    self.assertRegex(sentence, "for 30 days when `?--purge`? schedules its deletion, and a deletion that was already scheduled keeps its date")
+        self.assertNotIn("deletes the key for good", guide)
+        self.assertIn("secretsmanager:RestoreSecret", guide)
 
     def test_flag_keeps_what_the_owner_set_after_the_plan(self):
         self.state["buckets"]["team-files"] = {"sse": "AES256"}

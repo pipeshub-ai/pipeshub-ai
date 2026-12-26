@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.pipeshub.com/harness/v2/ext/pipeshub/record-access-answer.schema.json",
   "title": "PipeshubRecordAccessAnswer",
-  "description": "Answer of POST /api/v1/records/access. readable: the asked record ids (recordIds and record references) the caller may read. decisions: one per distinct asked reference, present when references were asked. A record the caller may not read is denied whether or not it exists; unresolved means a live item has no indexed copy in the caller's org. artifacts: one per distinct asked artifact id, present when artifactIds were asked; readable only when the artifact's provenance is known and every source in it is readable by the caller, unresolved when its provenance is unknown or the artifact is not in the caller's org.",
+  "description": "Answer of POST /api/v1/records/access. readable: the asked record ids (recordIds and record references) the caller may read. decisions: one per distinct asked reference, present when references were asked. A record the caller may not read is denied whether or not it exists; unresolved means a live item has no indexed copy in the caller's org. artifacts: one per distinct asked artifact id, present when artifactIds were asked; readable only when a version's provenance is known and every source in it is readable by the caller, unresolved when its provenance is unknown or the artifact is not in the caller's org. An artifact is readable while one of its versions is; openVersions names those that are when it is not every one.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -69,6 +69,12 @@
             "denied",
             "unresolved"
           ]
+        },
+        "openVersions": {
+          "type": "array",
+          "items": {
+            "$ref": "../../core/common.schema.json#/$defs/PosInt"
+          }
         }
       }
     }
@@ -105,6 +111,14 @@
         {
           "artifactId": "a1",
           "status": "unresolved"
+        },
+        {
+          "artifactId": "a2",
+          "status": "readable",
+          "openVersions": [
+            1,
+            3
+          ]
         }
       ]
     }

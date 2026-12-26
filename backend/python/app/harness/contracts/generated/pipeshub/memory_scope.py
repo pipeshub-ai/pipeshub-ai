@@ -30,11 +30,11 @@ class MemoryItemOrigin(
     ]
 
 
-class MemoryServePath(RootModel[Literal['hook', 'tool', 'export']]):
+class MemoryServePath(RootModel[Literal['hook', 'packet', 'tool', 'export']]):
     root: Annotated[
-        Literal['hook', 'tool', 'export'],
+        Literal['hook', 'packet', 'tool', 'export'],
         Field(
-            description="How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export)."
+            description="How an item would leave memory: pushed into a run (hook), pushed into a run as a passage of an earlier conversation found by a search for its request (packet), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export)."
         ),
     ]
 

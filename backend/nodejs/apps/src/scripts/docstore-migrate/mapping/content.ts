@@ -74,6 +74,7 @@ const documents: CollectionMapping = {
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 's3', path: 's3', type: 'json' },
     { col: 'azure_blob', path: 'azureBlob', type: 'json' },
+    { col: 'gcs', path: 'gcs', type: 'json' },
     { col: 'local', path: 'local', type: 'json' },
     { col: 'storage_vendor', path: 'storageVendor', type: 'text' },
     { col: 'idempotency_key', path: 'idempotencyKey', type: 'text' },
@@ -184,6 +185,7 @@ const projects: CollectionMapping = {
     { col: 'deleted_at', path: 'deletedAt', type: 'epoch_ms' },
     { col: 'last_activity_at', path: 'lastActivityAt', type: 'epoch_ms' },
     { col: 'metadata', path: 'metadata', type: 'json' },
+    { col: 'access_mark', path: 'accessMark', type: 'text' },
     ...CREATED,
   ],
   children: [
@@ -203,6 +205,12 @@ const projects: CollectionMapping = {
     },
   ],
   derived: [],
+  dropped: [
+    {
+      path: 'aclVersion',
+      reason: 'the PostgreSQL store keeps no access versions',
+    },
+  ],
 };
 
 const notifications: CollectionMapping = {

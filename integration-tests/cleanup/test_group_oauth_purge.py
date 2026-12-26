@@ -51,8 +51,8 @@ def _built_in_groups(client: PipeshubClient) -> dict[str, str]:
     resp = client.request("GET", f"{GROUPS}?page=1&limit=100")
     assert resp.status_code == 200, f"listing groups: {resp.status_code} {resp.text[:300]}"
     found = {str(g.get("type")): str(g.get("_id")) for g in resp.json().get("groups") or []
-             if g.get("type") in ("admin", "everyone")}
-    assert set(found) == {"admin", "everyone"}, f"the org's built-in groups are not both listed: {found}"
+             if g.get("type") == "everyone"}
+    assert set(found) == {"everyone"}, f"the org's built-in group is not listed: {found}"
     return found
 
 
@@ -71,8 +71,8 @@ async def test_a_deleted_group_is_purged_and_the_built_in_groups_stay(pipeshub_c
         assert kept.status_code == 200 and kept.json().get("isDeleted") is True, (
             f"a deleted group must stay, marked deleted, until the purge: {kept.status_code} {kept.text[:200]}")
 
-        refused = client.request("DELETE", f"{GROUPS}/{built_in['admin']}")
-        assert refused.status_code == 403, f"the admin group could be deleted: {refused.status_code} {refused.text[:200]}"
+        refused = client.request("DELETE", f"{GROUPS}/{built_in['everyone']}")
+        assert refused.status_code == 403, f"the everyone group could be deleted: {refused.status_code} {refused.text[:200]}"
 
         with retention_changed(client, tasks={"groupPurge": {"enabled": True, "dryRun": False}}):
             wait_for(lambda: client.request("GET", f"{GROUPS}/{group_id}").status_code == 404,

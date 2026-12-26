@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         NoteResolver,
     )
     from harness_core.kernel.fold import (
+        CompactionRecord,
         ResponseRecord,
         ResultRecord,
         SessionEntry,
@@ -234,6 +235,25 @@ class TranscriptRenderer:
             self._imported[ref.ref] = rendered
         return [m.model_copy(deep=True) for m in rendered]
 
+    async def owns_summary(self, session: SessionState, summary: CompactionRecord, run_id: str | None) -> bool:
+        """Whether the actor's own run wrote ``summary`` and every turn it covers is theirs; always with no audience.
+        One that can't be told is not theirs."""
+        audience, own = self._audience, run_id or self._run_id
+        if audience is None:
+            return True
+        if not audience.owns_run(summary.run_id, own):
+            return False
+        for entry in session.entries:
+            if not summary.range.from_seq <= entry.seq <= summary.range.to_seq:
+                continue
+            if entry.role == "imported":
+                turns = json.loads(await self.blob(entry.text_ref)) if entry.text_ref is not None else []
+                if not all(audience.owns_turn(turn) for turn in turns if isinstance(turn, dict)):
+                    return False
+            elif not audience.owns_run(entry.run_id, own) and entry.run_id not in session.command_runs:
+                return False
+        return True
+
     async def prime(self, session: SessionState) -> None:
         """Renders the session's imported histories now, for the side effects a
         product's rendering has (the citation refs of their attachments).
@@ -288,13 +308,13 @@ class TranscriptRenderer:
     async def _journal_items(self, session: SessionState, run_id: str | None) -> list[HistoryItem]:
         items: list[HistoryItem] = []
         stubbed_run: str | None = None
-        passed = _PassedTurn()
+        passed = _EarlierRun()
         earlier = _EarlierRun()
         own = run_id or self._run_id
         for entry in session.entries:
             if passed.run_id is not None and entry.run_id != passed.run_id:
                 items.append(await self._passed(passed))
-                passed = _PassedTurn()
+                passed = _EarlierRun()
             if earlier.run_id is not None and entry.run_id != earlier.run_id:
                 items.append(await self._answered(earlier))
                 earlier = _EarlierRun()
@@ -468,73 +488,79 @@ class TranscriptRenderer:
         )
 
     async def _answered(self, run: _EarlierRun) -> HistoryItem:
-        """An earlier run in a conversation others read (``answers_only``): what the person wrote into it and its
-        final answer's text, one item, nothing it read or called. A fact the current run states that no earlier
+        """An earlier run in a conversation others read (``answers_only``): what the person wrote into it and what it
+        replied to each (``_told``), one item, nothing it read or called. A fact the current run states that no earlier
         answer said must then come from its own tools, which cite it."""
         messages: list[Message] = []
-        for entry in run.users:
-            user = await self._user(entry, None)
-            if user is not None:
+        for told in await self._told(run.entries):
+            if isinstance(told, str):
+                messages.append(AssistantMessage(content=[TextPart(text=told)]))
+            elif (user := await self._user(told, None)) is not None:
                 messages.extend(user.messages)
-        answer = ""
-        for response in reversed(run.responses):
-            answer = text_of(decode_assistant(await self.blob(response.message_ref))).strip()
-            if answer:
-                break
-        if answer:
-            messages.append(AssistantMessage(content=[TextPart(text=answer)]))
         return HistoryItem(first_seq=run.first_seq, last_seq=run.last_seq, messages=tuple(messages))
 
-    async def _passed(self, turn: _PassedTurn) -> HistoryItem:
-        """A turn whose label passed: its question in the asker's own words, without an excerpt it quotes, and its
-        final answer's text, nothing it read or called."""
+    async def _passed(self, run: _EarlierRun) -> HistoryItem:
+        """A turn whose label passed: what its asker wrote in their own words, without an excerpt they quote or what
+        their files hold, and what it replied to each (``_told``), nothing it read or called."""
         question = ""
-        if turn.question is not None:
-            question = split_quoted_selection((await self.blob(turn.question)).decode("utf-8")).question.strip()
-        answer = ""
-        if turn.answer is not None:
-            answer = text_of(decode_assistant(await self.blob(turn.answer.message_ref))).strip()
+        rest: list[Message] = []
+        replied = False
+        for told in await self._told(run.entries):
+            if isinstance(told, str):
+                rest.append(AssistantMessage(content=[TextPart(text=told)]))
+                replied = True
+                continue
+            if told.text_ref is None:
+                continue
+            words = split_quoted_selection((await self.blob(told.text_ref)).decode("utf-8")).question.strip()
+            if told.input_seq is None:
+                question = question or words
+            elif words:
+                rest.append(UserMessage(content=words))
+        if not replied:
+            rest.append(AssistantMessage(content=[TextPart(text=FOREIGN_TURN_STUB)]))
         return HistoryItem(
-            first_seq=turn.first_seq,
-            last_seq=turn.last_seq,
-            messages=(
-                UserMessage(content=question or FOREIGN_TURN_STUB),
-                AssistantMessage(content=[TextPart(text=answer or FOREIGN_TURN_STUB)]),
-            ),
-            provenance=Attribution(f"another participant's turn in this shared conversation (run {turn.run_id})"),
+            first_seq=run.first_seq,
+            last_seq=run.last_seq,
+            messages=(UserMessage(content=question or FOREIGN_TURN_STUB), *rest),
+            provenance=Attribution(f"another participant's turn in this shared conversation (run {run.run_id})"),
         )
 
+    async def _told(self, entries: Sequence[SessionEntry]) -> list[SessionEntry | str]:
+        """The messages of a run and, as text, each reply it finished before the next one, in order: a piece's last text,
+        when no call follows it (Node's ``finishedReplies``). Its last text ends the list, whatever it is, once."""
+        told: list[SessionEntry | str] = []
+        piece: list[ResponseRecord] = []
+        for entry in entries:
+            if entry.response is not None:
+                piece.append(entry.response)
+                continue
+            for response in reversed(piece):
+                if response.tool_calls:
+                    break
+                if reply := await self._text(response):
+                    told.append(reply)
+                    piece = []
+                    break
+            told.append(entry)
+        # What is left was never given: the last piece, and before it only what no reply took the place of.
+        for response in reversed(piece):
+            if last := await self._text(response):
+                told.append(last)
+                break
+        return told
 
-class _PassedTurn:
-    """The parts of another participant's passed run the model is given: its question and last response."""
-
-    def __init__(self) -> None:
-        self.run_id: str | None = None
-        self.question: ContentRef | None = None
-        self.answer: ResponseRecord | None = None
-        self.first_seq = 0
-        self.last_seq = 0
-
-    def take(self, entry: SessionEntry) -> None:
-        if self.run_id is None:
-            self.first_seq = entry.seq
-        self.last_seq = _last_seq(entry)
-        self.run_id = entry.run_id
-        if entry.role == "user":
-            if self.question is None and not entry.injected and entry.input_seq is None:
-                self.question = entry.text_ref
-        elif entry.response is not None:
-            self.answer = entry.response
+    async def _text(self, response: ResponseRecord) -> str:
+        return text_of(decode_assistant(await self.blob(response.message_ref))).strip()
 
 
 class _EarlierRun:
-    """An earlier run as ``answers_only`` gives it: the person's messages (its input and their steering, not what
-    the run injected) and its responses, of which only the last answer's text is used."""
+    """An earlier run as a later one is told of it: the person's messages (its input and their steering, not what the
+    run injected) and its responses, in order."""
 
     def __init__(self) -> None:
         self.run_id: str | None = None
-        self.users: list[SessionEntry] = []
-        self.responses: list[ResponseRecord] = []
+        self.entries: list[SessionEntry] = []
         self.first_seq = 0
         self.last_seq = 0
 
@@ -543,11 +569,8 @@ class _EarlierRun:
             self.first_seq = entry.seq
         self.last_seq = _last_seq(entry)
         self.run_id = entry.run_id
-        if entry.role == "user":
-            if not entry.injected:
-                self.users.append(entry)
-        elif entry.response is not None:
-            self.responses.append(entry.response)
+        if entry.response is not None or (entry.role == "user" and not entry.injected):
+            self.entries.append(entry)
 
 
 def _last_seq(entry: SessionEntry) -> int:

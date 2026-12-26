@@ -2798,7 +2798,7 @@ class TestTreeFailuresThatMayPass:
 
 
 class TestTheConnectionTestProbeIsBounded:
-    """QA-P1-2: the GraphQL check only adds a warning, so a wiki that hangs on it must not
+    """The GraphQL check only adds a warning, so a wiki that hangs on it must not
     hold the connection test for the sync's retries and timeouts."""
 
     @pytest.mark.asyncio
@@ -3767,7 +3767,7 @@ class TestAttachmentsOfUnwrittenPages:
 
         assert wiki.attachments() == {"attachment:88", "attachment:89"}
         if status == 200:
-            processor.note_kept_records.assert_called_with("conn-1", ["internal-att-89"])
+            processor.note_kept_records.assert_called_with("conn-1", ["internal-att-89"], access_read=True)
 
     @pytest.mark.asyncio
     async def test_a_lookup_that_does_not_answer_keeps_only_its_own_attachment(
@@ -3988,7 +3988,7 @@ class TestAttachmentsOfUnwrittenPages:
 
         processor.delete_record_by_external_id.assert_not_awaited()
         # Kept, so the unlink after a full sync leaves it alone too.
-        processor.note_kept_records.assert_called_once_with("conn-1", ["internal-att-89"])
+        processor.note_kept_records.assert_called_once_with("conn-1", ["internal-att-89"], access_read=True)
 
     @pytest.mark.asyncio
     async def test_a_written_page_whose_lookup_does_not_answer_still_removes_the_rest(

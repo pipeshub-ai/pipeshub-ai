@@ -7,6 +7,8 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { useChatProjectAccess, type ChatProjectAccess } from '@/chat/hooks/use-chat-project-access';
+import type { ProjectSummary } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
 import { useFocusReturn } from '@/lib/hooks/use-focus-return';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
@@ -14,9 +16,26 @@ import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 export interface MoveToProjectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  conversationId: string;
   /** Current project this conversation is linked to, if any. */
   currentProjectId?: string | null;
   onConfirm: (projectId: string | null) => Promise<void>;
+}
+
+/** Who can read the chat once it is in `project`: a move keeps the chat's setting, so the new project's people get it. */
+function readersKey(access: ChatProjectAccess['access'], project: ProjectSummary): string {
+  switch (access) {
+    case 'loading':
+      return 'chat.projects.moveDialog.checkingReaders';
+    case 'unknown':
+      return 'chat.projects.moveDialog.readersUnknown';
+    case 'private':
+      return 'chat.projects.moveDialog.staysPrivate';
+    case 'project':
+      return project.visibility === 'org'
+        ? 'chat.projects.moveDialog.opensToOrganization'
+        : 'chat.projects.moveDialog.opensToProject';
+  }
 }
 
 /**
@@ -27,6 +46,7 @@ export interface MoveToProjectDialogProps {
 export function MoveToProjectDialog({
   open,
   onOpenChange,
+  conversationId,
   currentProjectId,
   onConfirm,
 }: MoveToProjectDialogProps) {
@@ -38,6 +58,8 @@ export function MoveToProjectDialog({
   const [selected, setSelected] = useState<string | null>(currentProjectId ?? null);
   // Opened from a row's menu, whose item is gone by the time this closes: focus goes back to the menu's trigger.
   const focusReturn = useFocusReturn();
+  const { access } = useChatProjectAccess(conversationId, open);
+  const target = selected && selected !== currentProjectId ? projects.find((p) => p._id === selected) : undefined;
 
   useEffect(() => {
     if (!open) return;
@@ -115,6 +137,12 @@ export function MoveToProjectDialog({
             </RadioGroup.Root>
           )}
 
+          {target && (
+            <Text as="p" role="status" size="2" style={{ color: 'var(--slate-11)' }}>
+              {t(readersKey(access, target), { project: target.name })}
+            </Text>
+          )}
+
           {error && (
             <Text size="1" style={{ color: 'var(--red-11)' }}>{error}</Text>
           )}
@@ -136,7 +164,7 @@ export function MoveToProjectDialog({
               onClick={() => void handleConfirm()}
               loading={isMoving}
               loadingLabel={t('chat.projects.moveDialog.moving')}
-              disabled={selected === (currentProjectId ?? null)}
+              disabled={selected === (currentProjectId ?? null) || (target !== undefined && access === 'loading')}
             >
               {t('action.save')}
             </LoadingButton>

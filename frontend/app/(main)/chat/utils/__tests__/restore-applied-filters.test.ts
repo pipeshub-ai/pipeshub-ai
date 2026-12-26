@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, filtersFromAppliedFilters, filtersToRestore, replayComposerFilters, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
+import { appliedFiltersFromNodes, filtersFromAppliedFilters, filtersToRestore, replayComposerFilters, resendApplied, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const node = (id: string, name: string, nodeType: string, connector: string) => ({ id, name, nodeType, connector });
@@ -187,11 +187,14 @@ describe('restoreAppliedFilters', () => {
     // A question without stored filters says nothing either.
     expect(filtersToRestore([jira, allOff, undefined, named, named], true)).toBe(allOff);
     expect(filtersToRestore([allOff, jira, named], true)).toBe(jira);
+    // Also as the latest one: a web search leaves the chat's sources as they were.
+    expect(filtersToRestore([allOff, jira, undefined], true)).toBe(jira);
+    expect(filtersToRestore([jira, undefined], false)).toBeUndefined();
     // Nothing before it says: the project's own sources.
     expect(filtersToRestore([undefined, named], true)).toBe(named);
     // The latest question decides when it says so itself, and outside a project always.
     expect(filtersToRestore([allOff, { ...named, narrowed: false }], true)).toEqual({ ...named, narrowed: false });
-    expect(filtersToRestore([allOff, undefined], true)).toBeUndefined();
+    expect(filtersToRestore([undefined], true)).toBeUndefined();
     expect(filtersToRestore([allOff, named], false)).toBe(named);
     expect(filtersToRestore([], true)).toBeUndefined();
 
@@ -291,6 +294,14 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     } finally {
       useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
     }
+  });
+
+  it('sends again only the sources that have an id', () => {
+    const closed = { redacted: true, name: 'Restricted source' } as unknown as AppliedFilterNode;
+    const applied: AppliedFilters = { apps: [closed, node('jira-1', 'Jira', 'app', 'Jira')], kb: [closed] };
+    expect(resendScope(applied, false)).toEqual({ apps: ['jira-1'], kb: [] });
+    expect(resendApplied({ ...applied, people: [] })).toEqual({ apps: [applied.apps![1]], kb: [], people: [] });
+    expect(resendApplied({ kb: [] } as unknown as AppliedFilters), 'a list left out stays left out').toEqual({ kb: [] });
   });
 
   it("inherits a left-out list with the nodes its limited sources are searched as, and only those of that kind", () => {

@@ -241,7 +241,7 @@ describe('conversation repository: answer labels', () => {
       expect(tokens.filter((t) => t.startsWith('-'))).to.deep.equal([])
       const names = tokens.map((t) => t.replace(/^\+/, ''))
       expect(names).to.have.members([...MESSAGE_LABEL_FIELDS])
-      expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'sessionId'])
+      expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'senderId', 'sessionId'])
       for (const unread of ['citations', 'referenceData', 'attachments', 'reasoning', 'tools', 'feedback', 'followUpQuestions', 'modelInfo', 'mentions', 'shareRequests']) {
         expect(names, unread).to.not.include(unread)
       }

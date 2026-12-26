@@ -550,7 +550,7 @@ class TestHandleDelete:
             result = await service._handle_delete("localrepository", {"orgId": "org1", "connectorId": "c1", "connectorType": "Local Repository"})
         assert result is False
         service.graph_provider.delete_connector_instance.assert_not_awaited()  # the connector is still there
-        service.graph_provider.batch_upsert_nodes.assert_awaited()  # its status is reverted from DELETING
+        service.graph_provider.batch_upsert_nodes.assert_not_awaited()  # some files may be gone: it stays DELETING and is retried
         assert any("could not be removed" in str(c) for c in mock_logger.error.call_args_list)
 
     @pytest.mark.asyncio
@@ -725,7 +725,7 @@ class TestHandleDelete:
                 "previousIsActive": True,
             })
 
-        assert result is False
+        assert result is True
         # Should have tried to revert status
         service.graph_provider.batch_upsert_nodes.assert_awaited()
 

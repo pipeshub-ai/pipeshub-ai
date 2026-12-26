@@ -51,6 +51,7 @@ import {
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 import { JitProvisioningService } from '../../../../src/modules/auth/services/jit-provisioning.service';
 import { UserController } from '../../../../src/modules/user_management/controller/users.controller';
+import { ProjectFileAccessService } from '../../../../src/modules/user_management/services/project-file-access.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -388,7 +389,7 @@ describe('licence seat limit', () => {
           publishEvent: sinon.stub().resolves(),
         } as never,
       );
-    const invite = (emails: string[]) =>
+    const invite = (emails: string[], byAdmin = true) =>
       (
         controller() as unknown as {
           processInvites: (
@@ -397,6 +398,9 @@ describe('licence seat limit', () => {
             orgId: string,
             inviterName: string,
             org: null,
+            inviteRole: 'member',
+            inviterUserId: string,
+            mayRestore: () => Promise<boolean>,
           ) => Promise<{
             invited: number;
             restored: number;
@@ -405,7 +409,9 @@ describe('licence seat limit', () => {
             refusedReason?: string;
           }>;
         }
-      ).processInvites(emails, undefined, ORG, 'Admin', null);
+      ).processInvites(emails, undefined, ORG, 'Admin', null, 'member', 'u1', () =>
+        Promise.resolve(byAdmin),
+      );
 
     beforeEach(() => {
       nextId = 1;
@@ -461,6 +467,7 @@ describe('licence seat limit', () => {
       } as never);
       setGroupRepository({ addToEveryone: async () => undefined } as never);
       setActivityRepository({ recordMany: async () => undefined } as never);
+      sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     });
 
     afterEach(() => {
@@ -519,6 +526,20 @@ describe('licence seat limit', () => {
       expect(restored).to.deep.equal(['gone@example.com']);
     });
 
+    it('only an admin brings a removed person back: a member\'s invite leaves them out and says why', async () => {
+      await seatsFull(null, 9);
+      const result = await invite(['gone@example.com', 'new1@example.com'], false);
+      expect(result).to.deep.include({
+        invited: 1,
+        restored: 0,
+        refused: ['gone@example.com'],
+        refusedReason:
+          'Only an admin can bring back a person who was removed. Ask an admin to invite them.',
+      });
+      expect(restored).to.deep.equal([]);
+      expect((await invite(['gone@example.com'])).restored).to.equal(1);
+    });
+
     it('addManyUsers answers 403 with the plain message when every address is refused', async () => {
       await seatsFull(15);
       const next = sinon.stub();
@@ -553,7 +574,7 @@ describe('licence seat limit', () => {
         next,
       );
       expect((next.firstCall.args[0] as Error).message).to.match(
-        /^[^@]*invitations[^@]* Not added for lack of seats: 1\. Your license covers 2 users\.[^@]*$/,
+        /^[^@]*invitations[^@]* Not added: 1\. Your license covers 2 users\.[^@]*$/,
       );
     });
 

@@ -91,6 +91,7 @@ export const useStorageChooserOrg = (next: typeof storageChooser): void => {
 /**
  * Whether no admin has chosen the file storage yet. The server writes a bare `local` at first boot;
  * a save adds `local` details (or another type). Finishing the old setup wizard counts as a choice too.
+ * Has no time limit of its own: the settings read needs the answer, only a gate can go on without it.
  */
 export const isStoragePending = async (
   stored: string | null,
@@ -105,12 +106,8 @@ export const isStoragePending = async (
   if (config?.storageType !== 'local' || config.local !== undefined)
     return false;
   if (!orgId) return true;
-  const org = await withTimeout(
-    storageChooser(orgId).then((chooser) =>
-      getOrgRepository().getOnboardingStatus(chooser),
-    ),
-    FAIL_FAST_CACHE_TIMEOUT_MS,
-  );
+  const chooser = await storageChooser(orgId);
+  const org = await getOrgRepository().getOnboardingStatus(chooser);
   return org?.onBoardingStatus !== 'configured';
 };
 
@@ -132,7 +129,10 @@ export const requireConfirmedStorage =
         configPaths.storageService,
       );
       const { user } = req as { user?: { orgId?: string } };
-      pending = await isStoragePending(stored, user?.orgId);
+      pending = await withTimeout(
+        isStoragePending(stored, user?.orgId),
+        FAIL_FAST_CACHE_TIMEOUT_MS,
+      );
     } catch (error: unknown) {
       logger.warn('Could not read the storage setting; the request goes on', {
         error_class: classifyError(error),

@@ -675,7 +675,8 @@ class CommentsHelper:
             if len(page) < _STORED_PAGE:
                 break
             after = page[-1].id
-        processor.note_kept_records(c.connector_id, [r.id for r in kept])
+        # A record here has no grant of its own: its repository is what grants it, and that is written every sync.
+        processor.note_kept_records(c.connector_id, [r.id for r in kept], access_read=True)
         await self._clear_foreign_titles(untitled, external_group_id)
         if not legacy:
             return

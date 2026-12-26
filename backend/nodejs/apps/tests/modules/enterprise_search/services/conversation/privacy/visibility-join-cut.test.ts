@@ -262,7 +262,7 @@ describe('reader check: the join cut, by the version a later answer was built on
       parts,
       labelVer,
       provenance: { ...old, ver: labelVer, contentHash: labelContentHash(content, parts), parents: [] },
-      labelHistory: [{ ver: row.labelVer, provenance: old, ...(row.runId !== undefined && { runId: row.runId }) }],
+      labelHistory: [{ ver: row.labelVer, provenance: old, steps: [], ...(row.runId !== undefined && { runId: row.runId }) }],
       ...over,
     }
   }

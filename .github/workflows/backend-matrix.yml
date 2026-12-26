@@ -71,6 +71,9 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # The re-index saves that are refused once a sync has run (tests/integration/graph_db/*reindex_after_sync*).
+      - 'backend/python/app/connectors/sources/atlassian/confluence_cloud/**'
+      - 'backend/python/app/ee/permission_sync/google_drive_workspace.py'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.
@@ -186,6 +189,8 @@ on:
       # graph_db/test_agent_people_real_backends.py resolves the knowledge tools' people argument on the stores
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # graph_db/test_agent_save_overlap_real_backends.py saves one agent twice at the same moment on the stores
+      - 'backend/python/app/modules/agents/service/agent_service.py'
       # graph_db/test_search_with_filters_parity_real_backends.py holds the search's scope to its goldens, and
       # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
       - 'backend/python/app/modules/retrieval/retrieval_service.py'
@@ -339,6 +344,7 @@ on:
       - 'backend/python/tests/permissions/limit_reach.py'
       - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
+      - 'backend/python/tests/permissions/test_access_limit_nobody_gains.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
       - 'backend/python/tests/permissions/test_app_level_search_every_path.py'
       - 'backend/python/tests/permissions/test_app_level_read_scale.py'
@@ -647,6 +653,8 @@ jobs:
       # What the real-service tests read, matching the ports in the integration
       # compose files. A suite skips a backend whose host or URL is unset (it
       # never dials a default), so each one this workflow runs is named here.
+      # These graph jobs run the real-store files against real stores: a missing URL there is a failure, not a skip (tests/support/require_service.py).
+      REQUIRE_SERVICES: '1'
       NEO4J_IT_URI: bolt://localhost:17687
       NEO4J_IT_PASSWORD: ensure-it-pass
       ARANGO_IT_URL: http://localhost:18529

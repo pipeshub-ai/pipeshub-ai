@@ -266,6 +266,7 @@ const entryOf = (
   content,
   status: 'accepted',
   label: { complete: true, sources: [] },
+  unnamedReads: false,
   createdAt: NEWEST - slot * 10,
   updatedAt: NEWEST - slot * 10,
   reviewedBy: null,

@@ -466,7 +466,7 @@ def lint_file(path: Path) -> list[str]:
 
     rev = _module_assign(py_text, "revision") if py_text else None
     branch, _, epoch = rev.value.rpartition("_") if isinstance(rev, ast.Constant) and isinstance(rev.value, str) else ("", "", "")
-    shipped = epoch.isdigit() and int(epoch) <= _released().get(branch, 0)     # as lint_revision: a released revision cannot change
+    shipped = epoch.isdigit() and int(epoch) <= _released().get(branch, 0) and rev.value not in _edited()    # as lint_revision
     if not contract and not shipped:
         for s in unsafe_bodies(statements(text) + [q for x in py_sql for q in statements(x)]):
             flag(f"{s[:60]!r} runs in the upgrade and its body may DROP INDEX (a DROP INDEX, an EXECUTE, a nested or not dollar-quoted body): "
@@ -567,6 +567,11 @@ def _released() -> dict[str, int]:
     return json.loads((Path(__file__).parent / "released_heads.json").read_text())["epochs"]
 
 
+def _edited() -> frozenset[str]:
+    """Released revisions changed since that release (``released_heads.json``; ``--check-release`` holds it to git): still linted."""
+    return frozenset(json.loads((Path(__file__).parent / "released_heads.json").read_text())["edited"])
+
+
 def _online_indexes(text: str) -> set[tuple[str, str]]:
     """(table, name) of each entry of ``ONLINE_INDEXES`` written as literals."""
     online = _module_assign(text, "ONLINE_INDEXES")
@@ -575,16 +580,17 @@ def _online_indexes(text: str) -> set[tuple[str, str]]:
     return {(_key(e["table"]), e["name"]) for e in entries if e.get("table") and e.get("name")}
 
 
-def _shipped(py_text: str, released: dict[str, int]) -> bool:
-    """A revision a release shipped (epoch up to ``released``), or one without a readable ``<branch>_<epoch>`` id: neither is read."""
+def _shipped(py_text: str, released: dict[str, int], edited: frozenset[str] = frozenset()) -> bool:
+    """A revision a release shipped (epoch up to ``released``) and not ``edited`` since, or one without a readable ``<branch>_<epoch>`` id:
+    neither is read."""
     rev = _module_assign(py_text, "revision")
     branch, _, epoch = rev.value.rpartition("_") if isinstance(rev, ast.Constant) and isinstance(rev.value, str) else ("", "", "")
-    return not epoch.isdigit() or int(epoch) <= released.get(branch, 0)
+    return not epoch.isdigit() or (int(epoch) <= released.get(branch, 0) and rev.value not in edited)
 
 
-def lint_revision(py: Path, released: dict[str, int]) -> list[str]:
-    """Index rules for a revision's .py, with or without a .sql. A revision a release shipped (epoch up to ``released``) is not read:
-    it cannot change, and a database that ran it keeps what it built.
+def lint_revision(py: Path, released: dict[str, int], edited: frozenset[str] = frozenset()) -> list[str]:
+    """Index rules for a revision's .py, with or without a .sql. A revision a release shipped (epoch up to ``released``) is not read
+    unless it is ``edited`` since: a database that ran it keeps what it built, but an edited one runs as edited on upgrades from older releases.
       - ``ensure_partitioned_index(..., blocking=True)`` on a table this revision does not create, unless the index is one of the
         ``ONLINE_INDEXES`` of the revision or of a later one of its branch (db.migrate builds those before the transaction) or the module
         sets ``blocking_index_ok = "<why>"`` (an index on a column the revision adds cannot be built ahead): a blocking build keeps the table's writers waiting until the upgrade commits;
@@ -592,7 +598,7 @@ def lint_revision(py: Path, released: dict[str, int]) -> list[str]:
         ``%``, ``.format``, a call, a name other than a module constant): a drop inside the upgrade's transaction keeps every reader of the
         table waiting until the commit, and SQL built at run time may be one."""
     text = py.read_text(encoding="utf-8")
-    if _shipped(text, released):
+    if _shipped(text, released, edited):
         return []
     epoch = _module_assign(text, "revision").value.rpartition("_")[2]
     sql_file = py.with_suffix(".sql")
@@ -865,8 +871,8 @@ def portable_ratchet(files: list[Path], *, update: bool = False, root_of: Callab
     sql = {f: s for f in files if (s := revision_sql(f)).strip()}
     counts: dict = {}
     found = [(f, rule, msg) for f, s in sql.items() for rule, msg in portable_findings(s)] + squawk_findings(sql)
-    released = _released()
-    found += [(f, rule, msg) for f in files if f.suffix == ".py" and not _shipped(text := f.read_text(encoding="utf-8"), released)
+    released, edited = _released(), _edited()
+    found += [(f, rule, msg) for f in files if f.suffix == ".py" and not _shipped(text := f.read_text(encoding="utf-8"), released, edited)
               for rule, msg in formatted_sql(text)]
     for f, rule, msg in found:
         counts.setdefault(roots[f], {}).setdefault(keys[f], {}).setdefault(rule, []).append(msg)
@@ -894,8 +900,8 @@ def main(argv: list[str]) -> int:
     sql_files += [s for f in files if f.suffix == ".py" and (s := f.with_suffix(".sql")).is_file() and s not in sql_files]   # its upgrade()'s constant SQL
     bad = [msg for f in sql_files for msg in lint_file(f)]
     revisions = [f for f in files if f.suffix == ".py"] if argv else sorted(f for d in version_locations() for f in Path(d).glob("[0-9]*.py"))
-    released = _released()
-    bad += [msg for f in revisions for msg in lint_revision(f, released)]
+    released, edited = _released(), _edited()
+    bad += [msg for f in revisions for msg in lint_revision(f, released, edited)]
     if not argv:
         bad += retiring_violations()
         from db.lib import vetted

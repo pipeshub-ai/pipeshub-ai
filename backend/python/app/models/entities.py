@@ -534,6 +534,9 @@ class SourcePerson(BaseModel):
     display_name: str | None = None
     # Bots, apps and system accounts: never linked as a document's person.
     is_service_account: bool = False
+    # False when ``source_id`` was read from a field other than the source's account id (an Atlassian Cloud payload
+    # without ``accountId``): such an id keeps a per-connector person key (``connector/identity.py``).
+    is_account_id: bool = True
 
     @property
     def identifiable(self) -> bool:
@@ -548,7 +551,7 @@ SOURCE_ATTRIBUTES_WRITE = False
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
-CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA})
+CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA, Connectors.LINEAR})
 
 
 def writes_claims(connector: object) -> bool:
@@ -567,6 +570,25 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+# What a replace or an indexing run changes on a stored record, by the key it is stored under.
+_CONTENT_FIELDS = {
+    "storage_document_id": "storageDocumentId", "size_in_bytes": "sizeInBytes", "md5_hash": "md5Checksum",
+    "external_revision_id": "externalRevisionId",
+}
+# What to read of a stored row for ``Record.keep_content_stored_since``.
+STORED_CONTENT_FIELDS = ("_key", "orgId", *_CONTENT_FIELDS.values())
+
+
+def _field_line(line: str) -> str:
+    return " ".join(line.splitlines())
+
+
+def _context_block(base: str, *added: str) -> str:
+    """`base`, a block already built, then each of `added` kept on one line. A `to_llm_context()` block is read
+    line by line (by the model, the listing and the MCP server), so a value's own line breaks must not start a
+    header line, a row or a heading."""
+    return "\n".join([base, *map(_field_line, added)])
 
 
 class Record(StampedOnce):
@@ -684,6 +706,10 @@ class Record(StampedOnce):
     hide_weburl: bool = Field(default=False, description="Flag indicating if web URL should be hidden")
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
+    read_content: dict[str, Any] | None = Field(
+        default=None, exclude=True, repr=False,
+        description="Document id, size, checksum and revision as read from the store; None for a new object",
+    )
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
     # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
     # no link fact. Internal: never returned by an API.
@@ -853,6 +879,7 @@ class Record(StampedOnce):
             elif self.semantic_metadata.summary:
                 lines.append(f"Summary: {self.semantic_metadata.summary}")
 
+        lines = [_field_line(line) for line in lines]
         return "\n".join(lines)
 
     def to_llm_linked_context(self, frontend_url: str | None = None) -> str:
@@ -997,6 +1024,49 @@ class Record(StampedOnce):
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
         }
 
+    def keep_content_stored_since(self, stored: Mapping[str, Any]) -> None:
+        """Run before a record that was read back is saved: what nobody changed since the read is taken from the
+        stored row, so that a save does not undo a replace or an indexing run that happened in between."""
+        if self.read_content is None:
+            return
+        read = dict(self.read_content)
+        for name, key in _CONTENT_FIELDS.items():
+            if name not in read or getattr(self, name) != read[name]:
+                continue
+            value = stored.get(key)
+            # An old file has its size on the file document only.
+            if value is None and name == "size_in_bytes":
+                continue
+            setattr(self, name, value)
+            read[name] = value
+        self.read_content = read
+
+    def content_replaced(self) -> None:
+        """New content was put on this record: its save writes exactly what the caller sets. No checksum known so
+        far describes it, and a new size equal to the one that was read must not be taken for an unchanged one."""
+        self.md5_hash = None
+        self.read_content = None
+
+    @staticmethod
+    def stored_content_from_arango(record_doc: dict, *, file_size: int | None = None) -> dict[str, Any]:
+        """Constructor kwargs for what a stored record says about its content, which every record type reads back:
+        a typed record without them has no stored document to open, and saving it again empties them. Whoever puts
+        new content on a record that was read sets or clears the size and checksum itself."""
+        document_id, checksum = record_doc.get("storageDocumentId"), record_doc.get("md5Checksum")
+        size = record_doc.get("sizeInBytes")
+        if size is None:
+            size = file_size
+        return {
+            "storage_document_id": document_id,
+            "size_in_bytes": size,
+            "md5_hash": checksum,
+            "push_origin": record_doc.get(PUSH_ORIGIN_FIELD) is True,
+            "read_content": {
+                "storage_document_id": document_id, "size_in_bytes": size, "md5_hash": checksum,
+                "external_revision_id": record_doc.get("externalRevisionId"),
+            },
+        }
+
     @staticmethod
     def dates_from_arango(record_doc: dict) -> dict[str, Any]:
         """Constructor kwargs for the version time and the stated document date of a stored record."""
@@ -1065,20 +1135,17 @@ class Record(StampedOnce):
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
             edition_fields=edition_fields_of(arango_base_record),
-            md5_hash=arango_base_record.get("md5Checksum"),
-            size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
-            storage_document_id=arango_base_record.get("storageDocumentId"),
             # Must round-trip: dropping this on read would silently reset a
             # node to OPEN on the next write, widening access rather than
             # narrowing it.
             access_rule=read_access_rule(arango_base_record),
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-            push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             link_keys_digest=arango_base_record.get("linkKeysDigest"),
             link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
         parsed._stored_run = {
@@ -1134,7 +1201,7 @@ class FileRecord(Record):
             lines.append("File Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1195,7 +1262,6 @@ class FileRecord(Record):
 
             edition_fields=edition_fields_of(arango_base_record),
             is_file=arango_base_file_record.get("isFile", True),
-            size_in_bytes=size if (size := arango_base_record.get("sizeInBytes")) is not None else arango_base_file_record.get("sizeInBytes"),
             extension=arango_base_file_record.get("extension"),
             path=arango_base_file_record.get("path"),
             local_fs_relative_path=arango_base_file_record.get("localFsRelativePath"),
@@ -1205,13 +1271,13 @@ class FileRecord(Record):
             crc32_hash=arango_base_file_record.get("crc32Hash"),
             sha1_hash=arango_base_file_record.get("sha1Hash"),
             sha256_hash=arango_base_file_record.get("sha256Hash"),
-            storage_document_id=arango_base_record.get("storageDocumentId"),
             virtual_record_id=arango_base_record.get("virtualRecordId"),
             access_rule=read_access_rule(arango_base_record),
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-            push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             **Record.delete_state_from_arango(arango_base_record),
+            # A file written before the record carried its own size keeps it on the file document.
+            **Record.stored_content_from_arango(arango_base_record, file_size=arango_base_file_record.get("sizeInBytes")),
             **Record.dates_from_arango(arango_base_record),
             **Record.progress_state_from_arango(arango_base_record),
         )
@@ -1299,7 +1365,7 @@ class MessageRecord(Record):
         if specific_lines:
             lines.append("Message Details:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict[str, Any]:
         return {
@@ -1373,6 +1439,7 @@ class MessageRecord(Record):
             involved_user_source_ids=message_doc.get("involvedUserSourceIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1430,7 +1497,7 @@ class MailRecord(Record):
             lines.append("Email Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1507,6 +1574,7 @@ class MailRecord(Record):
             label_ids=mail_doc.get("labelIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1576,6 +1644,7 @@ class WebpageRecord(Record):
             access_rule=read_access_rule(record_doc),
             edition_fields=edition_fields_of(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1618,7 +1687,7 @@ class LinkRecord(Record):
             lines.append("Link Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1691,6 +1760,7 @@ class LinkRecord(Record):
             parent_node_id=record_doc.get("parentNodeId"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1721,7 +1791,7 @@ class CommentRecord(Record):
             lines.append("Comment Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1788,6 +1858,7 @@ class CommentRecord(Record):
             comment_selection=comment_doc.get("commentSelection"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -1828,6 +1899,9 @@ class TicketRecord(Record):
     is_email_hidden: bool = False # this means reporters, assignees... emails are hidden and represents connector's native id
     assignee_source_id: list[str] | None = Field(default_factory=list) # this means reporters  source ids in the connector system
     reporter_source_id:str | None=None
+    # Source ids above that are not the source's account id (see ``SourcePerson.is_account_id``). Set by the connector
+    # for the write it is making; never stored.
+    local_source_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True, repr=False)
     # Epoch ms the ticket was resolved or closed in the source (Jira's
     # resolution date, GitHub's and GitLab's closed_at); None while open.
     resolved_at: int | None = None
@@ -1938,7 +2012,7 @@ class TicketRecord(Record):
             lines.append("Ticket Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def _source_status_suffix(self, status_val: str) -> str:
         """`` (Jira: Backlog)`` when the source's own status name says more.
@@ -2122,6 +2196,7 @@ class TicketRecord(Record):
             **TicketRecord.fields_from_arango(ticket_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2215,7 +2290,7 @@ class ProjectRecord(Record):
             lines.append(f"{_PROJECT_KIND_LABELS.get(self.record_type, 'Project')} Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -2295,6 +2370,7 @@ class ProjectRecord(Record):
             **ProjectRecord.fields_from_arango(project_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2383,6 +2459,7 @@ class ProductRecord(Record):
             list_price=product_doc.get("listPrice"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2430,7 +2507,7 @@ class ProductRecord(Record):
         if specific_lines:
             lines.append("Product Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
 
 class DealRecord(Record):
@@ -2616,7 +2693,7 @@ class DealRecord(Record):
             lines.append("Deal Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     async def to_llm_context_with_graph(
         self,
@@ -2656,7 +2733,7 @@ class DealRecord(Record):
             except Exception as exc:  # the deal is still read, without its products
                 _logger.warning("Products of deal %s left out: %s", self.id, type(exc).__name__)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -2725,6 +2802,7 @@ class DealRecord(Record):
             close_date=deal_doc.get("closeDate"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -2928,6 +3006,7 @@ class SQLViewRecord(Record):
             access_rule=read_access_rule(record_doc),
             ddl=view_doc.get("ddl"),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3040,6 +3119,7 @@ class SQLTableRecord(Record):
             comment=table_doc.get("comment"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3181,6 +3261,7 @@ class SQLColumnRecord(Record):
             profiled_at=column_doc.get("profiledAt"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
         )
 
@@ -3323,7 +3404,7 @@ class PullRequestRecord(Record):
             lines.append("Pull Request Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -3417,6 +3498,7 @@ class PullRequestRecord(Record):
             state_category=pr_doc.get("stateCategory"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3641,7 +3723,6 @@ class ArtifactRecord(Record):
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
             source_updated_at=record_doc.get("sourceLastModifiedTimestamp"),
             virtual_record_id=record_doc.get("virtualRecordId"),
-            size_in_bytes=record_doc.get("sizeInBytes"),
             preview_renderable=record_doc.get("previewRenderable", True),
             hide_weburl=bool(record_doc.get("hideWeburl")),
             description=artifact_doc.get("description", ""),
@@ -3660,6 +3741,7 @@ class ArtifactRecord(Record):
             versions=deserialize_artifact_versions(artifact_doc.get("versions")),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
@@ -3817,7 +3899,7 @@ class CodeFileRecord(Record):
         )
         if not self.file_path:
             return base
-        return f"{base}\nPath: {one_line(self.file_path)}"
+        return _context_block(base, f"Path: {one_line(self.file_path)}")
 
     def to_kafka_record(self) -> dict:
         return {
@@ -3915,8 +3997,6 @@ class CodeFileRecord(Record):
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
             edition_fields=edition_fields_of(arango_base_record),
-            md5_hash=arango_base_record.get("md5Checksum"),
-            size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
             file_path=arango_base_code_file_record.get("filePath"),
             file_hash=arango_base_code_file_record.get("fileHash"),
@@ -3927,6 +4007,7 @@ class CodeFileRecord(Record):
             source_over_size_limit=arango_base_code_file_record.get("sourceOverSizeLimit"),
             access_rule=read_access_rule(arango_base_record),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
 
@@ -4123,11 +4204,13 @@ class Person(StampedOnce):
 
     Keyed by (org_id, email). A source that names a person only by its own
     user id (Jira, Notion) gives no email; such a node is keyed by
-    (org_id, source_key) instead, ``source_key`` being ``"<connector id>:<source user id>"``.
+    (org_id, source_key) instead, ``source_key`` being ``"<connector id>:<source user id>"``, or
+    ``"<namespace>:<source user id>"`` for a connector whose ids are global across a source's products
+    (``connectors/core/interfaces/connector/identity.py``).
     """
     id: str = Field(description="Unique identifier", default_factory=lambda: str(uuid4()))
     email: str | None = Field(default=None, description="Email address")
-    source_key: str | None = Field(default=None, description="'<connector id>:<source user id>' when there is no email")
+    source_key: str | None = Field(default=None, description="'<connector id or identity namespace>:<source user id>' when there is no email")
     org_id: str | None = Field(default=None, description="Owning org for this Person")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Creation timestamp")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Update timestamp")
@@ -4433,7 +4516,7 @@ class MeetingRecord(Record):
         if specific_lines:
             lines.append("Meeting Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -4492,6 +4575,7 @@ class MeetingRecord(Record):
             recording_url=meeting_doc.get("recordingUrl"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
             **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )

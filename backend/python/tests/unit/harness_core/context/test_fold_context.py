@@ -41,6 +41,7 @@ async def test_ld12_the_fold_keeps_usage_labels_summaries_and_the_last_reduction
     assert all(r.labels == {"integrity": "external"} and r.seq is not None for r in results)
     [compaction] = session.compactions
     assert compaction.labels == {"integrity": "external"}
+    assert compaction.run_id == RUN
     assert session.compacted == [compaction.range]
     assert len(session.cleared) == 1
     assert session.reduced_at_seq == compaction.seq

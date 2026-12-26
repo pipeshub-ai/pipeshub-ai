@@ -90,6 +90,53 @@ describe('RunAdmissionService', () => {
     );
   });
 
+  describe('a regenerate', () => {
+    const request = {
+      orgId: 'org-1',
+      actorId: 'user-1',
+      sessionId: 'session-1',
+      idempotencyKey: 'again-1',
+      deadlineMs: 60_000,
+      regenerate: { messageId: 'answer-1' },
+      input: { query: '', recordIds: [], filters: { apps: [] }, attachments: [], createdAfter: '2025-01-01', model: { chatMode: 'auto' } },
+    };
+    const serviceWith = (askedAgain: sinon.SinonStub) => {
+      const store = { answeredRun: async () => null, admit: sinon.stub().resolves({}) };
+      const service = new RunAdmissionService({
+        store: store as never,
+        rollout: fixedRollout(),
+        clock: { now: () => 1_000 },
+        agentAccess: allowAll,
+        askedAgain,
+      });
+      return { store, service };
+    };
+
+    it('asks its question as made ready for the actor, and searches what that says', async () => {
+      const asked = { questionId: 'q-1', query: 'Q', attachments: [], filters: { apps: ['app-open'] }, dates: { createdBefore: '2025-03-31' } };
+      const askedAgain = sinon.stub().resolves(asked);
+      const { store, service } = serviceWith(askedAgain);
+      await service.submit(request);
+      expect(askedAgain.firstCall.args).to.deep.equal([
+        { userId: 'user-1', orgId: 'org-1' },
+        { sessionId: 'session-1', answerId: 'answer-1' },
+        { apps: [] },
+      ]);
+      const command = store.admit.firstCall.args[0];
+      expect(command.regenerate).to.deep.equal({ messageId: 'answer-1', asked });
+      expect(command.input.filters).to.deep.equal({ apps: ['app-open'] });
+      expect(command.input).to.include({ createdBefore: '2025-03-31' }).and.not.have.property('createdAfter');
+    });
+
+    it('is not admitted when its question is refused', async () => {
+      const refused = new Error('nothing open');
+      const { store, service } = serviceWith(sinon.stub().rejects(refused));
+      const error = await service.submit(request).then(() => undefined, (e: unknown) => e);
+      expect(error).to.equal(refused);
+      expect(store.admit.called).to.equal(false);
+    });
+  });
+
   it('creates a built-in chat command without an agent key', async () => {
     const store = {
       answeredRun: async () => null,

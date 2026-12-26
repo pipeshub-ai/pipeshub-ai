@@ -461,7 +461,7 @@ async def test_history_that_cannot_be_read_is_left_alone_with_the_last_failure()
     """The card reads the latest run from the history, so the last error must not move without it."""
     gp = _graph_provider()
     stored = {"id": "c1", "status": "SYNCING"}
-    reads = iter([None, None])
+    reads = iter([None, None, None])  # the start's read of the flag, the run's read, the history's
     gp.get_document = AsyncMock(side_effect=lambda **_: next(reads, stored))
 
     async def run_sync() -> None:
@@ -484,9 +484,9 @@ async def test_a_history_re_read_that_hangs_still_ends_in_the_idle_write(monkeyp
     async def get_document(**_: object) -> dict | None:
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls <= 2:
             return None
-        if calls == 2:
+        if calls == 3:
             await asyncio.Event().wait()
         return stored
 
@@ -608,6 +608,15 @@ async def test_a_first_sync_is_announced_once_everything_is_searchable() -> None
     sent = notifications.publish_notification.await_args.kwargs
     assert sent["recipient_user_ids"] == ["u1", "u2"]
     assert "1,200" in sent["message"]
+
+
+async def test_a_limited_connector_is_announced_to_its_creator_only() -> None:
+    """Nobody else can search it, so nobody else is told that it is searchable."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    notifications = AsyncMock()
+    assert await check_first_syncs(_watch_provider(_ready_app(accessLimit="CREATOR"), {}), notifications, _LOG) == ["c1"]
+    assert notifications.publish_notification.await_args.kwargs["recipient_user_ids"] == ["u1"]
 
 
 async def test_the_watch_reads_each_org_under_that_org() -> None:

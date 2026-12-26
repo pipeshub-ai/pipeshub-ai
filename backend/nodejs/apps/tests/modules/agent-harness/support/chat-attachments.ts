@@ -15,7 +15,7 @@ export interface StoredAttachment {
   ownerId: string;
   /** What the user uploaded: its name and bytes. */
   content: string;
-  /** An upload older than the uploader record: refused for anyone else, it counts `unrecorded`. */
+  /** An upload older than the uploader record: refused for anyone else, or while another message shows it, it counts `unrecorded`. */
   unrecorded?: boolean;
 }
 
@@ -38,13 +38,13 @@ export class FakeChatAttachments implements AttachmentEraser {
     let refused = 0;
     let unrecorded = 0;
     const removed = new Set<string>();
-    for (const { recordId, ownerId } of attachments) {
+    for (const { recordId, ownerId, onlyIfRecorded } of attachments) {
       const stored = this.uploads.get(recordId);
       if (stored === undefined) {
         removed.add(recordId);
         continue;
       }
-      if (stored.orgId !== orgId || stored.ownerId !== ownerId) {
+      if (stored.orgId !== orgId || stored.ownerId !== ownerId || (onlyIfRecorded && stored.unrecorded === true)) {
         refused += 1;
         if (stored.orgId === orgId && stored.unrecorded === true) unrecorded += 1;
         continue;

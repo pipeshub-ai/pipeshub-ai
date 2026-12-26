@@ -245,17 +245,23 @@ async def a_write_past_its_deadline_is_not_applied_and_answers_unproven(writer: 
                                                                          write_scope: WriteScope) -> None:
     org = _org()
     await writer.upsert_attributes_fenced([doc(org, "r1", rev=1, kw=["a=1"])], insert_scope=stale_marker_scope)
-    writer.write_deadline_s = 0.05
 
     async def slow_scope(org_id: str, connector_id: str, record_ids: Sequence[str]) -> Mapping[str, Mapping[str, Any]]:
         await asyncio.sleep(0.3)
         return await stale_marker_scope(org_id, connector_id, record_ids)
 
-    out = await writer.upsert_attributes_fenced([doc(org, "r1", rev=2, kw=["a=2"]), doc(org, "r2", rev=1, kw=["b=1"])],
-                                                insert_scope=slow_scope)
+    usual = writer.write_deadline_s
+    writer.write_deadline_s = 0.05
+    try:
+        out = await writer.upsert_attributes_fenced(
+            [doc(org, "r1", rev=2, kw=["a=2"]), doc(org, "r2", rev=1, kw=["b=1"])], insert_scope=slow_scope,
+        )
+        assert writer.capabilities().write_deadline_s == 0.05
+    finally:
+        # The cases after this one may share the writer.
+        writer.write_deadline_s = usual
     assert out.unproven == {"r1", "r2"} and not out.written and not out.superseded
     assert (await _one(writer, org, "r1"))["attr_kw"] == ["a=1"] and await _one(writer, org, "r2") is None
-    assert writer.capabilities().write_deadline_s == 0.05
 
 
 async def a_repeated_id_in_one_delete_is_written_once(writer: IndexWriterV2, write_scope: WriteScope) -> None:

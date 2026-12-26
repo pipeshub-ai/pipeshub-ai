@@ -146,6 +146,7 @@
       "quarantined": "이 실행은 계속 실패하여 중지되었습니다. 다시 시도하려면 메시지를 다시 보내세요.",
       "capabilityLost": "이 에이전트에 필요한 도구나 연결을 더 이상 사용할 수 없습니다. 다시 시도해 보세요. 계속 발생하면 관리자에게 문의하세요.",
       "modelNoLongerConfigured": "이 대화에서 사용하던 AI 모델이 더 이상 설정되어 있지 않습니다. 현재 모델로 계속하려면 메시지를 다시 보내거나 관리자에게 AI 모델 설정을 확인해 달라고 요청하세요.",
+      "historyChanged": "이 채팅의 이전 답변을 더 이상 볼 수 없어 이 작업이 중지되었습니다. 해당 답변 없이 실행하려면 메시지를 다시 보내세요.",
       "engineUnavailable": "이 에이전트의 코딩 엔진은 지금 이 배포 환경에서 실행할 수 없습니다. 아무 작업도 수행되지 않았습니다. 관리자에게 문의하세요.",
       "mcpUnavailable": "지금은 MCP 서버에 연결할 수 없습니다. 1분 후에 다시 시도하세요. 계속 발생하면 관리자에게 문의하세요.",
       "mcpToolWithdrawn_one": "{{servers}}에서 이 작업이 사용하던 도구를 더 이상 제공하지 않아 작업이 중단되었습니다. 해당 도구 없이 계속하려면 메시지를 다시 보내거나, 관리자에게 앱의 도구를 검토해 달라고 요청하세요.",
@@ -373,7 +374,19 @@
       "credentialsNewPairPartialError": "액세스 키 ID와 비밀 액세스 키를 모두 입력하거나 위에서 IAM 역할을 선택하세요.",
       "credentialsKeptOnlyForSameBucket": "저장된 키 쌍은 저장할 때의 버킷과 리전에서만 유지됩니다. 키를 다시 입력하거나 IAM 역할을 선택하세요.",
       "regionPlaceholder": "예: us-east-1",
-      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요."
+      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "계정 키 사용",
+      "azureUseIdentity": "이 서버의 관리 ID 또는 워크로드 ID 사용(키 없음)",
+      "azureIdentityHint": "PipesHub는 실행 중인 서버의 ID로 로그인합니다. 해당 ID에 스토리지 계정의 Storage Blob Data Contributor 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
+      "azureUploadNote": "Azure Blob Storage에 컬렉션을 업로드하려면 Azure의 blob 유형 헤더를 보내는 PipesHub 버전이 필요합니다. 이 변경이 없으면 업로드가 실패합니다.",
+      "gcsUseKey": "서비스 계정 키 사용",
+      "gcsUseIdentity": "이 서버의 애플리케이션 기본 사용자 인증 정보 사용(키 없음)",
+      "gcsIdentityHint": "PipesHub는 실행 중인 서버의 서비스 계정으로 로그인합니다. 버킷에 Storage Object Admin 역할을 부여하고, 다운로드 링크에 서명할 수 있도록 자기 자신에 대한 Service Account Token Creator 역할을 부여하세요. 저장하면 이전에 저장한 키가 삭제됩니다.",
+      "gcsKeyLabel": "서비스 계정 키 파일(JSON)*",
+      "gcsKeyStored": "저장된 키가 있습니다. 교체할 때만 파일을 선택하세요.",
+      "gcsKeyUnreadable": "파일을 읽을 수 없습니다. 다시 선택하세요.",
+      "gcsKeyEmpty": "파일이 비어 있습니다. 서비스 계정 키 파일을 선택하세요."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1208,6 +1221,7 @@
     "regenerate": "다시 생성",
     "answerHidden": {
       "lost": "이 답변은 더 이상 접근할 수 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하거나, 지금 열 수 있는 내용으로 답변을 받으려면 다시 질문하세요.",
+      "sourceDeleted": "어시스턴트가 이 답변을 위해 읽은 소스가 이후 삭제되어 답변이 숨겨졌습니다. 지금 열 수 있는 항목으로 답변을 받으려면 다시 질문하세요.",
       "lostReader": "이 답변은 접근 권한이 없는 소스(예: 공유 설정이 바뀐 커넥터나 파일)를 사용해서 숨겨졌습니다. 필요하면 관리자에게 요청하세요.",
       "notTheirs": {
         "personal": "이 답변은 질문한 사람의 접근 권한으로 만들어져 숨겨졌습니다. 회원님에게는 그 권한이 없습니다.",
@@ -1253,10 +1267,11 @@
     "agentSidebarLabel": "에이전트",
     "agentNameLoading": "불러오는 중…",
     "sharedAgentChat": "공유된 에이전트 채팅",
-    "sharedAgentChatNotice": "이 채팅을 공유받은 사람은 채팅을 읽을 수 있지만, 에이전트도 함께 공유하지 않으면 에이전트를 열 수 없습니다.",
-    "sharedChatNotice": "답변에 사용된 모든 출처를 열 수 있는 사람만 그 답변을 볼 수 있습니다.",
+    "sharedAgentChatNotice": "이 채팅을 공유받은 사람은 채팅을 읽을 수 있지만, 에이전트도 함께 공유하지 않으면 에이전트를 열 수 없습니다. 에이전트가 나만 열 수 있는 파일을 읽었다면 그 답변은 이들에게 숨겨집니다.",
+    "sharedChatNotice": "어시스턴트가 답변을 위해 읽은 모든 항목을 열 수 있는 사람만 그 답변을 볼 수 있습니다. 답변에 표시되지 않은 파일도 포함됩니다. 나만 열 수 있는 파일을 읽었다면 그 답변은 다른 사람에게 숨겨집니다.",
     "moreAgents": "더 많은 에이전트",
     "agentHeaderMenuAria": "에이전트 옵션",
+    "composerFilterToolsNote": "필터는 내 연결된 앱과 MCP 서버를 제한하지 않습니다. 답변에는 여기서 가져온 내용이 계속 사용될 수 있습니다.",
     "agentMenuNewChat": "새 채팅",
     "agentMenuAllChats": "모든 채팅",
     "newAgent": "새 에이전트",
@@ -1652,7 +1667,22 @@
         "noProjects": "아직 프로젝트가 없습니다",
         "removeOption": "프로젝트 없음",
         "moving": "이동 중…",
-        "moveFailed": "대화를 이동하지 못했습니다"
+        "moveFailed": "대화를 이동하지 못했습니다",
+        "checkingReaders": "이 채팅을 읽을 수 있는 사람을 확인하는 중…",
+        "readersUnknown": "이 채팅을 읽을 수 있는 사람을 확인하지 못했습니다. 현재 프로젝트의 사람들이 읽을 수 있다면 {{project}} 프로젝트를 열 수 있는 모든 사람도 읽을 수 있게 됩니다.",
+        "staysPrivate": "이 채팅은 비공개로 유지됩니다. {{project}} 프로젝트의 사람들은 채팅을 공유받은 경우에만 읽을 수 있습니다.",
+        "opensToProject": "{{project}} 프로젝트를 열 수 있는 모든 사람이 이 채팅을 읽을 수 있게 됩니다.",
+        "opensToOrganization": "조직의 누구나 {{project}} 프로젝트를 열 수 있으므로 모든 사람이 이 채팅을 읽을 수 있게 됩니다."
+      },
+      "chatAccess": {
+        "label": "{{project}}의 사람들",
+        "labelUnnamed": "이 프로젝트의 사람들",
+        "private": "접근 권한 없음",
+        "project": "보기 가능",
+        "privateHint": "채팅을 공유받은 경우에만 읽을 수 있습니다.",
+        "projectHint": "프로젝트를 열 수 있는 모든 사람이 이 채팅을 읽을 수 있습니다.",
+        "loadFailed": "프로젝트의 사람들이 이 채팅을 읽을 수 있는지 확인하지 못했습니다. 이 패널을 닫았다가 다시 여세요.",
+        "saveFailed": "이 채팅을 읽을 수 있는 사람을 변경하지 못했습니다"
       },
       "deleteDialog": {
         "title": "이 프로젝트를 삭제하시겠습니까?",
@@ -1893,6 +1923,7 @@
       "failed": "진행 중인 작업에 추가하지 못했습니다. 작업이 끝나면 다시 보내 주세요.",
       "send": "진행 중인 작업에 추가",
       "you": "추가한 메시지",
+      "asker": "질문한 사람이 추가한 메시지",
       "notTaken": "이 메시지를 사용하기 전에 작업이 종료되었습니다."
     },
     "continuePrivately": {
@@ -2024,7 +2055,7 @@
     "mentionYourApps": "내 앱",
     "mentionCollections": "컬렉션",
     "sourceUnavailable": "열 수 없는 소스",
-    "notSentChatChanged": "그사이 채팅이 바뀌어 질문이 전송되지 않았습니다. 질문이 속한 채팅에서 다시 질문하세요.",
+    "notSentChatChanged": "그사이 채팅이 바뀌었거나 다른 답변이 시작되어 질문이 전송되지 않았습니다. 질문이 속한 채팅에서 다시 질문하세요.",
     "nothingOpen": {
       "picked": "이 채팅이 제한된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택하거나, 이 소스를 제거하여 열 수 있는 모든 항목에서 질문하세요.",
       "question": "이 질문에 사용된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택한 다음 다시 질문하세요."
@@ -2048,6 +2079,7 @@
       "downloadFile": "{{name}} 다운로드"
     },
     "deleteChatArtifactsNote": "이 채팅에서 어시스턴트가 만든 파일도 함께 삭제됩니다.",
+    "deleteChatSkillsNote": "이 채팅에서 어시스턴트가 저장하거나 변경한 스킬도 함께 삭제될 수 있으며, 스킬을 공유받은 사람에게도 적용됩니다.",
     "sourcesSettingUp": "아직 설정 중: {{sources}}. 답변에 이 소스의 내용이 아직 모두 포함되지 않을 수 있습니다.",
     "noResultsFor": "“{{query}}”에 대한 결과가 없습니다",
     "matchedByName": "이름으로 일치",
@@ -2470,11 +2502,11 @@
         "removeUserOAuthAppsOne": "이 사용자가 만든 OAuth 앱이 1개 있습니다. 이 앱은 회원님에게 이전되므로 이 앱으로 연결한 사용자는 계속 연결됩니다.",
         "removeUserOAuthAppsMany": "이 사용자가 만든 OAuth 앱이 {{count}}개 있습니다. 이 앱들은 회원님에게 이전되므로 이 앱으로 연결한 사용자는 계속 연결됩니다.",
         "removeUserThisOrg": "이 조직",
-        "removeUserErases": "이 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
-        "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다. 관리자에게 넘어가므로 공유받은 사람은 계속 볼 수 있습니다.",
+        "removeUserErases": "이 사용자의 연결된 계정, 예약, 메모리는 지금 삭제됩니다. 되돌릴 수 없습니다. 채팅과 업로드한 파일은 보관될 수 있습니다.",
+        "removeUserSharedChats": "다른 사람과 공유한 채팅은 삭제되지 않습니다.",
         "removeUserTeams": "이 사용자가 팀의 유일한 활성 소유자이면 관리자가 그 팀의 소유자가 됩니다.",
-        "removeUserDeleteData": "데이터도 함께 삭제",
-        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 지식 베이스, 에이전트, 템플릿, 스킬, 프로젝트는 계정이 영구 삭제될 때 관리자에게 넘어가지 않고 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
+        "removeUserDeleteData": "비공개 항목을 관리자에게 넘기지 않기",
+        "removeUserDeleteDataHint": "해당 사용자만 접근할 수 있던 컬렉션, 에이전트, 템플릿, 스킬, 프로젝트는 제거된 계정에 남습니다. 서버가 제거된 사용자의 데이터를 삭제하도록 설정된 경우에만 나중에 삭제됩니다. 다른 사람과 공유한 항목은 계속 관리자에게 넘어갑니다.",
         "removeButton": "제거",
         "cancelButton": "취소",
         "removeSuccess": "사용자가 성공적으로 제거되었습니다",
@@ -2596,6 +2628,8 @@
         "alreadyMembersSkipped_other": "주소 {{count}}개는 이미 구성원의 주소이므로 초대를 보내지 않았습니다.",
         "noSeatsTitle": "일부 사용자는 초대되지 않았습니다",
         "noSeatsDescription": "목록에 남아 있는 주소에는 빈 좌석이 없었습니다. 사용자를 제거하거나 좌석을 추가한 후 다시 보내세요.",
+        "noSeatsForDescription": "다음 주소에는 빈 좌석이 없었습니다: {{emails}}. 사용자를 제거하거나 좌석을 추가한 후 다시 보내세요.",
+        "notRestoredDescription": "지금은 다음 사용자를 복원할 수 없습니다: {{emails}}. 잠시 후 다시 보내세요.",
         "alreadyMembersTitle": "이미 구성원입니다 — 초대를 보내지 않았습니다",
         "alreadyMembersDescription_other": "모든 주소가 이미 활성 구성원의 주소입니다.",
         "importUnsupportedType": ".csv, .xlsx, .xls 파일만 가져올 수 있습니다.",
@@ -2622,7 +2656,7 @@
         "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
         "andMore_other": "외 {{count}}명",
         "removeConfirmTitle_other": "사용자 {{count}}명을 제거하시겠습니까?",
-        "removeConfirmErases": "선택한 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
+        "removeConfirmErases": "선택한 사용자의 연결된 계정, 예약, 메모리는 지금 삭제됩니다. 되돌릴 수 없습니다. 채팅과 업로드한 파일은 보관될 수 있습니다.",
         "cancelConfirmTitle_other": "초대 {{count}}건을 취소하시겠습니까?",
         "cancelConfirmMessage": "선택한 사용자는 받은 초대로 더 이상 참여할 수 없습니다."
       },
@@ -3288,6 +3322,7 @@
       "loadError": "에이전트 로그인을 불러오지 못했습니다"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "저장하면 이 모델에 저장된 API 키나 키 파일이 삭제됩니다.",
       "title": "AI 모델",
       "subtitle": "다양한 제공업체의 AI 모델을 구성하고 관리합니다",
       "searchPlaceholder": "검색...",
@@ -5132,6 +5167,14 @@
             "message": "비공개 스페이스는 이전 동기화에서 확인된 액세스 권한으로만, 확인 후 {{days}}일 동안만 동기화됩니다. 한 번도 동기화되지 않았거나 그보다 오래전에 확인된 비공개 스페이스는 건너뛰며, 페이지 계층 구조를 사용할 수 없습니다. 공개 스페이스는 영향을 받지 않습니다. 필터 변경으로 시작된 동기화를 포함한 전체 동기화는 Drupal Wiki가 구성원을 다시 나열할 때까지 비공개 스페이스에 대해 이를 중단합니다.",
             "message_dated": "비공개 스페이스는 이전 동기화에서 확인된 액세스 권한으로만, 확인 후 {{days}}일 동안만 동기화됩니다. 한 번도 동기화되지 않았거나 그보다 오래전에 확인된 비공개 스페이스는 건너뛰며, 페이지 계층 구조를 사용할 수 없습니다. 공개 스페이스는 영향을 받지 않습니다. 필터 변경으로 시작된 동기화를 포함한 전체 동기화는 Drupal Wiki가 구성원을 다시 나열할 때까지 비공개 스페이스에 대해 이를 중단합니다. 사용 중인 가장 오래된 액세스 권한은 {{confirmedOn}}에 확인되었습니다."
           },
+          "access_limit_kept": {
+            "title": "접근 권한을 복원하지 못했습니다",
+            "message": "이 커넥터의 콘텐츠에 대한 접근은 계속 제한됩니다. 일부 사용자는 소스에서 열 수 있는 콘텐츠를 여기에서 열지 못할 수 있습니다. 마지막 전체 동기화에서 소스의 모든 콘텐츠와 접근 권한을 확인하지 못했습니다. 전체 동기화를 다시 실행하세요. 이 메시지가 다시 나타나면 커넥터 계정이 그룹과 역할을 포함해 동기화하는 모든 항목을 읽을 수 있는지 확인하세요."
+          },
+          "access_limit_held": {
+            "title": "접근 권한을 복원하지 못했습니다",
+            "message": "이 커넥터의 콘텐츠에 대한 접근은 계속 제한됩니다. 일부 사용자는 소스에서 열 수 있는 콘텐츠를 여기에서 열지 못할 수 있습니다. 마지막 전체 동기화에서 일부 콘텐츠에 누가 접근할 수 있는지 확인하지 못했습니다. 그룹 및 역할: {{groups}}. 폴더, 채널 및 스페이스: {{places}}. 파일 및 기타 항목: {{items}}. 커넥터 계정이 이 항목과 구성원을 읽을 수 있는지 확인한 다음 전체 동기화를 다시 실행하세요."
+          },
           "folder_filter_unmatched": {
             "title": "일치하는 폴더가 없는 폴더 패턴",
             "message": "이 커넥터가 동기화하는 폴더 중 {{values}}와(과) 일치하는 폴더가 없어 동기화되는 항목이 없습니다. Folders 필터의 철자를 확인하세요.",
@@ -6335,7 +6378,8 @@
         "turnedOff": "이메일을 껐습니다",
         "turnedOn": "이메일을 켰습니다",
         "deleted": "SMTP 설정을 삭제했습니다",
-        "actionFailed": "SMTP 설정을 업데이트하지 못했습니다. 다시 시도하세요."
+        "actionFailed": "SMTP 설정을 업데이트하지 못했습니다. 다시 시도하세요.",
+        "needsOtherSignIn": "먼저 다른 로그인 방법을 추가하세요"
       },
       "fields": {
         "host": "SMTP 호스트 *",
@@ -7370,7 +7414,9 @@
         "container": "컨테이너",
         "mountName": "마운트 이름",
         "baseUrl": "기본 URL",
-        "accessKeyPair": "액세스 키 쌍(저장됨)"
+        "accessKeyPair": "액세스 키 쌍(저장됨)",
+        "serverIdentity": "서버 ID(키 없음)",
+        "serviceAccountKey": "서비스 계정 키"
       },
       "switchDialog": {
         "title": "파일 저장 위치를 변경할까요?",
@@ -8691,6 +8737,7 @@
     },
     "team": "팀",
     "teamsNoRoles": "팀에는 역할이 없습니다",
+    "teamRolesNote": "팀의 소유자이거나 팀을 편집할 수 있는 사람은 이 컬렉션도 편집할 수 있습니다. 다른 팀 구성원은 볼 수 있습니다.",
     "invite": "Pipeshub에 초대",
     "searchPlaceholderTeams": "이메일, 팀 또는 이름(쉼표로 구분)",
     "searchPlaceholderUsers": "이메일 또는 이름(쉼표로 구분)",
@@ -11936,15 +11983,15 @@
     "memberRestoring": "일부 회사 소스에 대한 접근 권한을 복원하고 있어 당분간 결과가 불완전할 수 있습니다.",
     "connector": {
       "affected": "제한 예정",
-      "affectedTooltip": "이 커넥터는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 키가 없으면 {{date}}부터 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다.",
-      "affectedTooltipKeyLater": "라이선스 키는 업그레이드 유예 기간이 {{date}}에 끝난 뒤인 {{start}}에 시작됩니다. 그 사이에는 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다.",
-      "affectedTooltipKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간이 끝나는 {{date}}부터는 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다.",
+      "affectedTooltip": "이 커넥터는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 키가 없으면 {{date}}부터 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다. 만든 사람은 이미 열 수 있었던 콘텐츠만 계속 볼 수 있습니다.",
+      "affectedTooltipKeyLater": "라이선스 키는 업그레이드 유예 기간이 {{date}}에 끝난 뒤인 {{start}}에 시작됩니다. 그 사이에는 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다. 만든 사람은 이미 열 수 있었던 콘텐츠만 계속 볼 수 있습니다.",
+      "affectedTooltipKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간이 끝나는 {{date}}부터는 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 삭제되는 것은 없습니다. 만든 사람은 이미 열 수 있었던 콘텐츠만 계속 볼 수 있습니다.",
       "limited": "제한됨",
-      "limitedTooltip": "라이선스 키가 권한 동기화를 허용하지 않아 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 접근 권한을 복원하려면 키를 설치하세요. 삭제된 것은 없습니다.",
+      "limitedTooltip": "라이선스 키가 권한 동기화를 허용하지 않아 이 커넥터를 만든 사람만 콘텐츠를 볼 수 있습니다. 접근 권한을 복원하려면 키를 설치하세요. 삭제된 것은 없습니다. 만든 사람은 이미 열 수 있었던 콘텐츠만 계속 볼 수 있습니다.",
       "restoring": "접근 권한 복원 중",
       "restoringTooltip": "라이선스 키가 설치되어 있습니다. 이 커넥터의 전체 동기화가 끝나면 접근 권한이 돌아옵니다."
     },
-    "graceKeyStartsLater": "라이선스 키는 {{start}}에 시작됩니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 유예 기간이 먼저 끝나면 키가 시작될 때까지 만든 사람만 콘텐츠를 볼 수 있습니다.",
+    "graceKeyStartsLater": "라이선스 키는 {{start}}에 시작됩니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 유예 기간이 먼저 끝나면 키가 시작될 때까지 만든 사람만 콘텐츠를 볼 수 있습니다. 만든 사람은 이미 열 수 있었던 콘텐츠만 계속 볼 수 있습니다.",
     "graceKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후에는 키가 시작된 뒤에도 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "graceKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "openLicensePage": "라이선스 설정 열기",
@@ -11974,6 +12021,8 @@
     "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
     "notImplemented": "서버에서 아직 지원하지 않습니다.",
     "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요.",
+    "appSessionRenewed": "세션이 갱신되어 이 요청은 전송되지 않았습니다. 다시 시도해 주세요.",
+    "appSessionSignInAgain": "현재 세션으로는 이 작업을 할 수 없습니다. 로그아웃한 후 다시 로그인하여 시도해 주세요.",
     "stream": {
       "sessionExpired": "세션이 만료되었습니다. 계속하려면 다시 로그인하세요.",
       "forbidden": "이 항목에 대한 액세스 권한이 없습니다. 필요하면 워크스페이스 관리자에게 요청하세요.",
@@ -12296,7 +12345,9 @@
         "localNote": "이 서버에 저장. 설정할 것 없음",
         "s3Note": "AWS 계정의 버킷",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Azure 계정의 컨테이너"
+        "azureBlobNote": "Azure 계정의 컨테이너",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Google Cloud 프로젝트의 버킷"
       },
       "app": {
         "question": "어떤 앱부터 읽을까요?",

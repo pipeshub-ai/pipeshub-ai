@@ -17,6 +17,7 @@ from app.agents.agent_loop.web_tool_adapter import (
     is_web_payload,
 )
 from app.utils.chat_helpers import CitationRefMapper
+from app.web.models import LoadedImage
 from tests.unit.agents.adapter.conftest import make_context
 
 if TYPE_CHECKING:
@@ -317,17 +318,17 @@ _PAGE_IMAGES = [
 
 
 class _Loader:
-    """Stands in for the run's gated image fetch: one data URI (or None) per address asked."""
+    """Stands in for the run's gated image fetch: one image (or None) per address asked."""
 
     def __init__(self, answers: dict[str, str | None] | Exception | None = None) -> None:
         self.answers = answers if answers is not None else {}
         self.asked: list[list[str]] = []
 
-    async def __call__(self, urls: list[str]) -> list[str | None]:
+    async def __call__(self, urls: list[str]) -> list[LoadedImage | None]:
         self.asked.append(list(urls))
         if isinstance(self.answers, Exception):
             raise self.answers
-        return [self.answers.get(url) for url in urls]
+        return [LoadedImage(uri) if (uri := self.answers.get(url)) else None for url in urls]
 
 
 class TestSendPageImages:
