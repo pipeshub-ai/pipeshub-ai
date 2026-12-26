@@ -3772,6 +3772,7 @@ describe('UserController', () => {
 
       it('a person restored meanwhile whose access cannot be given back is named to the admin', async () => {
         giveBack.resolves(false);
+        (ProjectService.removeUserFromAllProjects as sinon.SinonStub).callsFake(async (_o, _u, inUnit) => { await inUnit(async () => []); });
         end.onSecondCall().callsFake(async () => {
           mockUser.isDeleted = false;
           removedStill.callsFake(async () => null);
@@ -5205,12 +5206,13 @@ describe('UserController', () => {
         stubActorAsOrgAdmin();
         sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
         const row = { orgId: req.user.orgId, isDeleted: true, role: 'member' };
-        const gone = { ...row, _id: 'du1', email: 'deleted@test.com', deletedBy: 'admin-1' };
-        sinon.stub(Users, 'find').resolves([
-          gone,
-          // Removed another way: may come back whole.
-          { ...row, _id: 'du2', email: 'off@test.com' },
-        ] as any);
+        const [goneId, offId] = ['65a0000000000000000000d1', '65a0000000000000000000d2'];
+        const gone = { ...row, _id: goneId, email: 'deleted@test.com', deletedBy: 'admin-1' };
+        // The second one was removed another way: may come back whole.
+        const people = [gone, { ...row, _id: offId, email: 'off@test.com' }];
+        sinon.stub(Users, 'find').callsFake((async ({ email, orgId }: any) =>
+          people.filter((p) => String(orgId) === String(p.orgId) && email.$in.includes(p.email))) as any);
+        stubOAuthAppsForDeletedUser([]);
         sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(gone as any);
         sinon.stub(MongoUserRepository.prototype, 'holdRemoved').resolves({});
         const recorded = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
@@ -5226,14 +5228,14 @@ describe('UserController', () => {
 
         await controller.addManyUsers(req, res, next);
 
-        expect(leave.args.map((args) => args.slice(0, 2))).to.deep.equal([[req.user.orgId, 'du1']]);
-        expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(step === 'groups' ? [] : ['du1']);
-        expect(clear.args).to.deep.equal(step === 'groups' ? [] : [['du1', 'deleted@test.com']]);
+        expect(leave.args.map((args) => args.slice(0, 2))).to.deep.equal([[req.user.orgId, goneId]]);
+        expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(step === 'groups' ? [] : [goneId]);
+        expect(clear.args).to.deep.equal(step === 'groups' ? [] : [[goneId, 'deleted@test.com']]);
         // The other one is back, in the groups of the invite, and has the mail; the one who is not is in none of these.
         const back = step ? ['off@test.com'] : ['deleted@test.com', 'off@test.com'];
         expect((restore.firstCall.args[0] as any).email.$in).to.deep.equal(back);
         expect((recorded.firstCall.args[0] as any[]).map(({ email }) => email)).to.deep.equal(back);
-        expect(added.args.map(([, , id]) => id)).to.deep.equal(step ? ['du2'] : ['du1', 'du2']);
+        expect(added.args.map(([, , id]) => id)).to.deep.equal(step ? [offId] : [goneId, offId]);
         expect(leave.calledBefore(restore) && (step === 'groups' || clear.calledBefore(restore))).to.be.true;
         // The answer names who is missing, so that a repeat goes to them alone.
         expect(next.called).to.be.false;
@@ -5251,8 +5253,9 @@ describe('UserController', () => {
       req.body = { emails: ['old@test.com'], groupIds: [] };
       stubActorAsOrgAdmin();
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
-      const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      const old = { _id: '65a0000000000000000000d1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
       sinon.stub(Users, 'find').resolves([old] as any);
+      stubOAuthAppsForDeletedUser([]);
       sinon.stub(MongoUserRepository.prototype, 'getAny').resolves(old as any);
       // The real `holdRemoved`: the store has no `deletedAt` for them.
       const hold = sinon.stub(Users, 'findOneAndUpdate').callsFake(((filter: any) => ({
