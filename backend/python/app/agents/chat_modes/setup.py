@@ -1115,15 +1115,18 @@ _DIGIT_WORD_RE: Final = re.compile(r"(?<![^\W_])(?:\d+(?:\.\d+)+|[^\W_]*\d[^\W_]
 _SPELLED_QUARTER_RE: Final = re.compile(r"(?<![^\W_])(first|second|third|fourth|1st|2nd|3rd|4th)[\W_]+quarters?(?![^\W\d_])")
 
 
+# A word without a digit, as the words beside a dotted number are read.
+_LETTER_WORD_RE: Final = re.compile(r"(?<![^\W_])[^\W\d_]+(?![^\W_])")
+
+
 def _is_version(text: str, m: re.Match[str], *, title: bool, beside: Collection[str]) -> bool:
     """Whether the bare dotted number ``m`` is a version: `_VERSION_WORDS` near it or, unless its four parts make it an
     address, in a title at all or in a request next to a word of ``beside``."""
     if title and m.group(0).count(".") < 3:
         return True
-    before, after = (
-        [w for w in _TITLE_TOKEN_RE.findall(part) if not _DIGIT_RE.search(w)]
-        for part in (text[max(0, m.start() - 60):m.start()], text[m.end():m.end() + 60])
-    )
+    # Scanned in place, by one compiled pattern: a long request can hold a dotted number in every sentence.
+    before = _LETTER_WORD_RE.findall(text, max(0, m.start() - 60), m.start())
+    after = _LETTER_WORD_RE.findall(text, m.end(), m.end() + 60)
     if any(_word(w) in _VERSION_WORDS for w in before[-2:] + after[:2]):
         return True
     return m.group(0).count(".") < 3 and any(_word(w) in beside for w in before[-1:] + after[:1])
@@ -1154,10 +1157,21 @@ def _identifiers(text: str, *, title: bool = False, beside: Collection[str] = ()
             found.setdefault("quarter", set()).update(f"q{quarter}" for quarter in range(first, last + 1))
     for m in _SPELLED_QUARTER_RE.finditer(text) if spelled else ():
         found.setdefault("quarter", set()).add("q" + _QUARTER_OF[m.group(1)])
-    for m in _DIGIT_WORD_RE.finditer(text):
-        found_id = _identifier(m.group(0))
-        if found_id and (found_id[0] != "version" or _is_version(text, m, title=title, beside=beside)):
+    # Each distinct word is classed once. Only a bare dotted number is judged where it stands, and in a request none is
+    # a version without a version word in it or a title that has one.
+    versions = title or bool(beside) or any(word in text for word in _VERSION_WORDS)
+    dotted: set[str] = set()
+    for word in set(_DIGIT_WORD_RE.findall(text)):
+        if not (found_id := _identifier(word)):
+            continue
+        if found_id[0] != "version":
             found.setdefault(found_id[0], set()).add(found_id[1])
+        elif versions:
+            dotted.add(word)
+    for m in _DIGIT_WORD_RE.finditer(text) if dotted else ():
+        if m.group(0) in dotted and _is_version(text, m, title=title, beside=beside):
+            found.setdefault("version", set()).add(m.group(0))
+            dotted.discard(m.group(0))
     return found
 
 
@@ -1281,13 +1295,17 @@ def _vetoed_decision(
     # is not), and a record left is that document only if it holds the identifiers and the words naming every sibling
     # ("Q3-2024-Board-Minutes" holds 2024 but not the pack; "Annual Report 2024" holds "annual", one of the words of
     # "the 2024 annual board pack", but not those that name "Board Pack 2023").
-    siblings = {r: n for r in dropped if (n := naming(r))}
+    left = [r for r in set(records) - set(dropped) if r in titles]
+    # With no titled record left to be the one asked for, one sibling is enough to say it is absent.
+    siblings = {r: n for r in dropped if (n := naming(r))} if left else next(
+        ({r: n} for r in dropped if (n := naming(r))), {},
+    )
     if siblings:
         kinds, needs = set().union(*(dropped[r] for r in siblings)), set().union(*siblings.values())
         if not any(
             needs <= _visible_words(_DOTTED_CODE_RE.sub(" ", titles[r]))
             and all(_holds(held.get(kind, set()), asked[kind]) for kind in kinds)
-            for r in set(records) - set(dropped) if r in titles and (held := _identifiers(titles[r], title=True))
+            for r in left if (held := _identifiers(titles[r], title=True))
         ):
             return None, "named_absent"
     # The passages stay as retrieved: a dropped record still leads the ranking and counts in the share, so the veto
