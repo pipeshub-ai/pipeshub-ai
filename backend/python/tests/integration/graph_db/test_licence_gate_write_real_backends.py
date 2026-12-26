@@ -67,6 +67,9 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
+    from app.models.entities import MessageRecord
+    from app.models.permission import Permission
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("licence-gate-write-it")
 
@@ -74,6 +77,16 @@ RECORDS = CollectionNames.RECORDS.value
 RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
 DAY_MS = 86_400_000
 NAMES = ("m1", "m2", "m3")
+
+
+class _ListedSync(_Sync):
+    """Its messages name every channel they are in, as a Slack file does: the sync read all of who reads them, so
+    nothing it kept holds the limit (``access_kept_unread``)."""
+
+    def message(self, name: str, **kwargs: object) -> tuple[MessageRecord, list[Permission]]:
+        record, grants = super().message(name, **kwargs)
+        record.shared_groups_complete = True
+        return record, grants
 
 
 async def _seed(graph: object, org_id: str) -> _Sync:
@@ -105,7 +118,7 @@ async def _seed(graph: object, org_id: str) -> _Sync:
     producer = MagicMock()
     producer.send_messages = AsyncMock(side_effect=lambda topic, messages: [True] * len(messages))
     processor.messaging_producer = producer
-    return _Sync(graph, processor, org_id, connector_id, alice, bob, now)
+    return _ListedSync(graph, processor, org_id, connector_id, alice, bob, now)
 
 
 @contextlib.asynccontextmanager

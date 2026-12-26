@@ -7421,7 +7421,7 @@ class TestRetireLeftoverDatabaseRecords:
 
         assert conn._retire_database_container_record.await_count == 2
         conn.data_entities_processor.note_kept_records.assert_called_once_with(
-            "notion-conn-1", [first.id]
+            "notion-conn-1", [first.id], access_read=True
         )
         assert conn._sync_incomplete is False
 
@@ -7577,7 +7577,7 @@ class TestDataSourceWhoseDatabaseIsGone:
         assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
 
         conn.data_entities_processor.note_kept_records.assert_called_once_with(
-            "notion-conn-1", ["r-ds"]
+            "notion-conn-1", ["r-ds"], access_read=True
         )
         assert conn._sync_incomplete is False
         assert "ds-1" not in conn._failed_pages
