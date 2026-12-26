@@ -16,6 +16,7 @@ from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatu
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.sources.notion.block_parser import property_items_fetcher
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.per_user import UserConnection, acting_as
 from app.connectors.sources.notion.row_properties import (
@@ -25,6 +26,10 @@ from app.connectors.sources.notion.row_properties import (
 )
 from app.models.entities import RecordType, WebpageRecord
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
+from app.services.messaging.error_classifier import (
+    MessageErrorClassifier,
+    MessageErrorType,
+)
 from app.sources.client.notion.notion import NotionClient, NotionRESTClientViaToken
 from app.sources.external.notion.notion import NotionDataSource
 
@@ -91,6 +96,7 @@ class _Notion:
         self.page = page or _page()
         self.schema = _SCHEMA
         self.property_items: list[dict] | None = None
+        self.property_status = 500
         self.page_status = 200
         self.requests: Counter = Counter()
 
@@ -103,7 +109,7 @@ class _Notion:
         if parts[0] == "pages":
             self.requests["property_item"] += 1
             if self.property_items is None:
-                return httpx.Response(500, json={"message": "boom"})
+                return httpx.Response(self.property_status, json={"message": "boom"})
             return httpx.Response(200, json={"object": "list", "results": self.property_items, "has_more": False})
         if parts[0] == "data_sources" and len(parts) == 2:
             self.requests["data_source"] += 1
@@ -119,9 +125,11 @@ def _connector(notion: _Notion, *, per_user: bool = True) -> NotionConnector:
     for name in (
         "get_record_by_external_id", "get_user_by_source_id", "get_user_granted_records",
         "get_records_by_record_type", "add_permission_to_record", "remove_user_grants", "on_new_records",
-        "get_records_by_parent",
+        "get_records_by_parent", "drop_indexed_copies", "queue_waiting_records",
     ):
         setattr(processor, name, AsyncMock(return_value=None))
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+    processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
     processor.get_records_by_parent.return_value = []
     processor.get_user_granted_records.return_value = []
     processor.get_user_by_source_id.side_effect = lambda source_user_id, **_: SimpleNamespace(
@@ -279,11 +287,32 @@ class TestARowPageShowsItsValues:
             {"object": "property_item", "type": "title", "title": item} for item in [_text("a")] * 25 + [mention]]
         assert (await _values(notion)) == _NOT_SHOWN
 
-    async def test_a_title_that_cannot_be_read_past_25_items_is_left_out(self) -> None:
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_title_notion_refuses_past_25_items_is_left_out_and_the_rest_is_shown(self, status: int) -> None:
         # What follows may be a mention, so what was read cannot be shown either.
-        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("a")] * 25}}))
-        assert (await _values(notion)) == _NOT_SHOWN
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("a")] * 25},
+                                "ID": {"id": "i", "type": "unique_id", "unique_id": {"prefix": "T", "number": 7}}}))
+        notion.property_status = status
+        shown = await _values(notion)
+        assert "T-7" in shown and "Name" not in shown and "aa" not in shown
         assert notion.requests["property_item"] == 1
+
+    @pytest.mark.parametrize("status", [429, 500, 503])
+    async def test_a_title_that_cannot_be_read_now_fails_the_read_and_is_whole_on_the_retry(self, status: int) -> None:
+        # Indexed without it, an unchanged row would not be read again.
+        notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("a")] * 25}}))
+        notion.property_status = status
+        with pytest.raises(HTTPException) as failed:
+            await _values(notion)
+        assert MessageErrorClassifier.classify_by_http_status(failed.value.status_code) == MessageErrorType.TRANSIENT
+        notion.property_items = [
+            {"object": "property_item", "type": "title", "title": item} for item in [_text("a")] * 25 + [_text("!")]]
+        assert f"Name: {'a' * 25}!" in await _values(notion)
+
+    async def test_a_tables_text_keeps_what_the_listing_had_when_a_value_cannot_be_read(self) -> None:
+        notion = _Notion()
+        fetch = property_items_fetcher(_connector(notion).data_source)
+        assert await fetch(_PAGE_ID, "title") is None
 
     async def test_a_row_that_cannot_be_read_fails_rather_than_index_without_values(self) -> None:
         notion = _Notion()

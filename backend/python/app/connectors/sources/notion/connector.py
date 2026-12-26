@@ -84,6 +84,7 @@ from app.connectors.core.registry.filters import (
     IndexingFilterKey,
     load_connector_filters,
 )
+from app.connectors.services.vector_store_rebuild import find_busy_connectors
 from app.connectors.sources.notion.block_parser import NotionBlockParser, property_items_fetcher
 from app.connectors.sources.notion.common.apps import NotionApp
 from app.connectors.utils.record_ids import new_record_id
@@ -239,6 +240,13 @@ _OAUTH_REQUIRED_SCOPES = (
 # Waiting for indexing, which a filter turned off since must stop. Not a record indexing has
 # reached: a save would erase its parsing state and failure reason, or race a live run.
 _WAITING_FOR_INDEXING = frozenset((ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value))
+
+
+_INDEXING_FILTER_OF = {
+    RecordType.WEBPAGE: IndexingFilterKey.PAGES,
+    RecordType.DATASOURCE: IndexingFilterKey.DATABASES,
+    RecordType.FILE: IndexingFilterKey.FILES,
+}
 
 
 def _indexing_status_outdated(record: Record, *, enabled: bool) -> bool:
@@ -982,8 +990,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
     @contextlib.asynccontextmanager
     async def _as_a_reader_of(self, record: Record) -> AsyncIterator[None]:
-        """In per-user mode, read with the credential of a connected user who holds a grant on the
-        record (its page, for a file). Otherwise, or when nobody does, with the connector's own."""
+        """In per-user mode, read with the credential of a connected user who holds a grant on the record
+        (its page, for a file); 403 when nobody holds one. With the connector's own credential otherwise: in
+        workspace mode, without a licence (no grant is ever written), or when no holder is connected now."""
         connection = await self._reader_connection(record) if await self._load_access_mode() else None
         if connection is None:
             yield
@@ -995,14 +1004,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         target = record
         if record.record_type not in GRANTED_TYPES and record.parent_external_record_id:
             parent = await self.data_entities_processor.get_record_by_external_id(
-                self.connector_id, record.parent_external_record_id
+                self.connector_id, record.parent_external_record_id, raise_on_error=True
             )
             target = parent or record
-        if not target.id:
-            return None
+        # A failed lookup raises: read as "nobody", it would refuse a page people can open.
         readers = await self.data_entities_processor.get_users_with_permission_to_node(
-            target.id, CollectionNames.RECORDS.value
-        )
+            target.id, CollectionNames.RECORDS.value, raise_on_error=True
+        ) if target.id else []
+        if not readers and not await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            # The connector's credential sees what a later reader may not. Final for indexing: the page's first
+            # reader queues it again (_index_again_for_first_reader).
+            raise HTTPException(status_code=403, detail="Nobody who can open this in Notion has connected their account yet.")
         connections = {c.user_id: c for c in await list_connections(self.config_service, self.connector_id)}
         for reader in readers:
             connection = connections.get(reader.user_id or "")
@@ -1033,6 +1045,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 updated_at=get_epoch_timestamp_in_ms(),
             )
         elif record_group.permission_model != PermissionModel.RECORD_LEVEL:
+            # A run that already read a page in workspace mode could still finish its copy after the drop below.
+            # Asked before this sync queues anything, so it never waits for its own work.
+            if await find_busy_connectors(
+                self.data_store_provider.graph_provider, [(self.data_entities_processor.org_id, self.connector_id)]
+            ):
+                raise RuntimeError(
+                    "pages are still being indexed, so the switch to per-person access has not started. "
+                    "It is tried again at the next sync"
+                )
             # Close the way in through the workspace first, then the one through each parent.
             record_group.inherit_permissions = False
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])
@@ -1044,17 +1065,35 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # What workspace mode indexed holds content a member may not open: a database's rows, the text
                 # of a synced block. Out of search before anyone is granted the record; its first reader queues it
                 # (_index_again_for_first_reader), since nobody's credential could read it now.
-                await self.data_entities_processor.drop_indexed_copies(records, self.connector_id)
+                await self._drop_copies(records)
         record_group.permission_model = PermissionModel.RECORD_LEVEL
         record_group.inherit_permissions = False
         await self.data_entities_processor.on_new_record_groups([(record_group, [])])
 
-    async def _index_again_for_first_reader(self, records: list[Record], grant: Permission) -> set[str]:
+    def _indexing_wanted(self, record_type: RecordType) -> bool:
+        """Whether the indexing filters, as this run loaded them, let records of this type be indexed."""
+        return self.indexing_filters.is_enabled(_INDEXING_FILTER_OF[record_type])
+
+    async def _drop_copies(self, records: list[Record]) -> list[Record]:
+        """Take the records' copies out of search. Returns those to index again: a type whose filter was turned off
+        since is left switched off instead, as a forced reindex and the stranded-record sweep ask no filter."""
+        wanted = [r for r in records if self._indexing_wanted(r.record_type)]
+        off = [r for r in records if not self._indexing_wanted(r.record_type)]
+        if off:
+            await self.data_entities_processor.drop_indexed_copies(off, self.connector_id, indexing_off=True)
+        if wanted:
+            await self.data_entities_processor.drop_indexed_copies(wanted, self.connector_id)
+        return wanted
+
+    async def _index_again_for_first_reader(
+        self, records: list[Record], grant: Permission, *, saved_as_changed: Collection[str] = (),
+    ) -> set[str]:
         """Grant the user those of these stored pages and data sources that nobody holds a grant on, and index them again.
 
         Without a reader a record is read with the connector's own credential (_as_a_reader_of), so a copy made
         then may show what this user cannot open. It leaves search before the grant and is queued after it, so
-        the new copy is read as someone who can open the record. Returns the ids granted here.
+        the new copy is read as someone who can open the record. ``saved_as_changed``: ids the caller saves next with
+        a new revision, whose save sends their event, so none is sent here. Returns the ids granted here.
         """
         if not records or await self.data_entities_processor.skips_permission_writes(self.connector_id):
             return set()
@@ -1066,10 +1105,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         unread = [record for record, users in zip(records, readers, strict=True) if not users]
         if not unread:
             return set()
-        await self.data_entities_processor.drop_indexed_copies(unread, self.connector_id)
+        wanted = [record for record in await self._drop_copies(unread) if record.id not in saved_as_changed]
         for record in unread:
             await self.data_entities_processor.add_permission_to_record(record, [grant])
-        await self.data_entities_processor.queue_waiting_records(unread, self.connector_id)
+        if wanted:
+            await self.data_entities_processor.queue_waiting_records(wanted, self.connector_id)
         return {record.id for record in unread}
 
     async def _run_per_user_sync(self) -> None:
@@ -1083,12 +1123,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._ensure_workspace_from_bot(refresh=True)
             if not self.workspace_id:
                 raise ConnectorInitError("Could not read the Notion workspace of this connector's integration.")
-            await self._prepare_per_user_workspace()
-            await self._load_bot_user_ids()
-            await self._save_member_list()
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "notion", self.connector_id, self.logger
             )
+            await self._prepare_per_user_workspace()
+            await self._load_bot_user_ids()
+            await self._save_member_list()
             # Unverified: whom the connector's token acts as is unknown, so no pass reads with it for anyone.
             sign_in_verified = await self._connect_through_connector_sign_in(now)
         except Exception:
@@ -1519,7 +1559,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if e in stored and e in granted and stored[e].indexing_status == ProgressStatus.NOT_STARTED.value
             ]
             if waiting:
-                await self.data_entities_processor.queue_waiting_records(waiting, self.connector_id)
+                await self.data_entities_processor.queue_waiting_records(
+                    waiting, self.connector_id, indexing_off=not self._indexing_wanted(record_type)
+                )
 
             candidates = [stored[e] for e in granted if e in stored and e not in live]
             verdicts = await gather_with_concurrency(
@@ -2206,9 +2248,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Same gate the search pass applies (see _sync_objects_by_type). Without it the
         # sweep is a way in for content the user filtered off: promoting a stub publishes a
         # newRecord event and indexes a page whose type has indexing disabled.
-        indexing_enabled = self.indexing_filters.is_enabled(
-            IndexingFilterKey.PAGES if object_type == "page" else IndexingFilterKey.DATABASES
-        )
+        indexing_enabled = self._indexing_wanted(RecordType.WEBPAGE if object_type == "page" else RecordType.DATASOURCE)
         if not indexing_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
@@ -3385,16 +3425,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         rows = await self._with_user_grants(rows, connection)
         routed = []
         stored: list[Record] = []
+        saved_as_changed: set[str] = set()
         for record, permissions in rows:
             existing = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, record.external_record_id,
             )
-            carry_stored_version(record, existing)
+            if carry_stored_version(record, existing) and existing.id:
+                saved_as_changed.add(existing.id)
             routed.append(synced(record, permissions, existing))
             if existing is not None and existing.record_type in GRANTED_TYPES and not existing.is_placeholder:
                 stored.append(existing)
         if connection is not None:
-            await self._index_again_for_first_reader(stored, user_grant(connection))
+            await self._index_again_for_first_reader(stored, user_grant(connection), saved_as_changed=saved_as_changed)
         await save_synced_records(self.data_entities_processor, routed)
 
     async def _records_for_search_object(
@@ -3467,9 +3509,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._failed_pages.add(obj_id)
             return []
 
-        indexing_enabled = self.indexing_filters.is_enabled(
-            IndexingFilterKey.PAGES if object_type == "page" else IndexingFilterKey.DATABASES
-        )
+        indexing_enabled = self._indexing_wanted(RecordType.WEBPAGE if object_type == "page" else RecordType.DATASOURCE)
         if not indexing_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         out: list[tuple[Record, list[Permission]]] = [(record, [])]
@@ -3543,7 +3583,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         ), mark)
         self._walked_pages.add(obj_id)
         self._sync_comments.pop(obj_id, None)
-        files_indexing_enabled = self.indexing_filters.is_enabled(IndexingFilterKey.FILES)
+        files_indexing_enabled = self._indexing_wanted(RecordType.FILE)
         if recheck_comments and same_edit and existing.external_revision_id == record.external_revision_id:
             children = await self.data_entities_processor.get_records_by_parent(self.connector_id, obj_id)
             stored = {c.external_record_id: c for c in children or [] if c.record_type == RecordType.FILE}
@@ -3846,7 +3886,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if properties is None:
             return []
         text = await render_row_properties(
-            page_id, properties, parser, fetch_items=property_items_fetcher(datasource, self.logger),
+            page_id, properties, parser,
+            fetch_items=property_items_fetcher(datasource, self.logger, raise_unavailable=True),
         )
         # No source_id: it is not a Notion block, so no comments are asked for or attached to it.
         return [Block(

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
+from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -47,11 +48,12 @@ _CAPPED_LIST_TYPES = ("title", "rich_text", "people", "relation")
 
 
 def property_items_fetcher(
-    datasource: "NotionDataSource", logger: Optional[logging.Logger] = None
+    datasource: "NotionDataSource", logger: Optional[logging.Logger] = None, *, raise_unavailable: bool = False,
 ) -> Callable[[str, str], Awaitable[Optional[dict[str, Any]]]]:
     """A ``property_items_fetcher`` for ``parse_data_source_to_blocks``: every page of
     GET /pages/{page_id}/properties/{property_id}, merged into one list response (None on any failure, so the
-    caller keeps the value it already has)."""
+    caller keeps the value it already has). With ``raise_unavailable`` only a lasting refusal of the property
+    (403, 404) is None; any other failure raises, for a caller whose content would not be read again."""
 
     async def fetch(page_id: str, property_id: str) -> Optional[dict[str, Any]]:
         merged: Optional[dict[str, Any]] = None
@@ -63,6 +65,11 @@ def property_items_fetcher(
             if not response.success or response.data is None:
                 if logger:
                     logger.warning(f"Could not read property {property_id} of page {page_id}: {response.error}")
+                if raise_unavailable and response.status_code not in (403, 404):
+                    raise_for_stream_fetch(
+                        success=response.success, has_payload=response.data is not None, connector="Notion",
+                        status=response.status_code, message="Could not read a property of a Notion page",
+                    )
                 return None
             data = response.data.json()
             if data.get("object") != "list":

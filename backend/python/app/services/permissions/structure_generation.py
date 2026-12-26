@@ -434,15 +434,25 @@ async def leaving_vrid(graph_provider: Any, record_key: str, vrid: str, logger: 
     A process that dies inside the window leaves the write opened with a lease (`open_write`); once the lease has run out the sweep registers the
     roots itself and closes the write (`recover_expired_writes`), which is what recovers it without an operator. Until then the connector is not
     current. A body with long steps calls ``renew()`` on the handle this yields before each of them and before the graph write."""
+    async with leaving_vrids(graph_provider, {record_key}, [vrid], logger) as opened:
+        yield opened
+
+
+@contextlib.asynccontextmanager
+async def leaving_vrids(
+    graph_provider: Any, record_keys: Collection[str], vrids: Collection[str], logger: logging.Logger | None = None,  # noqa: ANN401
+) -> AsyncIterator[OpenWrites | None]:
+    """`leaving_vrid` for one write that takes all of ``record_keys`` off ``vrids``: one open write per connector, not one per virtual record."""
     log = logger or logging.getLogger(__name__)
     by_connector: dict[str, list[str]] = {}
     try:
-        for doc in await graph_provider.get_nodes_by_field_in(CollectionNames.RECORDS.value, "virtualRecordId", [vrid], raise_on_error=True):
+        for doc in await graph_provider.get_nodes_by_field_in(CollectionNames.RECORDS.value, "virtualRecordId", list(vrids), raise_on_error=True):
             key = str(doc.get("_key") or doc.get("id") or "")
-            if key and key != record_key and doc.get("connectorId"):
+            if key and key not in record_keys and doc.get("connectorId"):
                 by_connector.setdefault(str(doc["connectorId"]), []).append(key)
     except Exception:
-        log.exception("could not read the records sharing virtual record %s: marking the organisation's connectors instead", vrid)
+        log.exception("could not read the records sharing %d virtual record(s) (%s): marking the organisation's connectors instead",
+                      len(vrids), ", ".join(list(vrids)[:3]))
         await _mark_organisation(graph_provider, log, before_write=True)
         try:
             yield None

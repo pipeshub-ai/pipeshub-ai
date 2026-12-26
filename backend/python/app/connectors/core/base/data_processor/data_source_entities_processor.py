@@ -166,7 +166,8 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
-from app.modules.indexing import refresh_intent
+from app.modules.indexing import embed_resume, refresh_intent
+from app.modules.indexing.connector_off_events import INDEXED_REVISION_FIELD
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
 from app.modules.indexing.record_diagnostics import (
     FIRST_QUEUED_AT,
@@ -218,6 +219,8 @@ from app.services.messaging.record_titles import (
     clean_record_title,
 )
 from app.services.messaging.utils import MessagingUtils
+from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.structure_generation import leaving_vrids
 from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
@@ -226,6 +229,7 @@ from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -9154,42 +9158,93 @@ class DataSourceEntitiesProcessor:
         if edges:
             await self._access_changed([connector_id])
 
-    async def drop_indexed_copies(self, records: list[Record], connector_id: str) -> None:
+    async def drop_indexed_copies(
+        self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
+    ) -> None:
         """Take records out of search until they are indexed again: their stored copy holds content that must no
-        longer be served (search serves a record while it has an indexed copy).
+        longer be served.
+
+        Each record also leaves its virtual record for a new, empty one. An event sent before the drop reads the
+        virtual record from the record first, so it can neither bring the old copy back nor write over it for a
+        record that still shares it; nor is the record a duplicate of an indexed one, its checksum being gone. The
+        old copy stays with the records that share it, or goes with the orphan sweep. A run that already read the
+        record can still finish on the old one.
 
         Queues nothing: what is read now may be the very copy taken out, so the caller queues them
         (``queue_waiting_records``) once a new read gives the content wanted. Until then they are NOT_STARTED,
-        which a save queues, changed or not (it never re-sends what is stored QUEUED). A replacement copy a run
-        is still writing is refused too: it can commit only while the record names it as pending.
-        A record with indexing switched off leaves search and stays off."""
+        which a save queues, changed or not (it never re-sends what is stored QUEUED).
+        A record with indexing switched off leaves search and stays off; with ``indexing_off`` (a filter turned these
+        off since they were stored) all of them end switched off, where nothing queues them."""
+        graph = self.data_store_provider.graph_provider
         ids = [r.id for r in records if r.id]
-        for start in range(0, len(ids), 500):
+        while ids:
+            chunk, ids = ids[:500], ids[500:]
             async with self.data_store_provider.transaction() as tx_store:
+                left = {i: ((await tx_store.get_record_by_key(i, raise_on_error=True)) or {}).get("virtualRecordId") for i in chunk}
+            vrids = sorted({vrid for vrid in left.values() if vrid})
+            sharers = await graph.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "virtualRecordId", vrids, raise_on_error=True) if vrids else []
+            shared = sorted({doc["virtualRecordId"] for doc in sharers if (doc.get("_key") or doc.get("id")) not in left})
+            fence = leaving_vrids(graph, set(chunk), shared, self.logger) if shared and scope_fields_enabled() else contextlib.nullcontext()
+            async with fence, self.data_store_provider.transaction() as tx_store:
                 now = get_epoch_timestamp_in_ms()
                 updates = []
-                for record_id in ids[start:start + 500]:
+                for record_id in chunk:
                     stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
-                    dropped = {"id": record_id, HAS_INDEXED_COPY: False, PENDING_VIRTUAL_RECORD_ID: None}
+                    if stored and stored.get("virtualRecordId") != left[record_id]:
+                        ids.append(record_id)  # moved since the sharers were read: another round, fenced for where it is now
+                        continue
+                    dropped = {"id": record_id, HAS_INDEXED_COPY: False, "virtualRecordId": new_time_ordered_id(),
+                               PENDING_VIRTUAL_RECORD_ID: None, "md5Checksum": None, INDEXED_REVISION_FIELD: None,
+                               **embed_resume.cleared_fields()}
                     if stored and stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
                         updates.append({**dropped, PARSE_NOW_STATUS: None})
+                        continue
+                    if indexing_off:
+                        updates.append({**dropped, PARSE_NOW_STATUS: None, "reason": None,
+                                        "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
                         continue
                     # A stored parse-now copy is served by id too: it waits for the new copy like search does.
                     fields = {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
                               PARSE_NOW_STATUS: ProgressStatus.QUEUED.value}
                     updates.append({**dropped, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
-                await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
-        if ids:
+                if updates:
+                    await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
+            # The points of a shared copy still name this connector's containers.
+            await self._publish_membership_sync([(vrid, connector_id) for vrid in shared])
+        if records:
             await self._access_changed([connector_id])
 
-    async def queue_waiting_records(self, records: list[Record], connector_id: str) -> None:
+    async def _switch_off_waiting(self, record_ids: list[str]) -> set[str]:
+        """Switch off those stored NOT_STARTED with no copy in search. One whose old copy is still served is left to be
+        queued: an indexed record is kept current whatever its filter says now (``_saved_indexing``)."""
+        off = []
+        async with self.data_store_provider.transaction() as tx_store:
+            for record_id in record_ids:
+                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True) or {}
+                if stored.get("indexingStatus") == ProgressStatus.NOT_STARTED.value and not stored.get(HAS_INDEXED_COPY):
+                    off.append({"id": record_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
+                                PARSE_NOW_STATUS: None})
+            if off:
+                await tx_store.batch_update_nodes(off, CollectionNames.RECORDS.value)
+        return {doc["id"] for doc in off}
+
+    async def queue_waiting_records(
+        self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
+    ) -> None:
         """Queue a forced reindex of those of ``records`` that are stored NOT_STARTED: they want indexing and no
         event of theirs was acknowledged. One that cannot be read or sent holds up no other and stays
-        NOT_STARTED, so the next call sends it."""
+        NOT_STARTED, so the next call sends it. ``indexing_off``: their filter was turned off since
+        (``_switch_off_waiting``)."""
         ids = [r.id for r in records if r.id]
         for start in range(0, len(ids), 500):
             batch = ids[start:start + 500]
             try:
+                if indexing_off:
+                    switched_off = await self._switch_off_waiting(batch)
+                    batch = [i for i in batch if i not in switched_off]
+                    if not batch:
+                        continue
                 # A read by type returns plain ``Record``s, which carry no reindex event.
                 typed = await self.get_typed_records_by_ids(batch, raise_on_error=True)
                 waiting = [r for r in typed.values() if r.indexing_status == ProgressStatus.NOT_STARTED.value]
