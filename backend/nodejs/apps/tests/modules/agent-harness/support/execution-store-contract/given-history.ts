@@ -300,6 +300,31 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       expect(await errorOf(run)).to.equal(NOT_STARTED);
     });
 
+    it('once claimed, a run that yields counts from the end of its own wait, not from when it was put off', async () => {
+      const run = await queued();
+      h.setSenderHistory(async () => Promise.reject(new Error('conversation store down')));
+      h.setNow(START + ADMISSION_CHECK_HOLDS_MS);
+      expect(await conflictCode(h.claim(run, 'worker-a', LEASE))).to.equal('RUN_NOT_CLAIMABLE');
+      h.setSenderHistory(async () => OPEN);
+      const claimedAt = START + ADMISSION_CHECK_HOLDS_MS + HISTORY_CHECK_BACKOFF_MS;
+      h.setNow(claimedAt);
+      const until = claimedAt + 120_000;
+      await commit(await h.claim(run, 'worker-a', LEASE), 'yield', {
+        status: 'queued',
+        detail: { kind: 'yield', reason: 'drain', notBefore: new Date(until).toISOString() },
+      });
+      const unclaimed = async () =>
+        (await h.backend.executionStore.unclaimedRuns(INTERACTIVE_CLAIM_DEADLINE_MS, 10)).map(({ runId }) => runId);
+      h.setNow(claimedAt + INTERACTIVE_CLAIM_DEADLINE_MS + 1_000);
+      expect(await unclaimed()).to.not.include(run.runId);
+      h.setNow(until + INTERACTIVE_CLAIM_DEADLINE_MS);
+      expect(await unclaimed()).to.include(run.runId);
+      // Put off again, it counts from that wait's end once more.
+      h.setSenderHistory(async () => Promise.reject(new Error('conversation store down')));
+      expect(await conflictCode(h.claim(run, 'worker-b', LEASE))).to.equal('RUN_NOT_CLAIMABLE');
+      expect(await unclaimed()).to.include(run.runId);
+    });
+
     it('a first claim long after the admission asks again; one soon after it does not', async () => {
       for (const [waitedMs, status] of [
         [ADMISSION_CHECK_HOLDS_MS - 1, 'running'],

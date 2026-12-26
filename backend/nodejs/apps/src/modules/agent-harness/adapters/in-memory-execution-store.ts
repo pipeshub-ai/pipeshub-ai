@@ -1022,6 +1022,8 @@ export class InMemoryExecutionStore
       run.absoluteDeadlineAt,
     );
     run.updatedAt = now;
+    // A later wait counts by its own `notBefore`, not by what a put-off before this claim left.
+    this.putOffSince.delete(runKey);
     if (worker !== undefined) {
       if (run.harnessMajor === 2) {
         run.requires = raisedByClaim(requirementsOf(run), worker);

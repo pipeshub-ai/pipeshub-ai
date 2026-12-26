@@ -321,7 +321,8 @@ export class PgExecutionStore
       const now = await this.time.now(k);
       const row = await lockRun(k, command.orgId, command.runId);
       if (row === null) return null;
-      const doc = row.doc;
+      // A later wait counts by its own `notBefore`, not by what a put-off before this claim left.
+      const { putOffSince: _claimed, ...doc } = row.doc;
       const status = doc['status'];
       const claimable =
         after(doc['absoluteDeadlineAt'], now) &&

@@ -406,6 +406,8 @@ export class MongoExecutionStore
               },
               revision: { $add: ['$revision', 1] },
               updatedAt: this.time.expr(),
+              // A later wait counts by its own `notBefore`, not by what a put-off before this claim left.
+              putOffSince: '$$REMOVE',
               ...(worker !== undefined
                 ? {
                     requires: claimedRequiresExpr(worker),
