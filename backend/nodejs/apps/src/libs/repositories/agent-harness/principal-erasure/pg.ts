@@ -160,6 +160,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     };
     // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
     // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `requestedAt` is the latest deletion's, so the wait before the person's data is erased is that one's too.
     // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
     // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await orgOrJobsUnit(tx, request.orgId, REASON, { write: true }, (k) =>
@@ -169,7 +170,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
          ON CONFLICT (org_id, id) DO UPDATE
            SET doc = jsonb_set(
              j.doc || jsonb_build_object(
-               'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
+               'requestedAt', EXCLUDED.doc->'requestedAt', 'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
                'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb,
                'incarnation', EXCLUDED.doc->'incarnation'),
              '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,

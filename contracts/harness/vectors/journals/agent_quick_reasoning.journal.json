@@ -188,6 +188,33 @@
    "sessionId": "ses-1",
    "streamId": "ses-1",
    "seq": 7,
+   "type": "x.pipeshub.citations.recorded",
+   "schemaVersion": 1,
+   "critical": false,
+   "ts": "2026-01-01T00:00:00.000Z",
+   "writer": "worker",
+   "visibility": "owner",
+   "data": {
+    "skillLabels": [
+     {
+      "skill": "harness/marks_unnamed/run-golden.a1",
+      "label": {
+       "complete": true,
+       "sources": [],
+       "unnamedReads": false
+      }
+     }
+    ]
+   },
+   "runId": "run-golden",
+   "attemptId": "run-golden.a1",
+   "fence": 1
+  },
+  {
+   "orgId": "org-1",
+   "sessionId": "ses-1",
+   "streamId": "ses-1",
+   "seq": 8,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -211,7 +238,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 8,
+   "seq": 9,
    "type": "turn.started",
    "schemaVersion": 1,
    "critical": true,
@@ -229,7 +256,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 9,
+   "seq": 10,
    "type": "loop.state_saved",
    "schemaVersion": 1,
    "critical": true,
@@ -259,7 +286,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 10,
+   "seq": 11,
    "type": "loop.state_saved",
    "schemaVersion": 1,
    "critical": true,
@@ -288,7 +315,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 11,
+   "seq": 12,
    "type": "model.request",
    "schemaVersion": 1,
    "critical": true,
@@ -311,7 +338,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 12,
+   "seq": 13,
    "type": "model.response",
    "schemaVersion": 1,
    "critical": true,
@@ -347,7 +374,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 13,
+   "seq": 14,
    "type": "x.pipeshub.message.presented",
    "schemaVersion": 1,
    "critical": false,
@@ -366,7 +393,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 14,
+   "seq": 15,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -390,7 +417,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 15,
+   "seq": 16,
    "type": "turn.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -408,7 +435,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 16,
+   "seq": 17,
    "type": "x.pipeshub.answer.finalized",
    "schemaVersion": 1,
    "critical": false,
@@ -443,7 +470,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 17,
+   "seq": 18,
    "type": "run.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -460,7 +487,7 @@
  ],
  "live": [
   {
-   "afterSeq": 6,
+   "afterSeq": 7,
    "frameId": "d:run-golden:1:1:1",
    "frame": {
     "runId": "run-golden",
@@ -474,7 +501,7 @@
    }
   },
   {
-   "afterSeq": 6,
+   "afterSeq": 7,
    "frameId": "d:run-golden:1:1:2",
    "frame": {
     "runId": "run-golden",
@@ -488,7 +515,7 @@
    }
   },
   {
-   "afterSeq": 6,
+   "afterSeq": 7,
    "frameId": "d:run-golden:1:1:3",
    "frame": {
     "runId": "run-golden",

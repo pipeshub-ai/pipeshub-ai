@@ -984,3 +984,187 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
         print(f"people lookup scale {row}")
         out.append(row)
     return out
+
+
+# ---- the people merge, as an asker sees it -----------------------------------------------------------------------------
+
+TWYLA_JIRA, TWYLA_CONF = "p-twyla-jira", "p-twyla-conf"
+TWIN_SEEN, TWIN_HIDDEN = "TW1", "TW2"
+TWYLA, OUTSIDE = "Twyla Wren", "twyla@outside.test"
+MEMBER = "pritam@acme.test"
+
+
+def _twin_world(email: str | None, *, hidden_author: str | None = "conf") -> World:
+    """``lookup_world`` plus one Atlassian Cloud account on two records: TW1, which Arjun alone reads, and TW2, which nobody
+    reads. With ``email`` the account's two nodes from before the merge: Jira hid the address (TW1's author), Confluence
+    showed it (TW2's). ``hidden_author`` "member": TW2 names the member himself; None: TW2 does not exist."""
+    world = lookup_world()
+    for rid in (TWIN_SEEN, *((TWIN_HIDDEN,) if hidden_author else ())):
+        world.records[rid] = _rec(rid, ORG_A, "FILE", 9100, 9100)
+    world.grants.append({"kind": "user", "user": ARJUN, "record": TWIN_SEEN})
+    if email is not None:
+        world.person_nodes[TWYLA_JIRA] = {**_user(TWYLA_JIRA, ORG_A, None), "name": TWYLA}
+        world.edges.append(Edge("records", TWIN_SEEN, "person", TWYLA_JIRA, "AUTHORED_BY"))
+        if hidden_author != "member":
+            world.person_nodes[TWYLA_CONF] = {**_user(TWYLA_CONF, ORG_A, email), "name": TWYLA}
+        if hidden_author:
+            world.edges.append(Edge("records", TWIN_HIDDEN, *(
+                ("users", PRITAM) if hidden_author == "member" else ("person", TWYLA_CONF)), "AUTHORED_BY"))
+    return world
+
+
+async def _load_twin(store: Store, world: World) -> tuple[str, str]:
+    """The world, its Jira and Confluence Cloud apps, and the source keys its two nodes had before the merge."""
+    await _load(store, world)
+    org, provider = store.org(ORG_A), store.provider
+    jira, conf = f"{org}-jira-cloud", f"{org}-confluence-cloud"
+    await provider.batch_upsert_nodes([
+        {"_key": a, "orgId": org, "name": t, "type": t, "appGroup": "Atlassian", "scope": "team", "isActive": True,
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for a, t in ((jira, "Jira"), (conf, "Confluence"))], "apps")
+    await provider.batch_create_edges([
+        {"from_id": org, "from_collection": "organizations", "to_id": a, "to_collection": "apps", "createdAtTimestamp": 1}
+        for a in (jira, conf)], "orgAppRelation")
+    nodes = [{"_key": k, "orgId": org, "fullName": TWYLA, "sourceKey": f"{cid}:acc-tw", "createdAtTimestamp": at, "updatedAtTimestamp": at,
+              **({"email": world.person_nodes[k]["email"]} if world.person_nodes[k]["email"] else {})}
+             for k, cid, at in ((TWYLA_JIRA, jira, 1), (TWYLA_CONF, conf, 5)) if k in world.person_nodes]
+    if nodes:
+        await provider.batch_upsert_nodes(nodes, "person")
+    return jira, conf
+
+
+async def _drop_twin(store: Store) -> None:
+    """What the world's own cleanup does not know: the apps, and a person the resolver made."""
+    org, provider = store.org(ORG_A), store.provider
+    made = [p["id"] for p in await provider.get_people_by_source_keys(org, ["atlassian-cloud:acc-tw"]) if p["id"] not in (TWYLA_JIRA, TWYLA_CONF)]
+    if made:
+        await provider.delete_nodes_and_edges(made, "person")
+    await provider.delete_nodes_and_edges([f"{org}-jira-cloud", f"{org}-confluence-cloud"], "apps")
+
+
+async def _fold(store: Store) -> object:
+    from app.connectors.core.base.data_processor import people_merge_job as job
+    from app.connectors.core.interfaces.connector.identity import ATLASSIAN_CLOUD
+
+    with patch.object(job, "MERGE_DELETE_GRACE_S", 0):
+        return await job.merge_namespace_people(store.provider, store.org(ORG_A), ATLASSIAN_CLOUD)
+
+
+async def _listed(store: Store, world: World) -> dict[str, dict[str, dict]]:
+    """asker -> {person id: entry}: whom ``GET /search/people`` lists for each member of the org."""
+    out: dict[str, dict[str, dict]] = {}
+    for asker in sorted(u for u, d in world.users.items() if d["org"] == ORG_A and u != LEFT):
+        for q in ("twy", "pri", "pritam"):
+            got = await lookup(store, world, ORG_A, asker, q, AUTHOR)
+            assert isinstance(got, list), (asker, q, got)
+            out.setdefault(asker, {}).update({p["id"]: p for p in got})
+    return out
+
+
+async def check_a_people_merge_with_an_outsiders_email(store: Store, logged: Callable[[], str]) -> None:
+    """The address belongs to no member: each asker's people after the merge are among those before, the survivor standing
+    for the folded node, and the address is in no answer and no log line."""
+    world = _twin_world(OUTSIDE)
+    try:
+        await _load_twin(store, world)
+        before = await _listed(store, world)
+        assert [a for a, people in before.items() if TWYLA_JIRA in people] == [ARJUN]
+        run = await _fold(store)
+        assert (run.folded, run.deleted) == (1, 1), run
+        after = await _listed(store, world)
+        assert TWYLA_CONF in after[ARJUN]
+        for asker, people in after.items():
+            assert set(people) <= {TWYLA_CONF if p == TWYLA_JIRA else p for p in before[asker]}, asker
+        assert OUTSIDE not in f"{before}{after}{logged()}"
+    finally:
+        await _drop_twin(store)
+
+
+async def check_a_people_merge_with_a_members_email(store: Store) -> None:
+    """The address is a member's, Pritam's: a reader of a record that named the folded node now sees that account as
+    Pritam, by the entry any linked member has. Nobody else's list changes. (An account the org's own connectors tie to a
+    member is shown as that member wherever a readable record names it.)"""
+    world = _twin_world(MEMBER)
+    try:
+        await _load_twin(store, world)
+        before = await _listed(store, world)
+        assert [a for a, people in before.items() if TWYLA_JIRA in people] == [ARJUN]
+        assert PRITAM not in before[ARJUN]
+        run = await _fold(store)
+        assert (run.folded, run.deleted) == (1, 1), run
+        after = await _listed(store, world)
+        for asker, people in after.items():
+            assert set(people) - set(before[asker]) == ({PRITAM} if asker == ARJUN else set()), asker
+            assert set(before[asker]) - set(people) == ({TWYLA_JIRA} if asker == ARJUN else set()), asker
+        assert after[ARJUN][PRITAM] == {"id": PRITAM, "name": NAMES[PRITAM], "isCurrentUser": False, "linked": True}
+    finally:
+        await _drop_twin(store)
+
+
+async def check_an_unreadable_record_changes_no_answer_after_a_people_merge(store: Store) -> None:
+    """The merged graph with TW2, which nobody reads, and without it: every asker's answers are the same."""
+    answers = []
+    for hidden in ("conf", None):
+        world = _twin_world(MEMBER, hidden_author=hidden)
+        try:
+            await _load_twin(store, world)
+            assert (await _fold(store)).folded == 1
+            answers.append(await _listed(store, world))
+        finally:
+            await _drop_twin(store)
+            await store.clear(world)
+    assert PRITAM in answers[0][ARJUN]
+    assert answers[0] == answers[1]
+
+
+async def check_a_people_merge_equals_a_fresh_install(store: Store, *, joined_first: bool) -> None:
+    """The same sightings, Confluence's first, written by the resolver of this build with no merge, against the nodes of
+    an older build plus the merge: every asker sees the same people, so the merge shows nothing the resolver does not.
+    ``joined_first``: Pritam was a member when Confluence showed his address, so its record names him, not a person node."""
+    from app.config.constants.arangodb import Connectors, OriginTypes
+    from app.connectors.core.base.data_processor.record_people import link_record_people
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.models.entities import RecordType, SourcePerson, WebpageRecord
+
+    class _NotYetAMember:
+        """The store as it was before Pritam joined."""
+
+        def __init__(self, tx: object) -> None:
+            self._tx = tx
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._tx, name)
+
+        async def get_users_by_emails(self, *_: object, **__: object) -> dict:
+            return {}
+
+    def seen(answer: dict[str, dict[str, dict]]) -> dict[str, list[tuple]]:
+        return {a: sorted((p["name"], p["isCurrentUser"], p["linked"]) for p in people.values()) for a, people in answer.items()}
+
+    world = _twin_world(MEMBER, hidden_author="member" if joined_first else "conf")
+    try:
+        await _load_twin(store, world)
+        run = await _fold(store)
+        assert (run.folded, run.rekeyed) == ((0, 1) if joined_first else (1, 1)), run
+        merged = seen(await _listed(store, world))
+    finally:
+        await _drop_twin(store)
+        await store.clear(world)
+    world = _twin_world(None)
+    try:
+        jira, conf = await _load_twin(store, world)
+        org = store.org(ORG_A)
+        for rid, kind, cid, email in ((TWIN_HIDDEN, Connectors.CONFLUENCE, conf, MEMBER), (TWIN_SEEN, Connectors.JIRA, jira, None)):
+            record = WebpageRecord(
+                id=rid, org_id=org, external_record_id=rid, record_name=rid, origin=OriginTypes.CONNECTOR.value,
+                connector_name=kind, connector_id=cid, version=1, record_type=RecordType.CONFLUENCE_PAGE,
+                source_created_at=1000, source_updated_at=1000,
+                authored_by=SourcePerson(source_id="acc-tw", email=email, display_name=TWYLA))
+            async with GraphDataStore(_LOG, store.provider).transaction() as tx:
+                assert await link_record_people(record, tx if joined_first else _NotYetAMember(tx), _LOG) == 1
+        nodes = await store.provider.get_people_by_source_keys(org, ["atlassian-cloud:acc-tw"])
+        assert [p["email"] for p in nodes] == [None if joined_first else MEMBER]
+        fresh = seen(await _listed(store, world))
+    finally:
+        await _drop_twin(store)
+    assert fresh == merged
+    assert any(name == (TWYLA if joined_first else NAMES[PRITAM]) for name, _, _ in fresh[ARJUN]), fresh[ARJUN]

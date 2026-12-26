@@ -624,6 +624,34 @@ export function describeRemainingContract(
       expect((await projects.getLive(p._id) as { aclVersion?: number } | null)?.aclVersion).to.equal(2);
     });
 
+    it('update moves the access version in the write that changes the project, only when asked to', async () => {
+      if (!r.aclVersions) return;
+      const org = fx.newId();
+      const p = await projects.create(org, fx.newId(), { tools: [], name: 'V' });
+      const version = async () => (await projects.getLive(p._id) as { aclVersion?: number } | null)?.aclVersion ?? 0;
+      await projects.update(p._id, { visibility: 'org' }, undefined, true);
+      expect(await version()).to.equal(1);
+      await projects.update(p._id, { visibility: 'private' }, { tools: [] }, true);
+      expect(await version()).to.equal(2);
+      await projects.update(p._id, { name: 'W' });
+      expect(await version()).to.equal(2);
+    });
+
+    it('saves that meet each other each move the access version once, and leave the note of an access change', async () => {
+      if (!r.aclVersions) return;
+      const p = await projects.create(fx.newId(), fx.newId(), { tools: [], name: 'V' });
+      expect(await projects.moveAccessMark(p._id, null, '1:a')).to.equal(true);
+      // Same list read by all, so each may stand: the ones that lose the race read the project again.
+      await Promise.all([
+        projects.update(p._id, { visibility: 'org' }, { tools: [] }, true),
+        projects.update(p._id, { name: 'W' }, { tools: [] }),
+        projects.update(p._id, { description: 'd' }, { tools: [] }),
+      ]);
+      const stored = await projects.getLive(p._id) as { aclVersion?: number; visibility?: string; name?: string } | null;
+      expect([stored?.aclVersion, stored?.visibility, stored?.name]).to.deep.equal([1, 'org', 'W']);
+      expect(await projects.accessMark(p._id)).to.equal('1:a');
+    });
+
     it('transferOwner moves live projects to the new owner, drops their member row, and is idempotent', async () => {
       const org = fx.newId();
       const [from, to] = [fx.newId(), fx.newId()];

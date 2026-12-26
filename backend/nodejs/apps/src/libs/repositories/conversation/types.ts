@@ -407,6 +407,7 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  sourcesRead?: unknown;
   requestedBy?: string;
   authorUserId?: string;
   runId?: string;
@@ -423,6 +424,15 @@ export interface MessageLabelRow {
   answersCard?: string;
   /** The agents the row is kept to the users of (`IMessage.agentUsersOnly`). A store that keeps none leaves it out. */
   agentUsersOnly?: string[];
+}
+
+/** What the rule on an answer's own steps and list reads of it (`turnLabelMayLack`), and nothing else of it. */
+export interface RunStepsRow {
+  runId: string;
+  removed: boolean;
+  /** Each step's kind, tool and state, with its sub-steps; no text, arguments or results. */
+  parts?: unknown[];
+  sourcesRead?: unknown;
 }
 
 /**
@@ -1649,6 +1659,12 @@ export interface ConversationRepository {
     sessionIds: string[],
     runIds: string[],
   ): Promise<MessageLabelRow[]>;
+  /** The answers and errors these runs wrote in a chat of the org, removed ones included, by their current version. */
+  listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]>;
   /**
    * The stored closures of answer versions of the org, by key (`rowId@ver`); a key with none is left out. For the reader
    * check only. A store that keeps no closures finds none, and the reader check makes them on every read.

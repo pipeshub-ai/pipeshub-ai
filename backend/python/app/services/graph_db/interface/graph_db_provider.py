@@ -5396,6 +5396,8 @@ class IGraphDBProvider(ABC):
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first listing of user-visible artifacts.
 
@@ -5406,6 +5408,8 @@ class IGraphDBProvider(ABC):
         ``shared`` every other role, anything else keeps both. The second
         element is ``{"mine": n, "shared": n}`` counted with every filter but
         ``ownership``, so one call yields the count of each gallery tab.
+        ``with_counts=False`` skips that query and returns an empty dict, for a
+        caller that counts the rows itself.
 
         Display-policy filters must run in the query (not post-fetch) so
         pagination totals stay correct:
@@ -5597,6 +5601,55 @@ class IGraphDBProvider(ABC):
         answers None unless ``raise_on_error`` is set.
         """
         pass
+
+    @abstractmethod
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """A page of the persons of ``org_id`` whose source key starts with ``prefix``, in source key order after
+        ``after_key``, at most ``limit``: ``{"id", "sourceKey", "email", "createdAtTimestamp",
+        "updatedAtTimestamp"}`` each. A range read on the ``(orgId, sourceKey)`` index where the store has one, so a
+        prefix that names nobody costs one index seek. For the people merge job. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """The persons of ``org_id`` stored under one of ``source_keys`` (exact keys), in the row shape of
+        :meth:`get_people_by_source_key_range`. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """Phase 1 of a people merge, in one transaction: each person of ``from_ids`` that has no email, is not
+        marked already and holds no edge other than ``entityRelations`` is taken off its lookup key (stored under
+        ``"~merged:<into_id>:<its id>"``, its ``updatedAtTimestamp`` the time it was marked), so no reader finds it
+        again; persons already marked into one of them are re-pointed at ``into_id``; and ``into_id`` is stored
+        under ``source_key``. Its edges stay where they are: :meth:`move_merged_person_relations` moves them.
+
+        ``holder_id`` is the person the caller read under ``source_key`` (None for nobody). When another person
+        holds it now, or the holder can be neither the survivor nor marked, nothing is written and None is
+        returned: the job reads the group again on its next run. Nothing is written either when nothing would
+        change. Returns ``{"marked": [ids], "rekeyed": bool}``. A failure raises and writes nothing."""
+        pass
+
+    @abstractmethod
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """Phase 2 of a people merge, one bounded batch in one transaction: up to ``limit`` ``entityRelations``
+        edges of the person ``from_id`` (marked into ``into_id`` by :meth:`mark_people_merged`), in either
+        direction, are moved to ``into_id``: an edge ``into_id`` already has (same other end, direction and edge
+        type, a missing edge type included) or one that would join ``into_id`` to itself is dropped instead.
+        Returns how many edges left ``from_id`` (0: none left), or None when ``from_id`` is not marked into
+        ``into_id`` or ``into_id`` is no live person of the org, and then writes nothing."""
+        pass
+
+    @abstractmethod
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """Delete the person ``person_id`` only if it is marked merged and has no edge of any kind, in one
+        transaction. Returns whether it was deleted."""
+        pass
+
     @abstractmethod
     async def ensure_app_membership(
         self,
@@ -11303,7 +11356,9 @@ class IGraphDBProvider(ABC):
         ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
         only classification satisfies also passes a record not classified
         yet (``record_query_rows.classification_pending``). The scan stops at
-        ``scan_cap`` candidates and ``capped`` says it did. One query per call:
+        ``scan_cap`` candidates and ``capped`` says more were left: a scope of
+        exactly ``scan_cap`` is not capped, so a caller that rescans a capped
+        scan with a bigger cap never reads a whole scope twice. One query per call:
         the keys come back ordered as entity candidates are (newest first,
         then id), each with the timestamp it is ordered by.
 
