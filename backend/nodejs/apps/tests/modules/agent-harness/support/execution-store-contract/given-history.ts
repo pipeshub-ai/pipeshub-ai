@@ -161,9 +161,19 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
           expect(await h.service.sweep(10)).to.equal(1);
         },
       ],
-      ['its approval was answered', async (run) => void (await answer(await ask(run)))],
+      [
+        'its approval was answered',
+        async (run) => {
+          await answer(await ask(run));
+        },
+      ],
       // As `ConversationGrantReach` answers it for a grant given in another run of the chat.
-      ['a grant saved for the chat answered it', async (run) => void (await answer(await ask(run), { scope: 'conversation', by: principalRefFor(run.actorId) }))],
+      [
+        'a grant saved for the chat answered it',
+        async (run) => {
+          await answer(await ask(run), { scope: 'conversation', by: principalRefFor(run.actorId) });
+        },
+      ],
     ];
     for (const [way, wait] of WAYS) {
       it(`${way}, everything it was given still open: it goes on`, async () => {

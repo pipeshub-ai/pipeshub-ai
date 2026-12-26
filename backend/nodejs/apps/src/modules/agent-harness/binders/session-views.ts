@@ -192,7 +192,7 @@ const recheckHistoryWith =
             const labelled = await container
               .get<RunAdmissionStore>(AGENT_HARNESS_ADMISSION_STORE)
               .labelledTurns?.(run.orgId, run.sessionId, run.actorId);
-            let isAnswered = true;
+            const check = { isAnswered: true };
             const passed = await container
               .get<SharedCitationService>(AGENT_HARNESS_SHARED_CITATIONS)
               .passingAnswers(
@@ -206,10 +206,10 @@ const recheckHistoryWith =
                 },
                 (labelled ?? []).filter(({ id }) => given.has(id)),
                 () => {
-                  isAnswered = false;
+                  check.isAnswered = false;
                 },
               );
-            if (!isAnswered) throw new HistoryUncheckedError();
+            if (!check.isAnswered) throw new HistoryUncheckedError();
             return runIds.every((runId) => passed.has(runId));
           },
     );

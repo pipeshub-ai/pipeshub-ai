@@ -150,7 +150,7 @@ class BlobBackedContentStrategy:
                 data = await read(storage_version)
             else:
                 data = await read_version(
-                    version=version, index=storage_version, versions=raw_versions,
+                    version=version, current_version=current_version, index=storage_version, versions=raw_versions,
                     content_hash=_record_attr(record, "contentHash", "content_hash"), read=read, history=history,
                 )
         except Exception as exc:

@@ -73,7 +73,7 @@
         "openVersions": {
           "type": "array",
           "items": {
-            "type": "integer"
+            "$ref": "../../core/common.schema.json#/$defs/PosInt"
           }
         }
       }
