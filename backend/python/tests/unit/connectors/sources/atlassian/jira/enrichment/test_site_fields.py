@@ -1140,3 +1140,59 @@ def test_the_account_wait_ends_with_the_open_and_keeps_what_was_read(connector: 
 
     with asyncio.Runner(loop_factory=_FakeClock) as runner:
         assert runner.run(run()) == (pytest.approx(seconds, abs=1e-6), f"{SHOWN}\n{UNCONFIRMED_LINE}")
+
+
+def _issue_then_lookup(issue: dict, lookup: dict, on_issue: Callable[[], None], on_lookup: Callable[[], None]) -> Callable[..., Awaitable[MagicMock]]:
+    """Answers with these headers; the callables run while the answer is on its way."""
+    async def search(*_: object, **asked: object) -> MagicMock:
+        if asked["fields"] == ["summary"]:
+            on_lookup()
+            return _response({"issues": []}, headers=lookup)
+        on_issue()
+        return _response({"issues": [{"id": "1", "fields": {**SEARCH, "customfield_1": "PROJ-9"}}]}, headers=issue)
+    return search
+
+
+def _nothing() -> None:
+    pass
+
+
+def _replaced_token() -> None:
+    field_lists.signed_in_again("c1")
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize(("issue", "lookup", "on_lookup", "warned"), [
+    ({}, ANONYMOUS, _nothing, True),
+    (CLOUD_NAME, ANONYMOUS, _nothing, False),
+    ({}, {}, _nothing, False),
+    ({}, CLOUD_NAME, _replaced_token, False),
+], ids=["lookup signed out", "the issue's answer named the account", "neither named", "token replaced after the issue was read"])
+async def test_a_signed_out_key_lookup_casts_doubt_only_on_an_issue_trusted_from_memory(
+    connector: Connectors, issue: dict, lookup: dict, on_lookup: Callable[[], None], warned: bool,
+) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+    ds = _with(_site([], {}), search=_issue_then_lookup(issue, lookup, _nothing, on_lookup), account=UNSURE)
+    assert await _open(ds, connector_name=connector) == (f"{SHOWN}\n{UNCONFIRMED_LINE}" if warned else SHOWN)
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("lookup", [CLOUD_NAME, ANONYMOUS], ids=["signed in", "signed out"])
+async def test_a_key_lookup_is_remembered_for_the_token_it_was_sent_with(connector: Connectors, lookup: dict) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+
+    def replaced() -> None:
+        _replaced_token()
+        if lookup == ANONYMOUS:
+            field_discovery._confirmed_at["c1"] = time.monotonic()
+
+    ds = _with(_site([], {}), search=_issue_then_lookup({}, lookup, replaced, _nothing), account=UNSURE)
+    await _open(ds, connector_name=connector)
+    assert field_discovery.account_confirmed_lately("c1") == (lookup == CLOUD_NAME)
+
+    # A token replaced while the lookup is under way is not judged by it.
+    ds = _with(ds, search=_issue_then_lookup({}, lookup, _nothing, replaced))
+    await _open(ds, connector_name=connector)
+    assert field_discovery.account_confirmed_lately("c1") == (lookup == ANONYMOUS)

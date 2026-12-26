@@ -258,8 +258,8 @@ names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
   second for that, and never past its 30 seconds. Every answer that names its account, failed ones too, renews those 10
   minutes, or ends them when it is signed out.
 - **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once the
-  search's answer names the account or `GET /myself` confirms it. An open waits half a second for that; a slower answer counts for the next 10 minutes. Without
-  one, the issue counts as not read.
+  search's answer names the account or `GET /myself` confirms it. An open waits half a
+  second for that; a slower answer counts for the next 10 minutes. Without one, the issue counts as not read.
 
 Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
 and field-list read, like Jira Cloud's.

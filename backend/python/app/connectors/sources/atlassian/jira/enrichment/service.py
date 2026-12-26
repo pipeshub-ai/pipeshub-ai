@@ -206,6 +206,12 @@ def _with_notice(context: str, notice: str) -> str:
     return f"{context}{'' if context.endswith(chr(10)) or not context else chr(10)}{notice}"
 
 
+def _noting_accounts(connector_id: str, accounts: list[Account]) -> Callable[[HTTPResponse], None]:
+    """For one request about to be sent: notes the account its answer names, for the credentials now in use."""
+    signed_in = sign_in_of(connector_id)
+    return lambda response: accounts.append(note_answer(connector_id, response, signed_in))
+
+
 async def enrich_ticket_llm_context(
     base_context: str,
     ticket: TicketRecord,
@@ -250,10 +256,6 @@ async def enrich_ticket_llm_context(
             own_fields, unconfirmed = site_fields(connector_id), list_is_unconfirmed(connector_id)
             signed_in = sign_in_of(connector_id)
             accounts: list[Account] = []
-
-            def answered(response: HTTPResponse) -> None:
-                accounts.append(note_answer(connector_id, response, signed_in))
-
             issues_map = await batch_fetch_issues(
                 ds,
                 is_cloud=is_cloud,
@@ -261,7 +263,7 @@ async def enrich_ticket_llm_context(
                 issue_ids=[str(ticket.external_record_id)],
                 discovered_custom_ids=field_ids,
                 must_read=True,
-                on_answer=answered,
+                on_answer=_noting_accounts(connector_id, accounts),
             )
             issue = issues_map.get(str(ticket.external_record_id))
             account = accounts[-1] if accounts else Account.UNKNOWN
@@ -278,14 +280,16 @@ async def enrich_ticket_llm_context(
                 )
                 gone = gone and sign_in_of(connector_id) == signed_in
                 return _with_notice(base_context, NOT_RETURNED_LINE if gone else NOT_READ_LINE)
+        from_memory = False
         if own_fields is not None and not unconfirmed:  # else a line already says that fields may be missing
             # An expired token still finds a public issue, perhaps without all its fields. The answer mostly names its
             # account; when it does not, Jira is asked only if it has not confirmed the account in the last minutes.
             # The wait has the time left as its own limit: running into the deadline would lose the values already read.
             time_left = deadline - asyncio.get_running_loop().time()
-            trusted = account is Account.CONFIRMED or (account is Account.UNKNOWN and (
-                account_confirmed_lately(connector_id) or await account_is_confirmed(connector_id, confirmed, time_left)
-            ))
+            from_memory = account is Account.UNKNOWN and account_confirmed_lately(connector_id)
+            trusted = account is Account.CONFIRMED or from_memory or (
+                account is Account.UNKNOWN and await account_is_confirmed(connector_id, confirmed, time_left)
+            )
             unconfirmed = not trusted or sign_in_of(connector_id) != signed_in
         custom_ids = filled_field_ids(issue, field_ids)
 
@@ -295,15 +299,19 @@ async def enrich_ticket_llm_context(
         key_ids: dict[str, str] = {}
         keys = set(key_only_refs(issue, custom_ids).values())
         if keys:
+            looked_up_by: list[Account] = []
             try:
                 async with asyncio.timeout_at(deadline):
                     found = await batch_fetch_issues(
                         ds, is_cloud=is_cloud, issue_ids=sorted(keys),
-                        discovered_custom_ids={}, by_key=True, on_answer=answered,
+                        discovered_custom_ids={}, by_key=True,
+                        on_answer=_noting_accounts(connector_id, looked_up_by),
                     )
                 key_ids = {str(i["key"]): str(i["id"]) for i in found.values() if i.get("key")}
             except Exception as exc:
                 logger.warning("Jira key lookup failed; naming no key-only references: %s", exc)
+            if from_memory and Account.SIGNED_OUT in looked_up_by:
+                unconfirmed = True  # the issue was perhaps read signed out too
         refs = (
             referenced_issue_ids(issue)
             | ({parent_id} if parent_id else set())
