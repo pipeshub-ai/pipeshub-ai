@@ -12,7 +12,11 @@ import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
-import { allItRead, withoutReadAsAgent } from './sources-read';
+import {
+  allItRead,
+  filesBehindEarlier,
+  withoutReadAsAgent,
+} from './sources-read';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD } from './memory-parts';
 
@@ -178,9 +182,39 @@ function earlierFor(
 /** Before an answer's index: what is checked is its earlier replies, not the answer (`foreignAnswers`). */
 const EARLIER = 'earlier:';
 
+/** Every record an answer's earlier replies may repeat; undefined when that is not known in full. */
+function behindEarlier(message: ForkSourceMessage): string[] | undefined {
+  const read = allItRead(message.fields.sourcesRead);
+  const files = filesBehindEarlier(
+    (message.earlier ?? []).filter((part) => part.type === 'user_input'),
+  );
+  return read === undefined || files === undefined
+    ? undefined
+    : [...new Set([...read, ...files])];
+}
+
 /**
- * Other participants' answers whose run replied before its last reply, each with what that run read as a label to
- * check. An answer whose list does not name all of it has none, and is copied with its last reply.
+ * `fields` of another person's answer as a copy with its earlier replies (`withEarlier`) keeps them: the copy leaves the
+ * files of their messages out, so its list names them, for whoever it is shown to next.
+ */
+function withFilesBehind(
+  fields: ForkedMessageFields,
+  message: ForkSourceMessage,
+  withEarlier: boolean,
+): ForkedMessageFields {
+  const recordIds = withEarlier ? behindEarlier(message) : undefined;
+  return recordIds === undefined || message.earlier === undefined
+    ? fields
+    : {
+        ...fields,
+        sourcesRead: { ...(fields.sourcesRead as object), recordIds },
+      };
+}
+
+/**
+ * Other participants' answers whose run replied before its last reply, each with what that run read, and the files of
+ * the messages it replied to, as a label to check. An answer whose list does not name all of it has none, and is copied
+ * with its last reply.
  */
 export function foreignEarlier(
   messages: readonly ForkSourceMessage[],
@@ -192,7 +226,7 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? allItRead(message.fields.sourcesRead)
+        ? behindEarlier(message)
         : undefined;
     return ids === undefined
       ? []
@@ -290,7 +324,11 @@ export function forkTranscript(
       fields: withPartAuthor(
         own(message)
           ? message.fields
-          : withoutSendersOwn(message, forkerId, ownerId),
+          : withFilesBehind(
+              withoutSendersOwn(message, forkerId, ownerId),
+              message,
+              passing.has(`${EARLIER}${String(answer)}`),
+            ),
         saidByOf(message, ownerId),
       ),
       ...(message.messageType === 'bot_response' &&

@@ -186,6 +186,20 @@ describe('replies an answer gave before its last one, by reader', () => {
     expect(textOf(withIt)).to.not.include('NO ID')
   })
 
+  it('a file of a message that an earlier reply came after, closed to them or with no id, leaves the last reply', async () => {
+    const row = (attachments?: object[], more: object = {}) =>
+      answer({
+        sourcesRead: WHOLE,
+        parts: [{ type: 'text', content: 'THE STORY' }, input({ attachments }), { type: 'text', content: 'FROM THE FILE' }, input({ messageSeq: 2, ...more }), LAST],
+      })
+    const file = { recordId: 'rec-F', recordName: 'PLAN.pdf' }
+    expect((await read(BOB, row([file]))).parts, 'closed').to.deep.equal([LAST])
+    expect((await read(BOB, row([{ recordName: 'NO ID.pdf' }]))).parts, 'no id').to.deep.equal([LAST])
+    expect(textOf(await read(BOB, row([file]), { opens: ['rec-R', 'rec-F'] })), 'open').to.match(/STORY.*PLAN.*FROM THE FILE/)
+    expect(textOf(await read(BOB, row(undefined, { attachments: [file] }))), 'only the last reply came after it').to.include('FROM THE FILE')
+    expect(textOf(await read(DANA, row([file]))), 'her own').to.include('FROM THE FILE')
+  })
+
   it('a message the run never took is no part of what others are given', async () => {
     const row = answer({ sourcesRead: WHOLE, parts: [{ type: 'text', content: 'THE STORY' }, input(), LAST, { type: 'user_input', content: 'NEVER TAKEN', consumed: false }] })
     expect(textOf(await read(BOB, row))).to.not.include('NEVER TAKEN')

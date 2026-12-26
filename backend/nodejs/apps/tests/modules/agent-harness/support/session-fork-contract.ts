@@ -1104,7 +1104,7 @@ export function describeSessionForkContract<Tx>(
       const FILES = [{ recordId: 'rec-FILE', recordName: 'FILE NAME' }];
 
       /** Alice's turn, to which she added a message that quotes an answer; `sourcesRead` is what its run read. */
-      const answered = async (sourcesRead?: object, over: Record<string, unknown> = {}): Promise<Scenario> => {
+      const answered = async (sourcesRead?: object, over: Record<string, unknown> = {}, then: object[] = []): Promise<Scenario> => {
         const [orgId, alice, bob, carol] = [id(), id(), id(), id()];
         const sessionId = await world.backend.seed({
           orgId,
@@ -1124,6 +1124,7 @@ export function describeSessionForkContract<Tx>(
                   { type: 'tool_call', toolName: 'search', status: 'completed', runId: 'run-1' },
                   { type: 'text', content: 'THE STORY', runId: 'run-1' },
                   { type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1, runId: 'run-1', attachments: FILES, ...over },
+                  ...then,
                   { type: 'text', content: 'quince', isFinal: true, runId: 'run-1' },
                 ],
                 ...(sourcesRead !== undefined && { sourcesRead }),
@@ -1171,6 +1172,23 @@ export function describeSessionForkContract<Tx>(
           expect(answer.parts ?? [], JSON.stringify(list)).to.deep.equal([]);
           expect(JSON.stringify(answer)).to.not.include('STORY');
         }
+      });
+
+      it('a file of a message an earlier reply came after counts as read: closed or with no id, he is left the last reply', async () => {
+        const then = [
+          { type: 'text', content: 'FROM IT', runId: 'run-1' },
+          { type: 'user_input', content: 'And now?', messageSeq: 2, runId: 'run-1' },
+        ];
+        for (const attachments of [FILES, [{ recordName: 'FILE NAME' }]]) {
+          const s = await answered(whole, { attachments }, then);
+          const answer = await answerFor(s, s.bob);
+          expect(answer.content).to.equal('quince');
+          expect(answer.parts ?? []).to.deep.equal([]);
+          expect(JSON.stringify(answer)).to.not.match(/STORY|FROM IT|FILE/);
+        }
+        const s = await answered(whole, {}, then);
+        world.records.grant(bearer(s.bob), 'rec-FILE');
+        expect(JSON.stringify((await answerFor(s, s.bob)).parts)).to.match(/STORY.*FROM IT/);
       });
 
       it('a message a copy already names as someone else\'s keeps that name', async () => {
