@@ -149,7 +149,8 @@ jobs:
       - name: No unexpected skips
         if: ${{ always() }}
         # The chat cases that stay MongoDB-only until the follow-up moves chats onto the repositories (skipped in their files),
-        # and the governed-memory case the in-memory collaborators skip: they keep no conversation to open to a project.
+        # the governed-memory case the in-memory collaborators skip: they keep no conversation to open to a project,
+        # and the two saved-search cases that need the store's citation verification rows: a shadow pair has none.
         run: >-
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-stores-junit.xml" "$RUNNER_TEMP/pg-harness-junit.xml" "$RUNNER_TEMP/cleanup-stores-junit.xml"
           --expect-suite "PostgreSQL content stores (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer DocumentRepository contract document store contract (state hidden)=3"
@@ -165,6 +166,8 @@ jobs:
           --allow "SS1 participant events on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PE-10: a recorder that succeeds commits the share with its event, in the same unit"
           --allow "continue privately (SS3): postgres::FK-3, AT-1: Bob forks Alice's shared session: his turns copied, hers stubbed, nothing of hers anywhere"
           --allow "postgres memory, in-memory collaborators::a chat open to its project, shared with nobody: its owner's personal memories stay out, as in a shared one"
+          --allow "shadow reads over the saved-search contract (/usr/lib/postgresql/${{ matrix.pg }}/bin) delete::QA-CIT3b-4: "
+          --allow "shadow reads over the saved-search contract (/usr/lib/postgresql/${{ matrix.pg }}/bin) delete::CIT-3b: "
 
       # Checked on its own: its cases exist only for the versions in PG_TEST_BINS, so without it the file registers none, and the
       # shared check above would still pass on the other reports' cases.
