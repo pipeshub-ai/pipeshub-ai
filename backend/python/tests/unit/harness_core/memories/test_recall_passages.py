@@ -508,3 +508,11 @@ async def test_b2_kept_notes_that_do_not_answer_in_time_are_unchecked_never_noth
     out = await tool.execute(query="venue")
     text = str(out.data)
     assert SECRET in text and NOTES_UNAVAILABLE in text, "passages that arrived in time are kept"
+
+
+async def test_b2_a_search_the_index_could_not_vouch_for_is_never_nothing_new() -> None:
+    index = Index([VENUE], complete=False)
+    tool, _ = _tool(Gate([VENUE]), index)
+    assert SECRET in str((await tool.execute(query="venue")).data)
+    out = await tool.execute(query="the offsite venue")
+    assert out.data == {"outcome": "incomplete", "reasons": ["check_unavailable"], "items": [], "note": CHECK_UNAVAILABLE_NOTE}

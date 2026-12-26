@@ -289,7 +289,9 @@ class RecallMemoriesTool(Tool):
             sections.append(PASSAGES_UNAVAILABLE)
         notices = self._date_notices(dated=dated, passages=searched_passages and not off)
         if not fresh_notes and not shown:
-            if notes is None or passages_down:
+            # "Nothing new" or "nothing found" only from a search the index vouched for; "off" was not searched.
+            unvouched = found is not None and not off and not found.complete
+            if notes is None or passages_down or unvouched:
                 return False, check_unavailable(CHECK_UNAVAILABLE_NOTE)
             if repeated or (found is not None and found.all_given):
                 main = NOTHING_NEW_NOTE
