@@ -151,6 +151,7 @@ import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions'
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
 import { HarnessArtifactCopier } from '../adapters/harness-artifact-copier';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { createSessionForkStore } from '../../../libs/repositories/agent-harness/session-forks';
 import {
   StorageObjectPurger,
@@ -446,6 +447,7 @@ export class EnterpriseSearchAgentContainer {
         ),
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
+        questionSources: broughtWithQuestion,
         liveBus: liveBus,
         liveFrames,
         activity: {

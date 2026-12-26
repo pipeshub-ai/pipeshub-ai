@@ -2,7 +2,8 @@ import { expect } from 'chai';
 import {
   ArtifactAccess,
   cardArtifactId,
-  markerArtifactIds,
+  cardArtifactRef,
+  markerArtifactRefs,
   messageArtifactIds,
   UNAVAILABLE_ARTIFACT_MARKER,
 } from '../../../../src/modules/agent-harness/projection/artifact-access';
@@ -85,9 +86,44 @@ describe('agent-harness projection: ArtifactAccess (SS0)', () => {
     });
   });
 
+  describe('a file only some of whose versions are open', () => {
+    const only = (...versions: number[]) => ArtifactAccess.of(new Map([['a1', versions]]));
+    const card = (version?: number) => ({ artifactId: 'a1', fileName: 'lisbon.csv', ...(version !== undefined && { version }) });
+    const cited = (version: number | '') => `::artifact[lisbon.csv](record:a1){text/csv|d1|a1|SPREADSHEET|${String(version)}}`;
+
+    it('shows the open one, by its card and its marker, and hides the closed one', () => {
+      expect(only(1).card(card(1))).to.deep.equal(card(1));
+      expect(only(1).card(card(2))).to.deep.equal({ unavailable: true });
+      expect(only(1).text(`${cited(1)} ${cited(2)}`)).to.equal(`${cited(1)} ${UNAVAILABLE_ARTIFACT_MARKER}`);
+    });
+
+    it('one without its version is hidden, unless every version is open', () => {
+      expect(only(1, 2).card(card())).to.deep.equal({ unavailable: true });
+      expect(only(1, 2).text(cited(''))).to.equal(UNAVAILABLE_ARTIFACT_MARKER);
+      expect(ArtifactAccess.showing(['a1']).card(card())).to.deep.equal(card());
+      expect(ArtifactAccess.showing(['a1']).text(cited(''))).to.equal(cited(''));
+      expect(only(1, 2).messages([{ parts: [{ type: 'tool_call', artifactId: 'a1' }] }])).to.deep.equal([{ parts: [{ type: 'tool_call' }] }]);
+    });
+
+    it('a later one is shown without the name while the first is closed', () => {
+      expect(only(2).card(card(2))).to.deep.equal({ ...card(2), fileName: 'Untitled file' });
+      const text = only(2).text(`Here: ${cited(2)}`);
+      expect(text).to.equal('Here: ::artifact[Untitled file](record:a1){text/csv|d1|a1|SPREADSHEET|2}');
+    });
+
+    it('the later decision of a file holds', () => {
+      expect(ArtifactAccess.showing(['a1']).with(only(1)).shows('a1', 2)).to.equal(false);
+      expect(ArtifactAccess.showing(['a1']).with(ArtifactAccess.hiding(['a1'])).shows('a1', 1)).to.equal(false);
+    });
+  });
+
   it('ids: from markers with meta, and from cards by artifactId then recordId', () => {
-    expect(markerArtifactIds(`${marker('a', 'a1')} ::artifact[b]{m|d|b1|t|1} ::artifact[c](x)`)).to.deep.equal(['a1', 'b1']);
-    expect(markerArtifactIds(undefined)).to.deep.equal([]);
+    expect(markerArtifactRefs(`${marker('a', 'a1')} ::artifact[b]{m|d|b1|t|1} ::artifact[c](x)`)).to.deep.equal([
+      { artifactId: 'a1', version: 2 },
+      { artifactId: 'b1', version: 1 },
+    ]);
+    expect(markerArtifactRefs(undefined)).to.deep.equal([]);
+    expect(cardArtifactRef({ recordId: 'y', version: 3 })).to.deep.equal({ artifactId: 'y', version: 3 });
     expect(cardArtifactId({ artifactId: 'x', recordId: 'y' })).to.equal('x');
     expect(cardArtifactId({ recordId: 'y' })).to.equal('y');
     expect(cardArtifactId(null)).to.equal(undefined);

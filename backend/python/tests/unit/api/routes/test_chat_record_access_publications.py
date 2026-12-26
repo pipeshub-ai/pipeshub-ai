@@ -38,7 +38,10 @@ async def _published(mode: PublicationMode = "answer_only", *, expires: int | No
 async def _ask(
     service: KnowledgePublications, *, viewer: str = "viewer", org: str = ORG, **body: object,
 ) -> dict[str, Any]:
-    graph = Graph(LIVE, opens={"own"}, records={"own": False, "shared": False, "closed": False})
+    graph = Graph(
+        LIVE, opens={"own"}, records={"own": False, "shared": False, "closed": False, "trashed": True},
+        elsewhere={"records": {"elsewhere": False}},
+    )
     with patch("app.harness.knowledge.service.KnowledgePublications", return_value=service):
         return await check_viewer_record_access(
             _request({"recordIds": ["own", "shared", "closed"], **body}), graph, {"orgId": org, "userId": viewer},
@@ -106,6 +109,28 @@ async def test_a_lookup_that_fails_is_said_apart_and_takes_nothing_from_what_the
     assert out["accessible"] == ["own"]
     assert out["published"] == []
     assert out["publishedUnread"] == ["shared", "closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["closed", "nobody", "elsewhere", "trashed"])
+async def test_a_lookup_that_fails_says_the_same_of_an_id_that_is_there_and_of_one_that_is_not(asked: str) -> None:
+    """Asked alone, as a question naming one id is: closed to them, naming nothing, another organization's, deleted."""
+    service = await _published()
+    service.principal = AsyncMock(side_effect=RuntimeError("down"))  # type: ignore[method-assign]
+    out = await _ask(service, recordIds=[asked])
+    assert (out["accessible"], out["published"], out["publishedUnread"]) == ([], [], [asked])
+    # Beside others too, and an id they open is never one of them.
+    out = await _ask(service, recordIds=["own", "closed", "nobody", "elsewhere", "trashed"])
+    assert out["accessible"] == ["own"]
+    assert out["publishedUnread"] == ["closed", "nobody", "elsewhere", "trashed"]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_record_is_never_said_published() -> None:
+    service = publications_over(None, {KB: {"trashed"}})
+    await publish(service, KB, {"viewer"}, "full", pid="p1", expires=None)
+    out = await _ask(service, recordIds=["trashed"])
+    assert (out["published"], out["publishedUnread"], out["deleted"]) == ([], [], ["trashed"])
 
 
 _READS = [(container, read) for container, reads in DISCLOSED_READS.items() for read in reads]

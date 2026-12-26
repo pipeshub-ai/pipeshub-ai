@@ -3,6 +3,10 @@ import {
   type OperatorStop,
 } from '../domain/operator-controls';
 import type { AnswerErrorCode } from '../contracts/generated/ext/pipeshub/enums';
+import {
+  HISTORY_CHANGED_ERROR,
+  HISTORY_CHANGED_MESSAGE,
+} from '../domain/session-audience';
 import { RunTranscript } from '../ports/conversation-writer';
 import { JournalEvent } from '../domain/journal';
 import { GVISOR_REQUIRED_MESSAGE } from '../domain/engine-isolation';
@@ -662,6 +666,8 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   out_of_memory:
     "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
   // A run stopped by its budget (P6.5): the saved conversation says why (U3).
+  // An earlier answer of the chat is not shown to the person any more, and the run had been given it.
+  [HISTORY_CHANGED_ERROR]: HISTORY_CHANGED_MESSAGE,
   budget_exhausted: 'This task reached its spending limit and was stopped.',
   budget_insufficient:
     'This task did not have enough budget left for its next step and was stopped.',

@@ -149,6 +149,12 @@ export interface AdmitRunCommand {
   /** With `sourcesGiven`: the last message it was made from (`SenderHistory.through`). */
   sourcesGivenThrough?: number;
   /**
+   * The records of those the actor could open as the turn started (`openedByAsker`), also for a `/run`, whose answer
+   * keeps none, and what they bring to an agent with this question (`broughtWithQuestion`): journaled with the run
+   * (`historyEvents`), for the files it makes.
+   */
+  historySources?: string[];
+  /**
    * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
    * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
    */
@@ -656,6 +662,7 @@ export const withoutWithheldHistory = (
   const {
     sourcesGiven: _given,
     sourcesGivenThrough: _through,
+    historySources: _sources,
     ...own
   } = command;
   if (own.historyWithheld !== true) return own;

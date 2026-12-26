@@ -36,6 +36,7 @@ import {
   artifactVersionKey,
   MarkerArtifactRef,
   markerArtifactRefs,
+  NEUTRAL_FILE_NAME,
   rewriteArtifactMarkers,
 } from '../projection/artifact-access';
 import { checkedSources } from '../projection/citation-source';
@@ -393,12 +394,17 @@ export class SessionForkService<Tx> {
     const copies = new Map<string, ArtifactCopyRef>();
     if (refs.length === 0) return copies;
     let wanted = refs;
+    const unnamed = new Set<string>();
     if (viewer !== null) {
       const access = await this.options.artifacts.decide(
         viewer,
         refs.map((ref) => ref.artifactId),
       );
-      wanted = refs.filter((ref) => access.shows(ref.artifactId));
+      wanted = refs.filter((ref) => access.shows(ref.artifactId, ref.version));
+      // Named with its first version, as the copy's own record is.
+      for (const { artifactId } of wanted) {
+        if (!access.shows(artifactId, 1)) unnamed.add(artifactId);
+      }
     }
     if (wanted.length === 0) return copies;
     const copier = this.options.copier;
@@ -419,7 +425,10 @@ export class SessionForkService<Tx> {
       });
       for (const outcome of outcomes) {
         if (outcome.copy !== null) {
-          copies.set(artifactVersionKey(outcome), outcome.copy);
+          copies.set(artifactVersionKey(outcome), {
+            ...outcome.copy,
+            ...(unnamed.has(outcome.artifactId) && { name: NEUTRAL_FILE_NAME }),
+          });
         }
       }
     }

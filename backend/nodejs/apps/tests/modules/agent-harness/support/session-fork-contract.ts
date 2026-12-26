@@ -548,6 +548,19 @@ export function describeSessionForkContract<Tx>(
       expect(outcome.counts).to.deep.include({ artifacts: 1, artifactsHidden: 1 });
     });
 
+    it('FK-5: a file\'s version is copied only while that version is open, and unnamed while its first one is closed', async () => {
+      const s = await aliceAndBob(world);
+      world.artifactAccess.grantVersions(bearer(s.bob), 'art-b1', [1]);
+      const none = await forkAs(world, s, s.bob);
+      expect(world.registry.requests).to.deep.equal([]);
+      expect((await world.backend.messages(none.sessionId))[3]!.content).to.not.include('art-b1');
+      world.artifactAccess.grantVersions(bearer(s.bob), 'art-b1', [2]);
+      const unnamed = await forkAs(world, s, s.bob, 'key-2');
+      const answer = (await world.backend.messages(unnamed.sessionId))[3]!.content;
+      expect(answer).to.include(`::artifact[Untitled file](record:copy-${unnamed.sessionId}-art-b1-2)`);
+      expect(answer).to.not.include('art-b1.png');
+    });
+
     it('FK-6: the owner\'s fork has the source head\'s files under its own key; nobody else\'s fork has a workspace', async () => {
       const s = await aliceAndBob(world);
       await seedWorkspace(world.backend, s.orgId, s.sessionId, [

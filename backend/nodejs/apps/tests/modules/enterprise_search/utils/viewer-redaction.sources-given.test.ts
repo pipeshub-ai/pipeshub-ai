@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
+  hasUnnamedResults,
   historyForModel,
   namesAllItRead,
   newReadable,
@@ -10,7 +11,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { sourcesGivenToOthers } from '../../../../src/modules/agent-harness/domain/sources-given'
+import { sourcesGivenToOthers, sourcesGivenToRun } from '../../../../src/modules/agent-harness/domain/sources-given'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
@@ -260,6 +261,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await seen(DANA, settled(), { sourcesGiven: { ...CLOSED, recordIds: ['kb-1'] } })).to.deep.equal([LOST])
     })
 
+    it('one the run read once it opened counts as read, for this answer and the next', async () => {
+      const read = { ...NONE, recordIds: ['kb-1', 'rec-2'] }
+      const over = { sourcesGiven: CLOSED, sourcesRead: read, citations: [cite('rec-2')] }
+      expect(await seen(DANA, settled('rec-2'), over)).to.deep.equal([LOST])
+      expect(await seen(DANA, settled('rec-2', 'kb-1'), over)).to.deep.equal([undefined])
+      const rows = [asked, answer(2, over)]
+      const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+      expect(given?.unopened ?? []).to.deep.equal([])
+      expect(JSON.stringify(given)).to.include('kb-1')
+      const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
+      expect((await seen(DANA, settled('rec-2'), over, ...next))[1]).to.deep.equal(LOST)
+    })
+
     it('the next answer keeps it apart too, and shows', async () => {
       const rows = [asked, answer(2, { sourcesRead: NONE, sourcesGiven: CLOSED })]
       const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
@@ -267,6 +281,48 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
       expect(await seen(DANA, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([undefined, undefined])
       expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([LOST, LOST])
+    })
+  })
+
+  describe('a source a question picked that was deleted since', () => {
+    const picks = (who: string, mentioned = false): Row => ({
+      ...ask(1), authorUserId: who, appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned }] },
+    })
+    const deleted = (): Readable => {
+      const known = settled('rec-1')
+      known.deleted = new Set(['kb-1'])
+      return known
+    }
+    const PICKED = { sourcesRead: NONE, sourcesGiven: { ...NONE, picked: ['kb-1'] } }
+    const hidden = (rows: ViewerMessage[]) =>
+      rows.filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+
+    it('counts for another reader of an answer given it, and hides nothing from the person who asked', async () => {
+      expect(await verdict(CAROL, deleted(), PICKED)).to.deep.equal(LOST)
+      expect(await verdict(CAROL, deleted(), { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })).to.deep.equal(LOST)
+      expect(await verdict(DANA, deleted(), PICKED)).to.equal(undefined)
+    })
+
+    it('counts for another reader in every later answer built on it, and in none for the person who asked', async () => {
+      const rows = [picks(DANA), answer(2, { sourcesRead: NONE, sourcesGiven: NONE })]
+      for (const seq of [3, 5]) {
+        const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+        expect(given.picked).to.deep.equal(['kb-1'])
+        rows.push(ask(seq), answer(seq + 1, { sourcesRead: NONE, sourcesGiven: given }))
+      }
+      expect(hidden(await view(CAROL, deleted(), ...rows))).to.deep.equal([LOST, LOST, LOST])
+      expect(hidden(await view(DANA, deleted(), ...rows))).to.deep.equal([undefined, undefined, undefined])
+    })
+
+    it('counts for the chat’s owner in an answer another person asked for, named with @ or not', async () => {
+      const rows = (who: string, mentioned: boolean) =>
+        [picks(who, mentioned), answer(2, { requestedBy: who, sourcesRead: NONE, sourcesGiven: NONE })]
+      const seen = async (who: string, mentioned: boolean, agentChat: boolean) =>
+        hidden(await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows(who, mentioned), () => DANA, { known: deleted(), whole: true, agentChat }))
+      for (const [mentioned, agentChat] of [[false, false], [true, false], [true, true]] as const) {
+        expect(await seen(CAROL, mentioned, agentChat)).to.deep.equal([LOST])
+        expect(await seen(DANA, mentioned, agentChat)).to.deep.equal([undefined])
+      }
     })
   })
 
@@ -287,6 +343,103 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await given({ sourcesRead: NONE, parts: [step('jira__search')] })).to.deep.equal({ recordIds: [], readCut: true, complete: true })
     // Never recorded what it read: what it cites is known, the rest is not.
     expect(await given({ citations: [cite('rec-1')] })).to.deep.equal({ recordIds: ['rec-1'], readCut: true, complete: true })
+  })
+
+  it('a file made after an answer that shows no source closes with all its run read; not with what the agent may have read as itself', async () => {
+    const rows = [ask(1), answer(2, { sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true } })]
+    const given = (agentChat: boolean) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat })
+    expect(sourcesGivenToRun(await given(false))).to.deep.include({ recordIds: ['rec-1', 'rec-2'] }).and.not.have.property('mayLack')
+    // An answer of an agent's chat from before it was kept whom its run read as.
+    expect(sourcesGivenToRun(await given(true))).to.deep.include({ recordIds: ['rec-1', 'rec-2'], mayLack: ['rec-1', 'rec-2'] })
+  })
+
+  describe('an answer that used code', () => {
+    const CODE = { sourcesRead: { ...FROM_1, allNamed: true }, sourcesGiven: NONE, parts: [step('run_code')] }
+    const given = (who: string, ...rows: Row[]) => sourcesGivenBy(viewerOf(who, ORG), rows, rows, { ownerId: DANA })
+
+    it('says whether a file made of it names all, turn after turn, for its asker and for another person', async () => {
+      const first = await given(DANA, ask(1), answer(2, CODE))
+      expect(sourcesGivenToRun(first)).to.deep.equal(FROM_1)
+      const next = answer(4, { sourcesRead: { ...NONE, allNamed: true }, sourcesGiven: first, parts: [step('run_code')] })
+      for (const who of [DANA, CAROL])
+        expect(sourcesGivenToRun(await given(who, ask(1), answer(2, CODE), ask(3), next)), who).to.deep.equal(FROM_1)
+    })
+
+    it('from before that was said, with a connector beside it, or on a row that lost its list: not known', async () => {
+      const lost = { ...CODE, sourcesGiven: undefined }
+      for (const over of [{ ...CODE, sourcesRead: FROM_1 }, { ...CODE, sourcesRead: { ...FROM_1, complete: false, allNamed: true } }, lost])
+        expect(sourcesGivenToRun(await given(DANA, ask(1), answer(2, over)))).to.deep.equal({ ...FROM_1, complete: false })
+      const jira = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: [step('jira__search')] })
+      expect(sourcesGivenToRun(await given(DANA, ask(1), answer(2, CODE), ask(3), jira)).complete).to.equal(false)
+    })
+
+    it('shows the answers after it to whoever can open every source, and to nobody else', async () => {
+      const first = await given(DANA, ask(1), answer(2, CODE))
+      const next = { sourcesRead: NONE, sourcesGiven: first }
+      const second = await given(DANA, ask(1), answer(2, CODE), ask(3), answer(4, next))
+      for (const over of [next, { ...next, earlierResults: true }, { sourcesRead: NONE, sourcesGiven: second }]) {
+        expect(await verdict(CAROL, settled('rec-1'), over)).to.equal(undefined)
+        expect(await verdict(CAROL, settled(), over)).to.deep.equal(LOST)
+        expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
+      }
+      expect(hasUnnamedResults(answer(4, { ...next, earlierResults: true }))).to.equal(false)
+    })
+
+    it('its unknown label stays with every answer after it: each is shown while it says that all is named, none after one that can’t', async () => {
+      // A run's label joins those of the turns before it, so a plain answer's is unknown here as well.
+      const label = { complete: false, sources: [] }
+      for (const asAgent of [undefined, true]) {
+        const read = { ...FROM_1, ...(asAgent && { asAgent }) }
+        const rows = [ask(1), answer(2, { ...CODE, label, sourcesRead: { ...read, allNamed: true } })]
+        const next = async (sourcesRead: object, over: Record<string, unknown> = {}) => {
+          const seq = rows.length + 1
+          const sourcesGiven = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat: asAgent === true })
+          rows.push(ask(seq), answer(seq + 1, { label, sourcesRead, sourcesGiven, ...over }))
+          return sourcesGiven
+        }
+        for (const turn of ['first', 'second', 'third']) {
+          const given = await next({ ...read, allNamed: true })
+          expect(given.allNamed, turn).to.equal(true)
+          expect(await verdict(CAROL, settled('rec-1'), { sourcesRead: NONE, sourcesGiven: given }), turn).to.equal(undefined)
+          expect(await verdict(CAROL, settled(), { sourcesRead: NONE, sourcesGiven: given }), turn).to.deep.equal(LOST)
+        }
+        // This one read something no list names, so it says nothing; the word of a later one doesn't make up for it.
+        await next(read, { parts: [step('jira__search')] })
+        for (const turn of ['right after', 'later']) {
+          const given = await next({ ...read, allNamed: true })
+          expect(given.allNamed, turn).to.equal(undefined)
+          expect(await verdict(CAROL, settled('rec-1', 'rec-2'), { sourcesRead: NONE, sourcesGiven: given }), turn).to.deep.equal(UNCONFIRMED)
+        }
+      }
+    })
+
+    it('what those runs read without using it counts for another reader all the same', async () => {
+      const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, read: ['rec-2'], readCut: true, allNamed: true } }
+      expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(LOST)
+      expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
+    })
+
+    it('the word holds for the whole answer it is stored with, not over what no check can decide', async () => {
+      const live = { recordIds: ['live:1', 'rec-1'], complete: true, allNamed: true }
+      for (const [why, over] of Object.entries({
+        'a word by the name earlier builds stored it under': { sourcesRead: { ...FROM_1, namesAll: true } },
+        'a stopped answer': { status: 'stopped' },
+        'a failed one': { messageType: 'error' },
+        'a live item': { sourcesRead: live },
+        'a reference with an address the vendor alone knows': { referenceData: [{ name: 'PROJ-1', id: '10001', app: 'jira' }] },
+        'a list that was cut': { sourcesRead: { ...FROM_1, complete: false, allNamed: true } },
+        'no list of what it was given': { sourcesGiven: undefined },
+        'one it was given that is not whole': { sourcesGiven: { ...NONE, readCut: true } },
+      })) {
+        const first = await given(DANA, ask(1), answer(2, { ...CODE, ...over } as Record<string, unknown>))
+        expect(first.allNamed, why).to.equal(undefined)
+        expect(await verdict(CAROL, settled('rec-1', 'rec-2'), { sourcesRead: NONE, sourcesGiven: first }), why).to.deep.equal(UNCONFIRMED)
+      }
+      // One word among two answers is none for the other.
+      const jira = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: [step('jira__search')] })
+      const both = await given(DANA, ask(1), answer(2, CODE), ask(3), jira)
+      expect(await verdict(CAROL, settled('rec-1'), { sourcesRead: NONE, sourcesGiven: both })).to.deep.equal(UNCONFIRMED)
+    })
   })
 
   describe('what a model is told of the chat', () => {

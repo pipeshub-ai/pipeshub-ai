@@ -1,5 +1,5 @@
 import { performance } from 'perf_hooks';
-import { ArtifactReadAccess } from '../ports/artifact-access';
+import { ArtifactDecision, ArtifactReadAccess } from '../ports/artifact-access';
 import {
   RecordAccessUnavailableError,
   SourceStatus,
@@ -7,6 +7,7 @@ import {
 import {
   ArtifactAccess,
   messageArtifactIds,
+  OpenVersions,
 } from '../projection/artifact-access';
 import {
   elapsedMs,
@@ -63,15 +64,15 @@ export class SharedArtifactService {
           choice: 'hide_artifacts',
         }),
       );
-      return ArtifactAccess.hideAll();
+      return ArtifactAccess.hiding(distinct);
     };
     if (this.artifacts === null) return fail('not_configured');
     if (viewer.authorization === undefined || viewer.authorization === '') {
       return fail('no_credential');
     }
-    let statuses: ReadonlyMap<string, SourceStatus>;
+    let decisions: ReadonlyMap<string, ArtifactDecision>;
     try {
-      statuses = await this.artifacts.decide({
+      decisions = await this.artifacts.decide({
         authorization: viewer.authorization,
         artifactIds: distinct,
         ...(viewer.timeoutMs !== undefined && { timeoutMs: viewer.timeoutMs }),
@@ -84,11 +85,16 @@ export class SharedArtifactService {
       );
     }
     const tally: Tally = { allowed: 0, denied: 0, unverifiable: 0 };
-    const shown: string[] = [];
+    const open = new Map<string, OpenVersions>();
     for (const artifactId of distinct) {
-      const status = statuses.get(artifactId) ?? 'denied';
+      const { status, openVersions } = decisions.get(artifactId) ?? {
+        status: 'denied' as const,
+      };
       tally[TALLY_OF[status]] += 1;
-      if (status === 'readable') shown.push(artifactId);
+      open.set(
+        artifactId,
+        status === 'readable' ? (openVersions ?? 'every') : [],
+      );
     }
     this.logger.info(
       'artifacts.access_checked',
@@ -98,7 +104,7 @@ export class SharedArtifactService {
         ms: elapsedMs(started),
       }),
     );
-    return ArtifactAccess.showing(shown);
+    return ArtifactAccess.of(open);
   }
 
   /** Conversation messages as a reader who does not own them may see their artifacts. */

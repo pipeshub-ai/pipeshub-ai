@@ -146,6 +146,7 @@
       "quarantined": "This run kept failing and was stopped. Send your message again to try once more.",
       "capabilityLost": "A tool or connection this agent needs is no longer available. Try again; if it keeps happening, ask your admin.",
       "modelNoLongerConfigured": "The AI model this conversation was using is no longer set up. Send your message again to continue on a current model, or ask your admin to check AI Models.",
+      "historyChanged": "An earlier answer in this chat is no longer available to you, so this task stopped. Send your message again to run it without that answer.",
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Nothing was done. Ask your admin.",
       "mcpUnavailable": "MCP servers can't be reached right now. Try again in a minute; if it keeps happening, ask your admin.",
       "mcpToolWithdrawn_one": "{{servers}} no longer offers a tool this task was using, so the task stopped. Send your message again to continue without it, or ask your admin to review the app's tools.",

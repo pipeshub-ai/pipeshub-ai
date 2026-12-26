@@ -19,7 +19,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from tests.contracts import golden_support
 from tests.contracts.golden_support import FRONTEND, Scenario, _flat, _record
-from tests.contracts.test_durable_goldens import run_durably
+from tests.contracts.test_durable_goldens import recorded_sources, run_durably
 
 if TYPE_CHECKING:
     from harness_core.journal import JournalEvent
@@ -94,15 +94,14 @@ def _finalized(events: list[JournalEvent]) -> dict[str, Any]:
 async def test_ct1_a_call_journals_the_citation_sources_it_added() -> None:
     scenario = Scenario("agent_cited", "agent", "quick", "What is the refund policy?", _script(1))
     events, _ = await run_durably(scenario)
-    recorded = [e for e in events if e.type == "x.pipeshub.citations.recorded"]
-    assert len(recorded) == 1
-    data = recorded[0].data
+    [data] = recorded_sources(events)
     assert data["callId"] == "call-policy"
     assert [r["ref"] for r in data["refs"]] == ["ref1", "ref2"]
     assert list(data["records"]) == ["vr-refund"]
     assert len(data["finalResults"]) == 2
     outcome = next(e for e in events if e.type == "tool.outcome")
-    assert recorded[0].seq > outcome.seq, "journaled with the outcome it belongs to"
+    recorded = next(e for e in events if e.type == "x.pipeshub.citations.recorded" and "callId" in e.data)
+    assert recorded.seq > outcome.seq, "journaled with the outcome it belongs to"
     assert _finalized(events)["citations"], "the uninterrupted answer cites the policy"
 
 

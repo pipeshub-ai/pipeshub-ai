@@ -319,7 +319,7 @@ async def test_the_file_name_sent_is_trimmed_bounded_and_empty_without_a_record_
 )
 async def test_anything_but_a_stored_collection_file_reads_the_stream(overrides: dict) -> None:
     # Who may view a generated file is the gate's business, tested with the stream route; here it lets the reader in.
-    with patch.object(router_mod, "_refuse_artifact_hidden_from_viewer", new=AsyncMock(return_value=None)):
+    with patch("app.services.artifact_registry.source_access.withheld_versions", new=AsyncMock(return_value={})):
         (status, response), get_download_url = await _link(_graph(_record(**overrides)), loaded=True)
 
     assert status == 200

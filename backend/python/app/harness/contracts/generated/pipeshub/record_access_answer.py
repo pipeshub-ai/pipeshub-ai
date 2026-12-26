@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 from . import citation_source
 
@@ -17,6 +17,7 @@ class PipeshubArtifactDecision(BaseModel):
     )
     artifact_id: Annotated[StrictStr, Field(alias='artifactId', min_length=1)]
     status: Literal['readable', 'denied', 'unresolved']
+    open_versions: Annotated[list[StrictInt] | None, Field(alias='openVersions')] = None
 
 
 class PipeshubSourceDecision(BaseModel):

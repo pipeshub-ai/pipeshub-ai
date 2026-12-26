@@ -21,8 +21,9 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,

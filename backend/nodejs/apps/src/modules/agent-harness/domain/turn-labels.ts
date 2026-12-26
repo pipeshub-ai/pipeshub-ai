@@ -266,6 +266,92 @@ export function readOutsideContent(
   });
 }
 
+const holds = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+/**
+ * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
+ * say `unnamedReads: false`, or turns taken over from another chat mode, which never say it. A child run's own reads
+ * are in its own journal, which the caller reads too.
+ */
+export function mayLackReads(
+  events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
+): boolean {
+  return events.some(({ type, data }) => {
+    if (type === 'session.imported') return true;
+    const given =
+      type === CITATIONS_EVENT
+        ? data?.['skillLabels']
+        : type === 'x.pipeshub.memory.recalled'
+          ? data?.['entries']
+          : undefined;
+    return (
+      Array.isArray(given) &&
+      given.some(
+        (entry: unknown) =>
+          !holds(entry) ||
+          !holds(entry.label) ||
+          entry.label.unnamedReads !== false,
+      )
+    );
+  });
+}
+
+/**
+ * The name under which an attempt says, among its first `skillLabels`, that it marks whatever it hands the model that no
+ * id names (`<name>/<attempt id>`). A worker from before it did says nothing.
+ */
+const MARKS_UNNAMED = 'harness/marks_unnamed';
+
+const TOOK_IN: Readonly<
+  Record<string, (data: Record<string, unknown>) => boolean>
+> = {
+  // The steps before the first model call.
+  'loop.state_saved': ({ slots }) =>
+    holds(slots) &&
+    Object.keys(slots).some((key) => key.startsWith('pre_run.')),
+  // An engine's own answer takes nothing in that its calls and its files did not.
+  'model.response': ({ provider }) => provider !== 'engine',
+  'turn.started': ({ inputs }) => Array.isArray(inputs) && inputs.length > 0,
+  'tool.outcome': ({ status }) => status !== 'cancelled',
+};
+
+/**
+ * Which attempts took something in, and which said that they mark what no id names: noted page by page, asked at the
+ * end, since an attempt says it beside what it first took in. The worker's ledger reads its session by the same rule.
+ */
+export class AttemptMarks {
+  private readonly took = new Set<string>();
+  private readonly said = new Set<string>();
+
+  note(
+    events: ReadonlyArray<
+      Pick<JournalEvent, 'type' | 'data' | 'writer' | 'runId' | 'attemptId'>
+    >,
+  ): this {
+    for (const { type, data, writer, runId, attemptId } of events) {
+      if (writer !== 'worker') continue;
+      const attempt = JSON.stringify([runId, attemptId]);
+      if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
+      const labels = type === CITATIONS_EVENT ? data?.['skillLabels'] : null;
+      if (
+        Array.isArray(labels) &&
+        labels.some(
+          (entry: unknown) =>
+            holds(entry) && entry['skill'] === `${MARKS_UNNAMED}/${attemptId}`,
+        )
+      )
+        this.said.add(attempt);
+    }
+    return this;
+  }
+
+  /** Whether an attempt that took something in never said it. */
+  get lacking(): boolean {
+    return [...this.took].some((attempt) => !this.said.has(attempt));
+  }
+}
+
 /** The child runs `runId` spawned, in spawn order. */
 export function spawnedChildren(
   events: readonly RunEvent[],

@@ -781,9 +781,7 @@ export class AgentHarnessSessionController {
         ...(body.reason !== undefined ? { reason: body.reason } : {}),
         ...(body.edits !== undefined ? { edits: body.edits } : {}),
         ...(body.remember === true ? { remember: true } : {}),
-        ...(body.remember === true && req.headers.authorization !== undefined
-          ? { authorization: req.headers.authorization }
-          : {}),
+        ...authorizationOf(req),
       });
       res.status(HTTP_STATUS.OK).json({
         receipt:
@@ -817,6 +815,7 @@ export class AgentHarnessSessionController {
           : {}),
         ...(body.remember === true ? { remember: true } : {}),
         ...(body.reason !== undefined ? { reason: body.reason } : {}),
+        ...authorizationOf(req),
       });
       res.status(HTTP_STATUS.OK).json({
         receipt:

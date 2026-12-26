@@ -260,6 +260,9 @@ const nonStreamingTurn =
             ...(previousLabel !== undefined
               ? { historyLabel: previousLabel }
               : {}),
+            ...(mode !== 'create' && run.sourcesGiven !== undefined
+              ? { sourcesGiven: run.sourcesGiven }
+              : {}),
             isNewConversation: mode === 'create',
             extraPayload: {
               ...turns.aiPayloadFields(conversation),

@@ -290,6 +290,8 @@ export class InMemoryExecutionStore
   private readonly compactRequests = new Map<string, CompactRequest>();
   private readonly audiences = new Map<string, RunAudience>();
   private readonly memories = new Map<string, MemoryPin>();
+  /** The `notBefore` a run had when it was first put off (`putOff`). */
+  private readonly putOffSince = new Map<string, number>();
   private readonly resolutions = new Map<string, ResolvedRunConfig>();
   /** The org's head and the deployment's revision the admission's head check reads (CPD-5, CPD-10); the control plane's in-memory heads in tests. */
   controlPlaneHeads: (orgId: string) => Heads = () => ({
@@ -1020,6 +1022,8 @@ export class InMemoryExecutionStore
       run.absoluteDeadlineAt,
     );
     run.updatedAt = now;
+    // A later wait counts by its own `notBefore`, not by what a put-off before this claim left.
+    this.putOffSince.delete(runKey);
     if (worker !== undefined) {
       if (run.harnessMajor === 2) {
         run.requires = raisedByClaim(requirementsOf(run), worker);
@@ -1280,6 +1284,27 @@ export class InMemoryExecutionStore
       .map(([key, run]) => ({ run: copy(run), pinned: this.pins.has(key) }));
   }
 
+  async putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean> {
+    const run = this.runs.get(scope(orgId, runId));
+    const until = this.clock.now() + ms;
+    const before = run?.notBefore ?? 0;
+    if (
+      run?.status !== 'queued' ||
+      run.revision !== revision ||
+      before >= until
+    )
+      return false;
+    const key = scope(orgId, runId);
+    if (!this.putOffSince.has(key)) this.putOffSince.set(key, before);
+    run.notBefore = until;
+    return true;
+  }
+
   async relaxRequirement(
     orgId: string,
     runId: string,
@@ -1428,7 +1453,10 @@ export class InMemoryExecutionStore
           run.parent == null &&
           run.waitingForWorker == null &&
           !this.triggers.has(key) &&
-          Math.max(run.updatedAt, run.notBefore ?? 0) <= cutoff,
+          Math.max(
+            run.updatedAt,
+            this.putOffSince.get(key) ?? run.notBefore ?? 0,
+          ) <= cutoff,
       )
       .sort(([, left], [, right]) => left.updatedAt - right.updatedAt)
       .slice(0, limit)

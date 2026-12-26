@@ -5,6 +5,7 @@
  * session (`pinned_history`), so neither the journal nor an engine's earlier conversation brings the rest back. A check
  * that fails admits nothing.
  */
+import { broughtWithQuestion } from '../../../src/modules/enterprise_search/utils/stored-scope';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -51,6 +52,7 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
       rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
       agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
       senderHistory: () => check,
+      questionSources: broughtWithQuestion,
     });
     const submit = async (query: string, over: Partial<SubmitDurableRun> = {}) => {
       const outcome = await service.submit({
@@ -110,6 +112,40 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     }
   });
 
+  it("another participant's answer is given when its label passes and the chat shows it, and only then", async () => {
+    const labels = ['run-a', 'run-b', 'run-c'];
+    const visible = async (shownRuns: string[], passes: string[]) => {
+      const store = new InMemoryExecutionStore();
+      sinon.stub(store, 'labelledTurns').resolves(labels.map((id) => ({ id, label: { complete: true, sources: [] } })) as never);
+      const admit = sinon.spy(store, 'admit');
+      const service = new RunAdmissionService({
+        store,
+        rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
+        senderHistory: () => async () => ({ given: GIVEN, shownRuns }),
+        turnLabels: { passingAnswers: async () => new Set(passes) },
+      });
+      const turn = { orgId: 'org-1', actorId: 'user-1', deadlineMs: 9_000, authorization: 'Bearer token' };
+      const input = { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' as const } };
+      const first = await service.submit({ ...turn, idempotencyKey: 'k1', input });
+      if (first.route !== 'durable') return expect.fail('expected durable');
+      const { run, sessionId } = first.admission;
+      await store.control({
+        orgId: run.orgId,
+        runId: run.runId,
+        expectedRevision: run.revision,
+        action: 'cancel',
+        by: principalRefFor(run.actorId),
+        commandId: 'end',
+        dispatchCommandId: 'end:dispatch',
+      });
+      await service.submit({ ...turn, idempotencyKey: 'k2', input, sessionId });
+      return admit.lastCall.args[0].visibleRuns ?? [];
+    };
+    expect(await visible(labels, labels), 'an ordinary shared chat, everything open').to.deep.equal(labels);
+    expect(await visible(['run-a', 'run-b'], ['run-b', 'run-c'])).to.deep.equal(['run-b']);
+    expect(await visible([], labels)).to.deep.equal([]);
+  });
+
   it('a new chat whose question picks sources: the check says which its sender can open, and the run keeps it', async () => {
     const given = { recordIds: [], unopened: ['kb-1'], complete: true };
     const check = sinon.stub().resolves({ given });
@@ -130,6 +166,26 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
       input: { query: 'third', recordIds: ['rec-1'], filters: {}, attachments: [], model: { chatMode: 'auto' } },
     });
     expect(check.lastCall.args[0].picks).to.deep.equal({ filters: {}, recordIds: ['rec-1'] });
+  });
+
+  it("an agent's turn also names what its asker brought with the question, first, in a new chat and in a later one", async () => {
+    const { store, submit, end } = world(
+      async ({ sessionId }) => ({ given: sessionId === undefined ? { recordIds: [], complete: true } : GIVEN }),
+    );
+    const admitted = sinon.spy(store, 'admit');
+    const named = () => admitted.lastCall.args[0].historySources;
+    const input = {
+      query: 'q', recordIds: [], filters: {}, model: { chatMode: 'auto' },
+      appliedFilters: { records: [{ id: 'rec-at', mentioned: true }, { id: 'rec-agent', mentioned: false }] },
+      attachments: [{ recordId: 'upload-1' }],
+    } as SubmitDurableRun['input'];
+    const first = await submit('first', { agentKey: 'agent-1', authorization: 'Bearer token', input });
+    expect(named()).to.deep.equal(['rec-at', 'upload-1']);
+    await end(first.run);
+    await submit('second', { agentKey: 'agent-1', authorization: 'Bearer token', sessionId: first.sessionId, input });
+    expect(named()).to.deep.equal(['rec-at', 'upload-1', 'rec-2']);
+    await submit('no agent', { input });
+    expect(named()).to.deep.equal([]);
   });
 
   it('a new chat whose host pinned earlier turns, and a `/run`, say nothing of what they were given', async () => {

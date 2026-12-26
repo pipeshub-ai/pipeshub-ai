@@ -11,6 +11,7 @@ import { describeClaimCases } from './execution-store-contract/claims';
 import { describeCommitCases } from './execution-store-contract/commits';
 import { describeControlCases } from './execution-store-contract/control';
 import { describeDecisionCases } from './execution-store-contract/decisions';
+import { describeGivenHistoryCases } from './execution-store-contract/given-history';
 import { describePersonWaitCases } from './execution-store-contract/person-wait';
 import { describePriorityCases } from './execution-store-contract/priority';
 import { describeRunPolicyCases } from './execution-store-contract/run-policy';
@@ -48,6 +49,7 @@ export function describeExecutionStoreContract(
     describeControlCases(() => h);
     describeDecisionCases(() => h);
     describePersonWaitCases(() => h);
+    describeGivenHistoryCases(() => h);
     describePriorityCases(() => h);
     describeAnswerCases(() => h);
     describeRunPolicyCases(() => h);
