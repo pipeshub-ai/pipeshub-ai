@@ -67,7 +67,8 @@ case "$MODE" in
     docstore migrate --offline
     echo "Copied and verified. Start the application on PostgreSQL:" >&2
     echo "  ${DC[*]} -f docker-compose.postgres-docstore.yml up -d pipeshub-ai" >&2
-    echo "and add docker-compose.postgres-docstore.yml to PIPESHUB_COMPOSE_OVERRIDES in the env file to keep it." >&2 ;;
+    echo "and add docker-compose.postgres-docstore.yml to PIPESHUB_COMPOSE_OVERRIDES in the env file to keep it." >&2
+    echo "If that start refuses the change of store and prints a PIPESHUB_STORES_CHANGE code, set it in the env file and start again; do not run the move again." >&2 ;;
   --online)
     docstore preflight --allow-clients
     docstore migrate --online

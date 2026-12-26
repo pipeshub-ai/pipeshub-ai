@@ -29,6 +29,7 @@ import {
 } from '../services/aiModelsConfig.repository';
 import { AIModelConfiguration, AIModelsConfig } from '../types/ai-models.types';
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { BadRequestError } from '../../../libs/errors/http.errors';
 import {
   AI_PUBLIC_CONFIG_KEYS,
   mergeAiModelCredentials,
@@ -44,6 +45,12 @@ import {
   type AiModelsSave,
   type AiModelsSaver,
 } from '../utils/ai-models-save';
+import {
+  KEYLESS_TAKES_NO_KEY,
+  sendsUnusedSecret,
+  signsInWithServerIdentity,
+  withoutUnusedSecret,
+} from '../utils/model-sign-in';
 import { EXTRA_AI_PUBLIC_CONFIG_KEYS } from '../../../edition';
 import { correctedEndpoint, healthCheckModel } from '../utils/ai-model-health';
 import {
@@ -67,7 +74,9 @@ type BatchModel = {
 /** Settings a model may set for itself; credentials and the endpoint stay shared by the connection. */
 const PER_MODEL_CONFIG_KEYS: ReadonlySet<string> = new Set(
   [...AI_PUBLIC_CONFIG_KEYS, ...EXTRA_AI_PUBLIC_CONFIG_KEYS].filter(
-    (key) => key !== 'model' && key !== 'modelFriendlyName',
+    // How a connection signs in is shared by its models, as its credentials are.
+    (key) =>
+      key !== 'model' && key !== 'modelFriendlyName' && key !== 'authMethod',
   ),
 );
 
@@ -194,6 +203,9 @@ export function batchAddAIModels(
         connectionId?: string;
         locality?: 'local';
       };
+      if (sendsUnusedSecret(configuration)) {
+        throw new BadRequestError(KEYLESS_TAKES_NO_KEY);
+      }
       if (!isAIModelType(modelType)) {
         res.status(400).json({
           status: 'error',
@@ -224,6 +236,14 @@ export function batchAddAIModels(
             provider,
           ),
         );
+      // Nor with models that sign in the other way: a rotation refuses a connection that holds both.
+      const joinsOtherSignIn = (members: AIModelConfiguration[]): boolean =>
+        members.some(
+          (entry) =>
+            signsInWithServerIdentity(
+              entry.configuration as Record<string, unknown>,
+            ) !== signsInWithServerIdentity(configuration),
+        );
       if (requestedConnectionId) {
         const members = connectionMembers(await repo.read());
         if (!members.some((entry) => entry.provider === provider)) {
@@ -250,6 +270,11 @@ export function batchAddAIModels(
               "This connection uses a different endpoint. Use the connection's endpoint, or add these models as a new connection.",
           });
           return;
+        }
+        if (joinsOtherSignIn(members)) {
+          throw new BadRequestError(
+            'This connection uses a different authentication method. Add these models as a new connection.',
+          );
         }
       }
 
@@ -280,7 +305,7 @@ export function batchAddAIModels(
       });
 
       const connectionId = requestedConnectionId ?? randomUUID();
-      const shared = { ...configuration };
+      const shared = withoutUnusedSecret({ ...configuration });
       delete shared.model;
       delete shared.modelFriendlyName;
       let saved = 0;
@@ -338,19 +363,27 @@ export function batchAddAIModels(
             // Another save can move or delete the connection during the check.
             if (requestedConnectionId) {
               const members = connectionMembers(aiModels);
-              if (members.length === 0 || joinsOtherEndpoint(members)) {
+              if (
+                members.length === 0 ||
+                joinsOtherEndpoint(members) ||
+                joinsOtherSignIn(members)
+              ) {
                 throw new AiModelsWriteAborted();
               }
             } else {
               // Models are checked in parallel, so one can pass at the typed endpoint while another
               // passes only with /v1. A connection shares one endpoint, or rotating its key is refused.
-              const other = connectionMembers(aiModels, connectionId).find(
-                (entry) =>
-                  aiModelDestinationsDiffer(
-                    modelConfiguration,
-                    entry.configuration,
-                    provider,
-                  ),
+              const members = connectionMembers(aiModels, connectionId);
+              // The first model saved can have been switched to the other sign-in meanwhile.
+              if (joinsOtherSignIn(members)) {
+                throw new AiModelsWriteAborted();
+              }
+              const other = members.find((entry) =>
+                aiModelDestinationsDiffer(
+                  modelConfiguration,
+                  entry.configuration,
+                  provider,
+                ),
               );
               if (other) {
                 const { endpoint } = other.configuration;
@@ -463,6 +496,10 @@ export function batchAddAIModels(
   };
 }
 
+const KEYLESS_ROTATION_REFUSED =
+  "These models sign in with this server's identity, so a new key would not be used. " +
+  'Edit a model and choose a key as its authentication method first.';
+
 export function rotateConnectionCredentials(
   keyValueStoreService: KeyValueStoreService,
   appConfig: AppConfig,
@@ -495,6 +532,16 @@ export function rotateConnectionCredentials(
       if (!sample) {
         res.status(404).json({ status: 'error', message: 'Connection not found' });
         return;
+      }
+      // A key saved beside a keyless sign-in would never be used.
+      if (
+        members.some(({ entry }) =>
+          signsInWithServerIdentity(
+            entry.configuration as Record<string, unknown>,
+          ),
+        )
+      ) {
+        throw new BadRequestError(KEYLESS_ROTATION_REFUSED);
       }
       // One key for every member, checked against one endpoint: refuse before it is sent anywhere.
       const spansEndpoints = connectionEndpointsDifferBody(members);
@@ -540,7 +587,16 @@ export function rotateConnectionCredentials(
                 current.push({ modelType, entry });
             }
           }
-          // A member moved between the read and this write.
+          // A member moved, or switched to the server's identity, between the read and this write.
+          if (
+            current.some(({ entry }) =>
+              signsInWithServerIdentity(
+                entry.configuration as Record<string, unknown>,
+              ),
+            )
+          ) {
+            throw new BadRequestError(KEYLESS_ROTATION_REFUSED);
+          }
           refusal = connectionEndpointsDifferBody(current);
           if (refusal) throw new AiModelsWriteAborted();
           for (const { entry } of current.slice(1)) {
