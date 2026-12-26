@@ -1332,8 +1332,10 @@ export const buildAIResponseMessage = (
       : {}),
     ...cutShortBy(data),
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
-    ...notFoundOf(data as unknown as Record<string, unknown>),
-    ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    ...((data as { sourceRemoved?: unknown }).sourceRemoved !== true && {
+      ...notFoundOf(data as unknown as Record<string, unknown>),
+      ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    }),
     ...sourceRemovedOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
@@ -1684,6 +1686,8 @@ export const historyTurns = (
     return [historyTurn(msg, parts, askResults)];
   }
   const turns: HistoryTurn[] = [];
+  // A removed answer gives a later one no steps, those before an added message included.
+  const removed = msg.sourceRemoved === true;
   let segment: IMessagePart[] = [];
   for (const part of parts) {
     if (!isTakenInput(part)) {
@@ -1691,7 +1695,10 @@ export const historyTurns = (
       continue;
     }
     const answered = segmentAnswer(segment);
-    if (answered !== '' || toolResultsFromParts(segment).length > 0) {
+    if (
+      !removed &&
+      (answered !== '' || toolResultsFromParts(segment).length > 0)
+    ) {
       turns.push(
         historyTurn(
           { messageType: 'bot_response', content: answered },
