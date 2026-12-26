@@ -450,7 +450,9 @@ export class ProjectKnowledgeBaseService {
    * organization's only when its sharing is saved, and nothing at all in the
    * background or after a removal. Only what this call took away itself is
    * given back when the project, read again, gives it: the save that gave it
-   * meanwhile found it there and sent nothing.
+   * meanwhile found it there and sent nothing. A team listed as reading that
+   * the project says may edit is raised by every call: a lowering that arrived
+   * after a newer save may have left it so.
    *
    * When it fails, what the project doesn't give is taken away in the
    * background, see `project-access-mark.ts`.
@@ -570,17 +572,17 @@ export class ProjectKnowledgeBaseService {
               (level === null && given.get(id) !== 'READER'))
           );
         });
-        const openTeams = [...teams].filter(
-          ([id, level]) =>
-            (gives === 'all' ||
-              reduced.has(id) ||
-              (gives === 'members' && id !== allOrgTeamId(stored.orgId))) &&
-            (has.teams.has(id)
-              ? level === 'WRITER' &&
-                (has.teams.get(id) === 'READER' ||
-                  has.teams.get(id) === null) &&
-                given.get(id) !== level
-              : !deletedTeams.has(id)),
+        const openTeams = [...teams].filter(([id, level]) =>
+          has.teams.has(id)
+            ? level === 'WRITER' &&
+              (has.teams.get(id) === 'READER' ||
+                (has.teams.get(id) === null &&
+                  gives !== 'nothing' &&
+                  given.get(id) !== level))
+            : (gives === 'all' ||
+                reduced.has(id) ||
+                (gives === 'members' && id !== allOrgTeamId(stored.orgId))) &&
+              !deletedTeams.has(id),
         );
         if (
           [
@@ -679,8 +681,6 @@ export class ProjectKnowledgeBaseService {
           'READER',
           this.REVOKE_TIMEOUT_MS,
         );
-        // One it did not find to lower holds nothing now: if the project names it, it is due.
-        lowerTeams.forEach((id) => given.delete(id));
         for (const id of lowered) {
           given.set(id, 'READER');
           reduced.add(id);

@@ -2061,21 +2061,68 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(grants.has('t')).to.equal(false);
     });
 
-    it('gives a team that is named again its access when a removal under way took it before it was lowered', async () => {
-      stored = project(team('t', 'viewer'));
-      grants = new Map([['t', 'WRITER']]);
-      after = { uri: permissionsUrl(KB), run: () => { grants.delete('t'); } };
-      await sync('members');
+    describe('a team left reading by a lowering that arrived after a newer save made it an editor', () => {
+      beforeEach(() => {
+        stored = project(team('t', 'editor'));
+        grants = new Map([['t', 'READER']]);
+      });
+
+      it('may edit again once the owner opens the project', async () => {
+        await sync('nothing');
+        expect(grants.get('t')).to.equal('WRITER');
+      });
+
+      it('is raised once more when it is lowered again in the same call', async () => {
+        after = { uri: permissionsUrl(KB), run: () => { after = { uri: permissionsUrl(KB), run: () => { grants.set('t', 'READER'); } }; } };
+        await sync('members');
+        expect(grants.get('t')).to.equal('WRITER');
+      });
+
+      it('is not raised when a save makes it a viewer before the look', async () => {
+        const seen = stored;
+        stored = project(team('t', 'viewer'));
+        await ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, seen, 'nothing');
+        expect(sent()).to.deep.equal([]);
+        expect(grants.get('t')).to.equal('READER');
+      });
+
+      for (const [label, later, level] of [
+        ['makes it a viewer', () => project(team('t', 'viewer')), 'READER'],
+        ['takes it off', () => project(), undefined],
+      ] as const)
+        it(`ends as the save says that ${label} while it is raised`, async () => {
+          after = { uri: permissionsUrl(KB), run: () => { after = { uri: permissionsUrl(KB), run: () => { stored = later(); } }; } };
+          await sync('nothing');
+          expect(sent()[0]!.args[3].role).to.equal('WRITER');
+          expect(grants.get('t')).to.equal(level);
+        });
+    });
+
+    it('a team that a save made an editor while an opening lowered it may edit once the owner opens the project', async () => {
+      const seen = project(team('t', 'editor'));
+      stored = seen;
+      grants = new Map([['t', null]]);
+      after = {
+        uri: levelUrl,
+        run: () => {
+          stored = project(team('t', 'viewer'));
+          // The save of "Can edit" finds the level still there; the opening's lowering arrives after it.
+          after = { uri: levelUrl, run: () => { stored = seen; } };
+        },
+      };
+      await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, seen);
       expect(grants.get('t')).to.equal('READER');
+      await sync('nothing');
+      expect(grants.get('t')).to.equal('WRITER');
     });
 
     for (const gives of ['all', 'nothing'] as const) {
       it(`raises a team it lowered again when a save makes it an editor meanwhile (gives ${gives})`, async () => {
         stored = project(team('t', 'viewer'), team('other', 'editor'));
-        grants = new Map([['t', 'WRITER'], ['other', 'READER']]);
+        grants = new Map([['t', 'WRITER'], ['other', null]]);
         after = { uri: levelUrl, run: () => { stored = project(team('t', 'editor'), team('other', 'editor')); } };
         await sync(gives);
-        expect(Object.fromEntries(grants)).to.deep.equal({ t: 'WRITER', other: gives === 'all' ? 'WRITER' : 'READER' });
+        expect(Object.fromEntries(grants)).to.deep.equal({ t: 'WRITER', other: gives === 'all' ? 'WRITER' : null });
       });
     }
 
@@ -2130,7 +2177,7 @@ describe('ProjectKnowledgeBaseService', () => {
       });
     });
 
-    it('lowers also when nothing is to be given, and never raises then', async () => {
+    it('lowers also when nothing is to be given, and raises no grant without a level then', async () => {
       stored = { ...project(team('views', 'viewer'), team('old-view', 'viewer'), team('old-edit', 'editor')), visibility: 'org' };
       grants = new Map([['views', 'WRITER'], ['old-view', null], ['old-edit', null], [ALL, null]]);
       await sync('nothing');
