@@ -25182,7 +25182,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
         if self._kh_time_left(None) == 0:
             raise KnowledgeHubListingBusy(timed_out=True)
+        arrived = time.monotonic()
         await self._kh_server_restarted(timeout)
+        if timeout is not None:
+            # A caller's own limit covers the wait for that read too, not only the planning and the statement after it.
+            timeout -= time.monotonic() - arrived
+            if timeout <= 0:
+                raise KnowledgeHubListingBusy(timed_out=True)
         planning, planned = self._kh_plans()
         # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
