@@ -54,6 +54,38 @@ export function redactedCitationMetadata(m: unknown): Obj {
   };
 }
 
+const TOOL_RESULT_KEYS = ['resultPreview', 'resultSummary', 'resultView'];
+/** The same in an engine's `tool_result` line, whose text itself is `result`. */
+const FRAME_RESULT_KEYS = new Set(['result', ...TOOL_RESULT_KEYS]);
+
+/**
+ * An engine task's lines without what its tools and commands gave back: each line stays with its kind, its call and
+ * what the call was asked. Null when nothing changes.
+ */
+function framesWithoutResults(frames: unknown): unknown[] | null {
+  if (!Array.isArray(frames)) return null;
+  const before = frames as unknown[];
+  const out = before.map((frame): unknown => {
+    if (!isObj(frame)) return frame;
+    if (frame.kind === 'output' && frame.text !== '')
+      return { ...frame, text: '' };
+    const data = frame.data;
+    if (
+      frame.kind !== 'tool_result' ||
+      !isObj(data) ||
+      !Object.keys(data).some((k) => FRAME_RESULT_KEYS.has(k))
+    )
+      return frame;
+    return {
+      ...frame,
+      data: Object.fromEntries(
+        Object.entries(data).filter(([k]) => !FRAME_RESULT_KEYS.has(k)),
+      ),
+    };
+  });
+  return out.some((frame, i) => frame !== before[i]) ? out : null;
+}
+
 /** The parts without any tool result, sub-agents' included; null when there was none to remove. */
 export function partsWithoutToolResults(parts: unknown): unknown[] | null {
   if (!Array.isArray(parts)) return null;
@@ -68,8 +100,11 @@ export function partsWithoutToolResults(parts: unknown): unknown[] | null {
     } = part;
     const nested = partsWithoutToolResults(part.parts);
     if (nested !== null) kept.parts = nested;
+    const frames = framesWithoutResults(part.frames);
+    if (frames !== null) kept.frames = frames;
     if (
       nested === null &&
+      frames === null &&
       !('resultPreview' in part) &&
       !('resultSummary' in part) &&
       !('resultView' in part)
@@ -162,7 +197,6 @@ export type RowRedaction = Partial<
   >
 >;
 
-const TOOL_RESULT_KEYS = ['resultPreview', 'resultSummary', 'resultView'];
 /** What a step holds of what it read or was asked: the call's arguments and what it says it did. */
 const STEP_KEYS = ['args', 'argsSummary', 'step', 'frames'];
 /** Steps whose `content` is the model's own words about what it read. */
@@ -203,6 +237,11 @@ function partsWithout(
       Object.entries(part).filter(([k]) => !dropped.has(k)),
     );
     let touched = Object.keys(next).length < Object.keys(part).length;
+    const frames = framesWithoutResults(next.frames);
+    if (frames !== null) {
+      next.frames = frames;
+      touched = true;
+    }
     if (reads && pendingApproval(part)) {
       if (part.type === 'approval') next.status = 'expired';
       else {
@@ -303,7 +342,8 @@ export function rowWithoutRecords(
   const failedAfter = row.messageType === 'error' && (reads || cites || names);
   // What it thought may quote what it read, which it cannot say.
   const unread =
-    row.messageType === 'bot_response' && row.sourcesRead === undefined;
+    (row.messageType === 'bot_response' || row.messageType === 'error') &&
+    row.sourcesRead === undefined;
   const parts = partsWithout(
     row.parts,
     reads || removed,

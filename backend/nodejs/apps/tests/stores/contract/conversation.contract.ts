@@ -4288,9 +4288,30 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const first = await repo.listCitedRecordIds(org, null, 2);
         expect(first).to.deep.equal({ recordIds: ['r1'], next: 'r1' });
         expect(await repo.listCitedRecordIds(org, 'r1', 1)).to.deep.equal({ recordIds: ['r2'], next: 'r2' });
+        // Only some records, another org's and a web page's among them.
+        const asked = ['r3', 'r1', 'other-org', 'web-1', 'never'];
+        expect(await repo.listCitedRecordIds(org, null, 100, asked)).to.deep.equal({ recordIds: ['r1', 'r3'], next: null });
+        expect(await repo.listCitedRecordIds(org, 'r1', 100, asked)).to.deep.equal({ recordIds: ['r3'], next: null });
+        expect(await repo.listCitedRecordIds(org, null, 100, [])).to.deep.equal({ recordIds: [], next: null });
         await repo.redactRecordText(org, ['r2']);
         expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.deep.equal(['r1', 'r3']);
         expect(await repo.listCitedRecordIds(fx.newId(), null, 100)).to.deep.equal({ recordIds: [], next: null });
+      });
+
+      it('a record an answer cites and read is listed by the walk over what answers read, and said to be cited until its citations are redacted', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [cit] = await repo.createCitations([{ content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'both') }]);
+        const s = await open(org, user);
+        await repo.appendMessages(s._id, org, [
+          botMsg('Carol earns 185k [1].', { citations: [{ citationId: cit!._id }], sourcesRead: { recordIds: ['both', 'only-read'], complete: true } } as unknown as Partial<NewMessage>),
+        ]);
+        // What the clean-up asks before it redacts a record that walk found: `both` waits, `only-read` does not.
+        const found = [...(await repo.listReadRecordIds(org, null, 100)).recordIds].sort();
+        expect(found).to.deep.equal(['both', 'only-read']);
+        expect((await repo.listCitedRecordIds(org, null, 100, found)).recordIds).to.deep.equal(['both']);
+        expect((await repo.listCitedRecordIds(fx.newId(), null, 100, found)).recordIds).to.deep.equal([]);
+        await repo.redactRecordText(org, ['both']);
+        expect((await repo.listCitedRecordIds(org, null, 100, found)).recordIds).to.deep.equal([]);
       });
 
       it('a chat citation never ends a page, so a graph citation of the same record id is still listed (MEM-V2-CIT-1a)', async () => {

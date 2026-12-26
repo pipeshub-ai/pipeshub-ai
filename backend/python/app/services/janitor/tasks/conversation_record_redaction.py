@@ -24,8 +24,9 @@ delete's own records are never left to this guard: its intent names them.
 A cited record no delete ever asked to redact was deleted before deletes did so. Emptying those answers cannot be undone,
 so the sweep only counts them (``skipped``) until an admin sets this task's ``dryRun`` switch to false (or
 ``JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=false``) or runs the operator command. Until then every read hides an answer
-that cites a record the graph does not hold. The other walks stay live: no read hides an answer from its asker for a record
-it read without citing it.
+that cites a record the graph does not hold. The other walks leave such a record too, since redacting it empties the answers
+that cite it; they stay live for every other record: no read hides an answer from its asker for a record it read without
+citing it.
 """
 
 from __future__ import annotations
@@ -191,18 +192,18 @@ class ConversationRecordRedactionTask:
                 # An org whose graph holds no record: only the records a redaction was already requested for (its last
                 # records' delete) are redacted again, text journaled after it; any other may only be missing from a
                 # graph that is being filled.
-                gone = await self._already_redacted(ctx, org, [r for r in record_ids if isinstance(r, str) and r])
+                gone, _ = await self._known_to_node(ctx, org, ids)
                 if len(gone) < len(record_ids):
                     result.skipped += len(record_ids) - len(gone)
                     ctx.logger.warning(
                         "janitor.conversation_redaction.empty_graph", extra={"records": len(record_ids) - len(gone)},
                     )
-            if gone and phase == "citations" and not ctx.dry_run and self._holds_unasked(ctx):
-                asked = set(await self._already_redacted(ctx, org, gone))
-                if held := len(gone) - len(asked):
-                    result.skipped += held
-                    ctx.logger.warning("janitor.conversation_redaction.held", extra={"records": held})
-                    gone = [r for r in gone if r in asked]
+            if gone and phase != "unfinished" and not ctx.dry_run and self._holds_unasked(ctx):
+                asked, cited = await self._known_to_node(ctx, org, gone)
+                if held := set(cited) - set(asked):
+                    result.skipped += len(held)
+                    ctx.logger.warning("janitor.conversation_redaction.held", extra={"records": len(held)})
+                    gone = [r for r in gone if r not in held]
             if gone and ctx.dry_run:
                 result.deleted += len(gone)
             elif gone:
@@ -216,9 +217,11 @@ class ConversationRecordRedactionTask:
         """Whether nobody chose that this task also redacts the cited records no delete asked for."""
         return not self._redact_unasked and ctx.settings.task(NAME, default_enabled=True, default_dry_run=True).dry_run
 
-    async def _already_redacted(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> list[str]:
-        """The ids a redaction of the org was already asked for, as Node keeps them. Raises when Node cannot answer."""
-        found: list[str] = []
+    async def _known_to_node(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> tuple[list[str], list[str]]:
+        """The ids a redaction of the org was already asked for, as Node keeps them, and those a citation not yet redacted
+        names. Raises when Node cannot answer both."""
+        asked: list[str] = []
+        cited: list[str] = []
         for i in range(0, len(record_ids), REDACTED_PAGE):
             try:
                 answer: Any = await post_to_node(
@@ -227,11 +230,12 @@ class ConversationRecordRedactionTask:
                 )
             except Exception as exc:
                 raise SweepFailedError("Node could not say which records it redacted") from exc
-            redacted = answer.get("redacted") if isinstance(answer, dict) else None
-            if not isinstance(redacted, list):
-                raise SweepFailedError("Node answered no list of redacted records")
-            found.extend(r for r in redacted if isinstance(r, str))
-        return found
+            for key, found in (("redacted", asked), ("cited", cited)):
+                named = answer.get(key) if isinstance(answer, dict) else None
+                if not isinstance(named, list):
+                    raise SweepFailedError(f"Node answered no list of {key} records")
+                found.extend(r for r in named if isinstance(r, str))
+        return asked, cited
 
 
 async def _gone(graph: IGraphDBProvider, org: str, record_ids: list[str]) -> list[str] | None:

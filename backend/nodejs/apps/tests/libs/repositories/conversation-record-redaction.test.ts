@@ -417,6 +417,53 @@ describe('conversation record redaction', () => {
       );
     });
 
+    it("an engine's lines lose what its tools and commands gave back, and keep the rest", () => {
+      const line = (kind: string, text: string, data: object) => ({ tool: 'code_task', taskId: 't', kind, text, data });
+      const frames = [
+        line('tool', 'search', { callId: 'c1', args: '{"q":"Q3"}' }),
+        line('tool_result', 'search', { callId: 'c1', status: 'completed', result: 'Carol 185k', resultSummary: 's', resultView: {}, truncated: false }),
+        line('command', 'cat pay.txt', { callId: 'c2' }),
+        line('output', 'Carol 185k', { callId: 'c2', stream: 'stdout' }),
+        line('command_done', '', { callId: 'c2', exitCode: 0 }),
+      ];
+      const parts = [
+        { type: 'engine_task', content: 'Looked at Q3', frames },
+        { type: 'sub_agent', parts: [{ type: 'engine_task', frames }] },
+        { type: 'text', content: 'Q3 grew 12%.', isFinal: true },
+      ];
+      const unread = answer({ sourcesRead: undefined, citations: [], referenceData: [], parts });
+      const change = rowWithoutRecords(unread, gone, false)!;
+      const [first, nested, text] = change.parts as Array<Record<string, any>>;
+      const kept = [
+        frames[0],
+        line('tool_result', 'search', { callId: 'c1', status: 'completed', truncated: false }),
+        frames[2],
+        line('output', '', { callId: 'c2', stream: 'stdout' }),
+        frames[4],
+      ];
+      expect(first).to.deep.equal({ ...parts[0], frames: kept });
+      expect(nested!.parts[0].frames).to.deep.equal(kept);
+      // A copy of the answer loses the same.
+      expect(partsWithoutToolResults(parts)).to.deep.equal(change.parts);
+      expect(partsWithoutToolResults(change.parts)).to.equal(null);
+      expect(text).to.deep.equal(parts[2]);
+      expect(change).to.not.have.property('content');
+      expect(rowWithoutRecords({ ...unread, ...change }, gone, false)).to.equal(null);
+    });
+
+    it('a failure that cannot say what it read loses its reasoning, and keeps its words', () => {
+      const failure = answer({
+        messageType: 'error', content: 'This run took too long.', sourcesRead: undefined, citations: [], referenceData: [],
+        reasoning: [{ content: 'Carol earns 185k' }],
+        parts: [{ type: 'reasoning', content: 'Carol earns 185k' }, { type: 'text', content: 'This run took too long.', isFinal: true }],
+      });
+      const change = rowWithoutRecords(failure, gone, false)!;
+      expect(change).to.deep.equal({
+        reasoning: [],
+        parts: [{ type: 'reasoning', content: '' }, { type: 'text', content: 'This run took too long.', isFinal: true }],
+      });
+    });
+
     it('is removed whole when it cannot say what it read and a reference is the record, by id', () => {
       const unread = answer({ sourcesRead: undefined, citations: [] });
       for (const ref of [{ id: 'gone' }, { metadata: { recordId: 'gone' } }]) {
@@ -1197,7 +1244,13 @@ describe('conversation record redaction', () => {
 
     it("answer which of the token's org's records a redaction already removed", async () => {
       const redacted = sinon.stub().resolves(['r1']);
-      setConversationRepository({ listRedactedRecordIds: redacted } as never);
+      const cited = sinon.stub();
+      cited.onFirstCall().resolves({ recordIds: ['r1'], next: 'r1' });
+      cited.onSecondCall().resolves({ recordIds: ['r2'], next: null });
+      setConversationRepository({
+        listRedactedRecordIds: redacted,
+        listCitedRecordIds: cited,
+      } as never);
       const res = response();
       await redactedRecordsInternal(
         {
@@ -1208,7 +1261,11 @@ describe('conversation record redaction', () => {
         nextStub(),
       );
       expect(redacted.calledOnceWithExactly('o1', ['r1', 'r2'])).to.equal(true);
-      expect(res.json.calledWith({ redacted: ['r1'] })).to.equal(true);
+      expect(res.json.calledWith({ redacted: ['r1'], cited: ['r1', 'r2'] })).to.equal(true);
+      expect(cited.args.map(([org, after, , among]) => [org, after, among])).to.deep.equal([
+        ['o1', null, ['r1', 'r2']],
+        ['o1', 'r1', ['r1', 'r2']],
+      ]);
     });
 
     it('refuse a token without an org, and pass a store failure on', async () => {

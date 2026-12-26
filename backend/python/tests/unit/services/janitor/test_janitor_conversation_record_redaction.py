@@ -82,7 +82,10 @@ class Node:
             page = rest[:limit]
             return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
         if path == REDACTED_PATH:
-            return 200, {"redacted": [r for r in json["recordIds"] if r in self.redacted_before]}
+            return 200, {
+                "redacted": [r for r in json["recordIds"] if r in self.redacted_before],
+                "cited": [r for r in json["recordIds"] if r in self.cited.get(org, [])],
+            }
         if path == READ_PATH:
             return 200, {"recordIds": list(self.read.get(org, [])), "next": None}
         if path == UNFINISHED_PATH:
@@ -203,6 +206,36 @@ async def test_the_other_walks_and_a_delete_s_intent_need_no_choice() -> None:
     assert sorted(r for _org, ids in node.redacted for r in ids) == [
         "deleted-now", "journal-gone", "read-gone", "unfinished-gone",
     ]
+
+
+async def test_a_cited_record_waits_for_the_choice_in_every_walk_and_a_record_only_read_does_not() -> None:
+    """One redaction of a record empties every answer that cites it, whichever walk found the record."""
+    found = {"org-a": ["asked-gone", "cited-gone", "only-gone"]}
+    walks: tuple[dict[str, Any], ...] = ({"read": found}, {"journal": found}, {"older": found})
+    for walk in walks:
+        cited = {"org-a": ["asked-gone", "cited-gone"]}
+        node = Node(cited, redacted_before={"asked-gone"}, **walk)
+        await _drain(ConversationRecordRedactionTask(node), _graph("live-1"))
+        assert {r for _org, ids in node.redacted for r in ids} == {"asked-gone", "only-gone"}, walk
+        assert node.cited == {"org-a": ["cited-gone"]}
+
+        chosen = Node(cited, **walk)
+        await _drain(ConversationRecordRedactionTask(chosen, redact_unasked=True), _graph("live-1"))
+        assert chosen.cited == {"org-a": []}
+
+
+async def test_an_answer_of_node_without_the_cited_records_redacts_nothing() -> None:
+    node = Node({"org-a": ["gone-1"]}, read={"org-a": ["gone-1"]})
+    whole = node.post
+
+    async def older(url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+        status, body = await whole(url, json=json, headers=headers)
+        return status, {k: v for k, v in body.items() if k != "cited"} if url.endswith(REDACTED_PATH) else body
+
+    node.post = older  # type: ignore[method-assign]
+    with pytest.raises(SweepFailedError):
+        await _drain(ConversationRecordRedactionTask(node), _graph("live-1"))
+    assert node.redacted == []
 
 
 async def test_node_failing_to_say_what_was_asked_for_redacts_nothing_and_keeps_the_cursor() -> None:

@@ -4337,13 +4337,16 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
     const docs = await Citation.find(
       {
         'metadata.orgId': orgId,
-        'metadata.recordId':
-          after === null ? { $exists: true } : { $gt: after },
+        'metadata.recordId': {
+          ...(after === null ? { $exists: true } : { $gt: after }),
+          ...(among !== undefined && { $in: redactableRecordIds(among) }),
+        },
         'metadata.recordDeleted': { $ne: true },
         // Before the limit: a page ending on a chat citation would skip a graph citation with the same record id.
         'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },
