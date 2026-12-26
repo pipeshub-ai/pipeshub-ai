@@ -2648,13 +2648,17 @@ export class UserController {
       // shared singleton (connected at startup, disconnected in the container's
       // dispose()). Stopping it here would drop the connection for concurrent
       // requests and for the background task in addManyUsersFromFile.
-      const result = await this.processInvites(
-        normalizedEmails,
-        groupIds,
+      const result = await this.asInviterReads(
+        await this.processInvites(
+          normalizedEmails,
+          groupIds,
+          orgId as string,
+          req.user?.fullName,
+          org,
+          inviteRole,
+        ),
         orgId as string,
-        req.user?.fullName,
-        org,
-        inviteRole,
+        req.user.userId as string,
       );
 
       if (
@@ -2858,12 +2862,16 @@ export class UserController {
         // remaining invites. Move behind a broker consumer if durability matters.
         try {
           await this.eventService.start();
-          const result = await this.processInvites(
-            validEmails,
-            groupIds,
+          const result = await this.asInviterReads(
+            await this.processInvites(
+              validEmails,
+              groupIds,
+              orgId as string,
+              inviterName,
+              org,
+            ),
             orgId as string,
-            inviterName,
-            org,
+            inviterUserId as string,
           );
           await this.notifyInviteResult(inviterUserId, orgId, {
             ...result,
@@ -2956,6 +2964,26 @@ export class UserController {
       }
     }
     return emails;
+  }
+
+  /**
+   * The result as the person who sent the invites reads it. Removed accounts are named to an administrator only, as in
+   * `checkInviteStatus`: for anyone else an address that was not brought back is one whose invitation was not sent.
+   */
+  private async asInviterReads(
+    result: InviteResult,
+    orgId: string,
+    inviterUserId: string,
+  ): Promise<InviteResult> {
+    const { notRestored } = result;
+    if (notRestored.length === 0) return result;
+    if (await isUserOrgAdmin(inviterUserId, orgId)) return result;
+    return {
+      ...result,
+      invited: result.invited + notRestored.length,
+      mailFailed: [...result.mailFailed, ...notRestored],
+      notRestored: [],
+    };
   }
 
   protected async processInvites(

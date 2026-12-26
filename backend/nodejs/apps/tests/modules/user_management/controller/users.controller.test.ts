@@ -102,11 +102,15 @@ function stubRemovalOf(user: { isDeleted: boolean }) {
 }
 
 /** isUserOrgAdmin uses Users.findOne().select('role').lean() when invite has groupIds or role=admin. */
-function stubActorAsOrgAdmin() {
-  sinon.stub(Users, 'findOne').returns({
+function stubActor(role: 'admin' | 'member') {
+  return sinon.stub(Users, 'findOne').returns({
     select: sinon.stub().returnsThis(),
-    lean: sinon.stub().resolves({ role: 'admin' }),
+    lean: sinon.stub().resolves({ role }),
   } as any);
+}
+
+function stubActorAsOrgAdmin() {
+  stubActor('admin');
 }
 
 /** The address lookup the controller makes: one `Users.find(...).select().lean().exec()` returning `accounts`. */
@@ -5340,6 +5344,7 @@ describe('UserController', () => {
         const recorded = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
         const added = sinon.stub(MongoGroupRepository.prototype, 'addMemberToGroups').resolves();
         const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
+        sinon.stub(MongoCredentialRepository.prototype, 'find').resolves({ hashedPassword: 'hash-before' } as any);
         const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
         if (step === 'groups') leave.rejects(new Error('mongo timeout'));
         if (step === 'password') clear.rejects(new Error('mongo timeout'));
@@ -5352,7 +5357,7 @@ describe('UserController', () => {
 
         expect(leave.args.map((args) => args.slice(0, 2))).to.deep.equal([[req.user.orgId, goneId]]);
         expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(step === 'groups' ? [] : [goneId]);
-        expect(clear.args).to.deep.equal(step === 'groups' ? [] : [[goneId, 'deleted@test.com']]);
+        expect(clear.args).to.deep.equal(step === 'groups' ? [] : [[goneId, 'deleted@test.com', 'hash-before']]);
         // The other one is back, in the groups of the invite, and has the mail; the one who is not is in none of these.
         const back = step ? ['off@test.com'] : ['deleted@test.com', 'off@test.com'];
         expect((restore.firstCall.args[0] as any).email.$in).to.deep.equal(back);
@@ -5385,7 +5390,7 @@ describe('UserController', () => {
       })) as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
-      sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
+      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves(null);
       const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(UserGroups, 'updateMany').resolves({} as any);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
@@ -5407,6 +5412,7 @@ describe('UserController', () => {
       sinon.stub(MongoUserRepository.prototype, 'getAny').resolves({ ...gone, isDeleted: false } as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
+      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves({ hashedPassword: 'hash-now' } as any);
       const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
       sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(UserGroups, 'updateMany').resolves({} as any);
@@ -8656,12 +8662,14 @@ describe('UserController', () => {
       expect(next.called).to.be.false;
     });
 
-    it('names who could not be brought back, and invites the others', async () => {
+    for (const role of ['admin', 'member'] as const) it(`invites the others when one could not be brought back, and tells ${role === 'admin' ? 'an admin who' : 'a member what a mail that failed says'}`, async () => {
       req.body = { fileBuffer: { buffer: Buffer.from('Email\nold@test.com\nnew@test.com\n') } };
+      stubActor(role);
       const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
       sinon.stub(Users, 'find').resolves([old] as any);
       sinon.stub(Users, 'create').resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
+      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves(null);
       sinon.stub(MongoUserRepository.prototype, 'getAny').rejects(new Error('mongo timeout'));
       sinon.stub(UserGroups, 'updateMany').resolves();
       sinon.stub(UserGroups, 'updateOne').resolves();
@@ -8672,8 +8680,53 @@ describe('UserController', () => {
 
       expect(mockMailService.sendMail.args.map(([mail]: any[]) => mail.usersMails[0])).to.deep.equal(['new@test.com']);
       const { payload } = mockNotificationProducer.publishEvent.lastCall.args[0];
-      expect(payload.message).to.include('1 not brought back');
-      expect(JSON.stringify(payload)).to.include('"notRestored":["old@test.com"]');
+      if (role === 'admin') {
+        expect(payload.message).to.include('1 not brought back');
+        expect(payload.payload).to.deep.include({ notRestored: ['old@test.com'], mailFailed: [] });
+        return;
+      }
+      // The same as for an address that is new and whose mail failed.
+      expect(payload.message).to.equal('2 invited, 0 re-invited, 0 restored, 0 already members, 0 invalid, 1 failed to email');
+      expect(payload.payload).to.deep.equal({ invalid: [], mailFailed: ['old@test.com'], refused: [], notRestored: [] });
+    });
+
+    it('a member who invites one address that could not be brought back gets the answer of a new one whose mail failed', async () => {
+      const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      const actor = stubActor('member');
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
+      const found = sinon.stub(Users, 'find').resolves([old] as any);
+      sinon.stub(Users, 'create').resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
+      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves(null);
+      sinon.stub(MongoUserRepository.prototype, 'getAny').rejects(new Error('mongo timeout'));
+      sinon.stub(UserGroups, 'updateMany').resolves();
+      sinon.stub(UserGroups, 'updateOne').resolves();
+      mockMailService.sendMail.resolves({ statusCode: 500 });
+
+      const answers = [];
+      for (const email of ['old@test.com', 'new@test.com']) {
+        req.body = { emails: [email] };
+        next.resetHistory();
+        await controller.addManyUsers(req, res, next);
+        const { statusCode, code, message } = next.firstCall.args[0];
+        answers.push({ statusCode, code, message });
+        found.resolves([]);
+      }
+      expect(res.json.called).to.be.false;
+      expect(answers[0]).to.deep.equal(answers[1]);
+
+      // Next to one that was invited too: no answer names it, or says how many.
+      found.resolves([old] as any);
+      mockMailService.sendMail.resolves({ statusCode: 200 });
+      req.body = { emails: ['old@test.com', 'new@test.com'] };
+      next.resetHistory();
+      await controller.addManyUsers(req, res, next);
+      expect(next.firstCall.args[0].message).to.equal(answers[1]?.message);
+
+      actor.returns({ select: sinon.stub().returnsThis(), lean: sinon.stub().resolves({ role: 'admin' }) } as any);
+      next.resetHistory();
+      await controller.addManyUsers(req, res, next);
+      expect(next.called).to.be.false;
+      expect(res.json.lastCall.args[0]).to.deep.include({ invited: 1, notRestored: ['old@test.com'] });
     });
   });
 

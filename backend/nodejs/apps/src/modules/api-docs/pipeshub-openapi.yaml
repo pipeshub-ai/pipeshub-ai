@@ -42605,7 +42605,7 @@ paths:
             - The user owns conversations shared with named people and the organization has no other active admin to take them over;
               `error.reasonCode` is `owner_handover_no_admin` and nothing is deleted. Make another user an admin, then retry.
             - Target user's role is not `member` (`User cannot be deleted. Please demote the user from admin first.`)
-            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept.`). The account stays, as an admin, with everything it had. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
+            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept.`). The account stays, as an admin, with everything it had, but on a MongoDB without a replica set its sessions and its open invite and password links may have ended. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -42663,6 +42663,11 @@ paths:
               is removed and signed out. The same request finishes the clean-up.
             - `We couldn't delete this user just now. They are still a member; please
               check their access to project files.` Nothing else of theirs was changed. Safe to retry.
+
+              On a MongoDB without a replica set the end of the user's sessions is recorded before the removal. After an
+              answer that keeps the account, they may have to sign in again, and an open invite or password link may have
+              to be sent again. When that record cannot be written (`We couldn't delete this user just now. They are
+              still a member; please try again in a moment.`), nothing was changed.
             - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
               account can still use.` The user is a member; do not repeat the request to finish.
           content:
@@ -43337,7 +43342,10 @@ paths:
                   notRestored:
                     type: array
                     items: { type: string }
-                    description: Addresses of deleted accounts that could not be restored this time and stay deleted; invite them again
+                    description: |
+                      For an organization admin: addresses of deleted accounts that could not be restored this time and stay
+                      deleted; invite them again. Always empty for anyone else, for whom such an address is answered as one
+                      whose invitation could not be queued (`500`).
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -43402,7 +43410,7 @@ paths:
             Internal server error. Possible reasons:
 
             - The email settings answer could not be read (`smtpConfigCheck`)
-            - Queueing an invitation failed; the accounts were created
+            - Queueing an invitation failed; the accounts of the others were created. Send it again
             - Auth methods fetch failed
             - User ID missing during invite processing
 

@@ -390,7 +390,11 @@ export function InviteUsersSidebar({
             variant: 'warning',
             title: t('workspace.users.invite.noSeatsTitle'),
             description: [
-              refused.length > 0 && t('workspace.users.invite.noSeatsDescription'),
+              // Named only next to people left out for another reason: alone, they are everyone still listed.
+              refused.length > 0 &&
+                (notRestored.length > 0
+                  ? t('workspace.users.invite.noSeatsForDescription', { emails: refused.join(', ') })
+                  : t('workspace.users.invite.noSeatsDescription')),
               notRestored.length > 0 &&
                 t('workspace.users.invite.notRestoredDescription', { emails: notRestored.join(', ') }),
             ]

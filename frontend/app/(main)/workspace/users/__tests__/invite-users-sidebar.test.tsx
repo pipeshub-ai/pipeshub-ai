@@ -339,6 +339,29 @@ describe('sending invites', () => {
     expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
   });
 
+  it('gives each address left out its own reason: no free seat, or not brought back', async () => {
+    usersApi.inviteUsers.mockResolvedValue({
+      queued: true,
+      invited: 1,
+      reinvited: 0,
+      restored: 0,
+      alreadyActive: 0,
+      refused: ['b@x.com'],
+      notRestored: ['c@x.com'],
+    });
+    openPanel(tags(['a@x.com', true], ['b@x.com', true], ['c@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(2));
+    const warning = toasts().find((toast) => toast.title === 'Not everyone was invited');
+    expect(warning?.description).toBe(
+      'There was no free seat for these addresses: b@x.com. Once users are removed or seats are added, send again. ' +
+        'These people could not be brought back just now: c@x.com. Send again in a moment.',
+    );
+    expect(screen.getAllByTestId('tag').map((tag) => tag.textContent)).toEqual(['b@x.com', 'c@x.com']);
+  });
+
   it('will not send while an invalid address is listed', () => {
     openPanel(tags(['a@x.com', true], ['"user@example.com")', false]));
 
