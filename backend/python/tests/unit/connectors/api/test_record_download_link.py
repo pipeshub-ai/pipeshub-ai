@@ -144,6 +144,11 @@ REFUSALS = {
     "record-deleted": lambda: (_graph(None), {}),
     "other-org": lambda: (_graph(_record(org_id="org-2")), {}),
     "no-access": lambda: (_graph(_record(), readable=False), {"_publication_raw_read": AsyncMock(side_effect=_deny)}),
+    # A file an agent made: the record link a chat bot posts leads here.
+    "artifact-no-access": lambda: (
+        _graph(_record(record_type=RecordType.ARTIFACT, origin=OriginTypes.CONNECTOR), readable=False),
+        {"_publication_raw_read": AsyncMock(side_effect=_deny)},
+    ),
     "hidden-demo-record": lambda: (
         _graph(_record()),
         {"refuse_hidden_demo_record": AsyncMock(side_effect=HTTPException(status_code=404, detail="Record not found"))},
@@ -162,7 +167,7 @@ REFUSALS = {
 
 
 REFUSED_WITH = {
-    "record-deleted": 404, "other-org": 404, "no-access": 404, "hidden-demo-record": 404,
+    "record-deleted": 404, "other-org": 404, "no-access": 404, "artifact-no-access": 404, "hidden-demo-record": 404,
     "outside-connection": 403, "placeholder": 422, "connector-gone": 404, "connector-disabled-not-loaded": 409,
 }
 
@@ -319,7 +324,7 @@ async def test_the_file_name_sent_is_trimmed_bounded_and_empty_without_a_record_
 )
 async def test_anything_but_a_stored_collection_file_reads_the_stream(overrides: dict) -> None:
     # Who may view a generated file is the gate's business, tested with the stream route; here it lets the reader in.
-    with patch.object(router_mod, "_refuse_artifact_hidden_from_viewer", new=AsyncMock(return_value=None)):
+    with patch("app.services.artifact_registry.source_access.withheld_versions", new=AsyncMock(return_value={})):
         (status, response), get_download_url = await _link(_graph(_record(**overrides)), loaded=True)
 
     assert status == 200

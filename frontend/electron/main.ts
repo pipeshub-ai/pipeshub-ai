@@ -18,6 +18,8 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { pathToFileURL } from 'url';
 import {
+  ApprovedRoots,
+  normalizeSyncRootPath,
   ContentStreamer,
   DesktopCredentialsStore,
   DesktopSocketClient,
@@ -263,8 +265,29 @@ app.whenReady().then(() => {
     callback(true);
   });
 
+  const approvedRoots = new ApprovedRoots(
+    path.join(app.getPath('userData'), 'approved-sync-folders.json'),
+    async ({ connectorName, rootPath, apiBaseUrl }) => {
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        buttons: ["Don't sync", 'Sync this folder'],
+        defaultId: 0,
+        cancelId: 0,
+        title: 'Sync a folder',
+        message: `Sync this folder with PipesHub?\n\n${rootPath}`,
+        detail:
+          `The files in it are sent to ${apiBaseUrl || 'the server'} for the connector "${connectorName || 'Local files'}". ` +
+          'Say no if you did not choose this folder.',
+      };
+      const { response } = mainWindow
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options);
+      return response === 1;
+    },
+  );
   localSyncManager = new LocalSyncManager({
     app,
+    approveRoot: (request) => approvedRoots.allow(request),
     onStatusChange: (status: ConnectorStatus) => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       mainWindow.webContents.send('local-sync-status', status);
@@ -272,7 +295,10 @@ app.whenReady().then(() => {
   });
 
   const contentStreamer = new ContentStreamer({
-    getRootPath: (connectorId: string) => localSyncManager?.getRootPath(connectorId) ?? null,
+    getRootPath: (connectorId: string) =>
+      localSyncManager?.getServedRootPath(connectorId, desktopCredentials?.apiBaseUrl, (request) =>
+        approvedRoots.has(request),
+      ) ?? null,
   });
   // Without a machine id the server cannot tell this desktop from another, so
   // the socket is never built; the window still opens so the error can surface.
@@ -331,6 +357,7 @@ app.whenReady().then(() => {
       properties: ['openDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
+    approvedRoots.pick(normalizeSyncRootPath(result.filePaths[0]));
     return result.filePaths[0];
   });
 

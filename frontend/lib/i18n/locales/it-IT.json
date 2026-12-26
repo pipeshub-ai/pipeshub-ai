@@ -147,6 +147,7 @@
       "quarantined": "Questa esecuzione continuava a non riuscire ed è stata interrotta. Invia di nuovo il messaggio per riprovare.",
       "capabilityLost": "Uno strumento o una connessione necessari a questo agente non sono più disponibili. Riprova; se continua a succedere, chiedi al tuo amministratore.",
       "modelNoLongerConfigured": "Il modello AI usato da questa conversazione non è più configurato. Invia di nuovo il messaggio per continuare con un modello attuale o chiedi al tuo amministratore di controllare Modelli AI.",
+      "historyChanged": "Una risposta precedente di questa chat non è più disponibile per te, quindi questa attività si è fermata. Invia di nuovo il messaggio per eseguirla senza quella risposta.",
       "engineUnavailable": "Il motore di coding di questo agente non può essere eseguito su questa installazione al momento. Non è stato fatto nulla. Chiedi al tuo amministratore.",
       "mcpUnavailable": "I server MCP non sono raggiungibili al momento. Riprova tra un minuto; se continua a succedere, chiedi al tuo amministratore.",
       "mcpToolWithdrawn_one": "{{servers}} non offre più uno strumento usato da questa attività, quindi l'attività si è interrotta. Invia di nuovo il messaggio per continuare senza, o chiedi al tuo amministratore di rivedere gli strumenti dell'app.",
@@ -1729,7 +1730,22 @@
         "noProjects": "Non hai ancora nessun progetto",
         "removeOption": "Nessun progetto",
         "moving": "Spostamento…",
-        "moveFailed": "Impossibile spostare la conversazione"
+        "moveFailed": "Impossibile spostare la conversazione",
+        "checkingReaders": "Verifica di chi può leggere questa chat…",
+        "readersUnknown": "Impossibile verificare chi può leggere questa chat. Se le persone del progetto attuale possono leggerla, potrà farlo anche chiunque possa aprire {{project}}.",
+        "staysPrivate": "Questa chat resta privata. Le persone in {{project}} possono leggerla solo se l'hai condivisa con loro.",
+        "opensToProject": "Chiunque possa aprire {{project}} potrà leggere questa chat.",
+        "opensToOrganization": "Chiunque nella tua organizzazione può aprire {{project}}, quindi tutti potranno leggere questa chat."
+      },
+      "chatAccess": {
+        "label": "Persone in {{project}}",
+        "labelUnnamed": "Persone in questo progetto",
+        "private": "Nessun accesso",
+        "project": "Può vedere",
+        "privateHint": "Possono leggere questa chat solo se la condividi con loro.",
+        "projectHint": "Chiunque possa aprire il progetto può leggere questa chat.",
+        "loadFailed": "Impossibile verificare se le persone nel progetto possono leggere questa chat. Chiudi questo pannello e riaprilo.",
+        "saveFailed": "Impossibile modificare chi può leggere questa chat"
       },
       "deleteDialog": {
         "title": "Eliminare questo progetto?",
@@ -1938,6 +1954,7 @@
       "failed": "Impossibile aggiungerlo all'attività in corso. Invialo di nuovo quando l'attività termina.",
       "send": "Aggiungi all'attività in corso",
       "you": "Hai aggiunto",
+      "asker": "Aggiunto da chi ha fatto la domanda",
       "notTaken": "L'attività è terminata prima di poter usare questo messaggio."
     },
     "continuePrivately": {
@@ -2070,7 +2087,7 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
-    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata o è iniziata un'altra risposta. Falla di nuovo nella chat a cui appartiene.",
     "nothingOpen": {
       "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
       "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
@@ -2683,6 +2700,8 @@
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "noSeatsTitle": "Non tutti sono stati invitati",
         "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "noSeatsForDescription": "Non c'erano postazioni libere per questi indirizzi: {{emails}}. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "notRestoredDescription": "Al momento non è stato possibile ripristinare queste persone: {{emails}}. Invia di nuovo tra poco.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",
@@ -4858,6 +4877,9 @@
             "waiting_on_indexing": "In attesa dell'indicizzazione",
             "retrying": "Nuovo tentativo",
             "failed": "Non riuscito",
+            "partial": "Creato in parte",
+            "waiting_on_memory": "In attesa di memoria",
+            "deferred_disk": "In attesa di spazio su disco",
             "too_large": "Troppo grande",
             "partial": "Creato in parte",
             "waiting_on_memory": "In attesa di memoria",
@@ -6477,7 +6499,8 @@
         "turnedOff": "Email disattivata",
         "turnedOn": "Email attivata",
         "deleted": "Impostazioni SMTP eliminate",
-        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova."
+        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova.",
+        "needsOtherSignIn": "Prima aggiungi un altro modo per accedere"
       },
       "fields": {
         "host": "Host SMTP *",
@@ -12322,6 +12345,8 @@
     "unsupportedMediaType": "Questo tipo di file o contenuto non è supportato.",
     "notImplemented": "Il server non lo supporta ancora.",
     "uploadFailed": "Il caricamento non è andato a buon fine. Riprova e, se continua a non riuscire, contatta l'amministratore.",
+    "appSessionRenewed": "La sessione è stata rinnovata, quindi non è stato inviato nulla. Riprova.",
+    "appSessionSignInAgain": "Non è stato possibile farlo con la sessione attuale. Esci, accedi di nuovo e riprova.",
     "stream": {
       "sessionExpired": "La sessione è scaduta. Accedi di nuovo per continuare.",
       "forbidden": "Non hai accesso a questo contenuto. Se ti serve, chiedi a un amministratore dell'area di lavoro.",

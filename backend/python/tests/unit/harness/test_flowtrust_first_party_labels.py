@@ -23,6 +23,7 @@ from app.harness.labels import (
     derived_output,
     label_wire,
     own_work_label,
+    toolset_key,
     unknown_label,
 )
 from app.harness.unpinned import FLOW_LEVEL_ENV, flow_rules
@@ -53,6 +54,7 @@ SECRET = "Q3 acquisition target: Contoso"
 # Reviewed per tool: every tool that declares its result derived from its arguments. A new one is a review, not a tag.
 DERIVED = {
     IMAGE_ID,
+    "pipeshub@artifacts/save_artifact",  # a receipt
     "pipeshub@calculator/calculate_single_operand",
     "pipeshub@calculator/calculate_two_operands",
     "pipeshub@calculator/evaluate_expression",
@@ -83,7 +85,7 @@ def test_ft1_the_derived_tools_are_the_reviewed_platform_tools() -> None:
                 assert metadata.get("provider") == TAG_PROVIDER_PLATFORM.value, name
                 found.add((name, tool["name"]))
     toolset_and_tool = (tool_id.removeprefix("pipeshub@").split("/") for tool_id in DERIVED)
-    assert found == {(toolset.replace("_", ""), tool) for toolset, tool in toolset_and_tool}
+    assert found == {(toolset_key(toolset), tool) for toolset, tool in toolset_and_tool}
     assert all(derived_output(tool_id) for tool_id in DERIVED)
 
 
@@ -96,6 +98,10 @@ def test_ft1_the_derived_tools_are_the_reviewed_platform_tools() -> None:
         "pipeshub@image_generator/other",
         "pipeshub@sandbox/run_code",  # code that may reach the network or the workspace: still unknown
         "pipeshub@knowledgehub/generate_image",
+        "mcp@f6cf3be4/save_artifact",
+        "pipeshub@artifacts/update_artifact",  # it names a file the call gave the id of
+        "pipeshub@artifacts/list_artifacts",
+        "pipeshub@artifacts/get_artifact_content",
         "generate_image",
     ],
 )

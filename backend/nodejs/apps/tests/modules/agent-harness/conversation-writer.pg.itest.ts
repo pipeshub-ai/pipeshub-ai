@@ -730,6 +730,13 @@ for (const bin of pgBins()) {
           title: 'A question',
         });
 
+        // Bound, the chat is this turn's: a run that took it before is not its last any more, so it ends nothing.
+        const chat = { kind: 'chat' } as const;
+        const earlier = (await conversations.reserveRun(chat, sessionId, { orgId: org, userId: owner }, 0))!;
+        await bind(owner, 'owner');
+        await conversations.releaseRun(earlier);
+        expect((await conversations.findOwned(chat, sessionId, { orgId: org, userId: owner }))!.status).to.equal('Inprogress');
+
         // A legacy pin is never taken over; a deleted session binds nothing.
         const legacy = await newSession(org, owner);
         await transactAs(

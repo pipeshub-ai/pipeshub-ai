@@ -641,13 +641,17 @@ async def _execute_mariadb_query(
             f"connector_id={connector_instance_id}"
         )
 
-        async with client:
-            if limited:
+        if limited:
+            async with client:
                 columns, rows = await _run_limited(client, query, "mariadb")
-            else:
-                columns, rows = await client.execute_query_raw(
+        else:
+            # In a read-only transaction: the check of the text cannot tell whether a stored function writes.
+            try:
+                columns, rows, _ = await client.execute_read_only_query(
                     query, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
                 )
+            finally:
+                await client.close()  # it holds the certificate authority's file, also without a pool
 
         logger.info(
             f"[_execute_mariadb_query] Query returned {len(columns)} columns, {len(rows)} rows"

@@ -146,6 +146,7 @@
       "quarantined": "이 실행은 계속 실패하여 중지되었습니다. 다시 시도하려면 메시지를 다시 보내세요.",
       "capabilityLost": "이 에이전트에 필요한 도구나 연결을 더 이상 사용할 수 없습니다. 다시 시도해 보세요. 계속 발생하면 관리자에게 문의하세요.",
       "modelNoLongerConfigured": "이 대화에서 사용하던 AI 모델이 더 이상 설정되어 있지 않습니다. 현재 모델로 계속하려면 메시지를 다시 보내거나 관리자에게 AI 모델 설정을 확인해 달라고 요청하세요.",
+      "historyChanged": "이 채팅의 이전 답변을 더 이상 볼 수 없어 이 작업이 중지되었습니다. 해당 답변 없이 실행하려면 메시지를 다시 보내세요.",
       "engineUnavailable": "이 에이전트의 코딩 엔진은 지금 이 배포 환경에서 실행할 수 없습니다. 아무 작업도 수행되지 않았습니다. 관리자에게 문의하세요.",
       "mcpUnavailable": "지금은 MCP 서버에 연결할 수 없습니다. 1분 후에 다시 시도하세요. 계속 발생하면 관리자에게 문의하세요.",
       "mcpToolWithdrawn_one": "{{servers}}에서 이 작업이 사용하던 도구를 더 이상 제공하지 않아 작업이 중단되었습니다. 해당 도구 없이 계속하려면 메시지를 다시 보내거나, 관리자에게 앱의 도구를 검토해 달라고 요청하세요.",
@@ -1665,7 +1666,22 @@
         "noProjects": "아직 프로젝트가 없습니다",
         "removeOption": "프로젝트 없음",
         "moving": "이동 중…",
-        "moveFailed": "대화를 이동하지 못했습니다"
+        "moveFailed": "대화를 이동하지 못했습니다",
+        "checkingReaders": "이 채팅을 읽을 수 있는 사람을 확인하는 중…",
+        "readersUnknown": "이 채팅을 읽을 수 있는 사람을 확인하지 못했습니다. 현재 프로젝트의 사람들이 읽을 수 있다면 {{project}} 프로젝트를 열 수 있는 모든 사람도 읽을 수 있게 됩니다.",
+        "staysPrivate": "이 채팅은 비공개로 유지됩니다. {{project}} 프로젝트의 사람들은 채팅을 공유받은 경우에만 읽을 수 있습니다.",
+        "opensToProject": "{{project}} 프로젝트를 열 수 있는 모든 사람이 이 채팅을 읽을 수 있게 됩니다.",
+        "opensToOrganization": "조직의 누구나 {{project}} 프로젝트를 열 수 있으므로 모든 사람이 이 채팅을 읽을 수 있게 됩니다."
+      },
+      "chatAccess": {
+        "label": "{{project}}의 사람들",
+        "labelUnnamed": "이 프로젝트의 사람들",
+        "private": "접근 권한 없음",
+        "project": "보기 가능",
+        "privateHint": "채팅을 공유받은 경우에만 읽을 수 있습니다.",
+        "projectHint": "프로젝트를 열 수 있는 모든 사람이 이 채팅을 읽을 수 있습니다.",
+        "loadFailed": "프로젝트의 사람들이 이 채팅을 읽을 수 있는지 확인하지 못했습니다. 이 패널을 닫았다가 다시 여세요.",
+        "saveFailed": "이 채팅을 읽을 수 있는 사람을 변경하지 못했습니다"
       },
       "deleteDialog": {
         "title": "이 프로젝트를 삭제하시겠습니까?",
@@ -1906,6 +1922,7 @@
       "failed": "진행 중인 작업에 추가하지 못했습니다. 작업이 끝나면 다시 보내 주세요.",
       "send": "진행 중인 작업에 추가",
       "you": "추가한 메시지",
+      "asker": "질문한 사람이 추가한 메시지",
       "notTaken": "이 메시지를 사용하기 전에 작업이 종료되었습니다."
     },
     "continuePrivately": {
@@ -2037,7 +2054,7 @@
     "mentionYourApps": "내 앱",
     "mentionCollections": "컬렉션",
     "sourceUnavailable": "열 수 없는 소스",
-    "notSentChatChanged": "그사이 채팅이 바뀌어 질문이 전송되지 않았습니다. 질문이 속한 채팅에서 다시 질문하세요.",
+    "notSentChatChanged": "그사이 채팅이 바뀌었거나 다른 답변이 시작되어 질문이 전송되지 않았습니다. 질문이 속한 채팅에서 다시 질문하세요.",
     "nothingOpen": {
       "picked": "이 채팅이 제한된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택하거나, 이 소스를 제거하여 열 수 있는 모든 항목에서 질문하세요.",
       "question": "이 질문에 사용된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택한 다음 다시 질문하세요."
@@ -2610,6 +2627,8 @@
         "alreadyMembersSkipped_other": "주소 {{count}}개는 이미 구성원의 주소이므로 초대를 보내지 않았습니다.",
         "noSeatsTitle": "일부 사용자는 초대되지 않았습니다",
         "noSeatsDescription": "목록에 남아 있는 주소에는 빈 좌석이 없었습니다. 사용자를 제거하거나 좌석을 추가한 후 다시 보내세요.",
+        "noSeatsForDescription": "다음 주소에는 빈 좌석이 없었습니다: {{emails}}. 사용자를 제거하거나 좌석을 추가한 후 다시 보내세요.",
+        "notRestoredDescription": "지금은 다음 사용자를 복원할 수 없습니다: {{emails}}. 잠시 후 다시 보내세요.",
         "alreadyMembersTitle": "이미 구성원입니다 — 초대를 보내지 않았습니다",
         "alreadyMembersDescription_other": "모든 주소가 이미 활성 구성원의 주소입니다.",
         "importUnsupportedType": ".csv, .xlsx, .xls 파일만 가져올 수 있습니다.",
@@ -6350,7 +6369,8 @@
         "turnedOff": "이메일을 껐습니다",
         "turnedOn": "이메일을 켰습니다",
         "deleted": "SMTP 설정을 삭제했습니다",
-        "actionFailed": "SMTP 설정을 업데이트하지 못했습니다. 다시 시도하세요."
+        "actionFailed": "SMTP 설정을 업데이트하지 못했습니다. 다시 시도하세요.",
+        "needsOtherSignIn": "먼저 다른 로그인 방법을 추가하세요"
       },
       "fields": {
         "host": "SMTP 호스트 *",
@@ -11992,6 +12012,8 @@
     "unsupportedMediaType": "지원되지 않는 파일 또는 콘텐츠 형식입니다.",
     "notImplemented": "서버에서 아직 지원하지 않습니다.",
     "uploadFailed": "업로드가 완료되지 않았습니다. 다시 시도하고, 계속 실패하면 관리자에게 문의하세요.",
+    "appSessionRenewed": "세션이 갱신되어 이 요청은 전송되지 않았습니다. 다시 시도해 주세요.",
+    "appSessionSignInAgain": "현재 세션으로는 이 작업을 할 수 없습니다. 로그아웃한 후 다시 로그인하여 시도해 주세요.",
     "stream": {
       "sessionExpired": "세션이 만료되었습니다. 계속하려면 다시 로그인하세요.",
       "forbidden": "이 항목에 대한 액세스 권한이 없습니다. 필요하면 워크스페이스 관리자에게 요청하세요.",

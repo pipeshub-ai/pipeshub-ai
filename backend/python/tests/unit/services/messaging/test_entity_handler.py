@@ -25,7 +25,10 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.identity import IdentityMixin
 from app.services.graph_db.taxonomy import global_department_key
-from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.services.messaging.kafka.handlers.entity import (
+    EntityEventService,
+    _login_user_key,
+)
 from app.utils.logger import log_record_fields
 from tests.unit.attempt_start import attempt_start_via
 
@@ -528,6 +531,44 @@ class TestUserAdded:
         call_args = graph_provider.batch_upsert_nodes.call_args_list[0]
         user_data = call_args[0][0][0]
         assert user_data["id"] == "existing-key"
+
+    @pytest.mark.parametrize("extra", [{"kind": "service"}, {}], ids=["kind", "address-only"])
+    @pytest.mark.asyncio
+    async def test_a_service_account_never_takes_the_graph_user_at_its_address(self, extra: dict) -> None:
+        """Its address may have been another account's: it gets a graph user of its own."""
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
+        graph_provider.get_user_by_email = AsyncMock(return_value=MagicMock(id="left-behind"))
+        graph_provider.get_document = AsyncMock(return_value={"_key": "org-1"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._get_or_create_knowledge_base = AsyncMock(return_value={})
+
+        assert await svc.process_event("userAdded", {
+            "orgId": "org-1", "userId": "sa-2", "email": "svc-sync-org-1@service.pipeshub.internal",
+            "fullName": "Sync", "syncAction": "none", **extra,
+        }) is True
+
+        (node,) = graph_provider.batch_upsert_nodes.call_args_list[0][0][0]
+        assert node["id"] == _login_user_key("org-1", "sa-2")
+        assert (node["userId"], node["fullName"]) == ("sa-2", "Sync")
+        (edge,) = graph_provider.batch_create_edges.call_args_list[0][0][0]
+        assert (edge["from_id"], edge["to_id"]) == (node["id"], "org-1")
+
+    @pytest.mark.asyncio
+    async def test_a_redelivered_service_account_keeps_its_own_graph_user(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "own-node"})
+        graph_provider.get_document = AsyncMock(return_value={"_key": "org-1"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._get_or_create_knowledge_base = AsyncMock(return_value={})
+
+        assert await svc.process_event("userAdded", {
+            "orgId": "org-1", "userId": "sa-2", "email": "svc-sync-org-1@service.pipeshub.internal",
+            "kind": "service", "isDisabled": False, "syncAction": "none",
+        }) is True
+
+        (node,) = graph_provider.batch_upsert_nodes.call_args_list[0][0][0]
+        assert (node["id"], node["kind"], node["isDisabled"]) == ("own-node", "service", False)
 
     @pytest.mark.asyncio
     async def test_org_not_found_returns_false(self):

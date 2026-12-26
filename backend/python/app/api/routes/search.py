@@ -7,7 +7,6 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
-from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
@@ -585,15 +584,15 @@ def _timed_out_response(seconds: float) -> dict[str, Any]:
     }
 
 
-# Fixed, matching EMBEDDING_RATE_LIMITED_MESSAGE: the provider's own wait tells how busy the provider account is.
-_RATE_LIMITED_RETRY_AFTER_SECONDS = 60
+# Fixed, matching EMBEDDING_RATE_LIMITED_MESSAGE and EMBEDDING_TIMED_OUT_MESSAGE: the provider's own wait tells how busy the provider account is.
+_EMBEDDING_BUSY_RETRY_AFTER_SECONDS = 60
 
 
 def _failed_search_headers(results: dict[str, Any]) -> dict[str, str] | None:
-    """Retry-After for a search the embedding provider refused as rate limited, else None."""
-    if results.get("status") != Status.EMBEDDING_RATE_LIMITED.value:
+    """Retry-After for a search whose query embedding was rate limited or ran out of time, else None."""
+    if results.get("status") not in (Status.EMBEDDING_RATE_LIMITED.value, Status.EMBEDDING_TIMED_OUT.value):
         return None
-    return {"Retry-After": str(_RATE_LIMITED_RETRY_AFTER_SECONDS)}
+    return {"Retry-After": str(_EMBEDDING_BUSY_RETRY_AFTER_SECONDS)}
 
 
 # A date-bounded search that found nothing in its dates answers 404 (no
@@ -899,7 +898,6 @@ def _announce_search_end(
 
 # Node's POST /search accepts semantic:read or semantic:write.
 @router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
-@inject
 async def search(
     request: Request,
     body: SearchQuery,
@@ -1337,7 +1335,6 @@ def _has_filters(filters: dict[str, Any] | None) -> bool:
 
 
 @router.post("/retrieve", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
-@inject
 async def retrieve(
     request: Request,
     body: RetrieveQuery,

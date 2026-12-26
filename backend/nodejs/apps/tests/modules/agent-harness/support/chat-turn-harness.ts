@@ -217,6 +217,7 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
     },
   };
   const streams = new RunStreamService({
+    conversationView: (_viewer, conversation) => Promise.resolve(conversation),
     journal: reader,
     journals: new JournalService(payloads, testCipher()),
     tail: new InMemoryJournalTail(),
