@@ -126,10 +126,12 @@ class TestTheQueuedRequestIsAlwaysCleared:
         def starts_then_told(*_a) -> bool:
             assert row[SYNC_STOP_REQUESTED_FOR] == 1000
             row[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = 2000
+            row[ConnectorStateKeys.PENDING_RESYNC] = True  # asked for once the run was told
             return True
 
         await _call(gp, running=not remote, remote_stop=remote, signal=AsyncMock(side_effect=starts_then_told))
         assert stop_was_requested(row)
+        assert row[ConnectorStateKeys.PENDING_RESYNC] is True, "a request made after the stop is kept"
 
     @pytest.mark.asyncio
     async def test_nothing_is_written_when_nothing_was_flagged(self) -> None:

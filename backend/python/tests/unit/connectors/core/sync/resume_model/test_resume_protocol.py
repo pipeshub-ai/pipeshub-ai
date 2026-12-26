@@ -15,6 +15,8 @@ from app.connectors.core.sync.resume_claim import (
     ResumeClaim,
     StoreUnavailable,
 )
+from app.connectors.core.sync.sync_coordinator import SyncLease
+from app.connectors.core.sync.sync_runner import stop_was_requested
 from app.connectors.services.event_service import EventService
 from tests.support.platform_event_capture import captured_events, facts
 from tests.support.resume_fake_pg import FakePg
@@ -79,6 +81,36 @@ async def test_a_finished_runs_follow_up_is_fenced_by_the_row_with_no_licence_to
         assert stub.spawn.await_count == spawned
         [write] = service.graph_provider.update_node_fields_if_match.await_args_list[:1]
         assert ("pendingResync" in write.args[2]) is (spawned == 0) and (write.args[2].get("bootResumeToken") == "tok") is (spawned == 1)
+
+
+@pytest.mark.parametrize("event", [{"rowFence": "tok"}, {"rowFence": "tok", "fullSync": True}, {"fullSync": True}])
+async def test_a_stop_answered_before_the_first_running_write_is_marked_on_the_row(service, event) -> None:
+    """The stop came after the handler's last look at the lease and found no run to mark; a peer's catch-up in the prep would start it again."""
+    row = {"_key": "c1", "status": "IDLE", "lastSyncStartedAtTimestamp": 1000}
+    leases, before_spawn = [], []
+
+    def running(updates) -> bool:
+        if updates.get("status") in ("SYNCING", "FULL_SYNCING"):
+            leases[0].stop_requested.set()
+        row.update({k: v for k, v in updates.items() if k != "id"})
+        return True
+
+    service.graph_provider.get_document = AsyncMock(side_effect=lambda *_a, **_k: dict(row))
+    service.graph_provider.update_node_fields_if_match = AsyncMock(side_effect=lambda _i, _c, updates, _e: running(updates))
+    service.graph_provider.batch_upsert_nodes = AsyncMock(side_effect=lambda nodes, _c: running(nodes[0]))
+    service.graph_provider.delete_sync_points_by_connector_id = AsyncMock(return_value=(0, True))
+    start = service._start_sync_with_lease
+
+    async def holding(*args, **kwargs) -> tuple[bool, bool]:
+        leases.extend(a for a in [*args, *kwargs.values()] if isinstance(a, SyncLease))
+        return await start(*args, **kwargs)
+
+    with installed_stub() as stub, patch.object(service, "_ensure_connector", AsyncMock(return_value=MagicMock())), \
+            patch.object(service, "_start_sync_with_lease", holding):
+        stub.spawn.side_effect = lambda lease, coro: before_spawn.append(dict(row)) or (coro.close(), setattr(lease, "task", MagicMock()))[1]
+        assert await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", **event}) is True
+    [seen] = before_spawn
+    assert seen["status"] in ("SYNCING", "FULL_SYNCING") and stop_was_requested(seen)
 
 
 async def _licensed(service, doc, payload_extra=None, *, update=None):

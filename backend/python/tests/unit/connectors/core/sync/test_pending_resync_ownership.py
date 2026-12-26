@@ -351,15 +351,50 @@ async def test_the_finish_does_not_clear_a_flag_set_on_a_run_that_started_while_
     assert g.row["pendingResync"] is True
 
 
-# --- the row fence without a claim store ---------------------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_the_fence_marks_a_pod_clock_when_the_store_clock_is_not_known() -> None:
-    g = Row()
+async def test_the_finish_does_not_clear_what_the_consumer_left_on_a_run_that_beat_again() -> None:
+    now = rc.coordination_now_ms()
+    g = _live(pendingResync=True, lastSyncStartedAtTimestamp=now - 86_400_000, updatedAtTimestamp=now - 7_200_000)
+
+    async def submit(spec):
+        g.row["updatedAtTimestamp"] = rc.coordination_now_ms()
+        assert await rc.begin_licence(g, CID, spec.row_fence, "SYNCING", spec.resume_over_run) == rc.LIVE_RUN
+        return SubmitResult.ACCEPTED
+
+    await _reissue(g, 5, MagicMock(submit=submit))
+    assert g.row["pendingResync"] is True
+
+
+@contextlib.contextmanager
+def _no_store_clock():
     proc = rc._Process()
     proc.own_clock = True
     token = rc._PROCESS_VAR.set(proc)
     try:
-        assert await rc.begin_licence(g, CID, "t", "SYNCING") is True
+        yield
     finally:
         rc._PROCESS_VAR.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_store_clock_heartbeat_is_not_judged_by_a_process_that_does_not_know_that_clock() -> None:
+    """This pod's clock may be hours ahead: the run is taken for alive, by the fence and by a finish, and only the run judged dead is begun over."""
+    now = rc.coordination_now_ms()
+    old = {"lastSyncStartedAtTimestamp": now - 86_400_000, "updatedAtTimestamp": now - 7_200_000, rc.HB_CLOCK: "store"}
+    with _no_store_clock():
+        g = _live(**old)
+        assert await rc.begin_licence(g, CID, "t", "SYNCING") == rc.LIVE_RUN and g.row["pendingResync"] is True
+        dispatcher = AsyncMock()
+        await _reissue(g, 5, dispatcher)
+        dispatcher.submit.assert_not_awaited()
+        assert await rc.begin_licence(g, CID, "t", "SYNCING", (old["lastSyncStartedAtTimestamp"], old["updatedAtTimestamp"])) is True
+    assert await rc.begin_licence(_live(**old), CID, "t", "SYNCING") is True, "on the store's clock it is dead"
+
+
+# --- the row fence without a claim store ---------------------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_the_fence_marks_a_pod_clock_when_the_store_clock_is_not_known() -> None:
+    g = Row()
+    with _no_store_clock():
+        assert await rc.begin_licence(g, CID, "t", "SYNCING") is True
     assert (g.row[rc.START_CLOCK], g.row[rc.HB_CLOCK]) == ("pod", "pod")

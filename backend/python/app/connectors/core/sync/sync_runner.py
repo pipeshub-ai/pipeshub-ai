@@ -64,6 +64,7 @@ from app.connectors.core.sync.resume_claim import (
     HB_SEEN_VALUE,
     coordination_now_ms,
     heartbeat_fields,
+    heartbeat_is_on_an_unknown_clock,
     heartbeat_observed_dead,
     run_start_stamp,
     start_clock_fields,
@@ -212,7 +213,7 @@ async def record_stop(graph_provider: IGraphDBProvider, connector_id: str, *, ke
     The mark orders the stop against the writers that set the flag for a debt nobody asked for after it (a peer's boot
     catch-up, a run giving back the request of a start it could not record): each of them writes only while the row shows
     no stop of that run, so whichever comes second sees the other. A request made after the stop sets the flag as before
-    and is kept. ``keep_request`` only marks: for the run itself, which writes after the stop was answered.
+    and is kept. ``keep_request`` only marks: for every write after the stop was signalled, when the flag may be such a request.
     Raises when the row cannot be read or written."""
     for _ in range(_ROW_CAS_TRIES):
         doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
@@ -235,6 +236,17 @@ async def record_stop(graph_provider: IGraphDBProvider, connector_id: str, *, ke
         ):
             return
     raise RuntimeError("the connector's row kept changing while its stop was recorded")
+
+
+async def mark_if_stopped(graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, lease: SyncLease | None) -> None:
+    """Called by the holder of ``lease`` after each write that puts its run on the row (the fence, the full-sync prep, the start): a stop
+    answered before that write landed found no run to mark, so the run marks itself. Never raises: the run is halting anyway."""
+    if lease is None or not lease.stop_requested.is_set():
+        return
+    try:
+        await record_stop(graph_provider, connector_id, keep_request=True)
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="record_stop")
 
 
 async def repair_stale_sync(
@@ -1063,7 +1075,9 @@ async def _reissue_pending_resync(
             return
         started = doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
         running = doc.get("status") in _RUNNING_STATUSES
-        if running and started != run_started_at and not sync_progress_is_stale(doc, coordination_now_ms(), logger):
+        if running and started != run_started_at and (
+            heartbeat_is_on_an_unknown_clock(doc) or not sync_progress_is_stale(doc, coordination_now_ms(), logger)
+        ):
             logger.info("Pending resync left to the run that is alive now")
             return
         dispatcher = get_dispatcher()
@@ -1084,7 +1098,11 @@ async def _reissue_pending_resync(
             connector_id,
             CollectionNames.APPS.value,
             {ConnectorStateKeys.PENDING_RESYNC: False},
-            {"status": doc.get("status"), ConnectorStateKeys.LAST_SYNC_STARTED_AT: started},
+            {
+                "status": doc.get("status"), ConnectorStateKeys.LAST_SYNC_STARTED_AT: started,
+                # A run judged dead that beat again: the consumer left the request on it, and this flag is that request.
+                "updatedAtTimestamp": doc.get("updatedAtTimestamp"),
+            },
         )
         logger.info("Re-issued the declined resync")
     except Exception as e:
@@ -1786,12 +1804,8 @@ async def run_sync_task(
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
-        if not stopping and lease is not None and lease.stop_requested.is_set():
-            # Asked while the start was being written: the stop may have looked at the row before the start was on it.
-            try:
-                await record_stop(graph_provider, connector_id, keep_request=True)
-            except Exception as e:
-                error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="record_stop")
+        if not stopping:  # else the start write carried the mark
+            await mark_if_stopped(graph_provider, logger, connector_id, lease)
         if link_start.owes:
             await link_catchup.flag_org_after_start(graph_provider, run_org_id, logger)
         heartbeat = spawn_in_request(

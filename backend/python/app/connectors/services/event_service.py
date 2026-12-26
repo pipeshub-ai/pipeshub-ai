@@ -61,6 +61,7 @@ from app.connectors.core.sync.sync_dispatcher import SyncSpec
 from app.connectors.core.sync.sync_progress import SyncTrigger
 from app.connectors.core.sync.sync_runner import (
     drain_queued_syncs,
+    mark_if_stopped,
     resumes_interrupted_full_sync,
     run_sync_task,
 )
@@ -1123,6 +1124,7 @@ class EventService:
                     self.logger.info(f"Resume of {connector_id} dropped: a delivery of this event already began it")
                     return True, False
                 fenced_token = str(licence)
+                await mark_if_stopped(self.graph_provider, self.logger, connector_id, lease)
 
             if effective_full_sync:
                 # No "is one already running" check here: begin() above already
@@ -1136,6 +1138,7 @@ class EventService:
                         status=AppStatus.FULL_SYNCING.value,
                         is_locked=True,
                     )
+                    await mark_if_stopped(self.graph_provider, self.logger, connector_id, lease)
                     self.logger.info(f"Set status=FULL_SYNCING, isLocked=True for connector {connector_id}")
                 except Exception as lock_err:
                     self.logger.error(f"Failed to set lock for connector {connector_id}: {lock_err}")

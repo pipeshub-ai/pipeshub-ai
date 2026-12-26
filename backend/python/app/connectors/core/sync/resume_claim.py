@@ -282,6 +282,12 @@ def heartbeat_fields() -> dict[str, Any]:
     return {HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None}
 
 
+def heartbeat_is_on_an_unknown_clock(doc: dict[str, Any]) -> bool:
+    """The row's heartbeat is on the store's clock and this process does not know that clock (yet): its age cannot be told here, so whoever
+    is about to start a run over it takes the run for alive. The stale repair judges it later."""
+    return doc.get(HB_CLOCK) == "store" and heartbeat_fields()[HB_CLOCK] == "pod"
+
+
 def heartbeat_observed_dead(updated_ms: int, seen_value: int, seen_at_ms: int, store_now_ms: int, stale_ms: int) -> bool:
     """A pod-clock heartbeat is dead when a reader noted this same value on the store's clock a whole stale window ago and it has not moved:
     a local observation on the store's clock, so no pod's clock decides."""
@@ -405,7 +411,7 @@ async def begin_licence(
             clock = heartbeat_fields()[HB_CLOCK]  # a follow-up's fence can run before (or without) a claim store
             if doc.get("status") in _STATUS_RUNNING:
                 judged = over_run is not None and (int(doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0), int(doc.get("updatedAtTimestamp") or 0)) == tuple(over_run)
-                if not judged and not sync_progress_is_stale(doc, now):
+                if not judged and (heartbeat_is_on_an_unknown_clock(doc) or not sync_progress_is_stale(doc, now)):
                     if await owe_catch_up_on_live_run(graph_provider, connector_id, doc):
                         return LIVE_RUN
                     continue  # the row moved while it was read: ask again
