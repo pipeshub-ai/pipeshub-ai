@@ -1142,7 +1142,9 @@ class AgentService:
                     )
                     if current is None:
                         raise AgentNotFoundError(agent_id)
-                    knowledge_sources = await self._hooks.knowledge_to_save(sent_knowledge, current.get("knowledge") or [])
+                    knowledge_sources = _parse_knowledge_sources(list((await self._hooks.knowledge_to_save(
+                        sent_knowledge, current.get("knowledge") or [],
+                    )).values()))
                     if self._hooks.keep_hidden_titles is not None:
                         await self._hooks.keep_hidden_titles(knowledge_sources, current.get("knowledge") or [])
 
