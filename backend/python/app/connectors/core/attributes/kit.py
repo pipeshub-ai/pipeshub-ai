@@ -3,7 +3,8 @@
 An adapter (``source.AttributeSource``) says what its source's fields are and how one value reads; everything else
 is here, so every connector keys, bounds, hides and writes its attributes the same way:
 
-- keys are ``<connector id>/<source field id>`` from the field's immutable id, so a rename keeps the key;
+- keys are ``<connector id>/<source field id>``, or ``<connector id>/<kind>:<source field id>`` for a source with
+  several kinds of field, from the field's immutable id, so a rename keeps the key;
 - definitions are ordered by the source's stable field order and bounded with a count, never cut silently;
 - the values of the first chunk come from the payload the sync's list call already returned;
 - visibility is decided by ``visibility.field_visibility`` and fails closed;
@@ -98,8 +99,8 @@ class DefinitionsPass:
 
 
 def source_field_id(definition: AttributeDefinition) -> str:
-    """The source's own id of a field the kit keyed (one key part, decoded)."""
-    return keys.decode_part(definition.field_id)
+    """The source's own id of a field the kit keyed: the key's last part, after the field's kind if it has one."""
+    return keys.parse_key(definition.key).parts[-1]
 
 
 def record_values(source: AttributeSource, record: Mapping[str, Any],
@@ -150,7 +151,7 @@ class AttributeKit:
                 left_out += 1
                 continue
             try:
-                key = keys.make_key(self.connector_id, spec.field_id)
+                key = keys.make_key(self.connector_id, *((spec.kind,) if spec.kind else ()), spec.field_id)
                 out.append(AttributeDefinition(
                     key=key, label=spec.label, type=spec.type, connector_name=self.connector_name,
                     connector_id=self.connector_id, aliases=spec.aliases,

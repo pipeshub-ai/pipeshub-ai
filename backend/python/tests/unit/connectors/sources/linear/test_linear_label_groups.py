@@ -36,7 +36,7 @@ from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import
 
 UPDATED = 1_717_236_000_000  # _issue's updatedAt
 OLD = "2023-01-01T00:00:00.000Z"
-SEVERITY, AREA = f"{CONNECTOR_ID}/g-sev", f"{CONNECTOR_ID}/g-area"
+SEVERITY, AREA = f"{CONNECTOR_ID}/labelgroup:g-sev", f"{CONNECTOR_ID}/labelgroup:g-area"
 
 
 def _label(label_id: str, name: str, *, parent: str | None = None, team: str | None = None, group: bool = False,
@@ -162,7 +162,7 @@ async def test_a_group_is_registered_with_its_options_and_a_plain_label_is_not()
     connector, _ = _world(_Linear(_workspace()))
     await connector._load_label_groups(["team-1"])
     found = await _definitions(connector)
-    assert {k.split("/")[1] for k in found} == {"g-sev", "g-area", "g-team", "g-mixed"}
+    assert {k.split("/labelgroup:")[1] for k in found} == {"g-sev", "g-area", "g-team", "g-mixed"}
     severity = found[SEVERITY]
     assert (severity.label, severity.type, severity.cardinality) == ("Severity", AttributeType.ENUM, Cardinality.MANY)
     assert severity.enum_values == (("s1", "S1"), ("s2", "S2"))
@@ -171,7 +171,7 @@ async def test_a_group_is_registered_with_its_options_and_a_plain_label_is_not()
 async def test_only_a_group_wholly_of_the_workspace_is_open() -> None:
     connector, _ = _world(_Linear(_workspace()))
     await connector._load_label_groups(["team-1"])
-    open_groups = {k.split("/")[1] for k, d in (await _definitions(connector)).items() if d.visibility is Visibility.RECORD}
+    open_groups = {k.split("/labelgroup:")[1] for k, d in (await _definitions(connector)).items() if d.visibility is Visibility.RECORD}
     assert open_groups == {"g-sev", "g-area"}
 
 

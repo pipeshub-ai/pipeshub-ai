@@ -18,6 +18,8 @@ from app.modules.attributes.definition import AttributeType, Cardinality
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+#: Part of every stored key: never change it.
+KIND = "labelgroup"
 MEMBER = "member"
 GUEST = "guest"
 
@@ -35,7 +37,7 @@ class LinearAttributeSource(AttributeSource):
             audiences=self.record_audiences if workspace_wide else None,
             # A group may let an issue hold several of its labels, and its setting can change without the issues doing so.
             cardinality=Cardinality.MANY,
-            enum_values=tuple((str(o["id"]), str(o.get("name") or o["id"])) for o in options),
+            enum_values=tuple((str(o["id"]), str(o.get("name") or o["id"])) for o in options), kind=KIND,
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401

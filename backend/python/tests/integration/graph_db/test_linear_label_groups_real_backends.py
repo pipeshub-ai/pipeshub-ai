@@ -1,7 +1,7 @@
-"""Linear label groups on real Neo4j and ArangoDB: the whole sync stores each issue's group values, and an outage of the
+"""Linear label groups on real Neo4j, ArangoDB and PostgreSQL: the whole sync stores each issue's group values, and an outage of the
 label listing leaves them unknown rather than absent. Linear's servers are the fake of ``linear_workspace``.
 
-Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
+Environment: as ``test_linear_access_real_backends``.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ async def test_a_sync_stores_values_and_an_outage_leaves_them_unknown_until_the_
     issue, bare = ws.issue(team, "Login fails"), ws.issue(team, "No labels")
     issue.labels = [s1, plain]
     config = await _prepare(env)
-    key = f"{env.connector_id}/{severity.id}"
+    key = f"{env.connector_id}/labelgroup:{severity.id}"
 
     await env.sync()
     assert await _values(env, issue) == {key: [s1.id]}
