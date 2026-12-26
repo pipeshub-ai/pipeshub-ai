@@ -2167,16 +2167,12 @@ describe('UserController', () => {
       expect(mockUser.save.calledOnce).to.be.true;
       expect(res.json.calledOnce).to.be.true;
       expect(activityInsert.calledOnce).to.be.true;
-      // every live account at the address is signed out, whichever organisation it is in
+      // only this organisation's account is signed out: an admin here has no say over a session elsewhere
       const written = activityInsert.firstCall.args[0];
-      expect(written).to.have.length(2);
-      expect(written.map((row: { userId: string }) => String(row.userId))).to.deep.equal([
-        targetId,
-        otherUserId,
-      ]);
+      expect(written.map((row: { userId: string }) => String(row.userId))).to.deep.equal([targetId]);
       expect(written[0].activityType).to.equal(userActivitiesType.ROLE_CHANGED);
       expect(emitForceLogout.calledWith(targetId, 'role_changed')).to.be.true;
-      expect(emitForceLogout.calledWith(otherUserId, 'role_changed')).to.be.true;
+      expect(emitForceLogout.calledOnce).to.be.true;
     });
 
     // A token is refused admin at the route; taking it away shows only here, once the
@@ -4795,6 +4791,7 @@ describe('UserController', () => {
     });
 
     it('should not promote users to admin when inviteRole is member', async () => {
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
       // A re-invite records the restore before bringing the account back.
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const deletedId = new mongoose.Types.ObjectId();

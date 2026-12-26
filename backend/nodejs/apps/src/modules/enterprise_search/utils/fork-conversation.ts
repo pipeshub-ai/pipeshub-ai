@@ -38,10 +38,12 @@ import {
 import { detachCopiedRuns } from './copied-runs';
 import {
   messageActor,
+  newReadable,
   othersFiltersFor,
   othersReferencesFor,
   referenceIdsOf,
   sourceIdsOf,
+  turnLabelMayLack,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -68,6 +70,7 @@ import {
   unlabelledAnswers,
   visibilityDeps,
   visibleRows,
+  withEarlierReplies,
   withheldCardAnswer,
   withoutQuote,
   type ReaderRow,
@@ -1037,14 +1040,15 @@ async function forkerMaySee<R extends object>(
   identity?: CallerIdentity,
 ): Promise<Array<ForkRow<R>>> {
   // Without the forker's identity an agent behind their own answer cannot be checked, and the answer would stay behind.
+  const known = newReadable();
   const verdicts = await visibleRows(
     { userId, orgId, member: true, ...(identity && { identity }) },
     source,
     batch,
-    { member: true, fresh: true, chatsRead: [forkId] },
+    { member: true, fresh: true, chatsRead: [forkId], known },
   );
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
-  const kept = batch.flatMap((row) => {
+  const kept = batch.flatMap((row): Array<ForkRow<R>> => {
     const r = row as unknown as ReaderRow;
     const judged = verdicts.get(String(r._id));
     const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
@@ -1077,15 +1081,26 @@ async function forkerMaySee<R extends object>(
       },
     ];
   });
+  // What another person's run answered before its last reply goes where the forker may read it, with who asked for it.
+  const replied = await withEarlierReplies(
+    { userId, orgId },
+    kept.map((row) => row.stored),
+    kept.map((row) => row.view),
+    { ownerId, known },
+  );
+  const repliedOf = new Map(kept.map((row, i) => [row, replied[i]]));
   const theirs = kept.filter(
     ({ stored }) => !isForkersOwn(stored, ownerId, userId),
   );
   const views = await withSourcesFor(
     { userId, orgId },
-    theirs.map(({ view }) => view),
+    theirs.map((row) => repliedOf.get(row) ?? row.view),
   );
   const viewOf = new Map(theirs.map((row, i) => [row, views[i]]));
-  return kept.map((row) => ({ ...row, view: viewOf.get(row) ?? row.view }));
+  return kept.map((row) => ({
+    ...row,
+    view: viewOf.get(row) ?? repliedOf.get(row) ?? row.view,
+  }));
 }
 
 /** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */
@@ -1197,6 +1212,18 @@ export const compareAskerOf = (
 ): string | undefined =>
   // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
   rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+
+/** `row` without its run's label where the steps of the row it stands for used what that does not name: the copy may have lost them. */
+const withoutShortLabel = (
+  row: MessageRow,
+  stored: object | undefined,
+): MessageRow => {
+  if (stored !== undefined && !turnLabelMayLack(stored)) return row;
+  const { label: _label, ...dto } = row.dto as typeof row.dto & {
+    label?: unknown;
+  };
+  return { ...row, dto: dto as typeof row.dto };
+};
 
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
@@ -1364,7 +1391,9 @@ export async function createCompareBranch(
     }
     const copied = (
       await compareRowsFor(source, thread, ownerId, { userId, orgId }, identity)
-    ).map(compareCopyOf(ownerId, userId));
+    )
+      .map((row, i) => withoutShortLabel(row, thread[i]?.dto))
+      .map(compareCopyOf(ownerId, userId));
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
       await repo.appendMessages(conversation._id, orgId, batch, unit);

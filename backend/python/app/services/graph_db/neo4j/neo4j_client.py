@@ -161,6 +161,11 @@ _SKIP = (__name__,)
 _CONSTRAINT_FAILED = "Neo.ClientError.Schema.ConstraintValidationFailed"
 
 
+def is_constraint_failure(error: BaseException) -> bool:
+    """The statement was refused by a uniqueness (or other) constraint."""
+    return isinstance(error, Neo4jError) and error.code == _CONSTRAINT_FAILED
+
+
 def _is_pool_exhausted(error: BaseException) -> bool:
     """Driver 6 has a class for it, outside ``ClientError``; before it was a ``ClientError`` known by its text."""
     return isinstance(error, ConnectionAcquisitionTimeoutError) or (
@@ -179,7 +184,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
     gql_status = getattr(error, "gql_status", None) if isinstance(error, Neo4jError) else None
     if isinstance(error, (ServiceUnavailable, SessionExpired)):
         cls = "unavailable"
-    elif is_write_conflict(error) or lost_to_a_delete(error) or code == _CONSTRAINT_FAILED:
+    elif is_write_conflict(error) or lost_to_a_delete(error) or is_constraint_failure(error):
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"

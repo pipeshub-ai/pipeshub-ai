@@ -488,6 +488,10 @@ tick.
 
   Each retry before that is a WARNING `connector schedule reconcile: retrying after error` with `attempt`. `is_active`,
   `selected_strategy` and `interval_minutes` are metadata.
+- **A schedule sweep** that cannot read the schedules or the connector list changes nothing and writes one
+  `Connector schedule sweep aborted; nothing changed` with `error_class` and the error, at `levelFor(error_class)`: an unreachable
+  connector service is WARNING; our bug, or the service refusing this server's own token (401/403, `misconfigured`), ERROR with the
+  stack. The next sweep tries again.
 
 ## Messaging consumers
 
@@ -564,7 +568,13 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
   outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client's `ready` event ends its outage at once;
   when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
-  every 30 seconds or more still adds its failures up to one outage.
+  every 30 seconds or more still adds its failures up to one outage. The crawling worker and the connector schedule sweep write
+  only the first WARNING and the one ERROR of a lost connection to their job store; any other error of theirs is ERROR each time.
+- **The janitor** (`libs/services/janitor/runner.ts`) tries a failed task again on a later tick. `Janitor tick failed`,
+  `Janitor batch failed; it resumes from its cursor` and `Janitor task skipped: the data retention settings could not be read`
+  are at `levelFor(error_class)`, with `task`, `error_class`, `error` and, for the settings store, `reason` (`timeout` or
+  `unreachable`): an outage is a WARNING on each try, our own bug an ERROR. Settings that cannot be decrypted are
+  `misconfigured`, an ERROR. Before setup the skipped line is DEBUG.
 
 ## Indexing
 
@@ -758,7 +768,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `tool_call.end` | success and skipped INFO; failure at `level_for(error_class)`, WARNING when unclassified; parked for approval DEBUG | `kind` (builtin, mcp, openapi, sub_agent), `outcome`, `deny_reason` (on `reason=denied`: rule, default_rule, unattended, rules_unavailable, approval_busy, approval_not_saved, consecutive_failures, middleware_error), `reason` (exception, tool_error, bad_args, malformed_args, unknown_tool, denied, declined, expired, unavailable, duplicate, awaiting_approval, blocked, server_error, stopped, cancelled_before_execution), `error_class`, `error_type`, `status`, `mcp_reason`, `duration_ms` (the run, without an approval wait) |
+| `tool_call.end` | success and skipped INFO; failure at `level_for(error_class)`, WARNING when unclassified; parked for approval DEBUG | `kind` (builtin, mcp, openapi, sub_agent), `outcome`, `deny_reason` (on `reason=denied`: rule, default_rule, unattended, rules_unavailable, approval_busy, approval_not_saved, consecutive_failures, middleware_error), `reason` (exception, tool_error, bad_args, malformed_args, unknown_tool, denied, declined, expired, unavailable, duplicate, awaiting_approval, blocked, server_error, stopped, cancelled_before_execution), `error_code` (on a failed result: unavailable, timeout, rate_limited, auth, not_found, invalid_call, or failed when the tool named no reason), `error_class`, `error_type`, `status`, `mcp_reason`, `duration_ms` (the run, without an approval wait) |
 | `tool.blocked` | WARNING, once per streak | `tool_path`, `consecutive_failures`, `kind` (`failures`: the calls kept failing, the tool is blocked; `outage`: its service was unavailable, the tool is paused) |
 | `mcp.connect.end` | success DEBUG, failure INFO | `mcp_server_id`, `transport`, `mode`, `protocol_version`, `outcome`, `error_class`, `mcp_reason`, `status`, `error_type`, `cause_type` (the innermost cause's type), `duration_ms` |
 | `mcp.retry` | WARNING; `reason=renegotiate` INFO | `mcp_server_id`, `op` (connect, list, call), `reason` (token_refresh, resend, relist, renegotiate), `error_type` |
@@ -896,7 +906,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `image_generation.failed` | `log_failure` policy | `provider`, `model`, `mode` (`generate`, `edit`) |
 | `skill_index.embed_failed` | `log_failure` policy | `step` (`skill`, `bulk`, `query`), `count`, `total`; keyword search is used |
 | `entity_index.upsert_failed` | `log_failure` policy | `batch_start`, `count` |
-| `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
+| `search.failed` | `log_failure` policy | the search's catch-all (a query embedding that was refused or could not be served lands here) |
 | `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
 | `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, `host_short` when only the host's memory shortfall keeps a quiet pod from holding it, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
@@ -1669,14 +1679,23 @@ line of its own.
 
 ### Health probe (Node)
 
-`GET /api/v1/health` (the Helm probe) checks the graph and vector databases through the connector service and writes one
+`GET /api/v1/health` (the Helm probe) checks the stores, the graph and vector databases through the connector service, and
+`GET /api/v1/health/services` (the Docker health check and the app's health notice) checks the Python services. Each writes one
 `health.check.changed` line when a check's state changes: WARNING when it turns `unhealthy` or `unknown` (the connector service
 refused the connection), INFO when it is `healthy` again, DEBUG while a probe finds the state the last one found. The first probe
-of a healthy check is DEBUG; a pod that starts before the connector service writes one WARNING `unknown` and then one INFO. The
-line has `status` (the check's HTTP status), `error_class` and `reason` (`timeout`, `request_failed`, `connector_refused`), with
-`check` (`graph_db`, `vector_db`), `state` and `previous` in the metadata. The state is kept per process. A store type the Python
-services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
-middleware: one `http.request.error` and a 500.
+of a healthy check is DEBUG; a pod that starts before the connector service writes one WARNING per check that needs it and then one
+INFO each. The line has `status` (the check's HTTP status), `error_class` and `reason`, with `check`, `state` and `previous` in the
+metadata. The state is kept per process.
+
+| `check` | Route | `reason` |
+|---|---|---|
+| `graph_db`, `vector_db` | `/health` | `timeout`, `request_failed`, `connector_refused` |
+| `redis` (the cache, whichever store holds it), `message_broker`, `mongodb` or `postgres`, `kv_store` (etcd only) | `/health` | `timeout`, `check_failed` |
+| `query`, `connector` | `/health/services` | `timeout`, `request_failed`, `connection_refused`, `degraded` (a 200 that says so), `unexpected_answer` |
+
+A service's answer body is never logged. The other Python services on `/health/services` do not make its answer unhealthy and
+write no line there. A store type the Python services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of
+`GET /api/v1/health` goes to the error middleware: one `http.request.error` and a 500.
 
 The Node process asks `query`, `connector`, `indexing` and `docling` for their health itself every 30 seconds
 (`watchServiceOutages`; no route has to be called, so it works under Helm with no dashboard open), and writes one ERROR

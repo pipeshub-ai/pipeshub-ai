@@ -5359,13 +5359,15 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
                     if not e.keeps_delivery_count:
-                        await concurrency.clear_delivery_count(self, stable_message_id)
+                        with timing.cancel_noted():
+                            await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # Each re-queue is a fresh stream entry with a failure count of
                     # zero; only this counter stops it coming back for ever.
-                    cycles, backstop_tripped = await concurrency.record_delivery(
-                        self, stable_message_id
-                    )
+                    with timing.cancel_noted():
+                        cycles, backstop_tripped = await concurrency.record_delivery(
+                            self, stable_message_id
+                        )
                     if backstop_tripped:
                         timing.note(reason="backstop")
                         await give_up(
@@ -5375,12 +5377,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                         )
                         return False
                 try:
-                    await self._requeue_message(
-                        stream_name, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
-                    )
-                    await self._ack_message(stream_name, message_id)
-                    acked = True
+                    with timing.cancel_noted():
+                        await self._requeue_message(
+                            stream_name, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
+                            **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
+                        )
+                        await self._ack_message(stream_name, message_id)
+                        acked = True
                 except Exception as requeue_error:
                     # Stays in the PEL.
                     step = _requeue_step(requeue_error)
