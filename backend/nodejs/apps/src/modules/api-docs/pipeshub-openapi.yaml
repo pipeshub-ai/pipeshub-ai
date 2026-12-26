@@ -64287,8 +64287,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            The project is archived, or its owner's account was just restored and the project's
-            files are not back with them yet: try again later (`HTTP_CONFLICT`).
+            The project cannot take files now (`HTTP_CONFLICT`). It is archived: its owner has to
+            unarchive it first. Or its owner's account was just restored and the project's files are
+            not back with them yet: try again shortly. If that keeps failing, the restore stopped
+            part way, and an administrator finishes it by inviting the owner again.
           content:
             application/json:
               schema:

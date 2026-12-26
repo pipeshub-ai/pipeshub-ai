@@ -374,6 +374,18 @@ async def test_the_caches_hear_of_a_removal_also_when_the_store_is_down_right_af
     people.assert_awaited_once_with(ORG, user_ids=["admin1"])
 
 
+async def test_the_caches_hear_of_a_removal_whose_commit_was_not_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, people, records = _world(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(leftover_memberships, "notify_principals_changed", people)
+    monkeypatch.setattr(leftover_memberships, "notify_kb_records_changed", records)
+    monkeypatch.setattr(g, "commit_transaction", AsyncMock(side_effect=ConnectionError("answer lost")))
+    with pytest.raises(ConnectionError, match="answer lost"):
+        await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
+    assert not _is_member(g)
+    people.assert_awaited_with(ORG, user_ids=["admin1"])
+    records.assert_awaited_with("kb-1", ORG)
+
+
 @pytest.mark.parametrize(("why", "projects", "change"), [
     ("project_owner_not_found", _projects(owner="nobody"), None),
     ("project_owner_not_found", _projects(), lambda g: g.docs["users"]["uk"].update(isActive=False)),

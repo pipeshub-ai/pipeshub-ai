@@ -8825,7 +8825,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 transaction=txn,
             )
             await self.commit_transaction(txn)
-        except Exception:
+        except BaseException:  # a cancellation too: the open transaction holds its locks and a connection
             await self.rollback_transaction(txn)
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}

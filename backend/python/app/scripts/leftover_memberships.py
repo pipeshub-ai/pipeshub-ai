@@ -265,10 +265,14 @@ async def remove_leftover_memberships(
                 )
             return reason
 
-        reason = await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
-        if reason is None:
-            await notify_kb_records_changed(kb_id, org_id)
-            await notify_principals_changed(org_id, user_ids=[u for u in [user.get("userId")] if u])
+        reason = None
+        try:
+            reason = await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
+        finally:
+            # Also when it failed: a commit whose answer was lost may have removed it, and the next run finds nothing.
+            if reason is None:
+                await notify_kb_records_changed(kb_id, org_id)
+                await notify_principals_changed(org_id, user_ids=[u for u in [user.get("userId")] if u])
         return reason
 
     async def give_to_project_owner(kb: dict[str, Any], project: dict[str, Any]) -> dict[str, Any] | None:
