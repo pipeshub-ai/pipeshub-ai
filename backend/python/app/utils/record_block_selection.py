@@ -28,6 +28,8 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.utils.block_headings import is_heading_block
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -61,6 +63,7 @@ _UNKNOWN_BLOCK_CHARS = 400
 # record (the `<record>` header before `context_metadata`). Counted so a plan
 # made from estimates does not overrun what the render then charges.
 BLOCK_RENDER_OVERHEAD = 12
+_SLIDE_LINE_CHARS = len("Slide 999:\n")
 _RECORD_FRAME_OVERHEAD = 64
 
 
@@ -84,8 +87,9 @@ def estimate_block_chars(block: dict[str, Any]) -> int:
 
 
 def _render_cost(block: dict[str, Any]) -> int:
-    """A block's estimated size as rendered, its label included."""
-    return estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD
+    """A block's estimated size as rendered, its label included, and the line naming its slide when it could start one."""
+    starts_slide = block.get("type") != "table_row" and (block.get("citation_metadata") or {}).get("slide_number")
+    return estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD + (_SLIDE_LINE_CHARS if starts_slide else 0)
 
 
 def estimate_record_chars(record: dict[str, Any]) -> int:
@@ -338,8 +342,8 @@ async def select_relevant_blocks(
 
 
 def _is_heading(block: dict[str, Any]) -> bool:
-    """A heading as records store it: its own type or sub-type, or a text block written as a markdown heading."""
-    if "heading" in (block.get("type"), block.get("sub_type")):
+    """A heading as records store it: its own type, sub-type or level, or a text block written as a markdown heading."""
+    if block.get("type") == "heading" or is_heading_block(block):
         return True
     data = block.get("data")
     return block.get("type") == "text" and isinstance(data, str) and data.lstrip().startswith("#")

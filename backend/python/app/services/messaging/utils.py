@@ -237,6 +237,18 @@ class MessagingUtils:
         )
 
     @staticmethod
+    async def create_memory_index_consumer_config(
+        app_container: AppContainer,
+    ) -> KafkaConsumerConfig | RedisStreamsConfig:
+        # One group: a wake-up needs one projector, and any projector can serve any partition (wake-ups are stateless).
+        return await MessagingUtils.create_consumer_config(
+            app_container,
+            "memory_index_consumer_client",
+            "memory_index_consumer_group",
+            [Topic.MEMORY_INDEX_EVENTS.value],
+        )
+
+    @staticmethod
     async def create_entity_consumer_config(
         app_container: ConnectorAppContainer,
     ) -> KafkaConsumerConfig | RedisStreamsConfig:

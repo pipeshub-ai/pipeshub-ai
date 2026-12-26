@@ -99,6 +99,30 @@ def test_the_vetted_reads_list_organisations_and_connectors_across_organisations
         assert [r[0] for r in c.execute("SELECT org_id FROM graph.system_app('app-b')")] == [B]
 
 
+def test_the_link_reconcilers_owed_reads_list_owed_work_across_organisations_oldest_first(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        for org, at in ((A, 300), (B, 100)):
+            as_role(c, "pipeshub_connectors", org)
+            c.execute(NODE, (org, "linkStates", f"h-{org[0]}", f'{{"work": "w-{org[0]}", "workAt": {at}}}'))
+            c.execute(NODE, (org, "linkStates", f"done-{org[0]}", '{"rev": 1}'))
+            c.execute(NODE, (org, "linkKeys", f"k-{org[0]}", f'{{"token": "t-{org[0]}", "tokenAt": {at}}}'))
+        c.execute(NODE, (B, "linkKeys", "k-paged", '{"token": "t", "tokenAt": 900, "cursor": "h-9"}'))
+        as_role(c, "pipeshub_connectors")                                          # no organisation set
+        states = "SELECT org_id, node_id, work FROM graph.system_owed_link_states(%s::jsonb, 10)"
+        assert c.execute(states, ("1000",)).fetchall() == [(B, "h-b", "w-b"), (A, "h-a", "w-a")]
+        assert c.execute(states, ("200",)).fetchall() == [(B, "h-b", "w-b")]
+        keys = "SELECT org_id, node_id, cursor_id FROM graph.system_owed_link_keys(%s::jsonb, 10)"
+        assert c.execute(keys, ("200",)).fetchall() == [(B, "k-b", None), (B, "k-paged", "h-9")]
+        as_role(c, "pipeshub_connectors", A)                                       # a unit bound to an org gets none
+        assert c.execute(states, ("1000",)).fetchall() == []
+        assert c.execute(keys, ("1000",)).fetchall() == []
+        c.execute("ROLLBACK")
+        as_role(c, "pipeshub_indexing")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):                  # only the connectors service runs the reconciler
+            c.execute(states, ("1000",))
+
+
 def test_the_cross_organisation_reads_answer_no_rows_to_a_unit_bound_to_an_organisation(rdb):
     cluster, name = rdb
     with connect(cluster, name) as c:
@@ -1652,7 +1676,8 @@ ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_
           "nodes_record_waiting", "nodes_record_waiting_due", "nodes_record_waiting_deferral", "nodes_record_waiting_upload",
           "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
           "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
-          "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change", "nodes_record_md5", "nodes_record_ext_revision", "nodes_record_group_page")
+          "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change", "nodes_record_md5", "nodes_record_ext_revision", "nodes_record_group_page",
+          "nodes_link_state_owed", "nodes_link_key_owed")
 ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee", "edges_by_record_group", "edges_group_parent")      # graph_0026, graph_0033, graph_0042 and graph_0043, on graph.edges, which holds no rows here
 RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it
 RETIRED = ("nodes_block_record", "nodes_block_name")
@@ -1852,10 +1877,14 @@ def test_a_retired_index_goes_after_the_commit_and_a_drop_that_had_to_wait_is_do
     with connect(cluster, name) as c:
         assert all(_whole_and_valid(c, i) for i in RETIRED)
         _populate(c, 200)
+    with connect(cluster, name) as c:
+        # graph_0048's online column step needs graph.nodes' exclusive lock and fails the upgrade behind a reader that outlasts its retries;
+        # with the column in place the step skips it, and only the retired-index drops meet the reader
+        c.execute("ALTER TABLE graph.nodes ADD COLUMN rv jsonb")
     with connect(cluster, name) as holder:
         holder.execute("BEGIN")
         holder.execute("SELECT count(*) FROM graph.nodes")          # a reader's lock, held: a DROP INDEX on graph.nodes waits for it
-        r = run_migrate(url, timeout=180)
+        r = run_migrate(url)
         holder.execute("ROLLBACK")
     assert r.returncode == 0, r.stdout + r.stderr
     for index in RETIRED:

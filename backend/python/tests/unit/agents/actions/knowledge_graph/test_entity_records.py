@@ -28,6 +28,7 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from harness_core.deadline import call_deadline
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 CONTEXT = EntityAccessContext(
@@ -46,16 +47,33 @@ def _state(**overrides) -> dict:
     return state
 
 
+def _spelled_as(state: dict, *names: str, entity: str = "t1", record: str = "r1") -> dict:
+    """``record`` (readable) links ``entity`` and spells it ``names``, as a topic and as a named entity."""
+    graph = state["graph_provider"]
+    graph.get_record_taxonomy_links = AsyncMock(return_value=[{
+        "recordId": record, "entityId": entity, "collection": "topics", "name": "the stored name",
+        "extractedName": names[0] if names else None, "extractedNames": list(names), "canonical": True,
+    }])
+    graph.get_named_entity_mentions_in_records = AsyncMock(return_value=[
+        {"recordId": record, "entityId": entity, "kind": "organization", "extractedNames": list(names)},
+    ])
+    return state
+
+
 def _counted(n: int, *, exact: bool = True, prefix: str = "x") -> RecordCount:
     return RecordCount(frozenset(f"{prefix}{i}" for i in range(n)), exact=exact)
 
 
 def _row(key: str, **extra: object) -> dict:
-    return {"_key": key, "recordName": f"doc {key}", "recordType": "FILE", "connectorId": "conf-1", **extra}
+    return {"_key": key, "recordName": f"doc {key}", "recordType": "FILE", "connectorId": "conf-1", "connectorName": "CONFLUENCE", **extra}
 
 
 @pytest.fixture
 def patched(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock, AsyncMock]:
+    from app.models.entities import remember_app_types
+
+    # What loading the real context leaves: the apps' types as the store holds them (the link rule reads them).
+    remember_app_types({"kb-1": "KB", "conf-1": "Confluence"})
     access = AsyncMock(return_value=CONTEXT)
     listing = AsyncMock(return_value=EntityRecordPage(records=[], next_cursor=None))
     count = AsyncMock(return_value=_counted(303, exact=True))
@@ -81,7 +99,7 @@ class TestFindRecordsByEntity:
     @pytest.mark.asyncio
     async def test_type_and_name_come_from_search_entities_index(self, patched) -> None:
         patched[1].return_value = EntityRecordPage(records=[_row("r1")], next_cursor=None)
-        state = _state(**{ENTITY_INDEX_CACHE_KEY: {"t1": {"type": "topic", "name": "Roadmap"}}})
+        state = _spelled_as(_state(**{ENTITY_INDEX_CACHE_KEY: {"t1": {"type": "topic", "name": "Roadmap"}}}), "Roadmap")
 
         ok, text = await execute_find_records_by_entity(state, "t1")
 
@@ -89,6 +107,39 @@ class TestFindRecordsByEntity:
         assert 'topic "Roadmap"' in text
         _, kwargs = patched[1].call_args
         assert kwargs["entity_type"] == "topic"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entity_type", ["topic", "named_entity"])
+    async def test_a_remembered_name_is_shown_only_as_a_listed_record_spells_it(
+        self, patched, monkeypatch, entity_type: str,
+    ) -> None:
+        monkeypatch.setattr(entity_records, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(entity_records, "alias_family", AsyncMock(return_value=[]))
+        patched[1].return_value = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        index = {ENTITY_INDEX_CACHE_KEY: {"t1": {"type": entity_type, "name": "Harbor Plan"}}}
+
+        _, other = await execute_find_records_by_entity(_spelled_as(_state(**index), "harbor"), "t1")
+        assert f'{entity_type} "harbor"' in other and "Harbor Plan" not in other
+
+        _, none = await execute_find_records_by_entity(_spelled_as(_state(**index)), "t1")
+        assert "record_id=r1" in none and "Harbor Plan" not in none
+
+        failing = _spelled_as(_state(**index), "Harbor Plan")
+        for read in ("get_record_taxonomy_links", "get_named_entity_mentions_in_records"):
+            setattr(failing["graph_provider"], read, AsyncMock(side_effect=RuntimeError("down")))
+        ok, failed = await execute_find_records_by_entity(failing, "t1")
+        assert ok and "record_id=r1" in failed and "Harbor Plan" not in failed
+
+        async def never(*_args: object, **_kwargs: object) -> list:
+            await asyncio.Event().wait()
+            return []
+
+        for read in ("get_record_taxonomy_links", "get_named_entity_mentions_in_records"):
+            setattr(failing["graph_provider"], read, AsyncMock(side_effect=never))
+        with call_deadline(0.6):
+            async with asyncio.timeout(0.6):
+                ok, slow = await execute_find_records_by_entity(failing, "t1")
+        assert ok and "record_id=r1" in slow and "Harbor Plan" not in slow
 
     @pytest.mark.asyncio
     async def test_no_rows_is_the_same_response_as_no_access(self, patched) -> None:
@@ -210,7 +261,9 @@ class TestFindRecordsByEntity:
         patched[1].return_value = EntityRecordPage(
             records=[_row("r1", sourceLastModifiedTimestamp=1_767_225_600_000)], next_cursor=None,
         )
-        state = _state(**{ENTITY_INDEX_CACHE_KEY: {"t1": {"type": "named_entity", "name": "Pinecrest"}}})
+        state = _spelled_as(
+            _state(**{ENTITY_INDEX_CACHE_KEY: {"t1": {"type": "named_entity", "name": "Pinecrest"}}}), "Pinecrest",
+        )
 
         ok, text = await execute_find_records_by_entity(state, "t1")
 

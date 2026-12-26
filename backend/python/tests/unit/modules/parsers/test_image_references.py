@@ -420,6 +420,76 @@ def test_openers_sharing_one_tail_are_scanned_in_linear_time(tail: str) -> None:
     assert work_big <= 8 * 64000, (tail, work_big)
 
 
+# The same for reference definitions, where an opener is the start of a line and the text after the shared bracket is long.
+_DEFINITION_TAILS = {
+    "spaces after the destination": ("]: x", " ", "y"),
+    "spaces before the destination": ("]:", " ", "x y"),
+    "a long destination": ("]: ", "x", " y"),
+    "a long angle destination": ("]: <", "x", ">y y"),
+    # Guards: these are read by slicing, which the count of work does not see.
+    "guard: a long title": (']: x "', "t", '" y'),
+    "guard: text after a title": (']: x "t"', " ", "y"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_DEFINITION_TAILS))
+def test_lines_sharing_one_definition_are_scanned_in_linear_time(name: str) -> None:
+    head, filler, end = _DEFINITION_TAILS[name]
+
+    def build(n: int) -> str:
+        return "[\n" * n + head + filler * n + end
+
+    work_small, work_big = scan_work(build(2000)), scan_work(build(8000))
+    assert work_big <= 5 * work_small, (work_small, work_big)
+    assert work_big <= 8 * len(build(8000)), work_big
+
+
+# Inline images whose openers each have a bracket of their own, and share the end of one destination.
+_INLINE_TAILS = {
+    "spaces after the destination": ("![](", "x", "y"),
+    "spaces after an angle destination": ("![](<", "x", "y"),
+    "spaces after a title": ("![](", "x 't'", "y"),
+    "spaces after nothing": ("![](", "", "y"),
+    "spaces after a destination that follows angle ones": ("![](<a>", "x", "y"),
+    "spaces after a destination that follows openers in angles": ("![](<![](u>", "x", "y"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_INLINE_TAILS))
+def test_inline_images_sharing_one_destination_end_are_scanned_in_linear_time(name: str) -> None:
+    opener, destination, end = _INLINE_TAILS[name]
+
+    def build(n: int) -> str:
+        return opener * n + destination + " " * n + end
+
+    work_small, work_big = scan_work(build(2000)), scan_work(build(8000))
+    assert work_big <= 5 * work_small, (work_small, work_big)
+    assert work_big <= 8 * len(build(8000)), work_big
+
+
+_MARKS = ["![", "](", "[", "]:", "<", ">", '"', "(", ")", " ", "\n", "a"]
+
+
+def test_any_repeated_marks_are_scanned_in_linear_time() -> None:
+    rng = random.Random(11)
+    for _ in range(4000):
+        # An opener, or none, and a few marks, many times; then a long run of one mark and an end.
+        unit = rng.choice(["![](", "[a]: ", ""]) + "".join(rng.choices(_MARKS, k=rng.randint(1, 3)))
+        between, run, end = rng.choice(["", "a", "]: a"]), rng.choice([" ", " ", "a", "("]), rng.choice(["", "a", ")"])
+        work_small, work_big = (scan_work(unit * n + between + run * n + end) for n in (50, 200))
+        assert work_big <= 6 * work_small, (unit, between, run, end, work_small, work_big)
+
+
+def test_a_tag_that_is_no_image_does_not_count_towards_the_limit() -> None:
+    # ``<img/x>`` without a src is left as it is, so a text may hold any number of them.
+    text = "<img/x> " * 50 + "<img src='a.png'>"
+
+    modified, images = extract_and_replace_images(text, max_images=1)
+
+    assert [image["url"] for image in images] == ["a.png"]
+    assert modified.count("<img/x>") == 50
+
+
 _HTML_UNITS = ["<img ", "<img a='", "<a b='", "<!--", "<", "<![CDATA[", "<div>"]
 
 
@@ -444,7 +514,7 @@ _DEADLINE_SCRIPT = textwrap.dedent(
         import conftest  # the mocks pytest installs before Docling's native code is touched (tests/conftest.py)
 
         sys.path.insert(0, {tests!r})
-        from test_image_references import _ADVERSARIAL, _HTML_UNITS, _SHARED_TAILS
+        from test_image_references import _ADVERSARIAL, _DEFINITION_TAILS, _HTML_UNITS, _INLINE_TAILS, _SHARED_TAILS
         from app.modules.parsers.html_parser.docling_html_parser import DoclingHtmlParser
         from app.modules.parsers.html_parser.selectolax_html_parser import SelectolaxHtmlParser
         from app.modules.parsers.markdown.image_references import extract_and_replace_images
@@ -452,6 +522,14 @@ _DEADLINE_SCRIPT = textwrap.dedent(
         scans = [(name, extract_and_replace_images, unit * (65536 // len(unit))) for name, unit in _ADVERSARIAL.items()]
         # Openers that all share one closing tail: their only other check is the count of work.
         scans += [("tail " + tail, extract_and_replace_images, "![" * 32000 + tail) for tail in _SHARED_TAILS]
+        scans += [
+            ("definition " + name, extract_and_replace_images, "[\\n" * 32000 + head + filler * 32000 + end)
+            for name, (head, filler, end) in _DEFINITION_TAILS.items()
+        ]
+        scans += [
+            ("inline " + name, extract_and_replace_images, opener * 32000 + destination + " " * 32000 + end)
+            for name, (opener, destination, end) in _INLINE_TAILS.items()
+        ]
         for parser_class in (SelectolaxHtmlParser, DoclingHtmlParser):
             parser = parser_class.__new__(parser_class)
             scans += [

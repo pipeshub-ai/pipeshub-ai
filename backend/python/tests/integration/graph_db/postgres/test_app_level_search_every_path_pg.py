@@ -11,8 +11,10 @@ from tests.permissions.test_app_level_search_every_path import (
     CATEGORY,
     CREATED,
     READS,
+    collection_walk_findings,
     findings,
     listed,
+    walk_findings,
     worlds,
 )
 
@@ -48,6 +50,16 @@ async def test_postgres_lists_what_the_access_check_admits_of_an_app_level_conne
                                                      "belongsToCategory")
             got = {read: await listed(pg_provider, ns, w, read, org=org) for read in READS}
             found += findings(name, w, prefix, got)
+            found += await walk_findings(pg_provider, name, w, prefix, org=org)
         assert not found, "\n".join(found)
     finally:
         await layer.release(list(ws.values()))
+
+
+async def test_postgres_the_record_filter_walk_holds_what_the_access_check_admits_of_a_collection(pg_provider, pg_db) -> None:
+    # PostgreSQL's search read takes only a Collection's uploads (`_PINNED_CANDIDATES_TEMPLATE`), while check_access admits its records
+    # of any origin. A Collection's records are written as uploads (`localKB/handlers/kb_service.py`, `localKB/push/service.py`) and its
+    # connector streams no other origin, so only the generated world with connector-origin records sees the difference.
+    found = await collection_walk_findings(pg_provider, PgLayer(pg_provider, pg_db), org_of=lambda ns: _hex(ns.org),
+                                           skip=("collection_connector_origin",))
+    assert not found, "\n".join(found)

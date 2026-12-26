@@ -1,13 +1,18 @@
+import { randomUUID } from 'crypto';
 import type { ClientSession } from 'mongoose';
 import { idOperator } from '../../id-filter-guard/mongo';
 import { MongoUnitOfWork, sessionOf } from '../../mongo';
+import type { Tx } from '../../uow';
 import { isReplicaSet } from '../../../utils/replica-set';
 import {
+  authorOfPartition,
   holderCurrent,
+  partitionKeyOf,
   type PartRegistration,
   type PartRow,
 } from '../../../../modules/agent-harness/domain/memory-parts';
 import type {
+  PartChangeMarks,
   PartRegistry,
   StoredHolder,
 } from '../../../../modules/agent-harness/ports/part-registry';
@@ -55,6 +60,11 @@ const holderId = (
   messageId: string,
 ): string => `${orgId}:${sessionId}:${messageId}`;
 
+const storedOf = ({ part, holder }: PartRegistration): StoredHolder => ({
+  ...holder,
+  contentKey: part.contentKey,
+});
+
 const holderOf = (doc: MemoryPartHolderDocument): StoredHolder => ({
   sessionId: doc.sessionId,
   messageId: doc.messageId,
@@ -78,12 +88,43 @@ const holderOf = (doc: MemoryPartHolderDocument): StoredHolder => ({
  * fresh reads. A standalone server has no transactions, so its writes are ordered instead: a holder is written before
  * its content is made sure of again, and an emptied content row is deleted before its holders are checked again (and
  * put back if one appeared). What a crash between two steps leaves, `repairOrphans` removes.
+ *
+ * With `marks`, every write marks what it changed for the memory index inside its own transaction. A standalone server
+ * marks after the write (no transaction to share); the harness never writes parts there (it needs transactions).
  */
 export class MongoPartRegistry implements PartRegistry {
+  constructor(private readonly marks?: PartChangeMarks<Tx>) {}
+
   private inUnit<T>(
-    fn: (s: ClientSession | undefined) => Promise<T>,
+    fn: (s: ClientSession | undefined, tx: Tx) => Promise<T>,
   ): Promise<T> {
-    return new MongoUnitOfWork(isReplicaSet()).run((tx) => fn(sessionOf(tx)));
+    return new MongoUnitOfWork(isReplicaSet()).run((tx) =>
+      fn(sessionOf(tx), tx),
+    );
+  }
+
+  private async mark(
+    orgId: string,
+    before: readonly StoredHolder[],
+    after: readonly StoredHolder[],
+    tx: Tx | undefined,
+  ): Promise<void> {
+    if (before.length + after.length > 0)
+      await this.marks?.changed(orgId, before, after, tx);
+  }
+
+  /** The stored holders a plan replaces, and what it puts in their place. */
+  private marked(
+    orgId: string,
+    stored: readonly StoredHolder[],
+    changed: ReadonlyMap<string, PartRegistration>,
+  ): [StoredHolder[], StoredHolder[]] {
+    return [
+      stored.filter((h) =>
+        changed.has(holderId(orgId, h.sessionId, h.messageId)),
+      ),
+      [...changed.values()].map(storedOf),
+    ];
   }
 
   async putHolders(
@@ -114,21 +155,25 @@ export class MongoPartRegistry implements PartRegistry {
         return before !== undefined && holderCurrent(before, item);
       });
       const missing = await this.withoutContent(orgId, unchanged);
-      if (missing.length > 0)
-        await this.ensureContents(orgId, missing, undefined);
-      if (plan.changed.size > 0)
+      // Its holder is written again too (by revision, as any put): a repair that found it without content deletes it
+      // only while it holds the repair's claim, which this rewrite drops, and a holder it already deleted comes back.
+      if (missing.length > 0) await this.putStandalone(orgId, missing);
+      if (plan.changed.size > 0) {
         await this.putStandalone(orgId, [...plan.changed.values()]);
+        await this.mark(
+          orgId,
+          ...this.marked(orgId, first, plan.changed),
+          undefined,
+        );
+      }
       return;
     }
     if (plan.changed.size === 0) return;
-    await this.inUnit(async (session) => {
+    await this.inUnit(async (session, tx) => {
       // Read again inside: a sync of the same messages that commits first makes this write conflict, and the re-run
       // reads what it committed.
-      const { changed, left } = planPut(
-        orgId,
-        items,
-        await this.holdersByIds(ids, session),
-      );
+      const stored = await this.holdersByIds(ids, session);
+      const { changed, left } = planPut(orgId, items, stored);
       if (changed.size === 0) return;
       await this.ensureContents(orgId, [...changed.values()], session);
       await AgentMemoryPartHolderModel.bulkWrite(
@@ -142,6 +187,7 @@ export class MongoPartRegistry implements PartRegistry {
         { ordered: true, session },
       );
       await this.dropEmptied(orgId, left, session);
+      await this.mark(orgId, ...this.marked(orgId, stored, changed), tx);
     });
   }
 
@@ -252,7 +298,7 @@ export class MongoPartRegistry implements PartRegistry {
     sessionId: string,
     messageIds?: readonly string[],
   ): Promise<number> {
-    return this.inUnit(async (session) => {
+    return this.inUnit(async (session, tx) => {
       const filter = {
         orgId,
         sessionId,
@@ -260,27 +306,27 @@ export class MongoPartRegistry implements PartRegistry {
           ? { messageId: { $in: [...messageIds] } }
           : {}),
       };
-      const gone = await AgentMemoryPartHolderModel.find(filter, {
-        contentKey: 1,
-      })
+      const gone = await AgentMemoryPartHolderModel.find(filter)
         .session(session ?? null)
-        .lean<Array<{ _id: string; contentKey: string }>>();
+        .lean<MemoryPartHolderDocument[]>();
       if (gone.length === 0) return 0;
       if (!session) {
         // No transaction: a put can move a holder between the read and its delete, so each delete hands back the
         // content the holder named when it went, and that content is the one cleaned up.
-        const keys = new Set<string>();
-        let removed = 0;
+        const deleted: StoredHolder[] = [];
         for (const { _id } of gone) {
-          const deleted = await AgentMemoryPartHolderModel.findOneAndDelete({
+          const doc = await AgentMemoryPartHolderModel.findOneAndDelete({
             _id,
-          }).lean<{ contentKey: string }>();
-          if (!deleted) continue;
-          removed += 1;
-          keys.add(deleted.contentKey);
+          }).lean<MemoryPartHolderDocument>();
+          if (doc) deleted.push(holderOf(doc));
         }
-        await this.dropEmptied(orgId, keys, undefined);
-        return removed;
+        await this.dropEmptied(
+          orgId,
+          new Set(deleted.map((h) => h.contentKey)),
+          undefined,
+        );
+        await this.mark(orgId, deleted, [], undefined);
+        return deleted.length;
       }
       const { deletedCount } = await AgentMemoryPartHolderModel.deleteMany(
         filter,
@@ -291,6 +337,7 @@ export class MongoPartRegistry implements PartRegistry {
         new Set(gone.map((h) => h.contentKey)),
         session,
       );
+      await this.mark(orgId, gone.map(holderOf), [], tx);
       return deletedCount;
     });
   }
@@ -345,8 +392,16 @@ export class MongoPartRegistry implements PartRegistry {
       { $project: { _id: 1, contentKey: 1 } },
     ]);
     if (lost.length === 0) return { parts, holders: 0 };
-    // Checked again at the delete: a holder a sync replaced since the scan names other content, and content a put wrote
-    // back since is there again; neither is deleted.
+    // Claimed, then checked again, then deleted only while still claimed. A put that writes a holder's content back
+    // then rewrites the holder, which drops the claim: so a put that lands after the check keeps its holder (or puts
+    // back one already deleted), and one before it is seen by the check. A holder a sync replaced since the scan names
+    // other content and is not claimed.
+    const claim = randomUUID();
+    const ids = lost.map((h) => h._id);
+    await AgentMemoryPartHolderModel.updateMany(
+      { $or: lost.map((h) => ({ _id: h._id, contentKey: h.contentKey })) },
+      { $set: { repairClaim: claim } },
+    );
     const stillMissing = new Set(
       await this.missingContentKeys(
         orgId,
@@ -354,10 +409,20 @@ export class MongoPartRegistry implements PartRegistry {
       ),
     );
     const doomed = lost.filter((h) => stillMissing.has(h.contentKey));
-    if (doomed.length === 0) return { parts, holders: 0 };
-    const { deletedCount } = await AgentMemoryPartHolderModel.deleteMany({
-      $or: doomed.map((h) => ({ _id: h._id, contentKey: h.contentKey })),
-    });
+    const { deletedCount } =
+      doomed.length === 0
+        ? { deletedCount: 0 }
+        : await AgentMemoryPartHolderModel.deleteMany({
+            $or: doomed.map((h) => ({
+              _id: h._id,
+              contentKey: h.contentKey,
+              repairClaim: claim,
+            })),
+          });
+    await AgentMemoryPartHolderModel.updateMany(
+      { _id: { $in: ids }, repairClaim: claim },
+      { $unset: { repairClaim: 1 } },
+    );
     return { parts, holders: deletedCount };
   }
 
@@ -385,12 +450,31 @@ export class MongoPartRegistry implements PartRegistry {
       agentKey: string | null;
     },
   ): Promise<number> {
-    // MongoDB counts only the documents the update changed.
-    const { modifiedCount } = await AgentMemoryPartHolderModel.updateMany(
-      { orgId, sessionId },
-      { $set: state },
-    );
-    return modifiedCount;
+    return this.inUnit(async (session, tx) => {
+      // Only a suspension or a resumption changes what the index holds; a move or a link does not.
+      const flipped = (
+        await AgentMemoryPartHolderModel.find({
+          orgId,
+          sessionId,
+          suspended: { $ne: state.suspended },
+        })
+          .session(session ?? null)
+          .lean<MemoryPartHolderDocument[]>()
+      ).map(holderOf);
+      // MongoDB counts only the documents the update changed.
+      const { modifiedCount } = await AgentMemoryPartHolderModel.updateMany(
+        { orgId, sessionId },
+        { $set: state },
+        { session },
+      );
+      await this.mark(
+        orgId,
+        flipped,
+        flipped.map((h) => ({ ...h, suspended: state.suspended })),
+        tx,
+      );
+      return modifiedCount;
+    });
   }
 
   async holdersOfSession(
@@ -480,6 +564,44 @@ export class MongoPartRegistry implements PartRegistry {
     return rows.map((row) => row._id);
   }
 
+  async contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    const authorId = authorOfPartition(partitionKey);
+    if (authorId === null) return [];
+    // By author (the `org_author` index): a partition is its author's, so the key names the same rows.
+    const rows = await AgentMemoryPartModel.find(
+      {
+        orgId,
+        authorId,
+        partitionKey,
+        ...(after !== null ? { contentKey: { $gt: after } } : {}),
+      },
+      { contentKey: 1, _id: 0 },
+    )
+      .sort({ contentKey: 1 })
+      .limit(Math.max(limit, 1))
+      .lean<Array<{ contentKey: string }>>();
+    return rows.map((row) => row.contentKey);
+  }
+
+  async partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    const keys = (
+      await AgentMemoryPartModel.distinct('partitionKey', { orgId })
+    )
+      .map(String)
+      .filter((key) => after === null || key > after)
+      .sort();
+    return keys.slice(0, Math.max(limit, 1));
+  }
+
   async ping(): Promise<void> {
     await AgentMemoryPartModel.findOne({}, { _id: 1 }).lean().maxTimeMS(2000);
   }
@@ -501,23 +623,28 @@ export class MongoPartRegistry implements PartRegistry {
   }
 
   eraseAuthor(orgId: string, authorId: string): Promise<number> {
-    return this.inUnit(async (session) => {
+    return this.inUnit(async (session, tx) => {
       const keys = (
         await AgentMemoryPartModel.find({ orgId, authorId }, { contentKey: 1 })
           .session(session ?? null)
           .lean<Array<{ contentKey: string }>>()
       ).map((p) => p.contentKey);
-      if (keys.length === 0) return 0;
-      await AgentMemoryPartHolderModel.deleteMany(
-        { orgId, contentKey: { $in: keys } },
-        { session },
-      );
-      return (
-        await AgentMemoryPartModel.deleteMany(
+      let erased = 0;
+      if (keys.length > 0) {
+        await AgentMemoryPartHolderModel.deleteMany(
           { orgId, contentKey: { $in: keys } },
           { session },
-        )
-      ).deletedCount;
+        );
+        erased = (
+          await AgentMemoryPartModel.deleteMany(
+            { orgId, contentKey: { $in: keys } },
+            { session },
+          )
+        ).deletedCount;
+      }
+      // Even with nothing left to erase: a retry of an erasure whose reset failed must still reset.
+      await this.marks?.erased(orgId, partitionKeyOf(authorId), tx);
+      return erased;
     });
   }
 

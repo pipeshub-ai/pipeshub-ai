@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -27,6 +27,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
+    READER_LIMIT_CLAIM,
     DefaultEndpoints,
     TokenScopes,
     config_node_constants,
@@ -42,6 +43,9 @@ from .models import (
     RecordTooLargeError,
     ResolvedRecordContent,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -148,8 +152,13 @@ class ConnectorBackedContentStrategy:
     endpoint (origin=CONNECTOR).
 
     Uses a `record:content`-scoped JWT that carries `userId` so the endpoint
-    can enforce the ACL independently of the caller.
+    can enforce the ACL independently of the caller, and the limit of the
+    connected app behind the run (`connection_sources`), which bounds the linked
+    items the content names as well.
     """
+
+    def __init__(self, connection_sources: Mapping[str, Iterable[str]] | None = None) -> None:
+        self._connection_sources = connection_sources
 
     def supports(self, record: Any) -> bool:
         origin = _record_attr(record, "origin", "origin")
@@ -187,6 +196,9 @@ class ConnectorBackedContentStrategy:
                     "orgId": actor.org_id,
                     "userId": actor.user_id,
                     "scopes": [TokenScopes.RECORD_CONTENT.value],
+                    **({} if self._connection_sources is None else {
+                        READER_LIMIT_CLAIM: {key: sorted(ids) for key, ids in self._connection_sources.items()},
+                    }),
                 },
             )
 

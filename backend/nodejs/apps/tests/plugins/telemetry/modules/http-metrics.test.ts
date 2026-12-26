@@ -27,11 +27,12 @@ describe('telemetry modules/http-metrics', () => {
   });
 
   it('should default empty route to "unmatched" and missing org/domain to "unknown"', async () => {
-    recordHttpRequest('', 'PUT', 404);
+    // The registry is shared with every test of this process, and others send unmatched requests: a method of its own.
+    recordHttpRequest('', 'UNMATCHED-TEST', 404);
 
     const text = await metricsBackend.serialize();
     expect(text).to.include(
-      'pipeshub_http_requests_total{service="node_api",route="unmatched",method="PUT",status="404",org="unknown",domain="unknown"} 1',
+      'pipeshub_http_requests_total{service="node_api",route="unmatched",method="UNMATCHED-TEST",status="404",org="unknown",domain="unknown"} 1',
     );
   });
 

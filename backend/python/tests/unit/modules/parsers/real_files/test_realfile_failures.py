@@ -50,8 +50,9 @@ if TYPE_CHECKING:
 OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
-def _no_llm(module: str) -> AbstractContextManager[AsyncMock]:
-    return patch(f"{module}.get_llm_for_role", AsyncMock(return_value=(MagicMock(), {})))
+def _no_llm(_module: str) -> AbstractContextManager[AsyncMock]:
+    # The parsers reach the model factory through ``paid_calls.accessors``, which resolves it from ``app.utils.llm``.
+    return patch("app.utils.llm.get_llm_for_role", AsyncMock(return_value=(MagicMock(), {})))
 
 
 class TestOfficeFilesThroughDocling:

@@ -4,6 +4,7 @@ import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot } from '@/app/(main)/chat/types';
 import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '@/app/(main)/chat/runtime';
 import { streamMessageForSlot } from '@/app/(main)/chat/streaming';
+import { isPlainChat, nothingOpenText, picksAreClosed } from './open-scope';
 import { markSentFromQueue, queueOf, requeueFirst, takeFirst } from './queued-send';
 
 /**
@@ -60,7 +61,10 @@ export function sendNextQueued(slotId: string): boolean {
   if (!apiQuery) return false;
   const request = buildStreamChatRequestForSlot(slotId, apiQuery, undefined, undefined, queued.mentionIds?.length ? { mentionIds: queued.mentionIds } : undefined);
   if (!request) {
-    requeueFirst(slotId, queued);
+    // Every picked source is closed to the person now: it waits with the reason until they choose others and retry.
+    const state = useChatStore.getState();
+    const closed = isPlainChat(state, slotId) && picksAreClosed(state);
+    requeueFirst(slotId, queued, closed ? nothingOpenText('picked') : undefined);
     return false;
   }
   if (queued.attachments?.length) request.attachments = queued.attachments;

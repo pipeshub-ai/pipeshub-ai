@@ -9,7 +9,7 @@
  * (`rowWithoutRecords`).
  */
 import { labelContentHash } from '../../../modules/enterprise_search/services/conversation/privacy/label';
-import { isChatCitation } from './citation-fields';
+import { citationSourceKind, isChatCitation } from './citation-fields';
 import { isObj, type Obj } from './stored-shapes';
 
 /**
@@ -17,7 +17,7 @@ import { isObj, type Obj } from './stored-shapes';
  * record requested and not finished at this version (an older release's redaction, or a run that failed part way) is
  * redacted again by the deleted-record sweep (`listUnfinishedRedactions`). Raise it when a step is added.
  */
-export const CURRENT_REDACTION_VERSION = 2;
+export const CURRENT_REDACTION_VERSION = 3;
 
 /** The most record ids one call redacts. */
 export const REDACT_RECORDS_MAX = 200;
@@ -100,7 +100,9 @@ export function namesGraphRecord(citationType: unknown, m: unknown): boolean {
   if (typeof citationType === 'string' && citationType.startsWith('web'))
     return false;
   if (m.origin === 'WEB_SEARCH' || m.origin === 'REPOSITORY') return false;
-  if (m.sourceKind === 'web' || m.sourceKind === 'live') return false;
+  // Trimmed and lowercased, as the Python verifier reads it (contracts/harness/vectors/citation-graph-record.json).
+  const kind = citationSourceKind(m.sourceKind);
+  if (kind === 'web' || kind === 'live') return false;
   // A chat citation names a conversation, not a graph record: the sweep would read it as deleted.
   if (isChatCitation(m)) return false;
   return !m.recordId.startsWith('live:');
@@ -176,12 +178,13 @@ const pendingApproval = (part: Obj): boolean =>
 
 /**
  * The parts without their tool results; when `reads`, without what each step was asked and said too; when `clearText`,
- * with every `text` part (a sub-agent's included) emptied. Null when nothing changes.
+ * with every `text` part (a sub-agent's included) emptied, or, for `earlier`, every one but the final. Null when
+ * nothing changes.
  */
 function partsWithout(
   parts: unknown,
   reads: boolean,
-  clearText: boolean,
+  clearText: boolean | 'earlier',
 ): unknown[] | null {
   if (!Array.isArray(parts)) return null;
   const before = parts as unknown[];
@@ -221,7 +224,8 @@ function partsWithout(
     }
     if (
       (part.type === 'text'
-        ? clearText
+        ? clearText === true ||
+          (clearText === 'earlier' && part.isFinal !== true)
         : reads && WORDED_STEPS.has(String(part.type))) &&
       typeof part.content === 'string' &&
       part.content !== ''
@@ -256,6 +260,7 @@ const nonEmpty = (list: unknown): boolean =>
  *   and every `text` part, a sub-agent's included), reasoning, follow-up questions, references and citations (but the
  *   links to the deleted records' own, which hold no text) go, its steps lose what they were asked and returned, and
  *   `sourceRemoved: true` marks it.
+ * - A failure that used one keeps its own words and loses every other `text` part: the answers its run gave before it.
  * - Any other row loses its tool results; one that `reads` loses its steps' arguments and words, its reasoning and
  *   follow-up questions, and every reference not shown to be a record it still read.
  * - A label that described the text is restamped for the new text, never one that no longer did.
@@ -274,7 +279,13 @@ export function rowWithoutRecords(
   const out: RowRedaction = {};
   if (removed && typeof row.content === 'string' && row.content !== '')
     out.content = '';
-  const parts = partsWithout(row.parts, reads || removed, removed);
+  // A failure keeps its own words, not the answers its run gave before it.
+  const failedAfter = row.messageType === 'error' && (reads || cites);
+  const parts = partsWithout(
+    row.parts,
+    reads || removed,
+    removed || (failedAfter && 'earlier'),
+  );
   if (parts !== null) out.parts = parts;
   if (reads || removed) {
     if (nonEmpty(row.reasoning)) out.reasoning = [];

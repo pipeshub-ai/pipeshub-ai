@@ -53,7 +53,7 @@ export interface LicenseNotice {
   upgradeGrace: UpgradeGraceNotice | null;
   /** Set when the key in force stops allowing permission sync soon and no key takes over. */
   syncEnding: SyncEndingNotice | null;
-  /** Whether connectors may copy access from their sources now; true while nothing is enforced. */
+  /** Whether connectors may copy access from their sources now; true until the first check. */
   permissionSync: boolean;
   /** A development key is in force. */
   notForProduction: boolean;
@@ -136,11 +136,11 @@ export interface SyncEndingNotice {
 
 /**
  * How many days before permission sync stops a key's end is announced. A trial or development key is not renewed,
- * so from 14 (the day a trial with the default grace ends). Any other key from 7: a bought key is refreshed daily
- * and renewed at its period's end, so for up to a day after each renewal it is 14 days from the stop.
+ * so from 14 (the day a trial with the default grace ends). Any other key from 12, two days after it ends: a bought
+ * key is renewed at its period's end, so it is briefly 14 days from the stop, but one not renewed by then needs help.
  */
 export const syncEndingWarningDays = (keyType: string): number =>
-  keyType === 'trial' || keyType === 'development' ? 14 : 7;
+  keyType === 'trial' || keyType === 'development' ? 14 : 12;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -150,8 +150,9 @@ export const daysLeftUntil = (iso: string, now: Date): number =>
 
 /**
  * When permission sync stops because the key in force runs out, once that is close; else null. Only when that key
- * turns permission sync on and its own grace is the stop: with enforcement on, the upgrade grace can outlast it, and
- * then the upgrade grace's notice speaks once the key is out of force. Says nothing about other keys installed;
+ * turns permission sync on and nothing outlasts its own grace: the upgrade grace can, and
+ * then the upgrade grace's notice speaks once the key is out of force. Too many people can stop sync sooner; the seat
+ * banner gives that date, and this one stays the key's, so its reminders are not sent again as people come and go. Says nothing about other keys installed;
  * `syncEndingFor` checks those.
  */
 export function syncEndingNotice(
@@ -165,13 +166,14 @@ export function syncEndingNotice(
     !IN_FORCE.has(view.status) ||
     !license?.features.includes(PERMISSION_SYNC_FEATURE) ||
     until === null ||
-    Date.parse(until) !== Date.parse(license.graceEndsAt)
+    Date.parse(until) > Date.parse(license.graceEndsAt)
   )
     return null;
-  if (daysLeftUntil(until, now) > syncEndingWarningDays(license.type))
+  const endsAt = license.graceEndsAt;
+  if (daysLeftUntil(endsAt, now) > syncEndingWarningDays(license.type))
     return null;
   return {
-    endsAt: until,
+    endsAt,
     keyType: license.type,
     keyDate: license.endDate,
     keyEnded: now.getTime() >= Date.parse(license.endDate),

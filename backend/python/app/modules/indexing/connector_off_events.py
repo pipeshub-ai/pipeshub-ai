@@ -31,7 +31,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.connector_off import ConnectorOffResult
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -194,6 +194,16 @@ def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping
     return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
 
 
+def indexing_stopped(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The event was queued before its record was stopped by hand, whatever kind of index event it is. A reindex asked
+    for later never looks like this: every one sets the record NOT_STARTED before it publishes."""
+    return (
+        record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and record.get("reason") == INDEXING_STOPPED
+        and not payload.get("vectorDbOnly")
+    )
+
+
 def auto_indexing_turned_off(
     event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any], *, held_for_manual: bool = False,
 ) -> bool:
@@ -309,6 +319,8 @@ def read_time_outcome(
     """
     if not connector_gated_event(event_type, payload):
         return ReadTimeOutcome.PASS
+    if payload.get("parseNow") is True:      # the handler also writes the outcome a parse-now reader waits for
+        return ReadTimeOutcome.PASS
     if record is None:
         # The handler acknowledges a missing record either way; settling it
         # here is kept to removed connectors, whose records are deleted with
@@ -319,6 +331,8 @@ def read_time_outcome(
     if not is_live_record(record):
         return ReadTimeOutcome.SETTLE
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
+        return ReadTimeOutcome.PASS
+    if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
         return ReadTimeOutcome.PASS
     connector_id = gating_connector_id(record)
     if connector_id is None:
@@ -527,9 +541,9 @@ class GraphConnectorOffFilter:
         hold the status the batch read saw, in one conditional statement.
 
         The filter does not hold the record's lease, so a record another
-        delivery has moved on since (IN_PROGRESS, COMPLETED) is left exactly as
-        that delivery left it. Returns the ids written; any other id goes
-        through the normal path.
+        delivery has moved on since (IN_PROGRESS, COMPLETED), or that was moved
+        to another connector, is left exactly as that write left it. Returns the
+        ids written; any other id goes through the normal path.
         """
         if not record_ids:
             return set()
@@ -537,7 +551,8 @@ class GraphConnectorOffFilter:
             (
                 record_id,
                 connector_off_updates(records[record_id]),
-                {"indexingStatus": records[record_id]["indexingStatus"]},
+                # the connector the batch judged, too: a record moved to another connector is that one's to settle
+                {field: records[record_id].get(field) for field in ("indexingStatus", "connectorId", "origin")},
             )
             for record_id in sorted(record_ids)
         ]

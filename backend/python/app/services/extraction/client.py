@@ -37,6 +37,12 @@ from app.services.base_client import (
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import current_job_trace
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
+from app.services.model_identity.errors import (
+    MODEL_ACCESS_DENIED_CODE,
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    note_remote_refusal,
+)
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import (
     LLMNotConfiguredError,
@@ -105,6 +111,7 @@ class ExtractionClient(BaseServiceClient):
         departments: list[str] | None = None,
         record_name: str = "",
         record_type: str = "",
+        record_id: str = "",
     ) -> SemanticMetadata | None:
         """Call ``POST /api/v1/extract/classify`` and return SemanticMetadata.
 
@@ -136,6 +143,7 @@ class ExtractionClient(BaseServiceClient):
             "departments": departments or [],
             "record_name": record_name,
             "record_type": record_type,
+            "record_id": record_id,
         }
         response = await self._post_for_job("/api/v1/extract/classify", payload, operation="classify", org_id=org_id)
 
@@ -154,6 +162,10 @@ class ExtractionClient(BaseServiceClient):
                 raise ExtractionContentFilteredError
             if body.get("error_code") == BUDGET_REFUSED_CODE:
                 raise ExtractionBudgetRefusedError(message=error_msg)
+            if body.get("error_code") == MODEL_ACCESS_DENIED_CODE:
+                # Refused in the service, so this stage's watcher never saw it: without it the job retries a call the
+                # key is not allowed to make.
+                note_remote_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, status=403))
             raise ExtractionClientError(message=error_msg)
 
         classification_dict = body.get("classification")
@@ -261,6 +273,7 @@ class ExtractionClient(BaseServiceClient):
         tz: str = "UTC",
         enabled_kinds: list[str] | None = None,
         budgets: dict | None = None,
+        record_id: str = "",
     ):
         """Call ``POST /api/v1/extract/entities``. Read timeout covers the agent wall clock."""
         from app.modules.named_entities.domain.models import (
@@ -273,6 +286,7 @@ class ExtractionClient(BaseServiceClient):
             "org_id": org_id,
             "record_name": record_name,
             "record_type": record_type,
+            "record_id": record_id,
             "reference_time_ms": reference_time_ms,
             "tz": tz,
             "enabled_kinds": enabled_kinds or [],

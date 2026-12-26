@@ -93,7 +93,7 @@ export class StorageValidationError extends StorageError {
  */
 export class StorageUrlParseError extends StorageValidationError {
   constructor(message: string, metadata?: ErrorMetadata) {
-    super(message, metadata, 'STORAGE_URL_UNPARSEABLE');
+    super(message, metadata, 'URL_UNPARSEABLE'); // StorageError adds the STORAGE_ prefix
   }
 }
 

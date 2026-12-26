@@ -165,9 +165,7 @@ class _LicenceConfig(InMemoryConfigService):
 
 
 def _licence(proc: DataSourceEntitiesProcessor, value: object) -> None:
-    """The licence the Node backend publishes. A new config service each time, so the answer cached for the old one
-    (``permission_sync_licensed``) is not reused: the change is seen at once, as it is once the cache has aged. The
-    store's other values carry over, as they do in the product's store."""
+    """The licence the Node backend publishes, on a store that keeps its other values."""
     proc._reads_licence = True
     proc.config_service = _LicenceConfig(value, getattr(proc.config_service, "values", None))
 
@@ -177,7 +175,7 @@ UNLICENSED = {"allowed": False}
 
 
 def _restart(sync: _Sync, licence: object) -> None:
-    """A new process: a fresh processor (nothing remembered in memory) on the same store."""
+    """A new process: a fresh processor on the same store."""
     proc = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, sync.graph), _LicenceConfig(None, sync.processor.config_service.values))
     proc.org_id = sync.org_id
     proc.messaging_producer = sync.processor.messaging_producer
@@ -670,13 +668,15 @@ async def test_a_grant_written_outside_a_run_on_a_limited_connector_admits_nobod
 async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_generation_and_refresh(
     sync: _Sync, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``ACL_SCOPE_FIELDS`` on: each write of the limit bumps the connector's structure generation in its own
+    """Scope fields on (the default): each write of the limit bumps the connector's structure generation in its own
     transaction (stamps computed before it are stale), then marks the knowledge-hub stamps changed and drops the
-    search cache's access lists."""
+    search cache's access lists. A graph store with no stamp graph (PostgreSQL) computes no stamp, so its writes keep
+    no generation: the refreshes still run there."""
     from app.config.constants.arangodb import AccessLimit, PermissionModel
+    from app.services.permissions.mode import graph_serves_scope_fields
     from app.services.permissions.structure_generation import structure_generation_of
 
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     await _synced_before_the_upgrade(sync)
     marks: list[str] = []
     real_mark = sync.graph.kh_scope_mark_changed
@@ -697,7 +697,10 @@ async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_genera
         await sync.processor.clear_access_limit(sync.connector_id, PermissionModel.RECORD_LEVEL)
         lifted = structure_generation_of(await _app_doc(sync))
 
-    assert before is not None and limited == before + 1 and lifted == limited + 1, (before, limited, lifted)
+    if graph_serves_scope_fields(sync.graph):
+        assert before is not None and limited == before + 1 and lifted == limited + 1, (before, limited, lifted)
+    else:
+        assert before == limited == lifted, (before, limited, lifted)
     assert marks == [sync.connector_id, sync.connector_id]
     assert drops.await_count == 2
     assert await _readable(sync, sync.bob) == set(NAMES), "lifted: the stored grants decide again"

@@ -103,6 +103,9 @@ export function prepareDragData(
   return data;
 }
 
+/** Drag payload field of a searched group: the payloads of the rows it shows, as JSON. */
+export const PALETTE_GROUP_ROWS = 'paletteGroupRows';
+
 export function createToolGroupDragData(
   tools: NodeTemplate[],
   instance: Connector,

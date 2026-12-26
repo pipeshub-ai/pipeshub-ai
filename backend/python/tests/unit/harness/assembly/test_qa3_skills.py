@@ -18,7 +18,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
-from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+from app.agents.agent_loop.skills.graph_store import (
+    GraphSkillStore,
+    ShareTarget,
+    SkillRole,
+    SkillShare,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
@@ -81,7 +86,7 @@ class Rig:
             return '{"id": "J-1"}'
 
         w.replace_tool(monkeypatch, w.FakeJira, "create_issue", create_issue)
-        services, skills = w.Services(w.agent_doc(createdBy=AUTHOR)), FakeGraphProvider()
+        services, skills = w.Services(w.agent_doc(createdBy=AUTHOR, skills=[{"name": SKILL}])), FakeGraphProvider()
         services.config.put(
             PLATFORM_SETTINGS_KEY, {"featureFlags": {**RIG_PLATFORM_FLAGS, "ENABLE_MCP": True, "ENABLE_SKILLS": True}}
         )
@@ -129,15 +134,25 @@ class Rig:
                 [{"from_id": w.AGENT, "to_id": f"{w.ORG}_{SKILL}"}], CollectionNames.AGENT_HAS_SKILL.value
             )
 
+    async def pin_without_an_assignment(self, name: str, *, written_by: str, shares: list[SkillShare] | None = None) -> None:
+        """The run of an agent that assigns no skill, pinned to ``name``, which ``written_by`` wrote."""
+        self.services.agent["skills"] = []
+        await self.narrow("unassign")
+        store = GraphSkillStore(self.skills, w.ORG, written_by)  # type: ignore[arg-type]
+        _ = await store.create_skill(name, skill_md(name, "Follow the asker's own steps."))
+        if shares:
+            _ = await store.share(name, shares)
+        self.spec = await self._pin(name)
+
     def author(self) -> GraphSkillStore:
         """The agent's editor, who shares the skill by assigning it: the person running the agent is someone else,
         so unassigning withdraws it (their own skill an agent stops assigning is offered to them again, ADR-SKL-01)."""
         return GraphSkillStore(self.skills, w.ORG, AUTHOR)  # type: ignore[arg-type]
 
-    async def _pin(self) -> RunSpec:
-        digest = await GraphSkillSource(self.skills).content_digest(w.ORG, SkillRef(SKILL))  # type: ignore[arg-type]
-        raw = dump_contract(w.pinned_spec(tool_ids=[JIRA_SEARCH, JIRA_CREATE, MCP_PRS], mcp=[w.MCP], skills=[SKILL]))
-        raw["extensions"]["x.pipeshub"]["skills"] = [{"name": SKILL, "bundleDigest": digest}]
+    async def _pin(self, name: str = SKILL) -> RunSpec:
+        digest = await GraphSkillSource(self.skills).content_digest(w.ORG, SkillRef(name))  # type: ignore[arg-type]
+        raw = dump_contract(w.pinned_spec(tool_ids=[JIRA_SEARCH, JIRA_CREATE, MCP_PRS], mcp=[w.MCP], skills=[name]))
+        raw["extensions"]["x.pipeshub"]["skills"] = [{"name": name, "bundleDigest": digest}]
         return validate_contract(RunSpec, raw)
 
     async def claim(self) -> AssembledRuntime:
@@ -340,3 +355,54 @@ async def test_skp1_engine_a_withdrawn_grant_stops_the_skill_at_the_next_attempt
     with pytest.raises(CapabilityLost) as lost:
         _ = await EngineRig(rig.services, rig.spec).attempt()
     assert lost.value.changed == (f"skill:{SKILL}",)
+
+
+# The person who runs the agent (``w.Services``), by the graph key a skill they write is stamped with.
+ASKER = "ukey-1"
+
+
+async def test_the_asker_s_own_skill_runs_with_somebody_else_s_agent_that_assigns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent's owner cannot see it, and need not: the asker's own access decides."""
+    rig = await Rig.admitted(monkeypatch)
+    await rig.pin_without_an_assignment("my-steps", written_by=ASKER)
+
+    runtime = await rig.claim()
+
+    assert "Follow the asker's own steps." in await _call(runtime, "load_skill", name="my-steps")
+
+
+async def test_a_skill_shared_with_the_asker_runs_with_somebody_else_s_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = await Rig.admitted(monkeypatch)
+    shares = [SkillShare(ShareTarget.USER, ASKER, SkillRole.VIEWER)]
+    await rig.pin_without_an_assignment("shared-steps", written_by="colleague", shares=shares)
+
+    assert "Follow the asker's own steps." in await _call(await rig.claim(), "load_skill", name="shared-steps")
+
+
+@pytest.mark.parametrize("writer", ["colleague", AUTHOR])
+async def test_a_private_skill_of_another_person_is_still_refused(monkeypatch: pytest.MonkeyPatch, writer: str) -> None:
+    """Pinned or not, neither a colleague's nor the agent owner's private skill is the asker's."""
+    rig = await Rig.admitted(monkeypatch)
+    await rig.pin_without_an_assignment("private-steps", written_by=writer)
+
+    with pytest.raises(CapabilityLost) as lost:
+        _ = await rig.claim()
+
+    assert lost.value.missing == ("skill:private-steps",)
+
+
+@pytest.mark.parametrize("writer", ["colleague", ASKER])
+async def test_an_assigned_skill_the_agent_s_owner_cannot_see_is_still_refused(
+    monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    rig = await Rig.admitted(monkeypatch)
+    await rig.pin_without_an_assignment("not-the-owners", written_by=writer)
+    rig.services.agent["skills"] = [{"name": "not-the-owners"}]
+    _ = await rig.skills.batch_create_edges(
+        [{"from_id": w.AGENT, "to_id": f"{w.ORG}_not-the-owners"}], CollectionNames.AGENT_HAS_SKILL.value
+    )
+
+    with pytest.raises(CapabilityLost) as lost:
+        _ = await rig.claim()
+
+    assert lost.value.missing == ("skill:not-the-owners",)

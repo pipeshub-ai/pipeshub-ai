@@ -4,8 +4,12 @@ import type {
   PartRegistration,
   PartRow,
 } from '../domain/memory-parts';
-import { holderCurrent } from '../domain/memory-parts';
-import type { PartRegistry, StoredHolder } from '../ports/part-registry';
+import { holderCurrent, partitionKeyOf } from '../domain/memory-parts';
+import type {
+  PartChangeMarks,
+  PartRegistry,
+  StoredHolder,
+} from '../ports/part-registry';
 
 const k = (...parts: string[]): string => parts.join('\u0000');
 
@@ -20,13 +24,27 @@ export class InMemoryPartRegistry implements PartRegistry {
     StoredHolder & { orgId: string }
   >();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly marks?: PartChangeMarks,
+  ) {}
+
+  private async mark(
+    orgId: string,
+    before: readonly StoredHolder[],
+    after: readonly StoredHolder[],
+  ): Promise<void> {
+    if (before.length + after.length > 0)
+      await this.marks?.changed(orgId, before, after);
+  }
 
   async putHolders(
     orgId: string,
     items: readonly PartRegistration[],
     _known?: readonly StoredHolder[],
   ): Promise<void> {
+    const before: StoredHolder[] = [];
+    const after: StoredHolder[] = [];
     for (const { part, holder } of items) {
       const hk = k(orgId, holder.sessionId, holder.messageId);
       const stored = this.holders.get(hk);
@@ -44,10 +62,13 @@ export class InMemoryPartRegistry implements PartRegistry {
         });
       }
       this.holders.set(hk, { ...holder, contentKey: part.contentKey, orgId });
+      if (stored !== undefined) before.push(stored);
+      after.push({ ...holder, contentKey: part.contentKey });
       if (stored !== undefined && stored.contentKey !== part.contentKey) {
         this.dropIfEmpty(orgId, stored.contentKey);
       }
     }
+    await this.mark(orgId, before, after);
   }
 
   async removeHolders(
@@ -57,16 +78,17 @@ export class InMemoryPartRegistry implements PartRegistry {
   ): Promise<number> {
     const only = messageIds === undefined ? null : new Set(messageIds);
     const left = new Set<string>();
-    let n = 0;
+    const removed: StoredHolder[] = [];
     for (const [hk, h] of this.holders) {
       if (h.orgId !== orgId || h.sessionId !== sessionId) continue;
       if (only !== null && !only.has(h.messageId)) continue;
       this.holders.delete(hk);
       left.add(h.contentKey);
-      n += 1;
+      removed.push(h);
     }
     for (const key of left) this.dropIfEmpty(orgId, key);
-    return n;
+    await this.mark(orgId, removed, []);
+    return removed.length;
   }
 
   async setSessionState(
@@ -79,6 +101,8 @@ export class InMemoryPartRegistry implements PartRegistry {
     },
   ): Promise<number> {
     let n = 0;
+    const before: StoredHolder[] = [];
+    const after: StoredHolder[] = [];
     for (const h of this.holders.values()) {
       if (h.orgId !== orgId || h.sessionId !== sessionId) continue;
       if (
@@ -87,9 +111,12 @@ export class InMemoryPartRegistry implements PartRegistry {
         h.agentKey === state.agentKey
       )
         continue;
+      before.push({ ...h });
       Object.assign(h, state);
+      after.push({ ...h });
       n += 1;
     }
+    await this.mark(orgId, before, after);
     return n;
   }
 
@@ -162,6 +189,41 @@ export class InMemoryPartRegistry implements PartRegistry {
 
   async ping(): Promise<void> {}
 
+  async contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    return [...this.parts.values()]
+      .filter(
+        (p) =>
+          p.orgId === orgId &&
+          p.partitionKey === partitionKey &&
+          (after === null || p.contentKey > after),
+      )
+      .map((p) => p.contentKey)
+      .sort()
+      .slice(0, Math.max(limit, 1));
+  }
+
+  async partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    return [
+      ...new Set(
+        [...this.parts.values()]
+          .filter((p) => p.orgId === orgId)
+          .map((p) => p.partitionKey),
+      ),
+    ]
+      .filter((key) => after === null || key > after)
+      .sort()
+      .slice(0, Math.max(limit, 1));
+  }
+
   async orgs(): Promise<string[]> {
     return [
       ...new Set([
@@ -200,7 +262,9 @@ export class InMemoryPartRegistry implements PartRegistry {
   }
 
   async eraseAuthor(orgId: string, authorId: string): Promise<number> {
-    return this.erase(orgId, (p) => p.authorId === authorId);
+    const n = this.erase(orgId, (p) => p.authorId === authorId);
+    await this.marks?.erased(orgId, partitionKeyOf(authorId));
+    return n;
   }
 
   async eraseOrg(orgId: string): Promise<number> {

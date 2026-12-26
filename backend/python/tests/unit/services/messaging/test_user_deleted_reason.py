@@ -128,10 +128,18 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     svc._schedule_connector_link = MagicMock()
     assert await svc._handle_user_added(_event(restored=True)) is True
     assert give_back.await_args.args[2:] == ("org-1", "u1", "uk")
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": None, "projects_to_follow": False}
     assert order == ["give_back", "default_kb"]
     # Any other add of a known user (a rename, an invite resent) reads no record.
     assert await svc._handle_user_added(_event()) is True
     give_back.assert_awaited_once()
+    projects = [{"id": "kb-1", "heirRole": "WRITER"}, {"id": "kb-2", "heirRole": None}]
+    assert await svc._handle_user_added(_event(restored=True, heirUserId="admin1", returnedCollections=projects)) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": "admin1", "returned": {"kb-1": "WRITER", "kb-2": None}, "projects_to_follow": False}
+    assert await svc._handle_user_added(_event(restored=True, returnedCollections=[])) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}, "projects_to_follow": False}
+    assert await svc._handle_user_added(_event(restored=True, projectsToFollow=True)) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": None, "projects_to_follow": True}
 
 
 @pytest.mark.parametrize(("kind", "deletes"), [("service", 1), ("human", 0)])
@@ -167,15 +175,15 @@ async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) 
     assert await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False)) is True
     args, kwargs = purge.await_args
     assert args[1:] == ("org-1", "u1", "uk", "admin1")
-    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False, "requested_at": None}
+    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False, "requested_at": None, "passed_on_chats": None}
     await svc.process_event("userPurged", _event(heirUserId=None, deletedAt=1))
     assert purge.await_args.kwargs == {
-        "dry_run": True, "connector_deletes": [], "delete_data": False, "requested_at": None,
+        "dry_run": True, "connector_deletes": [], "delete_data": False, "requested_at": None, "passed_on_chats": None,
     }
     # The connectors an earlier answer listed as deleting come back with the next request.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, connectorDeletes=["c-1"]))
     assert purge.await_args.kwargs == {
-        "dry_run": False, "connector_deletes": ["c-1"], "delete_data": False, "requested_at": None,
+        "dry_run": False, "connector_deletes": ["c-1"], "delete_data": False, "requested_at": None, "passed_on_chats": None,
     }
     # The admin's choice at the delete reaches the purge, with a way to delete knowledge bases.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, deleteData=True))
@@ -183,6 +191,10 @@ async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) 
     # The request names itself, so its answer can be told from an answer to an earlier one.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, requestedAt=1766))
     assert purge.await_args.kwargs["requested_at"] == 1766
+    # The chats that are someone else's now; an empty list says there are none, no list that it is not known.
+    for chats in (["c-1"], []):
+        await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, passedOnChats=chats))
+        assert purge.await_args.kwargs["passed_on_chats"] == chats
     for odd in ("1766", 17.5, True):
         await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, requestedAt=odd))
         assert purge.await_args.kwargs["requested_at"] is None

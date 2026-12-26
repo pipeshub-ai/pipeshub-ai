@@ -36,6 +36,7 @@ WRITERS = {"set_payload", "update_payloads_by_ids", "update_payload_by_ids", "ov
 NO_BUMP_NEEDED = {
     "app/modules/transformers/entity_vectorstore.py": "entity points carry no record virtual record id (their payloads are entity facets)",
     "app/services/vector_db/interface/vector_db.py": "the interface's own default that forwards to a store; its callers are listed here",
+    "app/modules/memory_index/index.py": "memory points carry no record virtual record id or membership arrays (only metadata.scope, a memory field)",
 }
 #: Single payload writes (file, enclosing function, writer method, the payload as written) that need no bump, with why. Narrower than a file: any other write
 #: in the same file, or this one with another payload, fails the walk.
@@ -436,6 +437,7 @@ UPSERT_SITES = {
     ("app/modules/transformers/vectorstore.py", "_move_points_to_new_ids"): "from apply",
     ("app/modules/transformers/vectorstore.py", "_store_image_points"): "from apply",
     ("app/modules/transformers/entity_vectorstore.py", "*"): "entity points carry no record virtual record id",
+    ("app/modules/memory_index/index.py", "upsert"): "memory points carry no record virtual record id",
 }
 #: The functions that open a bump scope (``_bump_unless_fresh``) before they write points under a virtual record.
 BUMP_SCOPE_ROOTS = {"apply", "index_record_summary", "index_class_units"}

@@ -156,6 +156,7 @@ class TestOutlookPersonalSharedMailboxes:
         assert "Authorize tab" in note["message"]
         refusals = [r for r in caplog.records if "Failed to get folders page 1" in r.getMessage()]
         assert [r.levelno for r in refusals if r.levelno > logging.DEBUG] == [logging.WARNING]
+        assert behaviour.end_lines(caplog) == ["Outlook Personal sync finished in part: shared mailboxes refused 1"]
 
     async def test_every_refused_mailbox_is_named_however_many_there_are(self, personal) -> None:
         refused = [f"box{n:02d}@contoso.com" for n in range(12)]

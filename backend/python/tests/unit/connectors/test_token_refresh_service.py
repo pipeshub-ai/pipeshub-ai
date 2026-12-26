@@ -53,6 +53,9 @@ def mock_graph_provider() -> MagicMock:
     """Mock IGraphDBProvider with async update_node."""
     provider = MagicMock()
     provider.update_node = AsyncMock(return_value=True)
+    # The switch-off: the revoked mark, then the switch-off while the mark is stored (test_connector_records_when_off.py)
+    provider.update_node_fields_if_match = AsyncMock(return_value=True)
+    provider.update_node_fields_if = AsyncMock(return_value=True)
     # A live connector: a refresh is not saved for a deleted or deleting one (test_token_refresh_connector_gone.py).
     provider.get_document = AsyncMock(return_value={"_key": "conn-123"})
     return provider
@@ -93,25 +96,26 @@ class TestRefreshTokenInvalidThreshold:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES - 1):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        mock_graph_provider.update_node.assert_not_awaited()
+        mock_graph_provider.update_node_fields_if.assert_not_awaited()
         assert service._invalid_refresh_failures[CONNECTOR_ID] == MAX_REFRESH_TOKEN_INVALID_FAILURES - 1
 
         await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        mock_graph_provider.update_node.assert_awaited_once()
-        key, collection, updates = mock_graph_provider.update_node.await_args.args
+        # The switch-off under the mark, then (no event bus here) isActive under the same mark.
+        switch_off, direct = (call.args for call in mock_graph_provider.update_node_fields_if.await_args_list)
+        key, collection, updates, _ = switch_off
         assert key == CONNECTOR_ID
         assert collection == "apps"
-        assert updates["isAuthenticated"] is False
-        assert updates["isActive"] is False
+        assert updates["isAuthenticated"] is False and "isActive" not in updates
+        assert direct[2]["isActive"] is False and isinstance(direct[2]["switchOffNoticePendingAt"], int)
         assert CONNECTOR_ID not in service._invalid_refresh_failures
 
     @pytest.mark.asyncio
     async def test_deactivation_publishes_app_disabled_event(
         self, mock_config_service: MagicMock, mock_graph_provider: MagicMock
     ) -> None:
-        """With a producer available, deactivation reuses the appDisabled event
-        and leaves isActive to its consumer."""
+        """With a producer available, deactivation turns the connector off under
+        the mark and publishes the appDisabled event to stop its sync."""
         producer = MagicMock()
         producer.send_message = AsyncMock()
         service = TokenRefreshService(mock_config_service, mock_graph_provider, producer)
@@ -134,9 +138,10 @@ class TestRefreshTokenInvalidThreshold:
         assert payload["orgId"] == "org-1"
         assert payload["apps"] == ["confluence"]
 
-        _, _, updates = mock_graph_provider.update_node.await_args.args
-        assert updates["isAuthenticated"] is False
-        assert "isActive" not in updates
+        switch_off, turned_off = (call.args[2] for call in mock_graph_provider.update_node_fields_if.await_args_list)
+        assert switch_off["isAuthenticated"] is False and "isActive" not in switch_off
+        # Written before the event, which only stops the sync, with the marker of the notice still owed.
+        assert set(turned_off) == {"isActive", "switchOffNoticePendingAt"} and turned_off["isActive"] is False
 
     @pytest.mark.asyncio
     async def test_event_send_failure_falls_back_to_direct_disable(
@@ -156,9 +161,9 @@ class TestRefreshTokenInvalidThreshold:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        _, _, updates = mock_graph_provider.update_node.await_args.args
-        assert updates["isAuthenticated"] is False
-        assert updates["isActive"] is False
+        switch_off, direct = (call.args[2] for call in mock_graph_provider.update_node_fields_if.await_args_list)
+        assert switch_off["isAuthenticated"] is False
+        assert direct["isActive"] is False and set(direct) == {"isActive", "switchOffNoticePendingAt"}
 
     @pytest.mark.asyncio
     async def test_scan_skips_explicitly_unauthenticated_connectors(
@@ -201,10 +206,10 @@ class TestRefreshTokenInvalidThreshold:
 
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES - 1):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
-        mock_graph_provider.update_node.assert_not_awaited()
+        mock_graph_provider.update_node_fields_if.assert_not_awaited()
 
         await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
-        mock_graph_provider.update_node.assert_awaited_once()
+        assert mock_graph_provider.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
 
 
 class TestRotatingRefreshTokenSafety:

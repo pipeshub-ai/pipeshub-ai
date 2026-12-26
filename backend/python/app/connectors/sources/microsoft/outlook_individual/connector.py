@@ -652,6 +652,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self._full_sync_incomplete = False
             self._skipped = {"shared mailboxes": 0, "folders": 0, "mails": 0}
             self._refused_mailboxes = []
+            self._changes_to_retry = 0
             self._token_renewal_failed = False
 
             # Get creator as AppUser
@@ -663,7 +664,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             for address in self._shared_mailbox_addresses():
                 await self._process_shared_mailbox(org_id, address)
 
-            self.logger.info("Outlook Personal sync completed successfully")
+            self._log_sync_end("Outlook Personal")
             await notify_sync_outcome(self, None, self._skipped, self._refused_mailboxes)
 
         except Exception as e:

@@ -80,7 +80,7 @@ class ChildRig:
 
     @classmethod
     async def with_the_owner_s_skill(cls) -> ChildRig:
-        services, skills = w.Services(w.agent_doc(createdBy=OWNER)), FakeGraphProvider()
+        services, skills = w.Services(w.agent_doc(createdBy=OWNER, skills=[{"name": SKILL["name"]}])), FakeGraphProvider()
         control = ControlPlane(services, ManualClock())
         services.config.put(PLATFORM_SETTINGS_KEY, {"featureFlags": {**RIG_PLATFORM_FLAGS, "ENABLE_SKILLS": True}})
         elsewhere = services.graph.get_document

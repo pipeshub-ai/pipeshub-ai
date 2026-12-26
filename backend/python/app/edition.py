@@ -123,6 +123,13 @@ def extra_feature_flag_safe_values() -> dict[str, dict]:
     return {}
 
 
+def extra_unencrypted_keys() -> tuple[str, ...]:
+    """Configuration keys this build stores as plain JSON beyond the shared registry's ``unencryptedKeys`` (exact unscoped
+    paths). Merged into ``app.config.secret_keys.UNENCRYPTED_KEYS``; a key the shared registry already classifies is refused
+    there. Here there are none."""
+    return ()
+
+
 def kv_key_org(key: str) -> str | None:
     """The org a key-value entry belongs to, or ``None`` for an entry of the whole install. Tools that copy or rewrite entries
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to

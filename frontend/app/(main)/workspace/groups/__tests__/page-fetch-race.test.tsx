@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -123,5 +123,66 @@ describe('Groups page — list answers arriving out of order', () => {
     });
     expect(names()).toEqual(['Crew']);
     expect(useGroupsStore.getState().isLoading).toBe(false);
+  });
+});
+
+describe('Groups page — a list that cannot be loaded', () => {
+  beforeEach(() => {
+    pending.length = 0;
+    useGroupsStore.setState({ searchQuery: '', page: 1, groups: [], totalCount: 0, error: null });
+  });
+  afterEach(() => cleanup());
+
+  it('says so with Try again, never "none", and a refresh that fails keeps the rows', async () => {
+    render(
+      <Theme>
+        <GroupsPage />
+      </Theme>,
+    );
+    const search = (query: string) => act(async () => useGroupsStore.getState().setSearchQuery(query));
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.getByRole('alert').textContent).toContain('Try again');
+    expect(screen.queryByText(/You've not created any groups yet/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await act(async () => requestFor(undefined).resolve({ groups: [group('1', 'Alpha')], totalCount: 1 }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    await search('x');
+    await act(async () => requestFor('x').reject(new Error('down')));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    await search('');
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    // Access taken away: the rows go, and a later failure does not bring them back.
+    for (const failure of [{ type: 'AUTHORIZATION_ERROR', message: 'No access', statusCode: 403 }, new Error('down')]) {
+      await search('x');
+      await act(async () => requestFor('x').reject(new Error('down')));
+      await search('');
+      await act(async () => requestFor(undefined).reject(failure));
+      expect(screen.getByRole('alert')).toBeTruthy();
+      expect(screen.queryByText('Alpha')).toBeNull();
+    }
+  });
+
+  it('with nothing in it still says there are none', async () => {
+    render(
+      <Theme>
+        <GroupsPage />
+      </Theme>,
+    );
+    await act(async () => requestFor(undefined).resolve({ groups: [], totalCount: 0 }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/You've not created any groups yet/)).toBeTruthy();
+
+    // Nothing is on screen to keep, so reading it again and failing is said, with Try again.
+    await act(async () => useGroupsStore.getState().setSearchQuery('x'));
+    await act(async () => requestFor('x').reject(new Error('down')));
+    await act(async () => useGroupsStore.getState().setSearchQuery(''));
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 });

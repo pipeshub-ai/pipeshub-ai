@@ -33,6 +33,13 @@ from app.services.vector_db.strategies.per_connector_type import (
 from tests.support.vector_db import make_manifest_store
 
 
+@pytest.fixture(autouse=True)
+def _scope_fields_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Written for the membership arrays and the base index set alone; scope fields (on by default) add a scope write per sync and their
+    # own indexes, covered in tests/permissions and test_scope_fields_*.
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
+
+
 async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
     """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
 

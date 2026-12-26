@@ -38,7 +38,7 @@ function seed(): InMemoryChatStore {
 
 type Row = { title: string; nextSeq?: number }
 
-async function rows(user: Types.ObjectId, env: ListScopeEnv): Promise<Row[]> {
+async function rows(user: Types.ObjectId, env: ListScopeEnv, kind: 'any' | 'chat' = 'any'): Promise<Row[]> {
   const res = new FakeSSEResponse()
   const req = {
     headers: {},
@@ -47,7 +47,7 @@ async function rows(user: Types.ObjectId, env: ListScopeEnv): Promise<Row[]> {
     body: {},
     user: { userId: String(user), orgId: String(ORG) },
   }
-  const handler = withListScope(getProjectConversations(appConfig) as Handler, 'any', {}, env)
+  const handler = withListScope(getProjectConversations(appConfig) as Handler, kind, {}, env)
   await handler(req as never, res as never, sinon.stub() as never)
   return (res.jsonBody as { conversations: Row[] }).conversations
 }
@@ -102,6 +102,16 @@ describe('project conversation list uses the shared list policy for both kinds',
     it('a direct recipient also sees the rows shared with them', async () => {
       expect(await list(READER, env())).to.deep.equal(['agent shared', 'agent visible', 'shared', 'visible'])
     })
+  })
+
+  // `chat` is the kind the route asks for (project.routes.test.ts).
+  it('no row of the project list is an agent chat or names an agent', async () => {
+    for (const user of [OWNER, MEMBER, READER]) {
+      const listed = await rows(user, env(), 'chat')
+      expect(listed.length).to.be.greaterThan(0)
+      for (const row of listed) expect(row).to.not.have.property('agentKey')
+      expect(listed.some((row) => row.title.startsWith('agent'))).to.equal(false)
+    }
   })
 
   describe('who a chat is shared with is its owner\'s business', () => {
