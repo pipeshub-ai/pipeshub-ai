@@ -354,8 +354,13 @@ class SearchToolsTool(Tool):
                     continue
                 matches.append(match)
             names = [m["name"] for m in matches]
-            schemas = {schema.name: schema.input_schema for schema in self._registry.schemas(names)}
-            matches = [{**m, "inputSchema": schemas[m["name"]]} for m in matches if m["name"] in schemas]
+            schemas = {schema.name: schema for schema in self._registry.schemas(names)}
+            # The whole description, as fetch_tools gives it: a tool found here is called without another look, and
+            # what the tool can't do is often said after its first line.
+            matches = [
+                {**m, "description": schemas[m["name"]].description, "inputSchema": schemas[m["name"]].input_schema}
+                for m in matches if m["name"] in schemas
+            ]
             content = {**result.data, "matches": matches}
             note = how_to_call(self._registry, grant) if matches else None
             if note:
