@@ -155,6 +155,13 @@ async def test_unreadable_delegates_keep_the_stored_access_and_fail_the_run(
     assert _audience(ws) == {(HELPDESK, PermissionType.OWNER), (ALICE, PermissionType.READ)}
     assert not (await ws.connector_()).full_sync_coverage().complete  # a full sync removes nothing
 
+    ws.http.clear_faults()
+    ws.gmail.mailboxes[HELPDESK].delegates = {BOB: "accepted"}
+    await ws.sync()
+
+    assert _audience(ws) == {(HELPDESK, PermissionType.OWNER), (BOB, PermissionType.READ)}
+    assert (await ws.connector_()).full_sync_coverage().complete
+
 
 @pytest.mark.parametrize(("status", "reason"), [(400, "failedPrecondition"), (403, "forbidden")])
 async def test_where_google_refuses_to_list_the_delegates_only_the_owner_reads(ws: Harness, status: int, reason: str) -> None:  # noqa: F811
