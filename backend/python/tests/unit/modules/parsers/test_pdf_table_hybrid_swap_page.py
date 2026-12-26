@@ -291,7 +291,8 @@ def test_a_word_in_two_overlapping_blocks_goes_to_the_smaller_one_when_asked() -
     assert count(own) == 40 + 15
 
 
-def test_hybrid_pages_do_not_emit_a_margin_word_twice(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_a_hybrid_page_with_no_model_grid_reads_its_margin_words_as_evidence_does(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    # the box holds no table, so nothing is swapped in: word ownership, and so the page, is the evidence page's
     def draw(c) -> None:
         c.setFont("Helvetica", 10)
         for r in range(30):
@@ -314,8 +315,7 @@ def test_hybrid_pages_do_not_emit_a_margin_word_twice(monkeypatch: pytest.Monkey
     client = FakeModelClient()
     monkeypatch.setattr(emit.TableEmitter, "__init__", lambda self, c, p, **kw: real(self, c, p, **dict(kw, client=client)))
     hy = word_counter(parse_pdf_layout(pdf, None, cfg()))
-    assert sum((ev - hy).values()) > 0, "the page must show the doubling in the evidence output"
-    assert not (hy - ev) and sum(hy.values()) < sum(ev.values())
+    assert hy == ev
 
 
 def test_a_page_sent_back_to_the_evidence_result_gives_words_to_text_blocks_as_evidence_does(monkeypatch: pytest.MonkeyPatch) -> None:
