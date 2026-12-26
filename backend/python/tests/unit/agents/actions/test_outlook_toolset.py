@@ -40,6 +40,11 @@ from app.agents.actions.microsoft.outlook.outlook import (
     _serialize_graph_obj,
     _status_label,
 )
+from app.sources.external.microsoft.outlook.outlook import (
+    OutlookCalendarContactsDataSource,
+    _dict_to_message,
+    _dict_to_recipient,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +63,8 @@ def _mock_graph_response(*, success=True, data=None, error=None):
 def _build_outlook(client_methods: dict | None = None, state: dict | None = None) -> Outlook:
     """Instantiate Outlook with a stubbed data-source client."""
     ol = Outlook.__new__(Outlook)
-    client = MagicMock()
+    # ``spec_set``: a tool that calls a method the data source does not have fails here, as it does live.
+    client = MagicMock(spec_set=OutlookCalendarContactsDataSource)
     for name, value in (client_methods or {}).items():
         setattr(client, name, value)
     ol.client = client
@@ -541,32 +547,110 @@ class TestSendEmail:
         assert err["error"] == "boom"
 
 
+ME, ANA, CY = "me@corp.example", "ana@corp.example", "cy@corp.example"
+
+
+def _replying(*, to: list[str], cc: list[str] | None = None, **methods) -> Outlook:
+    """Outlook, signed in as ``ME``, whose reply drafts Microsoft addresses to ``to`` and ``cc``."""
+    def people(addresses: list[str]) -> list[dict]:
+        return [{"emailAddress": {"address": address}} for address in addresses]
+
+    draft = _mock_graph_response(data={
+        "id": "DRAFT", "from": people([ME])[0], "toRecipients": people(to), "ccRecipients": people(cc or []),
+    })
+    return _build_outlook({
+        "me_messages_message_create_reply": AsyncMock(return_value=draft),
+        "me_messages_message_create_reply_all": AsyncMock(return_value=draft),
+        "me_messages_message_send": AsyncMock(return_value=_mock_graph_response()),
+        "me_delete_messages": AsyncMock(return_value=_mock_graph_response()),
+        **methods,
+    })
+
+
+def _assert_draft_dropped(ol: Outlook) -> None:
+    ol.client.me_messages_message_send.assert_not_awaited()
+    ol.client.me_delete_messages.assert_awaited_once_with(message_id="DRAFT")
+
+
 class TestReplyTools:
-    @pytest.mark.asyncio
-    async def test_reply_to_message_success(self):
-        ol = _build_outlook({
-            "me_messages_message_reply": AsyncMock(
-                return_value=_mock_graph_response(success=True),
-            ),
-        })
-        parsed = _ok_tuple(await ol.reply_to_message("MSG1", "Thanks"))
-        assert "Reply sent" in parsed["message"]
+    """A reply states who it goes to, so the approval card can show it, and is held to that before it is sent."""
 
     @pytest.mark.asyncio
-    async def test_reply_all_success_and_failure(self):
-        ol = _build_outlook({
-            "me_messages_message_reply_all": AsyncMock(
-                return_value=_mock_graph_response(success=True),
-            ),
-        })
-        parsed = _ok_tuple(await ol.reply_all_to_message("MSG1", "Hi all"))
-        assert "Reply-all sent" in parsed["message"]
-
-        ol.client.me_messages_message_reply_all = AsyncMock(
-            return_value=_mock_graph_response(success=False, error="nope"),
+    async def test_a_reply_is_sent_to_the_stated_person(self) -> None:
+        ol = _replying(to=["Ana@corp.example"])
+        parsed = _ok_tuple(await ol.reply_to_message("MSG1", "Thanks", [" ana@Corp.example"]))
+        assert parsed == {
+            "message": "Reply sent successfully", "from": ME, "recipients": {"to": ["Ana@corp.example"], "cc": []},
+        }
+        ol.client.me_messages_message_create_reply.assert_awaited_once_with(
+            message_id="MSG1", request_body={"comment": "Thanks"},
         )
-        err = _err_tuple(await ol.reply_all_to_message("MSG1", "Hi all"))
-        assert "nope" in err["error"]
+        ol.client.me_messages_message_send.assert_awaited_once_with(message_id="DRAFT")
+        ol.client.me_delete_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stated", [[CY, ANA], [ANA, CY, ME]])
+    async def test_a_reply_to_all_is_sent_to_everyone_stated(self, stated) -> None:
+        ol = _replying(to=[ANA], cc=[CY])
+        parsed = _ok_tuple(await ol.reply_all_to_message("MSG1", "Hi all", stated))
+        assert "Reply-all sent" in parsed["message"]
+        assert parsed["recipients"] == {"to": [ANA], "cc": [CY]}
+        ol.client.me_messages_message_create_reply_all.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stated", [None, [], [ANA], [ANA, CY, "eve@elsewhere.example"]])
+    async def test_a_reply_that_goes_to_others_than_stated_is_not_sent(self, stated) -> None:
+        ol = _replying(to=[ANA], cc=[CY])
+        err = _err_tuple(await ol.reply_all_to_message("MSG1", "Hi all", stated))
+        assert f"{ANA}, {CY}" in err["error"]
+        _assert_draft_dropped(ol)
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_only_goes_back_to_its_sender_is_not_sent(self) -> None:
+        """Asked to answer "as the shared mailbox", the assistant replied to the person's own sent mail: from them, to
+        them, and reported as done."""
+        ol = _replying(to=["Me@corp.example"])
+        err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ME]))
+        assert ME in err["error"]
+        assert "shared mailbox" in err["error"]
+        _assert_draft_dropped(ol)
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_fails_to_send_leaves_no_draft(self) -> None:
+        ol = _replying(to=[ANA], me_messages_message_send=AsyncMock(
+            return_value=_mock_graph_response(success=False, error="throttled"),
+        ))
+        err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA]))
+        assert "throttled" in err["error"]
+        ol.client.me_delete_messages.assert_awaited_once_with(message_id="DRAFT")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("tool", "action", "body_type"), [
+        ("reply_to_message", "create_reply", "CreateReplyPostRequestBody"),
+        ("reply_all_to_message", "create_reply_all", "CreateReplyAllPostRequestBody"),
+    ])
+    async def test_through_the_real_data_source(self, tool, action, body_type, caplog) -> None:
+        """Only the requests are faked: Graph's own message and body types, and a send and a delete that answer
+        nothing when they worked."""
+        draft = _dict_to_message({"toRecipients": [{"emailAddress": {"address": ANA}}]})
+        draft.id, draft.from_ = "DRAFT", _dict_to_recipient({"emailAddress": {"address": ME}})
+        ol = _build_outlook()
+        ol.client = OutlookCalendarContactsDataSource.__new__(OutlookCalendarContactsDataSource)
+        ol.client.client = graph = MagicMock()
+        message = graph.me.messages.by_message_id.return_value
+        create = getattr(message, action).post = AsyncMock(return_value=draft)
+        message.send.post, message.delete = AsyncMock(return_value=None), AsyncMock(return_value=None)
+
+        parsed = _ok_tuple(await getattr(ol, tool)("MSG1", "Thanks", [ANA]))
+        assert (parsed["from"], parsed["recipients"]) == (ME, {"to": [ANA], "cc": []})
+        body = create.await_args.kwargs["body"]
+        assert (type(body).__name__, body.comment) == (body_type, "Thanks")
+        message.delete.assert_not_awaited()
+
+        _err_tuple(await getattr(ol, tool)("MSG1", "Thanks", [CY]))
+        message.send.post.assert_awaited_once()
+        message.delete.assert_awaited_once()
+        assert not caplog.records
 
     @pytest.mark.asyncio
     async def test_forward_with_comment(self):
@@ -579,6 +663,32 @@ class TestReplyTools:
             "MSG1", ["fwd@x.com"], comment="FYI",
         ))
         assert "forwarded" in parsed["message"].lower()
+
+
+class TestWhoseAccount:
+    """Every call goes to the signed-in person's own account, and the assistant has to know it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("tool", "call", "arguments"), [
+        ("search_messages", "me_list_messages", {}),
+        ("get_mail_folders", "me_list_mail_folders", {}),
+        ("get_calendar_events", "me_calendar_list_calendar_view", {"start_datetime": "2026-05-01", "end_datetime": "2026-05-02"}),
+        ("search_calendar_events", "me_search_events", {"search": "standup"}),
+        ("get_recurring_events", "me_calendar_list_calendar_view", {}),
+        ("get_recurring_events_ending", "me_list_series_master_events", {"end_before": "2100-01-01T00:00:00Z"}),
+    ])
+    async def test_what_is_found_says_whose_it_is(self, tool, call, arguments) -> None:
+        """Asked for the newest mail of a shared mailbox, the assistant gave the person's own newest mail."""
+        ol = _build_outlook({call: AsyncMock(return_value=_mock_graph_response(data={"value": []}))})
+        parsed = _ok_tuple(await getattr(ol, tool)(**arguments))
+        assert parsed["count"] == 0
+        assert "not a shared mailbox" in parsed["read_from"]
+
+    @pytest.mark.parametrize("tool", [
+        "send_email", "reply_to_message", "reply_all_to_message", "forward_message", "create_calendar_event",
+    ])
+    def test_a_tool_that_sends_or_creates_says_whose_account_it_uses(self, tool) -> None:
+        assert "can't open a shared mailbox" in getattr(Outlook, tool)._agent_tool_meta.description
 
 
 class TestSearchAndGetMessage:
@@ -1114,23 +1224,23 @@ class TestMailToolErrorBranches:
     @pytest.mark.asyncio
     async def test_reply_to_message_failure_and_exception(self):
         ol = _build_outlook({
-            "me_messages_message_reply": AsyncMock(
+            "me_messages_message_create_reply": AsyncMock(
                 return_value=_mock_graph_response(success=False, error="denied"),
             ),
         })
-        err = _err_tuple(await ol.reply_to_message("M1", "x"))
+        err = _err_tuple(await ol.reply_to_message("M1", "x", [ANA]))
         assert "denied" in err["error"]
 
-        ol.client.me_messages_message_reply = AsyncMock(side_effect=RuntimeError("boom"))
-        err = _err_tuple(await ol.reply_to_message("M1", "x"))
+        ol.client.me_messages_message_create_reply = AsyncMock(side_effect=RuntimeError("boom"))
+        err = _err_tuple(await ol.reply_to_message("M1", "x", [ANA]))
         assert err["error"] == "boom"
 
     @pytest.mark.asyncio
     async def test_reply_all_exception(self):
         ol = _build_outlook({
-            "me_messages_message_reply_all": AsyncMock(side_effect=RuntimeError("x")),
+            "me_messages_message_create_reply_all": AsyncMock(side_effect=RuntimeError("x")),
         })
-        err = _err_tuple(await ol.reply_all_to_message("M1", "x"))
+        err = _err_tuple(await ol.reply_all_to_message("M1", "x", [ANA]))
         assert err["error"] == "x"
 
     @pytest.mark.asyncio
@@ -1974,11 +2084,11 @@ class TestRemainingLineCoverage:
     @pytest.mark.asyncio
     async def test_reply_all_default_error_message(self):
         ol = _build_outlook({
-            "me_messages_message_reply_all": AsyncMock(
+            "me_messages_message_create_reply_all": AsyncMock(
                 return_value=_mock_graph_response(success=False, error=None),
             ),
         })
-        err = _err_tuple(await ol.reply_all_to_message("M1", "c"))
+        err = _err_tuple(await ol.reply_all_to_message("M1", "c", [ANA]))
         assert err["error"] == "Failed to send reply-all"
 
     @pytest.mark.asyncio

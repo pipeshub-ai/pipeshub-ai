@@ -13208,11 +13208,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/outlook@c.589300f869e2",
+      "ref": "toolset:pipeshub/outlook@c.4cfaae537d27",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "outlook",
-      "version": "c.589300f869e2",
+      "version": "c.4cfaae537d27",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -13520,6 +13520,15 @@
                   "required": true
                 },
                 {
+                  "name": "to_recipients",
+                  "type": "list",
+                  "description": "Who the reply goes to: the email address of the original sender, as the message gives it. The user sees it before approving, and nothing is sent if the reply would go to anyone else",
+                  "required": true,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
                   "name": "comment",
                   "type": "string",
                   "description": "Reply comment / body text",
@@ -13530,7 +13539,7 @@
             "effect": "write",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:c6e87e583ae199ab247509ddfe3467d2d7841748c3ed050e74cbec01329ae199"
+            "digest": "sha256:8e600e6b9b319536eb694bac463e0cbd39945ce233856581dab1a2ba900dc9ff"
           },
           {
             "name": "reply_all_to_message",
@@ -13544,6 +13553,15 @@
                   "required": true
                 },
                 {
+                  "name": "to_recipients",
+                  "type": "list",
+                  "description": "Everyone the reply goes to: the email addresses of the original sender and of all its To and Cc recipients, without the signed-in account. The user sees them before approving, and nothing is sent if the reply would go to anyone else",
+                  "required": true,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
                   "name": "comment",
                   "type": "string",
                   "description": "Reply-all comment / body text",
@@ -13554,7 +13572,7 @@
             "effect": "write",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:c611bd76c1102bfe73765e6906c9b9ce15e29f0218c28d7dae39e71308bec4c0"
+            "digest": "sha256:ad0b6c08b51e89b3e8da2696e6d0e969390832ee3571b66339ee1d47b55a61c4"
           },
           {
             "name": "forward_message",
@@ -14062,7 +14080,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:8945932caf2df2fcfaf332aee9a1520d70d8109d4bae7ad70a3100c21ab5cf87",
+      "descriptorSetDigest": "sha256:a68aa072326be14caa9cd52e108c1e98536abdf0694ac2d1ad922f8c5f899aec",
       "deprecated": false,
       "createdAt": 0
     },

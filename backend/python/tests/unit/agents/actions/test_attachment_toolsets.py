@@ -21,6 +21,9 @@ from app.services.record_content.models import (
     AttachmentFailure,
     ResolvedRecordContent,
 )
+from app.sources.external.microsoft.outlook.outlook import (
+    OutlookCalendarContactsDataSource,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -78,7 +81,8 @@ class TestOutlookDraftCleanup:
         from app.agents.actions.microsoft.outlook.outlook import Outlook
 
         ol = Outlook.__new__(Outlook)
-        ol.client = AsyncMock()
+        # ``spec_set``: the clean-up called a method the data source does not have, so the draft stayed.
+        ol.client = AsyncMock(spec_set=OutlookCalendarContactsDataSource)
         ol.chat_state = state or _make_state()
         return ol
 
@@ -93,7 +97,7 @@ class TestOutlookDraftCleanup:
         ol.client.me_create_messages = AsyncMock(return_value=MagicMock(
             success=True, data={"id": "draft-id"}
         ))
-        ol.client.me_messages_message_delete = AsyncMock(return_value=MagicMock(success=True))
+        ol.client.me_delete_messages = AsyncMock(return_value=MagicMock(success=True))
         ol.client.me_messages_message_send = AsyncMock()
 
         failed_result = AttachmentUploadResult(
@@ -128,7 +132,7 @@ class TestOutlookDraftCleanup:
                 attachment_record_ids=["rec1"],
             )
 
-        ol.client.me_messages_message_delete.assert_called_once_with(message_id="draft-id")
+        ol.client.me_delete_messages.assert_called_once_with(message_id="draft-id")
         assert not ok
         payload = json.loads(body)
         assert "draft deleted" in payload.get("error", "").lower()
