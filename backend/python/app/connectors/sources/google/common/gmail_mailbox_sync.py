@@ -88,6 +88,11 @@ class GmailMailboxApi:
     async def profile(self) -> dict[str, Any]:
         return await self._run("profile", lambda ds: ds.users_get_profile(userId=self._user_id))
 
+    async def delegates(self) -> list[dict[str, Any]]:
+        """The mailbox's Gmail delegates (mail delegation), each with ``delegateEmail`` and ``verificationStatus``."""
+        result = await self._run("delegates.list", lambda ds: ds.users_settings_delegates_list(userId=self._user_id))
+        return result.get("delegates") or []
+
     async def list_threads(self, page_token: str | None, q: str | None) -> dict[str, Any]:
         return await self._run("threads.list", lambda ds: ds.users_threads_list(
             userId=self._user_id, maxResults=100, pageToken=page_token, q=q))
@@ -445,12 +450,15 @@ class GmailMailboxSync:
     async def _move(self, message: dict[str, Any], thread_id: str) -> None:
         """A message that left or joined INBOX/SENT moves to that folder group, with its attachments. Its records
         are rebuilt from the message (the store returns untyped records) and saved as a metadata change, so
-        nothing is indexed again."""
+        nothing is indexed again. The message goes last: its stored folder is what says the move is done, so a move that
+        broke off is made again on the next sync."""
         await self._flush()
         records = await self._build(message, thread_id)
         async with self._writing():
-            for record, _ in records:
+            for record, grants in reversed(records):
                 await self.processor.on_record_metadata_update(record)
+                if grants:      # a metadata change writes none; a linked Drive file is closed to all without its own
+                    await self.processor.on_updated_record_permissions(record, grants)
         self.stats["moved"] += 1
 
     async def _remove_message(self, message_id: str) -> None:

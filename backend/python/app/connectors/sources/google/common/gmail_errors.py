@@ -13,7 +13,7 @@ from enum import Enum
 
 from googleapiclient.errors import HttpError
 
-_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "dailyLimitExceededUnreg"}
 _RETRY_AFTER = re.compile(r"Retry after (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)")
 
 
@@ -93,6 +93,14 @@ def classify(error: BaseException) -> GmailFailure:
                     "TransportError", "SSLError"}:
             return GmailFailure.TRANSIENT
     return GmailFailure.OTHER
+
+
+def is_refusal(error: BaseException) -> bool:
+    """Google answered the call, and would answer the same next time: the account has no Gmail or cannot sign in, or
+    a 4xx that names no rate limit, missing scope or lost sign-in."""
+    failure = classify(error)
+    return failure in {GmailFailure.MAIL_DISABLED, GmailFailure.USER_UNAVAILABLE, GmailFailure.NOT_FOUND} or (
+        failure is GmailFailure.OTHER and any(isinstance(e, HttpError) for e in _chain(error)))
 
 
 def retry_after_seconds(error: BaseException, now_s: float) -> float | None:

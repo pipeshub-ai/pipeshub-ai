@@ -619,7 +619,7 @@ class TestNotImplementedMethods:
             connector.get_signed_url(MagicMock())
 
     async def test_get_filter_options_raises(self, connector):
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(ValueError):
             await connector.get_filter_options("key")
 
     def test_handle_webhook_raises(self, connector):
@@ -791,6 +791,7 @@ class TestSyncUserGroups:
 class TestSyncRecordGroups:
     async def test_creates_inbox_sent_others(self, connector):
         user = _make_app_user()
+        connector._mailbox_delegates = AsyncMock(return_value=[])
         await connector._sync_record_groups([user])
         connector.data_entities_processor.on_new_record_groups.assert_awaited_once()
         (groups,) = connector.data_entities_processor.on_new_record_groups.await_args.args
@@ -939,6 +940,7 @@ class TestCheckAndFetchUpdatedRecord:
     async def test_no_user_with_permission(self, connector):
         record = MagicMock()
         record.external_record_id = "ext-1"
+        record.external_record_group_id = None
         record.id = "r1"
         result = await connector._check_and_fetch_updated_record("org-1", record)
         assert result is None
@@ -963,6 +965,7 @@ class TestCheckAndFetchUpdatedRecord:
 
         record = MagicMock()
         record.external_record_id = "ext-1"
+        record.external_record_group_id = None
         record.id = "r1"
         record.record_type = RecordType.MAIL
         await connector._check_and_fetch_updated_record("org-1", record)
@@ -988,6 +991,7 @@ class TestCheckAndFetchUpdatedRecord:
 
         record = MagicMock()
         record.external_record_id = "ext-1"
+        record.external_record_group_id = None
         record.id = "r1"
         record.record_type = RecordType.FILE
         await connector._check_and_fetch_updated_record("org-1", record)
@@ -1011,6 +1015,7 @@ class TestCheckAndFetchUpdatedRecord:
 
         record = MagicMock()
         record.external_record_id = "ext-1"
+        record.external_record_group_id = None
         record.id = "r1"
         record.record_type = "UNKNOWN"
         result = await connector._check_and_fetch_updated_record("org-1", record)

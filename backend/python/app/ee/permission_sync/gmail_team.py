@@ -5,14 +5,18 @@
 
 """Gmail for Workspace: reading who may see what from Google Workspace.
 
-Google groups with their members. The free connector keeps syncing every mailbox and its mail, each granted to
-the mailbox owner (structural: the mailbox is theirs, nothing is read from a sharing setting); without a licence
-key a company-wide connector reads no Google groups (the processor's licence gate).
+Google groups with their members, and each mailbox's Gmail delegates (mail delegation: the Workspace way to share
+a mailbox such as helpdesk@). The free connector keeps syncing every mailbox and its mail, each granted to the
+mailbox owner (structural: the mailbox is theirs, nothing is read from a sharing setting); without a licence key a
+company-wide connector reads no Google groups and writes no delegate grant (the processor's licence gate).
 """
 
 from typing import Dict, List, Optional
 
+from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
+from app.connectors.sources.google.common.gmail_mailbox_sync import GmailMailboxApi
 from app.models.entities import AppUser, AppUserGroup
+from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.error_class import error_text
 from app.utils.time_conversion import parse_timestamp
 
@@ -25,8 +29,31 @@ class GmailWorkspacePermissionsMixin:
         keeps every stored group and its members (``skips_permission_writes``)."""
         return await self.data_entities_processor.skips_permission_writes(self.connector_id)
 
+    async def _mailbox_delegates(self, mailbox: str, users: dict[str, str]) -> list[Permission]:
+        """READ for a mailbox's accepted Gmail delegates: a listed, active Workspace user (``users``: address to
+        Directory id) gets a user grant, a listed Google group a group grant; a pending invitation or anyone else gets
+        nothing. A failed read raises: the caller keeps the stored access. Read with or without a licence key, since it
+        also decides which mailboxes are synced; unlicensed, the processor keeps the stored grants instead of writing
+        these."""
+        api = GmailMailboxApi(lambda: self._create_user_gmail_client(mailbox), mailbox, GmailCallPolicy(self.logger))
+        groups = getattr(self, "_group_emails", set())
+        grants: dict[str, Permission] = {}
+        for delegate in await api.delegates():
+            email = (delegate.get("delegateEmail") or "").strip().lower()
+            if delegate.get("verificationStatus") != "accepted" or not email or email == mailbox.lower():
+                continue
+            if email in users:
+                # Naming the account, so the holder of a re-used address gets the grant.
+                grants[email] = Permission(
+                    email=email, external_id=users[email], type=PermissionType.READ, entity_type=EntityType.USER)
+            elif email in groups:
+                grants[email] = Permission(external_id=email, type=PermissionType.READ, entity_type=EntityType.GROUP)
+        return [grants[e] for e in sorted(grants)]
+
     async def _sync_user_groups(self) -> None:
         """Sync user groups and their members from Google Workspace Admin API."""
+        # Group addresses this run listed, so a mailbox delegated to a group can be granted to it.
+        self._group_emails: set[str] = set()
         if await self._copies_no_source_access():
             return
         try:
@@ -54,6 +81,8 @@ class GmailWorkspacePermissionsMixin:
 
                     # Process each group
                     for group in groups_data:
+                        if group.get("email"):
+                            self._group_emails.add(group["email"].lower())
                         try:
                             await self._process_group(group)
                             total_groups_processed += 1
