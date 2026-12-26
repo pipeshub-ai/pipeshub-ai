@@ -426,7 +426,10 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
       )
     ).flat();
     /** The syncs that start now, each with what is left of the view's budget but `kept`, which later ones need. */
-    const send = (syncs: ConversationPermissionSyncOptions[], kept = 0) => {
+    const send = (
+      syncs: ConversationPermissionSyncOptions[],
+      kept = 0,
+    ): Promise<unknown[]> => {
       const left =
         CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS -
         (Date.now() - opened) -
