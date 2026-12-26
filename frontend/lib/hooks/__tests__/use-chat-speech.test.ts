@@ -132,6 +132,24 @@ describe('useChatSpeechRecognition', () => {
     expect(result.current.unavailableReason).toBe('stt-not-configured');
   });
 
+  it('needs the check at once only where the button depends on it: a browser that cannot listen by itself', () => {
+    mockedConfig.mockReturnValue({ hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: null });
+    renderHook(() => useChatSpeechRecognition());
+    expect(mockedConfig).toHaveBeenLastCalledWith({ shown: false });
+
+    mockedBrowserStt.mockReturnValue({ ...makeSttResult('browser'), isSupported: false });
+    renderHook(() => useChatSpeechRecognition());
+    expect(mockedConfig).toHaveBeenLastCalledWith({ shown: true });
+  });
+
+  it('needs it at once on a phone: the first touch may be the microphone', () => {
+    mockedConfig.mockReturnValue({ hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: null });
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    renderHook(() => useChatSpeechRecognition());
+    vi.unstubAllGlobals();
+    expect(mockedConfig).toHaveBeenLastCalledWith({ shown: true });
+  });
+
   it('says the check failed, not "configure a model", when the capabilities check failed', () => {
     mockedConfig.mockReturnValue({
       hasStt: false,

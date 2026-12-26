@@ -5,9 +5,12 @@ import {
   DRAFT_MAX_COUNT,
   buildDraftKey,
   clearDraft,
+  dropUnsent,
+  keepUnsent,
   loadDraft,
   loadDraftFields,
   saveDraft,
+  takeDraft,
 } from '../composer-draft';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
 
@@ -155,6 +158,76 @@ describe('saving and loading', () => {
     saveDraft('pipeshub-chat-draft:a', text);
 
     expect(loadDraft('pipeshub-chat-draft:a')).toBe(text);
+  });
+});
+
+describe('a message that did not go', () => {
+  const KEY = 'pipeshub-chat-draft:a';
+
+  it('comes before what was typed since, once, whatever the box saves after it', () => {
+    saveDraft(KEY, 'and the ye');
+    keepUnsent(KEY, 'What was Q3 revenue?');
+    keepUnsent(KEY, 'What was Q3 revenue?');
+    // The box goes away last, and saves its own text.
+    saveDraft(KEY, 'and the year before?', { excerpt: 'the SLA is 99.9%', truncated: true });
+
+    const both = {
+      text: 'What was Q3 revenue?\nand the year before?',
+      quotedExcerpt: 'the SLA is 99.9%',
+      quotedExcerptTruncated: true,
+    };
+    expect(loadDraftFields(KEY)).toEqual(both);
+    expect(takeDraft(KEY)).toEqual(both);
+    expect(takeDraft(KEY)).toEqual(both);
+  });
+
+  it('stands after the ones kept before it, longer than a draft may be or not', () => {
+    const [first, second] = ['f'.repeat(DRAFT_MAX_CHARS + 1), 'second'];
+    keepUnsent(KEY, first);
+    keepUnsent(KEY, second);
+    saveDraft(KEY, 'typed since');
+
+    expect(loadDraft(KEY)).toBe(`${first}\n${second}\ntyped since`);
+  });
+
+  it('is the box’s own text once a box has taken it: deleted there, it is gone', () => {
+    keepUnsent(KEY, 'What was Q3 revenue?');
+    takeDraft(KEY);
+    saveDraft(KEY, 'something else');
+
+    expect(loadDraft(KEY)).toBe('something else');
+  });
+
+  it.each([
+    ['changed', 'something else'],
+    ['deleted', ''],
+  ])('is not lost when the two are longer together than a draft may be, and is gone once %s', (_how, next) => {
+    const [sent, since] = ['s'.repeat(DRAFT_MAX_CHARS - 1), 't'.repeat(DRAFT_MAX_CHARS - 1)];
+    keepUnsent(KEY, sent);
+    saveDraft(KEY, since);
+
+    expect(takeDraft(KEY).text).toBe(`${sent}\n${since}`);
+    expect(loadDraft(KEY)).toBe(`${sent}\n${since}`);
+
+    saveDraft(KEY, next);
+    expect(loadDraft(KEY)).toBe(next);
+  });
+
+  it('is dropped once it went after all; another one stays', () => {
+    keepUnsent(KEY, 'What was Q3 revenue?');
+    dropUnsent(KEY, 'And Q4?');
+    expect(loadDraft(KEY)).toBe('What was Q3 revenue?');
+
+    dropUnsent(KEY, 'What was Q3 revenue?');
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it('goes with the drafts at a deliberate sign-out, and none is kept after it', () => {
+    keepUnsent(KEY, 'What was Q3 revenue?');
+    discardAllChatDrafts();
+    keepUnsent(KEY, 'What was Q3 revenue?');
+
+    expect(window.localStorage.length).toBe(0);
   });
 });
 

@@ -894,6 +894,17 @@
       }
     },
     {
+      "code": "ACCESS_LOST",
+      "status": 403,
+      "retryable": false,
+      "group": "decision",
+      "meaning": "The person the run acts for can no longer open a record it was built on (one it read, or one an earlier answer of the conversation read), or that record was deleted, so an approval does not run the call. A check that cannot be made is a 503, never this.",
+      "nextAction": {
+        "kind": "new_conversation",
+        "text": "You no longer have access to something this action used, so it can't run. Deny it, then ask again in a new chat."
+      }
+    },
+    {
       "code": "MEMORY_NOT_FOUND",
       "status": 404,
       "retryable": false,

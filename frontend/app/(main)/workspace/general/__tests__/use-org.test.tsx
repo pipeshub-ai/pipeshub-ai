@@ -157,6 +157,17 @@ describe('org and logo cache (sidebar footer)', () => {
     expect(calls('/api/v1/org')).toBe(2);
   });
 
+  it('a failed org read is asked again by itself, for every reader on screen', async () => {
+    api.get.mockRejectedValueOnce(new Error('busy'));
+    await renderFooter();
+    expect(screen.queryByText('Acme')).toBeNull();
+
+    await settle(60_000);
+
+    expect(screen.getByText('Acme')).toBeTruthy();
+    expect(calls('/api/v1/org')).toBe(2);
+  });
+
   it('a failed logo read is not cached as "no logo": the next mount shows it', async () => {
     logo = new Blob(['logo'], { type: 'image/png' });
     api.get.mockImplementation(async (url: string) => {

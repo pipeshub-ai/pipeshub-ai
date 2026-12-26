@@ -8712,6 +8712,7 @@
     "refusedApprover": "Schválit ji může jen osoba, pro kterou tato úloha běží, nebo schvalovatel.",
     "refusedNotAllowed": "O této úloze nemůžete rozhodnout.",
     "refusedClosed": "Tato žádost už není otevřená.",
+    "refusedAccessLost": "Něco, co tato akce použila, už není přístupné, takže ji nelze spustit. Zamítněte ji a zeptejte se znovu v novém chatu.",
     "expired": "Platnost vypršela",
     "expiredDescription": "Úloha skončila dřív, než kdokoli rozhodl.",
     "noAuthority": "Rozhodnout může jen osoba, pro kterou tato úloha běží, nebo schvalovatel.",

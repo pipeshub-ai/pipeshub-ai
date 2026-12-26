@@ -620,8 +620,13 @@ async def _execute_fetch_record(
     )
     from app.agents.agent_loop.tool_adapter import _to_tool_output
     from app.harness.knowledge.caller import caller_user_id_of
+    from app.modules.agents.chat_extension import get_chat_extension
     from app.modules.agents.qna.chat_state import remember_record_ids
     from app.modules.pipeline.parse_now import ParseNow, optional_redis
+    from app.modules.retrieval.context.hit_choice import (
+        keep_shown_locations,
+        within_choice,
+    )
     from app.modules.retrieval.context.targeted import (
         focused_read_chars,
         targeted_retrieval_enabled,
@@ -736,6 +741,14 @@ async def _execute_fetch_record(
         return ToolOutput(success=True, data=NO_ROOM_NOTE), citation_ref_mapper
 
     config_service = getattr(context, "config_service", None) or getattr(context.graph_provider, "config_service", None)
+
+    async def by_turn(ids: set[str]) -> set[str] | None:
+        return await ids_by_turn_filters(context.tool_state, context.graph_provider, context.org_id, ids)
+
+    choice = get_chat_extension().hit_choice(context.tool_state)
+    if choice is not None:
+        # The records asked for are read whatever it says; what their headers name beside them follows it.
+        await choice.matches(record_ids, lambda record_id: [record_id], best=len(record_ids))
     structured_tool = create_fetch_full_record_tool(
         virtual_records,
         org_id=context.org_id,
@@ -744,9 +757,8 @@ async def _execute_fetch_record(
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
         # The turn's people and dates: the links named beside a record keep to them.
-        admit_ids=lambda ids: ids_by_turn_filters(
-            context.tool_state, context.graph_provider, context.org_id, ids,
-        ),
+        admit_ids=within_choice(choice, by_turn),
+        admit_links=within_choice(choice, by_turn, around=True),
         # Read as a service agent, a run still opens the files its asker uploaded to this chat.
         asker_uploads=lambda ids: askers_own_uploads(
             context.tool_state, context.graph_provider, context.org_id, ids,
@@ -775,6 +787,9 @@ async def _execute_fetch_record(
             await structured_tool.coroutine(record_ids=readable, reason=reason)
             if readable else {"ok": False, "not_available_ids": []}
         )
+        if isinstance(result, dict):
+            await keep_shown_locations(choice, result.get("records") or [])
+            await keep_shown_locations(choice, (result.get("not_indexed_records") or {}).values(), text="context")
         # A ref this turn did not show reads like an id that does not exist.
         outside = [*outside, *refused_refs]
         if outside and isinstance(result, dict):
@@ -801,14 +816,19 @@ async def _execute_fetch_record(
         shortener=record_id_shortener,
     ) if unresolved_now else ""
 
-    # A record still being indexed is described by name and status (KN-09) whatever branch answers below; it is named
-    # among the call's records as a read one is, so the answer's label lists it and only its readers see the answer.
-    pending = result.get("not_indexed_records") if isinstance(result, dict) else None
-    if isinstance(pending, dict) and pending:
+    def name_pending() -> None:
+        """A record still being indexed is described by name and status (KN-09): it is named among the call's records
+        as a read one is, so the answer's label lists it and only its readers see the answer."""
+        pending = result.get("not_indexed_records") if isinstance(result, dict) else None
+        if not isinstance(pending, dict) or not pending:
+            return
         remember_record_ids(
             context.tool_state, pending,
             names={str(rid): str(entry.get("name") or "") for rid, entry in pending.items() if isinstance(entry, dict)},
         )
+        for entry in pending.values():
+            if isinstance(entry, dict):
+                note_read_neighbours(context.tool_state, {"context_metadata": entry.get("context")})
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
@@ -856,6 +876,8 @@ async def _execute_fetch_record(
         ):
             # Many records not available: one counted line keeps the room for what was read.
             unavailable_note = _UNAVAILABLE_COUNT_NOTE.format(count=len(not_available))
+        else:
+            name_pending()
         budget.charge_framing_chars(
             len(CITE_BLOCK_REFS_HINT)
             + len(unavailable_note)
@@ -1114,6 +1136,7 @@ async def _execute_fetch_record(
         return ToolOutput(success=True, data=text), ref_mapper
 
     if isinstance(result, dict) and not result.get("ok") and result.get("not_available_ids"):
+        name_pending()
         message = str(result.get("error") or "None of the requested records were available.")
         message += _unavailable_note(
             result["not_available_ids"], result.get("unavailable_reasons", {}), record_id_shortener,

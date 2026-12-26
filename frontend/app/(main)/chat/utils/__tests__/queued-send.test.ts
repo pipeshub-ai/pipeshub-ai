@@ -3,6 +3,7 @@
  * turn, first in first out, up to ten; each can be edited back into the box, removed, retried or cleared; the tab keeps
  * a copy across a reload; deleting or archiving the chat drops it.
  */
+import { useEffect, useState } from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
@@ -19,8 +20,9 @@ const streamed = vi.hoisted(() => ({
 // The default extension, read once loaded: importing it from the factory would load the chat modules against the real
 // `@/config` instead of this one.
 const config = vi.hoisted(() => ({ chatExtension: null as unknown, chatSlots: null as unknown }));
+const auth = vi.hoisted(() => ({ user: null as { id: string } | null }));
 vi.mock('@/config', () => ({
-  useAuthStore: { getState: () => ({}) },
+  useAuthStore: { getState: () => auth },
   logoutAndRedirect: vi.fn(),
   get chatExtension() {
     return config.chatExtension;
@@ -58,15 +60,17 @@ const {
   heldSendsOf,
   keepHeldQuestion,
   keepHeldSends,
+  queueForReturn,
   queueOf,
   queueSend,
+  queuedItem,
   removeQueued,
   requeueFirst,
   retryQueued,
   shouldQueueSend,
 } = await import('../queued-send');
 const { useSendWhenFree } = await import('../../hooks/use-send-when-free');
-const { useQueuedSendComposer } = await import('../../hooks/use-queued-send-composer');
+const { useGiveBack, useQueuedSendComposer } = await import('../../hooks/use-queued-send-composer');
 
 const initialState = useChatStore.getState();
 const FILE = { recordId: 'r1', recordName: 'q3.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
@@ -218,6 +222,46 @@ describe('sending what waits', () => {
   });
 });
 
+describe('a question whose chat is not the open one by the time it may go', () => {
+  it('waits in its own chat, kept by the tab, and goes once the reader is back there', () => {
+    const slotId = streamingChat();
+    const item = queuedItem({ query: '/triage INC-1', requestExtras: { extraField: ['a'] } });
+    answerEnds(slotId);
+    streamingChat('conv-2');
+
+    queueForReturn(slotId, item);
+    expect(streamed.calls).toEqual([]);
+    expect(queries(slotId)).toEqual(['/triage INC-1']);
+    // No page of that chat is there to keep it: a reload now must not lose it.
+    expect(heldSendsOf('conv-1').map((q) => q.query)).toEqual(['/triage INC-1']);
+
+    renderHook(() => useSendWhenFree(slotId));
+    expect(streamed.calls).toEqual([{ slotId, query: '/triage INC-1', request: { query: '/triage INC-1', requestExtras: { extraField: ['a'] } } }]);
+    expect(queueOf(slot(slotId))).toEqual([]);
+  });
+
+  it('one that failed waits for Retry with its reason, whatever waits already', () => {
+    const slotId = streamingChat();
+    answerEnds(slotId);
+    queueForReturn(slotId, queuedItem({ query: 'with a file', attachments: [FILE] }), 'Refused.');
+    renderHook(() => useSendWhenFree(slotId));
+    expect(streamed.calls).toEqual([]);
+    expect(queueOf(slot(slotId))[0]).toMatchObject({ query: 'with a file', attachments: [FILE], failed: 'Refused.' });
+
+    act(() => retryQueued(slotId, queueOf(slot(slotId))[0].clientMessageId));
+    expect(streamed.calls.map((c) => c.query)).toEqual(['with a file']);
+  });
+
+  it('is not lost in a full queue', () => {
+    const slotId = streamingChat();
+    for (let i = 0; i < MAX_QUEUED_SENDS; i += 1) queueSend(slotId, { query: `q${i}` });
+    streamingChat('conv-2');
+    queueForReturn(slotId, queuedItem({ query: 'one more' }));
+    expect(queries(slotId).at(-1)).toBe('one more');
+    expect(heldSendsOf('conv-1')).toHaveLength(MAX_QUEUED_SENDS + 1);
+  });
+});
+
 describe('the tab keeps its queue', () => {
   it('across a reload: a new slot for the chat takes it back and sends it once free', () => {
     const before = streamingChat();
@@ -266,6 +310,16 @@ describe('the tab keeps its queue', () => {
     vi.useRealTimers();
   });
 
+  it('for the person who queued it: the next one to sign in in this tab neither sees nor sends it', () => {
+    auth.user = { id: 'ada' };
+    keepHeldSends('conv-1', [{ query: 'mine', clientMessageId: 'c-1', queuedAt: 1 }]);
+    auth.user = { id: 'ben' };
+    expect(heldSendsOf('conv-1')).toEqual([]);
+    auth.user = { id: 'ada' };
+    expect(heldSendsOf('conv-1').map((q) => q.query)).toEqual(['mine']);
+    auth.user = null;
+  });
+
   it('works without storage, never throwing', () => {
     const spy = vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
       throw new Error('blocked');
@@ -290,19 +344,73 @@ describe('the tab keeps its queue', () => {
 });
 
 describe('the box', () => {
-  it('takes an edited question back only while empty, and the slot knows when it holds text', () => {
-    const slotId = streamingChat();
-    const setText = vi.fn();
-    const hook = renderHook(({ text }) => useQueuedSendComposer(slotId, text, setText), { initialProps: { text: '' } });
-    act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'edit me' }));
-    expect(setText).toHaveBeenCalledWith('edit me');
-    expect(slot(slotId).composerRestore).toBeNull();
+  const openBox = (slotId: string, focused: boolean) =>
+    renderHook(() => {
+      const [text, setText] = useState('');
+      useQueuedSendComposer(slotId, text, useGiveBack(text, setText, focused));
+      return { text, setText };
+    }).result;
+  const giveBack = (slotId: string, composerRestore: string) => act(() => useChatStore.getState().updateSlot(slotId, { composerRestore }));
 
-    hook.rerender({ text: 'typing' });
-    expect(slot(slotId).composerHasText).toBe(true);
-    setText.mockClear();
-    act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'not over a draft' }));
-    expect(setText).not.toHaveBeenCalled();
+  it('takes an edited question back, and the slot knows when it holds text', () => {
+    const slotId = streamingChat();
+    const box = openBox(slotId, false);
+    expect(slot(slotId).composerHasText).toBe(false);
+    giveBack(slotId, 'edit me');
+    expect(box.current.text).toBe('edit me');
+    expect(slot(slotId)).toMatchObject({ composerRestore: null, composerHasText: true });
+  });
+
+  it('takes refused texts back in their order, each on a line of its own, before what was typed since', () => {
+    const slotId = streamingChat();
+    const box = openBox(slotId, false);
+    act(() => box.current.setText('line 7'));
+    for (const line of ['line 4', 'line 5', 'line 6']) giveBack(slotId, line);
+    expect(box.current.text).toBe('line 4\nline 5\nline 6\nline 7');
+    expect(slot(slotId).composerRestore).toBeNull();
+    // Sent: what comes back now has nothing to go behind.
+    act(() => box.current.setText('line 9'));
+    giveBack(slotId, 'line 8');
+    expect(box.current.text).toBe('line 8\nline 9');
+  });
+
+  it('begins the next line for somebody who is typing, so that nothing sticks to the text that came back', () => {
+    const slotId = streamingChat();
+    const box = openBox(slotId, true);
+    giveBack(slotId, 'line 4');
+    act(() => box.current.setText((held) => `${held}line 6`));
+    expect(box.current.text).toBe('line 4\nline 6');
+    giveBack(slotId, 'line 5');
+    expect(box.current.text).toBe('line 4\nline 5\nline 6');
+  });
+
+  it('takes a draft that was kept in two places once', () => {
+    const slotId = streamingChat();
+    const box = openBox(slotId, false);
+    act(() => box.current.setText('my draft'));
+    giveBack(slotId, 'my draft');
+    expect(box.current.text).toBe('my draft');
+    giveBack(slotId, 'my draft\n\na queued question');
+    expect(box.current.text).toBe('my draft\n\na queued question');
+    // A longer line that only begins the same is another text.
+    giveBack(slotId, 'my');
+    expect(box.current.text).toBe('my\nmy draft\n\na queued question');
+  });
+
+  it.each([
+    ['a question that did not go stands before it', 'did not go', 'did not go\nstored'],
+    ['the same draft, which the slot kept too, stands there once', 'stored', 'stored'],
+  ])('a box just put up shows the stored draft of its chat: %s', (_what, kept, shows) => {
+    const slotId = streamingChat();
+    useChatStore.getState().updateSlot(slotId, { composerRestore: kept });
+    const { result } = renderHook(() => {
+      const [text, setText] = useState('');
+      // As the composer does: its stored draft comes in the same commit, before what the slot kept.
+      useEffect(() => setText('stored'), []);
+      useQueuedSendComposer(slotId, text, useGiveBack(text, setText, false));
+      return text;
+    });
+    expect(result.current).toBe(shows);
     expect(slot(slotId).composerRestore).toBeNull();
   });
 });

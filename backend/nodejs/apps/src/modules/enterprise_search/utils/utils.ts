@@ -673,6 +673,11 @@ export const getMessages = async (
     limit?: number;
     populateCitations?: boolean;
     sort?: 1 | -1;
+    /** How many rows there are to page through, if the caller counted them: the window is read from its nearer end. */
+    total?: number;
+    /** Only rows after this place (`seq`), or up to it. A row keeps its place while others write; a count moves. */
+    afterSeq?: number;
+    maxSeq?: number;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
     /** See `ConversationRepository.listMessages`. */
@@ -683,6 +688,19 @@ export const getMessages = async (
   },
   tx?: Tx | null,
 ): Promise<any[]> => {
+  // The store walks to a window's place, and a conversation opens with its newest page.
+  const { total, ...window } = options;
+  const { skip = 0, limit, sort } = window;
+  const newer =
+    total === undefined || limit === undefined ? -1 : total - skip - limit;
+  if (sort !== -1 && newer >= 0 && newer < skip) {
+    const rows = await getMessages(
+      sessionId,
+      { ...window, skip: newer, sort: -1 },
+      tx,
+    );
+    return rows.reverse();
+  }
   const rows = await getConversationRepository().listMessages(
     String(sessionId),
     {
@@ -691,6 +709,8 @@ export const getMessages = async (
       limit: options.limit,
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
+      afterSeq: options.afterSeq,
+      maxSeq: options.maxSeq,
       withLabels: options.withLabels,
       withSenders: options.withSenders,
       neverHandedOver: options.neverHandedOver,

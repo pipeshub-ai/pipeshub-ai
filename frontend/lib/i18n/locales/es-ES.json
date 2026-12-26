@@ -8501,6 +8501,7 @@
     "refusedApprover": "Solo la persona para quien se ejecuta esta tarea, o un aprobador, puede aprobarla.",
     "refusedNotAllowed": "No puedes decidir sobre esta tarea.",
     "refusedClosed": "Esta solicitud ya no está abierta.",
+    "refusedAccessLost": "Ya no hay acceso a algo que esta acción usaba, así que no se puede ejecutar. Deniégala y vuelve a pedirlo en un chat nuevo.",
     "expired": "Caducada",
     "expiredDescription": "La tarea terminó antes de que nadie decidiera.",
     "noAuthority": "Solo la persona para la que se ejecuta esta tarea, o un aprobador, puede decidir.",

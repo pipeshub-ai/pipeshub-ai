@@ -9,6 +9,8 @@ only shapes the result for the model and remembers the returned ids for
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
 import json
 import logging
 import time
@@ -30,9 +32,11 @@ from app.agents.actions.knowledge_graph.views import (
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.config.constants.arangodb import CollectionNames, EntityRelations
 from app.models.source_dates import RecordDates
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.agents.privacy.ledger import (
     note_named,
+    note_shown,
     note_unnamed,
     remember_named,
 )
@@ -43,10 +47,12 @@ from app.modules.named_entities.domain.kinds import (
     EntityKind,
     kind_family,
 )
+from app.modules.retrieval.context.hit_choice import choice_note
 from app.modules.retrieval.entity_permissions import (
     NAMED_ENTITY_TYPE,
     ORGANIZATION_ENTITY_TYPE,
     PERSON_ENTITY_TYPE,
+    PREVIEW_RECORD_COUNT,
     RECORD_ENTITY_TYPE,
     RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
@@ -59,6 +65,7 @@ from app.modules.retrieval.entity_permissions import (
     admit,
     admitted_node_ids,
     search_entities_for_user,
+    with_more_records,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.title_hits import MIN_TITLE_COSINE, TITLE_SEARCH_TOP_K
@@ -67,7 +74,10 @@ from app.utils.error_class import innermost_type
 from app.utils.not_indexed import not_indexed_note
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.utils.chat_helpers import RecordIdShortener
@@ -171,8 +181,11 @@ async def _matching_cut(
     return [h for h, c in zip(cut, cosines) if c >= MIN_TITLE_COSINE]
 
 
-def _mark_more(payload: dict[str, Any], cut: list[EntityHit]) -> None:
-    if cut:
+def _mark_more(payload: dict[str, Any], cut: list[EntityHit], *, say_how_many: bool = True) -> None:
+    if cut and not say_how_many:
+        # Others read the answer, and may not be able to open what these are known from.
+        payload.update(more=True, moreNote="More entities match than are listed; narrow the query or the entity types.")
+    elif cut:
         counts = _count_by_type(cut)
         payload.update(more=True, moreByType=counts, moreNote=more_note(counts))
 
@@ -352,6 +365,11 @@ def _show(
     results, shown_record_ids, apps_named_alone = _render_hits(
         hits, context, shortener, with_kind=with_kind, details=details, count_unnamed=count_unnamed,
     )
+    # A name is known from a record behind it, shown beside it or not: whoever can open that one can read it there.
+    note_shown(
+        records=filter(None, map(_known_from, hits)),
+        nodes=[hit.entity_id for hit in hits if hit.entity_type == RECORD_GROUP_ENTITY_TYPE],
+    )
     names = {h.entity_id: h.name for h in hits}
     names.update(
         (r["_key"], r.get("recordName") or "") for h in hits for r in h.records if r.get("_key")
@@ -370,7 +388,7 @@ def _name_sources(state: "ChatState", hits: list[EntityHit]) -> None:
     """Name the records the entities were found in, those the result does not list included: who can open them can read
     the entities' names. A container found with no record is named itself; anything else has no source to name."""
     for hit in hits:
-        ids = [str(r["_key"]) for r in hit.records if r.get("_key")]
+        ids = [str(r["_key"]) for r in hit.records if r.get("_key")] or list(hit.named_by)
         if hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
             # The hit's own name is shown: a group's readers are not all its records' readers.
             ids.append(hit.entity_id)
@@ -510,6 +528,13 @@ async def execute_search_entities(
 
     nameable = nameable_source_ids(state)
     hits, unlisted = _listable_hits(hits, nameable)
+    choice = get_chat_extension().hit_choice(state)
+
+    async def wider(hit: EntityHit) -> EntityHit:
+        return await with_more_records(graph_provider, context, hit)
+
+    if choice is not None:
+        hits = await _chosen(choice, hits, wider)
     ignored = sorted(set(requested) - searchable)
     others, cut = await asyncio.gather(
         _other_type_matches(
@@ -523,6 +548,8 @@ async def execute_search_entities(
     )
     # Matches of other types are listed by the same rule as the hits.
     other_hits, other_unlisted = _listable_hits(others.hits, nameable)
+    if choice is not None:
+        other_hits = await _chosen(choice, other_hits, None if hits else wider)
     unlisted += other_unlisted
 
     payload: dict[str, Any] = {"status": "success"}
@@ -555,9 +582,11 @@ async def execute_search_entities(
     if kind_notes:
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
-    _mark_more(payload, [*cut, *others.cut])
+    _mark_more(payload, [*cut, *others.cut], say_how_many=choice is None)
     if note := dates_note(context):
         payload["datesNote"] = note
+    if note := choice_note(choice).strip():
+        payload["choiceNote"] = note
     return True, json.dumps(payload)
 
 
@@ -573,7 +602,56 @@ def _listable_hits(hits: list[EntityHit], nameable: frozenset[str] | None) -> tu
         or hit.entity_id in nameable
         or (hit.records and all(r.get("connectorId") in nameable for r in hit.records))
     ]
-    return listed, len(hits) - len(listed)
+    left_out = len(hits) - len(listed)
+    if isinstance(hits, EntitySearchHits):
+        listed = EntitySearchHits(listed, incomplete=hits.timed_out, preparing=hits.preparing, cut=hits.cut)
+    return listed, left_out
+
+
+async def _chosen(
+    choice: "HitChoice", hits: list[EntityHit], wider: "Callable[[EntityHit], Awaitable[EntityHit]] | None" = None,
+) -> list[EntityHit]:
+    """The hits the chat extension's choice shows, each with those of its records that may be shown. A person or a topic is listed
+    with its newest records: one of them that may not be shown is no reason to leave the person out. The first hit is the
+    best match, and decides by the records its name can be read in: by more of them than are listed (``wider``), because
+    a person's newest few are often their own."""
+    if not hits:
+        return hits
+    kept = copy.copy(hits)  # with what the search said about itself (`EntitySearchHits`)
+    if wider is not None and choice.chooses:
+        kept[0] = await wider(hits[0])
+    await choice.beside(_named_in(kept[0]))
+    held = await choice.beside({i for hit in kept for i in _named_in(hit) | _records_of(hit)})
+    if held is None:
+        return hits
+    kept[:] = [
+        dataclasses.replace(
+            hit, records=[r for r in hit.records if str(r.get("_key") or "") in held][:PREVIEW_RECORD_COUNT],
+            named_by=tuple(i for i in hit.named_by if i in held),
+        )
+        for hit in kept if _named_in(hit) & held or not _named_in(hit)
+    ]
+    return kept
+
+
+def _records_of(hit: EntityHit) -> set[str]:
+    return {str(r["_key"]) for r in hit.records if r.get("_key")}
+
+
+def _named_in(hit: EntityHit) -> set[str]:
+    """Where a hit's name can be read, any of these being enough: a record or a group of them itself, else the records that
+    spell it so, else any behind it."""
+    if hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
+        return {hit.entity_id}
+    return set(hit.named_by) or _records_of(hit)
+
+
+def _known_from(hit: EntityHit) -> str:
+    """One of the records a hit's name can be read in, for the answer's label; empty for a group of records, which the
+    label names itself."""
+    if hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
+        return hit.entity_id if hit.entity_type == RECORD_ENTITY_TYPE else ""
+    return next(iter(hit.named_by), "") or next((str(r["_key"]) for r in hit.records if r.get("_key")), "")
 
 
 async def _search_many(

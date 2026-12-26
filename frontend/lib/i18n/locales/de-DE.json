@@ -8420,6 +8420,7 @@
     "refusedApprover": "Nur die Person, für die diese Aufgabe läuft, oder eine genehmigende Person kann sie genehmigen.",
     "refusedNotAllowed": "Sie können über diese Aufgabe nicht entscheiden.",
     "refusedClosed": "Diese Anfrage ist nicht mehr offen.",
+    "refusedAccessLost": "Auf etwas, das diese Aktion verwendet hat, besteht kein Zugriff mehr, daher kann sie nicht ausgeführt werden. Lehnen Sie sie ab und fragen Sie in einem neuen Chat erneut.",
     "expired": "Abgelaufen",
     "expiredDescription": "Die Aufgabe endete, bevor jemand entschieden hat.",
     "noAuthority": "Nur die Person, für die diese Aufgabe läuft, oder eine freigebende Person kann entscheiden.",

@@ -190,9 +190,18 @@ export interface ConversationDetailExtension {
   /**
    * The detail's rows as the reader check shows them (`shown`), beside the same rows as they were handed to it
    * (`before`, in the same order): an extension gives back what the check's per-record view cleared and the reader may
-   * read. The default keeps `shown`.
+   * read. The default keeps `shown`. `detail`: what they go out in, with the rows as `stored`; an extension may set its
+   * `rev` back, so that the client's next read of changes brings a row the check could not settle once more.
    */
-  afterReaderCheck<M extends object>(before: readonly M[], shown: M[]): M[];
+  afterReaderCheck<M extends object>(
+    before: readonly M[],
+    shown: M[],
+    detail?: {
+      req: AuthenticatedUserRequest;
+      response: { rev?: number };
+      stored: readonly object[];
+    },
+  ): M[];
   /**
    * More conditions on the detail's rows, for its count and pages: rows the caller is given none of are left out of
    * both, so its pages and totals are what the caller reads. Left out, none.

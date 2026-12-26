@@ -93,6 +93,17 @@ describe('an answer made from a record published to its asker', () => {
     expect(await verdict(CAROL, unread(), cited)).to.deep.equal(LOST)
   })
 
+  it('while it cannot be read, that answer and an old one that may repeat it are asked about again; one that names nothing to ask is not', async () => {
+    const hiddenIn = (rows: Row[]) => rows.map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    const mine = settled({ publishedUnread: new Set(['rec-1']) })
+    const rows = await view(DANA, mine, ask(1), answer(2, cited), ask(3), answer(4))
+    expect(hiddenIn(rows)).to.deep.equal([undefined, UNCONFIRMED, undefined, UNCONFIRMED])
+    expect([...(mine.unconfirmable ?? [])]).to.deep.equal([])
+    const others = settled()
+    expect(hiddenIn(await view(CAROL, others, ask(1), answer(2, { sourcesRead: { recordIds: [], complete: false } })))).to.deep.equal([undefined, UNCONFIRMED])
+    expect([...(others.unconfirmable ?? [])]).to.deep.equal(['a2'])
+  })
+
   it('their model is told their own answers, and nobody else’s', async () => {
     const theirs = { requestedBy: CAROL }
     const rows = [ask(1), answer(2, cited), ask(3, { authorUserId: CAROL }), answer(4, { ...cited, ...theirs })]

@@ -48,6 +48,7 @@ from harness_core.models.transports.prompt_cache import (
 from harness_core.models.transports.provider_conflicts import (
     is_prompt_cache_param_conflict,
 )
+from harness_core.models.transports.reply_end import check_reply_end
 
 logger = logging.getLogger(__name__)
 
@@ -800,7 +801,12 @@ class AnthropicTransport(LLMTransport):
                 usage = self._usage_from(final)
                 message = self._parse_response(final)
                 self._check_output(final, message, usage, "stream")
-                stop_reason = _STOP_REASON_MAP.get(getattr(final, "stop_reason", None), StopReason.END_TURN)
+                ended = getattr(final, "stop_reason", None)
+                check_reply_end(
+                    "Anthropic API error (stream)", message, model=resolved_model,
+                    address=getattr(self._client, "base_url", ""), ended=bool(ended), tool_choice=tool_choice,
+                )
+                stop_reason = _STOP_REASON_MAP.get(ended, StopReason.END_TURN)
                 emitted = True
                 yield StreamCompleteEvent(
                     response=ModelResponse(message=message, usage=usage, stop_reason=stop_reason, model=resolved_model)

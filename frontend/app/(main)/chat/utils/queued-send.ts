@@ -4,6 +4,7 @@ import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
+import { getCurrentUserId } from './current-user-id';
 
 /*
  * The questions queue: a question asked while the chat is busy waits its turn instead of being refused, several of
@@ -85,6 +86,18 @@ export function refusedQueuedSend(request: StreamChatRequest, error: unknown): {
 /** The queued question this request was sent for, or null when it was typed. */
 export const queuedItemOf = (request: StreamChatRequest): QueuedSend | null => requestsFromQueue.get(request) ?? null;
 
+/** The message as the queue holds it, with what the open chat's box adds to it now. */
+export const queuedItem = (message: QueuedMessage): QueuedSend => ({
+  query: message.query,
+  ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+  ...(message.mentionIds?.length ? { mentionIds: [...message.mentionIds] } : {}),
+  ...chatExtension.queue.itemFields(message),
+  ...(message.requestExtras ? { requestExtras: message.requestExtras } : {}),
+  ...(message.turn ? { turn: message.turn } : {}),
+  clientMessageId: newQueuedId(),
+  queuedAt: Date.now(),
+});
+
 /**
  * Puts the message at the end of the slot's queue. Past the cap it is refused: its text goes back to the box (unless
  * the box still holds it) and a toast says why. Returns whether it was queued.
@@ -97,18 +110,21 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
     toast.error(i18n.t('chat.queue.full', { count: MAX_QUEUED_SENDS }));
     return false;
   }
-  const item: QueuedSend = {
-    query: message.query,
-    ...(message.attachments?.length ? { attachments: message.attachments } : {}),
-    ...(message.mentionIds?.length ? { mentionIds: [...message.mentionIds] } : {}),
-    ...chatExtension.queue.itemFields(message),
-    ...(message.requestExtras ? { requestExtras: message.requestExtras } : {}),
-    ...(message.turn ? { turn: message.turn } : {}),
-    clientMessageId: newQueuedId(),
-    queuedAt: Date.now(),
-  };
-  setQueue(slotId, [...queueOf(slot), item]);
+  setQueue(slotId, [...queueOf(slot), queuedItem(message)]);
   return true;
+}
+
+/**
+ * A message whose chat may not be the open one by the time it can go: a send would go to the open one, so it waits in
+ * its own chat's queue, and goes while the reader is there. One that `failed` waits for Retry. A full queue takes it
+ * too, since it was sent before that chat was left.
+ */
+export function queueForReturn(slotId: string, item: QueuedSend, failed?: string): void {
+  const slot = slotOf(slotId);
+  if (!slot) return;
+  setQueue(slotId, [...queueOf(slot), failed ? { ...item, failed } : item]);
+  // The chat page keeps the tab's copy, and it may not be the page in front.
+  if (slot.convId) keepHeldSends(slot.convId, queueOf(slotOf(slotId)));
 }
 
 /** Takes the first question off the queue to send it; the caller puts it back with `requeueFirst` if it can't go. */
@@ -177,16 +193,20 @@ export function keepHeldQuestion({ slotId, question, attachments, mentionIds, tu
   if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
-/**
- * Takes the question out of the queue and gives its text back to the box, which the caller has checked is empty. Its
- * files and other fields stay behind.
- */
+/** A question that did not go returns to the box: its text, and its files. */
+export const toBoxFields = ({ query, attachments }: Pick<QueuedSend, 'query' | 'attachments'>): Partial<ChatSlot> => ({
+  composerRestore: query,
+  composerRestoreFiles: attachments?.length ? attachments : null,
+});
+
+/** Takes the question out of the queue and gives it back to the box, which the caller has checked is empty. */
 export function editQueued(slotId: string, id: string): void {
   const slot = slotOf(slotId);
   const item = queueOf(slot).find((q) => q.clientMessageId === id);
   if (!slot || !item) return;
   removeQueued(slotId, id);
-  useChatStore.getState().updateSlot(boxSlotOf(slotId), { composerRestore: item.query });
+  chatExtension.queue.toBox(slot, item);
+  useChatStore.getState().updateSlot(boxSlotOf(slotId), { ...toBoxFields(item), composerRestoreToEdit: true });
 }
 
 export function clearQueue(slotId: string): void {
@@ -209,7 +229,9 @@ export function dropQueuedFor(conversationId: string): void {
   keepHeldSends(conversationId, []);
 }
 
-const HELD_PREFIX = 'ph-conv-held:';
+/** Per person: the next one to sign in in this tab must not send what the last one queued in a chat both have. */
+const heldKey = (conversationId: string): string =>
+  ['ph-conv-held', getCurrentUserId(), conversationId].filter(Boolean).join(':');
 
 function tabStorage(): Storage | null {
   try {
@@ -225,8 +247,8 @@ function tabStorage(): Storage | null {
  */
 export function keepHeldSends(conversationId: string, queue: readonly QueuedSend[]): void {
   try {
-    if (queue.length > 0) tabStorage()?.setItem(HELD_PREFIX + conversationId, JSON.stringify(queue));
-    else tabStorage()?.removeItem(HELD_PREFIX + conversationId);
+    if (queue.length > 0) tabStorage()?.setItem(heldKey(conversationId), JSON.stringify(queue));
+    else tabStorage()?.removeItem(heldKey(conversationId));
   } catch {
     // The queue works without storage, only not past a reload or a dropped slot.
   }
@@ -240,7 +262,7 @@ const isHeld = (value: unknown): value is QueuedSend =>
 /** The tab's copy, oldest first. A copy holding one send rather than a list reads as a queue of one. */
 export function heldSendsOf(conversationId: string): QueuedSend[] {
   try {
-    const raw = tabStorage()?.getItem(HELD_PREFIX + conversationId);
+    const raw = tabStorage()?.getItem(heldKey(conversationId));
     const held: unknown = raw ? JSON.parse(raw) : null;
     const list = Array.isArray(held) ? held : held ? [held] : [];
     // One past the cap: a held question is kept even when the queue is full.

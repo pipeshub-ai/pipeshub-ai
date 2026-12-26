@@ -8614,6 +8614,7 @@
     "refusedApprover": "Solo la persona per cui viene eseguita questa attività, o un approvatore, può approvarla.",
     "refusedNotAllowed": "Non puoi decidere su questa attività.",
     "refusedClosed": "Questa richiesta non è più aperta.",
+    "refusedAccessLost": "Non c'è più accesso a qualcosa che questa azione usava, quindi non può essere eseguita. Rifiutala, poi chiedi di nuovo in una nuova chat.",
     "expired": "Scaduta",
     "expiredDescription": "L'attività è terminata prima che qualcuno decidesse.",
     "noAuthority": "Solo la persona per cui viene eseguita questa attività, o un approvatore, può decidere.",

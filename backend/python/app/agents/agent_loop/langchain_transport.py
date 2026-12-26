@@ -83,6 +83,7 @@ from app.agents.agent_loop.converters import (
 from app.agents.agent_loop.image_guard import cap_images
 from app.agents.agent_loop.langchain_output_limit import limited, output_limit_field
 from app.agents.agent_loop.prompt_cache import NoCacheStrategy, cache_target
+from app.utils.confidence_trailer import parse_confidence_from_answer
 from app.utils.embedding_retry import is_quota_exhausted
 from app.utils.is_truncated import is_truncated
 from app.utils.llm_api_mode_store import (
@@ -93,6 +94,7 @@ from app.utils.llm_api_mode_store import (
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.message_chunks import merge_message_chunks_off_loop
 from harness_core.models.transports.failures import is_retryable
+from harness_core.models.transports.reply_end import check_reply_end
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -108,6 +110,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _STOP_REASON_TOOL_CALLS = {"tool_calls", "tool_use"}
+
+# Where a provider says that a reply ended, in the metadata LangChain keeps of it: Chat Completions, Gemini, Mistral,
+# Groq and Cohere; Anthropic; Bedrock Converse; Ollama (an older server sends only `done`); the Responses API.
+_END_MARKS = ("finish_reason", "stop_reason", "stopReason", "done_reason", "done", "status")
+# Gemini's client reports the usage with every chunk; any other's comes after the whole text.
+_GEMINI_CLASS_NAME = "ChatGoogleGenerativeAI"
 
 # No HTTP status code means the failure never reached the provider (DNS,
 # TCP reset, read timeout, ...) — these are transient by nature and should
@@ -776,6 +784,31 @@ class LangChainTransport(LLMTransport):
         if detail is not None:
             raise content_filter_error(context, detail)
 
+    def _check_reply_end(
+        self, ai_message: AIMessage, assistant_message: AssistantMessage, tool_choice: ToolChoice | None,
+    ) -> None:
+        """Raise when the provider's stream closed before the reply ended, with no error to say so."""
+        from app.agents.agent_loop.hooks.completion_gate import is_only_a_promise
+
+        metadata = ai_message.response_metadata or {}
+        ended = any(metadata.get(mark) for mark in _END_MARKS)
+        if not ended and (
+            # The server finished and only left out the reason.
+            (ai_message.usage_metadata and _GEMINI_CLASS_NAME not in {c.__name__ for c in type(self._llm).__mro__})
+            # The line the prompt asks for last is there.
+            or parse_confidence_from_answer(assistant_message.text)[1] is not None
+            # The agent asks again by itself for a reply that only announces work.
+            or is_only_a_promise(assistant_message.text)
+        ):
+            return
+        # A request need not name its model: the client knows its own, and an Ollama client its server.
+        check_reply_end(
+            "LangChain transport error (stream)", assistant_message,
+            model=self._cache_target.model or getattr(self._llm, "model", None),
+            address=self._cache_target.base_url or getattr(self._llm, "base_url", None),
+            ended=ended, tool_choice=tool_choice,
+        )
+
     async def complete(
         self,
         messages: list[Message],
@@ -1258,6 +1291,7 @@ class LangChainTransport(LLMTransport):
             stop_reason = StopReason.CANCELLED
         else:
             self._check_model_output(final_ai_message, assistant_message, "stream")
+            self._check_reply_end(final_ai_message, assistant_message, tool_choice)
             stop_reason = (
                 StopReason.MAX_TOKENS if assistant_message.truncated
                 else self._stop_reason_from(final_ai_message)

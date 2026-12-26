@@ -12,7 +12,7 @@ import asyncio
 import functools
 import logging
 import operator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
@@ -37,9 +37,11 @@ from app.agents.actions.knowledge_graph.views import (
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.candidates import alias_family
+from app.modules.retrieval.context.hit_choice import choice_note, shown_records
 from app.modules.retrieval.entity_permissions import (
     RECORD_GROUP_ENTITY_TYPE,
     SEARCH_DEADLINE_SECONDS,
@@ -141,6 +143,9 @@ async def execute_find_records_by_entity(
         logger.warning("find_records_by_entity failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
 
+    # Others who read the answer may not be able to open all that a total counts.
+    choice = get_chat_extension().hit_choice(state)
+    say_how_many = choice is None
     if not page.records:
         # One reply whatever the entity holds: an unknown id, one whose records are all
         # unreadable and one too large to scan to the end must not be told apart.
@@ -149,9 +154,12 @@ async def execute_find_records_by_entity(
         if cursor:
             return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
         empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context), dates_note(context))))
-        note, _ = await _first_page_counts(state, context, resolved_id, resolved_type, wanted_types, page)
+        note, _ = await _first_page_counts(
+            state, context, resolved_id, resolved_type, wanted_types, page, say_how_many=say_how_many,
+        )
         return True, empty + note
 
+    page = replace(page, records=await shown_records(choice, page.records))
     record_ids = [r["_key"] for r in page.records if r.get("_key")]
     remember_record_ids(
         state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in page.records if r.get("_key")},
@@ -171,7 +179,7 @@ async def execute_find_records_by_entity(
     )
     # The first page names the same entity's other nodes, so a count or listing covers them too.
     note, total = ("", None) if cursor else await _first_page_counts(
-        state, context, resolved_id, resolved_type, wanted_types, page,
+        state, context, resolved_id, resolved_type, wanted_types, page, say_how_many=say_how_many,
     )
     return True, note.strip() + ("\n" if note else "") + _render_page(
         page.records,
@@ -182,11 +190,11 @@ async def execute_find_records_by_entity(
         next_cursor=dated_cursor(page.next_cursor, context),
         capped=page.capped,
         # Later pages carry no total: the first page stated it.
-        shown=f"{len(page.records)} shown" if cursor else _shown(len(page.records), total, wanted_types),
+        shown=f"{len(page.records)} shown" if cursor or not say_how_many else _shown(len(page.records), total, wanted_types),
         shortener=shortener,
         cite_refs=cite_refs,
         frontend_url=await resolve_frontend_url(state.get("config_service")),
-    )
+    ) + choice_note(choice)
 
 
 async def _first_page_counts(
@@ -196,9 +204,15 @@ async def _first_page_counts(
     entity_type: str,
     record_types: list[str] | None,
     page: EntityRecordPage,
+    *,
+    say_how_many: bool,
 ) -> tuple[str, RecordCount | None]:
     """The alias note and this entity's total. The note carries the family's total,
-    each record counted once: the agent sees only totals, so it cannot remove overlap."""
+    each record counted once: the agent sees only totals, so it cannot remove overlap.
+    Without ``say_how_many`` nothing is counted."""
+    if not say_how_many:
+        family = await _alias_family(state, context, entity_id, entity_type)
+        return (_alias_note(family, None) if family else ""), None
     family, total = await asyncio.gather(
         _alias_family(state, context, entity_id, entity_type),
         _total(state, context, entity_id, entity_type, record_types, page),
@@ -395,11 +409,11 @@ def _render_page(
         lines.append(_CAPPED_NOTE)
     if note := dates_note(context):
         lines.append(note)
-    record_ids = [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]
-    lines.append(
-        f"Next: {_read_hint(record_ids, shortener)}, or knowledgegraph__navigate(node_id=...) "
-        "to see where a record sits."
-    )
+    if record_ids := [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]:
+        lines.append(
+            f"Next: {_read_hint(record_ids, shortener)}, or knowledgegraph__navigate(node_id=...) "
+            "to see where a record sits."
+        )
     return "\n".join(lines)
 
 

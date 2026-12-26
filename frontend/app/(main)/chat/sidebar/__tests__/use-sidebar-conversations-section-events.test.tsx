@@ -36,14 +36,16 @@ vi.mock('@/chat/api', () => ({
 import { useChatStore } from '@/chat/store';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { PAGE_OPENING, pageOpens } from '@/lib/utils/page-opening';
 import { resetSidebarConversationsForTests, useSidebarConversations } from '../use-sidebar-conversations';
-import { CHAT_SECTION_CHANGED_EVENT, SECTION_CHANGE_SETTLE_MS } from '../section-change-events';
+import { CHAT_SECTION_CHANGED_EVENT, FIRST_CONNECT_READ, SECTION_CHANGE_SETTLE_MS } from '../section-change-events';
 
 /*
  * The main rail (Your chats outside projects, and the chats shared with the user) is told by the same socket event as
  * the project rail: a chat moved into or out of a project, or shared with the user or taken from them. It reads its
  * lists once for a burst, once after the socket comes back from a drop, and once when the socket first connects after
- * the rail began listening (an event before that reached nobody).
+ * the rail began listening (an event before that reached nobody). That last read waits until the page has opened, and a
+ * little more (FIRST_CONNECT_READ): only the cases about the wait open a page here.
  */
 
 const PAGINATION = { page: 1, limit: 10, totalCount: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false };
@@ -69,6 +71,7 @@ describe('main rail: a chat moved into or out of a project, or shared with the u
     h.handlers.clear();
     h.socketListeners.clear();
     resetSidebarConversationsForTests();
+    FIRST_CONNECT_READ.spreadMs = 0;
     socketAtStart = fakeSocket;
     useChatStore.getState().reset();
     useServicesHealthStore.setState({ apiServerReachable: true });
@@ -83,7 +86,10 @@ describe('main rail: a chat moved into or out of a project, or shared with the u
     );
   });
 
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
 
   async function shown() {
     const rail = renderHook(({ enabled }) => useSidebarConversations(enabled), { initialProps: { enabled: true } });
@@ -274,5 +280,125 @@ describe('main rail: a chat moved into or out of a project, or shared with the u
     await shown();
     await settle();
     expect(reads(), 'the first load: one read of each list').toBe(2);
+  });
+
+  describe('the read after the first connect waits until the page has opened', () => {
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const sources = () => h.fetchConversations.mock.calls.map(([, , opts]) => (opts as { source: string }).source);
+    const LONGEST = PAGE_OPENING.afterMs + PAGE_OPENING.spreadMs + 5_000;
+    const press = () => act(() => void document.dispatchEvent(new Event('pointerdown')));
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      FIRST_CONNECT_READ.spreadMs = 5_000;
+      socketAtStart = { ...fakeSocket, connected: false };
+      pageOpens();
+    });
+    afterEach(press);
+
+    /** A page whose lists were read before its socket came up. */
+    async function openedBeforeTheSocket() {
+      const rail = renderHook(({ enabled }) => useSidebarConversations(enabled), { initialProps: { enabled: true } });
+      await wait(10);
+      expect(reads()).toBe(2);
+      return rail;
+    }
+
+    it('and still finds what changed before it', async () => {
+      await openedBeforeTheSocket();
+      owned = ['Plain 1'];
+      await emit('connect');
+      await wait(PAGE_OPENING.afterMs - 100);
+      expect(reads(), 'not with everything else a page asks for as it opens').toBe(2);
+      await wait(LONGEST);
+      expect(reads()).toBe(4);
+      expect(ownedIds()).toEqual(['Plain 1']);
+      await wait(60_000);
+      expect(reads(), 'once').toBe(4);
+    });
+
+    it('waits for the lists themselves, however long a busy server takes over them, and not for a person who is there', async () => {
+      const answers: Array<() => void> = [];
+      const serve = h.fetchConversations.getMockImplementation()!;
+      h.fetchConversations.mockImplementation(async (...args: unknown[]) => {
+        await new Promise<void>((answer) => answers.push(answer));
+        return serve(...args);
+      });
+      renderHook(() => useSidebarConversations(true));
+      await emit('connect');
+      await wait(LONGEST);
+      expect(reads(), 'the first two are still out').toBe(2);
+      await act(async () => answers.splice(0).forEach((answer) => answer()));
+      await wait(PAGE_OPENING.afterMs - 100);
+      expect(reads()).toBe(2);
+      press();
+      await wait(FIRST_CONNECT_READ.spreadMs);
+      expect(reads()).toBe(4);
+    });
+
+    it('but not once something is heard: an event, or a line that was lost, is read at once and covers it', async () => {
+      await openedBeforeTheSocket();
+      await emit('connect');
+      owned = ['Plain 1'];
+      await emit(CHAT_SECTION_CHANGED_EVENT, { conversationId: 'Moving', projectId: 'p-1' });
+      await wait(SECTION_CHANGE_SETTLE_MS + 10);
+      expect(ownedIds()).toEqual(['Plain 1']);
+      await wait(60_000);
+      expect(reads(), 'one more read of each list').toBe(4);
+
+      await emit('disconnect');
+      await emit('connect');
+      await wait(SECTION_CHANGE_SETTLE_MS + 10);
+      expect(reads(), 'a lost line does not wait').toBe(6);
+    });
+
+    it('leaves out a list that was asked for after the connect: Your chats, which waited for the flags', async () => {
+      useFeatureFlagsStore.setState({ flags: null } as never);
+      renderHook(() => useSidebarConversations(true));
+      await wait(10);
+      expect(sources()).toEqual(['shared']);
+      await emit('connect');
+      await wait(10);
+      act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never));
+      await wait(20_000);
+      expect(sources()).toEqual(['shared', 'owned', 'shared']);
+    });
+
+    it('a rail left before that read counts as behind: the next one reads its lists, however fresh they are', async () => {
+      const rail = await openedBeforeTheSocket();
+      await emit('connect');
+      rail.rerender({ enabled: false });
+      await wait(LONGEST);
+      expect(reads(), 'nothing is read for a rail that is not shown').toBe(2);
+      owned = ['Plain 1'];
+      rail.rerender({ enabled: true });
+      await wait(10);
+      expect(reads()).toBe(4);
+      expect(ownedIds()).toEqual(['Plain 1']);
+    });
+
+    it('also when its first load was still out as it was left, and lands after that with the rows of before', async () => {
+      const answers: Array<() => void> = [];
+      const serve = h.fetchConversations.getMockImplementation()!;
+      h.fetchConversations.mockImplementation(async (...args: unknown[]) => {
+        const read = await serve(...args);
+        await new Promise<void>((answer) => answers.push(answer));
+        return read;
+      });
+      const rail = renderHook(({ enabled }) => useSidebarConversations(enabled), { initialProps: { enabled: true } });
+      await wait(10);
+      owned = ['Plain 1'];
+      await emit('connect');
+      await wait(10);
+      rail.rerender({ enabled: false });
+      await wait(10);
+      await act(async () => answers.splice(0).forEach((answer) => answer()));
+      expect(ownedIds()).toEqual(['Plain 1', 'Moving']);
+
+      h.fetchConversations.mockImplementation(serve);
+      rail.rerender({ enabled: true });
+      await wait(10);
+      expect(ownedIds()).toEqual(['Plain 1']);
+    });
   });
 });

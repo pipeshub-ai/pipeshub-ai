@@ -235,10 +235,11 @@ PATTERN_MATCH_NOT_ACCESS_NOTE = (
 FILTERED_GREP_NOTE = "keyword matches may be incomplete under your filters"
 
 
-def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") -> str:
+def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None", *, say_how_many: bool = True) -> str:
     """One paragraph for the tool result when exact-text matching was cut
     short or fell back to scanning files; empty when it looked everything up
-    in the index and covered all of it."""
+    in the index and covered all of it. Without ``say_how_many`` it says "some
+    sources" where it would give their number."""
     if coverage is None:
         return ""
     notes = [_SCAN_NOTES[r] for r in sorted(coverage.scan_reasons) if r in _SCAN_NOTES]
@@ -250,16 +251,18 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
     parts: list[str] = []
     total = len(coverage.sources)
     unreached = coverage.timed_out | coverage.failed
-    if total and unreached:
+
+    def sources(ids: set[str]) -> str:
+        return f"{len(ids)} source(s)" if say_how_many else "some sources"
+
+    if total and unreached and say_how_many:
         parts.append(f"searched {total - len(unreached)} of {total} sources in full")
     if coverage.timed_out:
-        parts.append(f"{len(coverage.timed_out)} source(s) hit the time limit")
+        parts.append(f"{sources(coverage.timed_out)} hit the time limit")
     if coverage.failed - coverage.timed_out:
-        parts.append(
-            f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched this time"
-        )
+        parts.append(f"{sources(coverage.failed - coverage.timed_out)} could not be searched this time")
     if coverage.capped:
-        parts.append(f"{len(coverage.capped)} source(s) matched more than could be listed")
+        parts.append(f"{sources(coverage.capped)} matched more than could be listed")
     if coverage.index_unverified:
         parts.append("some candidates took too long to check against the pattern and were left out")
     if coverage.index_lookup_failed:
@@ -1789,19 +1792,25 @@ async def execute_pattern_match_pipeline(
         "pattern_match pipeline: grep of %d characters, connectors=%s",
         len(grep_command), connector_ids,
     )
-    return await run_pattern_match(
-        config_service=config_service,
-        org_id=org_id,
-        user_id=user_id,
-        graph_provider=graph_provider,
-        command=grep_command,
-        connector_ids=connector_ids,
-        logger_instance=logger_instance,
-        coverage=coverage,
-        max_records_per_connector=max_records_per_connector,
-        readable_only=readable_only,
-        on_found=on_found,
-    )
+    from app.modules.agents.privacy.ledger import NOOP_LEDGER, bind_ledger
+
+    # What the scan finds is not shown yet, and most of it never is, so the answer's label must not name it (its own
+    # state in ``run_pattern_match`` keeps it out of the run's known records for the same reason). The search that asked
+    # notes what it shows (``remember_shown_results``).
+    with bind_ledger(NOOP_LEDGER):
+        return await run_pattern_match(
+            config_service=config_service,
+            org_id=org_id,
+            user_id=user_id,
+            graph_provider=graph_provider,
+            command=grep_command,
+            connector_ids=connector_ids,
+            logger_instance=logger_instance,
+            coverage=coverage,
+            max_records_per_connector=max_records_per_connector,
+            readable_only=readable_only,
+            on_found=on_found,
+        )
 
 
 async def run_pattern_match(
@@ -2812,6 +2821,8 @@ def render_pattern_match_hint(
     has_semantic_blocks: bool = True,
     brief_records: list[dict] | None = None,
     unlisted: int = 0,
+    *,
+    say_how_many: bool = True,
 ) -> str:
     """Render pattern-matched records with full metadata and a fetch hint.
 
@@ -2828,6 +2839,7 @@ def render_pattern_match_hint(
     *max_records* caps how many records are rendered (default
     ``_MAX_PATTERN_MATCH_RECORDS``). *brief_records* follow them named on
     one line each, and *unlisted* counts the matches left out of both.
+    Without *say_how_many* the hint says that there are more, not how many.
     """
     sections = [
         section for entry in pm_records[:max_records]
@@ -2839,11 +2851,11 @@ def render_pattern_match_hint(
     ]
     if not sections and not lines:
         # No fetch instruction: none of these records is named.
-        return f"\n\n{_unlisted_line(unlisted)}" if unlisted else ""
+        return f"\n\n{_unlisted_line(unlisted, say_how_many=say_how_many)}" if unlisted else ""
     if lines:
         sections.append(_BRIEF_HINT_HEADING + "\n" + "\n".join(lines))
     if unlisted:
-        sections.append(_unlisted_line(unlisted))
+        sections.append(_unlisted_line(unlisted, say_how_many=say_how_many))
     header, footer = _hint_frame(has_semantic_blocks=has_semantic_blocks, fetch_tool_ref=fetch_tool_ref)
     return header + "\n" + "\n".join(sections) + footer
 
@@ -2869,7 +2881,9 @@ def _hint_frame(*, has_semantic_blocks: bool, fetch_tool_ref: str) -> tuple[str,
     return header, footer
 
 
-def _unlisted_line(count: int) -> str:
+def _unlisted_line(count: int, *, say_how_many: bool = True) -> str:
+    if not say_how_many:
+        return "More keyword-matched records not listed."
     return f"{count} more keyword-matched record{'s' if count != 1 else ''} not listed."
 
 

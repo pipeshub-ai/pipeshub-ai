@@ -18,8 +18,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
+from app.modules.agents.privacy.ledger import NOOP_LEDGER, bind_ledger
 from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+from app.modules.retrieval.context.hit_choice import choice_note, hit_records
 from app.modules.retrieval.context.ordering import relevance_ordered_context
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.targeted import (
@@ -39,6 +41,7 @@ from app.utils.error_class import failure_reason, log_failure
 if TYPE_CHECKING:
     import logging
 
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.utils.chat_helpers import AdmitIds
@@ -110,6 +113,8 @@ class PrefetchResult:
     failure_notice: str | None = field(default=None)
     # The search ran, but part of the index did not answer.
     incomplete_notice: str | None = field(default=None)
+    # What a choice among the matches says of itself (``HitChoice.note``).
+    chosen_note: str = field(default="")
 
 
 def _is_followup(previous_conversations: list[dict[str, Any]] | None) -> bool:
@@ -142,6 +147,7 @@ async def prefetch_retrieval(
     time_range: dict[str, int] | None = None,
     code_vector_scope: str | None = None,
     admit_ids: "AdmitIds | None" = None,
+    choice: "HitChoice | None" = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -174,6 +180,7 @@ async def prefetch_retrieval(
     without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
 
     `admit_ids` is the turn's people scope: the graph context added to the hits names only records it admits.
+    `choice`, when the chat extension makes one, says which of the hits are shown (``HitChoice``).
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -242,6 +249,8 @@ async def prefetch_retrieval(
     incomplete_notice = result.get("searchIncomplete") or None
     search_results = result.get("searchResults", [])
     virtual_to_record_map = result.get("virtual_to_record_map", {})
+    if choice is not None:
+        search_results = await choice.matches(search_results, hit_records(virtual_to_record_map))
 
     knowledge = await KnowledgeContextBuilder(
         blob_store=blob_store,
@@ -251,6 +260,7 @@ async def prefetch_retrieval(
         config_service=getattr(blob_store, "config_service", None),
         connection_sources=connection_sources_of(filters),
         admit_ids=admit_ids,
+        choice=choice,
     ).build(
         search_results,
         virtual_to_record_map,
@@ -272,6 +282,7 @@ async def prefetch_retrieval(
             is_empty=True,
             # Nothing found in the part that answered is no finding at all.
             failure_notice=incomplete_notice,
+            chosen_note=choice_note(choice),
         )
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search
@@ -303,16 +314,19 @@ async def prefetch_retrieval(
             for item in (unit, *unit_children(unit))
             if is_base64_image(content := item.get("content"))
         ])
-    rendered = render_knowledge(
-        knowledge.ranked,
-        virtual_record_id_to_result,
-        ref_mapper=ref_mapper,
-        is_multimodal_llm=is_multimodal_llm,
-        by_relevance=relevance_ordered_context(),
-        image_budget=image_budget if image_budget is not None else ImageBudget(),
-        image_admission=image_admission,
-        max_chars=max_chars,
-    )
+    # Nothing is shown yet, and a Private mode shows only some of the passages: whoever gives this to the model writes down
+    # what it gives (`setup.apply_prefetch`).
+    with bind_ledger(NOOP_LEDGER):
+        rendered = render_knowledge(
+            knowledge.ranked,
+            virtual_record_id_to_result,
+            ref_mapper=ref_mapper,
+            is_multimodal_llm=is_multimodal_llm,
+            by_relevance=relevance_ordered_context(),
+            image_budget=image_budget if image_budget is not None else ImageBudget(),
+            image_admission=image_admission,
+            max_chars=max_chars,
+        )
     flat_parts = [item for sublist in rendered.parts for item in sublist]
     formatted_context = "\n".join(
         part["text"] for part in flat_parts if part.get("type") == "text" and part.get("text")
@@ -338,6 +352,7 @@ async def prefetch_retrieval(
         ranked_results=rendered.ranked,
         incomplete_notice=incomplete_notice,
         failure_notice=None if formatted_context.strip() else incomplete_notice,
+        chosen_note=choice_note(choice),
     )
 
 

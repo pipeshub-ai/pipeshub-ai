@@ -50,6 +50,7 @@ from harness_core.models.sigv4 import AwsCredentials, sign
 from harness_core.models.transports.base import LLMTransport
 from harness_core.models.transports.failures import is_retryable, transport_error
 from harness_core.models.transports.openai_responses import normalise_tool_call
+from harness_core.models.transports.reply_end import check_reply_end
 
 if TYPE_CHECKING:
     from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
@@ -400,10 +401,13 @@ class BedrockConverseTransport(LLMTransport):
         except (httpx.HTTPError, OSError) as exc:
             raise _network_error(exc, "stream") from exc
         stop = self._stop(assembly.stop_reason, "stream")
+        message = self._message(assembly.blocks(), stop)
+        check_reply_end(
+            "Bedrock API error (stream)", message, model=resolved, address=self._base_url,
+            ended=bool(assembly.stop_reason), tool_choice=tool_choice,
+        )
         yield StreamCompleteEvent(
-            response=ModelResponse(
-                message=self._message(assembly.blocks(), stop), usage=self._usage(assembly.usage), stop_reason=stop, model=resolved
-            )
+            response=ModelResponse(message=message, usage=self._usage(assembly.usage), stop_reason=stop, model=resolved)
         )
 
 

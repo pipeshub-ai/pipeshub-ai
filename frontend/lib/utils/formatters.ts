@@ -59,29 +59,6 @@ export function formatConversationDateForSearch(createdAt: string, updatedAt: st
 }
 
 /**
- * Strip citation markers like [1], [2] etc. and remove markdown formatting.
- * Returns plain text suitable for clipboard copy.
- */
-export function stripMarkdownAndCitations(text: string): string {
-  return text
-    // Remove citation markers e.g. [1], [2]
-    .replace(/\s*\[\d+\]/g, '')
-    // Remove heading markers
-    .replace(/^#{1,6}\s+/gm, '')
-    // Remove bold/italic markers
-    .replace(/\*{1,3}(.*?)\*{1,3}/g, '$1')
-    // Remove inline code backticks
-    .replace(/`([^`]+)`/g, '$1')
-    // Remove links, keep text
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    // Remove horizontal rules
-    .replace(/^---+$/gm, '')
-    // Collapse multiple newlines
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-/**
  * Turn snake_case identifiers into title-style labels (e.g. shared_drive → Shared Drive).
  */
 export function formatSnakeCaseTitle(value: string): string {

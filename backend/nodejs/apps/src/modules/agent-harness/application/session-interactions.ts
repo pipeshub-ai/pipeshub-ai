@@ -1,6 +1,7 @@
 import { pinnedByHost } from '../domain/admission';
 import { APPROVAL_NOT_POSSIBLE_MESSAGE } from '../domain/not-approvable';
 import type { NotApprovableReason } from '../contracts/generated/core/enums';
+import { ERROR_CODES } from '../contracts/generated/ext/pipeshub/errors';
 import {
   pastedSecretKindsIn,
   redactPastedSecrets,
@@ -49,6 +50,7 @@ import {
 } from '../ports/approval-rules';
 import type { CommitFence } from '../ports/commit-fence';
 import type { RuleGrantTarget, ToolRuleWriter } from '../ports/tool-rules';
+import type { ApprovalSourceCheck } from './approval-source-check';
 import type { ConversationGrantReach } from './conversation-grant-reach';
 import { ExecutionService } from './execution-service';
 import {
@@ -135,7 +137,12 @@ const REFUSAL_MESSAGES: Partial<Record<DecisionRefusal, string>> = {
     'Only the person this task runs for can change what it sends; approve or deny it as it is',
   CONNECT_OWNER_REQUIRED:
     'Only the person this task runs for can connect this; anyone else may only decline it',
+  ACCESS_LOST: ERROR_CODES.ACCESS_LOST.nextAction.text,
 };
+
+/** `ACCESS_LOST` as anyone but the person who lost it reads it. */
+const ACCESS_LOST_BY_THEM =
+  "The person this task runs for no longer has access to something this action used, so it can't run. You can deny it.";
 
 const EDIT_HAS_SECRET_MESSAGE =
   'The changed arguments have what looks like a password, API key or token in them: take it out and save it as a credential instead';
@@ -179,6 +186,8 @@ export interface SessionInteractionServiceOptions {
   /** FLOWGRANT: takes a conversation grant to the conversation's other runs; absent, it holds where it was given. */
   grants?: Pick<ConversationGrantReach<unknown>, 'reach'> &
     Partial<Pick<ConversationGrantReach<unknown>, 'answerHeld'>>;
+  /** Whether the run's person lost something it was built on: its calls are then not approved. Absent: not asked. */
+  sources?: Pick<ApprovalSourceCheck, 'lost'>;
 }
 
 /**
@@ -196,6 +205,7 @@ export class SessionInteractionService {
   private readonly toolRules: ToolRuleWriter | undefined;
   private readonly rules: ApprovalRules;
   private readonly grants: SessionInteractionServiceOptions['grants'];
+  private readonly sources: SessionInteractionServiceOptions['sources'];
 
   constructor(options: SessionInteractionServiceOptions) {
     this.executions = options.executions;
@@ -207,6 +217,7 @@ export class SessionInteractionService {
     this.toolRules = options.toolRules;
     this.rules = options.rules ?? usualApprovalRules;
     this.grants = options.grants;
+    this.sources = options.sources;
   }
 
   /**
@@ -372,6 +383,32 @@ export class SessionInteractionService {
       throw new HarnessConflictError(
         'EDIT_HAS_SECRET',
         EDIT_HAS_SECRET_MESSAGE,
+      );
+    }
+    // Asked only where the approval would still run something: one already decided or closed is answered below.
+    if (
+      command.decision === 'approved' &&
+      command.interactionIds.some(
+        (id) => subject.openInteractions?.includes(id) ?? true,
+      ) &&
+      (await this.sources?.lost(subject)) === true
+    ) {
+      this.logger.warn(
+        'interaction.refused',
+        harnessLogMeta('interaction.refused', {
+          orgId: command.orgId,
+          sessionId: command.sessionId,
+          runId: command.runId,
+          interactionId: command.interactionIds[0] ?? null,
+          decision: command.decision,
+          reason: 'ACCESS_LOST',
+          role,
+        }),
+      );
+      throw refusedError(
+        decider.isRunActor
+          ? refusalOf('ACCESS_LOST')
+          : { code: 'ACCESS_LOST', message: ACCESS_LOST_BY_THEM },
       );
     }
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>

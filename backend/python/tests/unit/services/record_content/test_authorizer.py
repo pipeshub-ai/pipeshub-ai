@@ -199,7 +199,7 @@ class _Graph:
     def tier3(self) -> list[str]:
         return [rid for _, _, rid in self.access.asked_about]
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
         self.batches.append(list(record_ids))
         return {rid: self.records[rid] for rid in record_ids if rid in self.records}
 

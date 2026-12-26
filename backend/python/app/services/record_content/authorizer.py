@@ -229,7 +229,7 @@ class TieredRecordAuthorizer:
         wanted = list(dict.fromkeys(rid for rid in record_ids if rid))
         if not wanted:
             return set(), set(), {}
-        records = await self._graph.get_typed_records_batch(wanted)
+        records = await self._graph.get_typed_records_batch(wanted, raise_on_error=True)
         in_org = {rid for rid in wanted if rid in records and _same_org(actor, records[rid])}
         live = [rid for rid in wanted if rid in in_org and is_live_record(records[rid])]
         granted = await self._granted(actor, live)

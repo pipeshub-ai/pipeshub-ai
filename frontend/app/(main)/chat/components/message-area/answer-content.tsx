@@ -1,18 +1,16 @@
 'use client';
 
-import React, { useState, useMemo, useRef, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import { withCurrentOrgId } from '@/lib/navigation';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import type { Schema } from 'hast-util-sanitize';
 import type { PluggableList } from 'unified';
 import 'katex/dist/katex.min.css';
 import { Box, Button, Flex, Heading, Popover, Text } from '@radix-ui/themes';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneLight, oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { InlineCitationBadge, InlineCitationGroup } from './response-tabs/citations';
 import type {
@@ -22,6 +20,8 @@ import type {
 } from './response-tabs/citations';
 import { TableFullscreenWrapper } from './table-fullscreen-wrapper';
 import { MermaidDiagram } from './mermaid-diagram';
+import { CodeText, type CodeTheme } from './code-text';
+import { WritingContext, WrittenBox } from './written-box';
 import { parseCsvContent, parseCsvCellContent } from './csv-utils';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { touchTarget } from '@/app/components/ui/responsive';
@@ -33,6 +33,8 @@ import { useTranslation } from 'react-i18next';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import type { Root, Blockquote } from 'mdast';
+import { rehypeFormulas } from '../../utils/rehype-formulas';
+import { codeOfBlock, partsOfBlock } from '../../utils/split-long-block';
 import { splitMarkdownBlocks } from '../../utils/split-streaming-markdown';
 import { useFramePacedText } from './use-frame-paced-text';
 import { useStreamFade } from './use-stream-fade';
@@ -62,11 +64,11 @@ export function isResolvableHref(href: string | undefined): href is string {
  * The rehype-sanitize schema for answers: the shared base (`ANSWER_HTML_SCHEMA`, built on the untrusted-HTML
  * schema), as it is.
  *
- * Pipeline order: rehypeRaw → rehypeSanitize → rehypeSafeInlineStyle → rehypeStripStyleUrls → rehypeKatex
+ * Pipeline order: rehypeRaw → rehypeSanitize → rehypeSafeInlineStyle → rehypeStripStyleUrls → rehypeFormulas (KaTeX)
  *
- * rehypeSanitize runs BEFORE rehypeKatex, so at sanitization time math nodes
+ * rehypeSanitize runs BEFORE KaTeX, so at sanitization time math nodes
  * are still plain `<code class="language-math">` elements — completely harmless.
- * rehypeKatex then converts them to its own HTML which is never sanitized.
+ * KaTeX then converts them to its own HTML which is never sanitized.
  * This avoids having to allowlist the entire KaTeX SVG/MathML output surface.
  *
  * Raw HTML the LLM may embed (callouts, details/summary, styled spans) keeps only the classes the markdown
@@ -295,7 +297,15 @@ const REHYPE_PLUGINS: PluggableList = [
   [rehypeSanitize, ANSWER_SANITIZE_SCHEMA],
   rehypeSafeInlineStyle,
   rehypeStripStyleUrls,
-  rehypeKatex,
+  rehypeFormulas,
+];
+
+/** For a part of a block that goes into another's list or table: the line breaks around it are left out. */
+const REHYPE_PLUGINS_FOR_REST: PluggableList = [
+  ...REHYPE_PLUGINS,
+  () => (tree: { children: { type: string }[] }) => {
+    tree.children = tree.children.filter((node) => node.type === 'element');
+  },
 ];
 
 interface AnswerContentProps {
@@ -650,6 +660,9 @@ function CodeHeaderButton({
   );
 }
 
+const CODE_LIGHT = oneLight as CodeTheme;
+const CODE_DARK = oneDark as CodeTheme;
+
 /**
  * Fenced code block with a header bar (language label + download and copy buttons)
  * and syntax-highlighted body that adapts to light / dark theme.
@@ -670,7 +683,7 @@ export function CodeBlock({
 }) {
   const { copied, copy } = useCopyText();
   const { appearance } = useThemeAppearance();
-  const isDark = appearance === 'dark';
+  const theme = appearance === 'dark' ? CODE_DARK : CODE_LIGHT;
   const { t } = useTranslation();
 
   // CSS variables resolve light/dark automatically — no manual isDark checks needed.
@@ -729,7 +742,7 @@ export function CodeBlock({
       </Flex>
 
       {/* Syntax-highlighted code body */}
-      <Box
+      <WrittenBox
         className="no-scrollbar"
         style={{
           backgroundColor: bodyBg,
@@ -738,10 +751,9 @@ export function CodeBlock({
           maxHeight,
         }}
       >
-        <SyntaxHighlighter
-          language={language || 'text'}
-          style={isDark ? oneDark : oneLight}
-          customStyle={{
+        <pre
+          style={{
+            ...theme['pre[class*="language-"]'],
             margin: 0,
             padding: '16px',
             background: bodyBg,
@@ -749,17 +761,12 @@ export function CodeBlock({
             lineHeight: 1.7,
             fontFamily: '"Fira Code", "Cascadia Code", Consolas, "Courier New", monospace',
           }}
-          codeTagProps={{
-            style: {
-              fontFamily: 'inherit',
-              fontSize: 'inherit',
-            },
-          }}
-          wrapLongLines={false}
         >
-          {codeText}
-        </SyntaxHighlighter>
-      </Box>
+          <code style={{ whiteSpace: 'pre', fontFamily: 'inherit', fontSize: 'inherit' }}>
+            <CodeText text={codeText} language={language} theme={theme} />
+          </code>
+        </pre>
+      </WrittenBox>
     </Box>
   );
 }
@@ -1276,9 +1283,12 @@ export function createMarkdownComponents(
         </a>
       );
     },
-    table: ({ children, node }: { children?: React.ReactNode; node?: TableNode }) => (
-      <TableFullscreenWrapper onDownloadCsv={() => downloadTableCsv(tableNodeToRows(node))}>
-        <Box
+    // `later`: the parts of a long table after its first (`partsOfBlock`), each with the table's head again.
+    table: ({ children, node, later }: { children?: React.ReactNode; node?: TableNode; later?: React.RefObject<(TableNode | undefined)[]> }) => (
+      <TableFullscreenWrapper
+        onDownloadCsv={() => downloadTableCsv([...tableNodeToRows(node), ...(later?.current ?? []).flatMap((part) => tableNodeToRows(part).slice(1))])}
+      >
+        <WrittenBox
           data-table-scroll-area
           style={{
             overflowX: 'auto',
@@ -1299,7 +1309,7 @@ export function createMarkdownComponents(
           >
             {children}
           </table>
-        </Box>
+        </WrittenBox>
       </TableFullscreenWrapper>
     ),
     thead: ({ children }: { children?: React.ReactNode }) => (
@@ -1441,19 +1451,30 @@ interface MarkdownBlockProps {
    * re-render once new citation data lands for it.
    */
   citationMaps: CitationMaps | undefined;
+  /** It goes into the list or table of the block's first part. */
+  rest?: boolean;
 }
 
-function MarkdownBlockImpl({ source, components }: MarkdownBlockProps) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
-      urlTransform={markdownUrlTransform}
-      components={components}
-    >
-      {source}
-    </ReactMarkdown>
-  );
+function MarkdownBlockImpl({ source, components, rest }: MarkdownBlockProps) {
+  const code = codeOfBlock(source);
+  if (code) {
+    const { pre: Pre } = components;
+    // As the pipeline returns it, key included: the code keeps its box when text comes in right under its last line.
+    return (
+      <>
+        <Pre key="pre-0">
+          <code className={code.language ? `language-${code.language}` : undefined}>{code.text}</code>
+        </Pre>
+      </>
+    );
+  }
+  return ReactMarkdown({
+    children: source,
+    remarkPlugins: REMARK_PLUGINS,
+    rehypePlugins: rest ? REHYPE_PLUGINS_FOR_REST : REHYPE_PLUGINS,
+    urlTransform: markdownUrlTransform,
+    components,
+  });
 }
 
 /**
@@ -1471,6 +1492,86 @@ const MarkdownBlock = React.memo(
     prev.components === next.components &&
     prev.citationMaps === next.citationMaps,
 );
+
+/** The parts of a list or table after its first (`partsOfBlock`), for that one to draw in its own list or table. */
+const RestOfBlock = React.createContext<React.ReactNode>(null);
+/** The parts of a table as parsed, by their place in it: its CSV has the rows of all. */
+interface TablePlace {
+  nodes: React.MutableRefObject<(TableNode | undefined)[]>;
+  index: number;
+}
+const TablePlaceContext = React.createContext<TablePlace | null>(null);
+
+type AnswerComponents = ReturnType<typeof createMarkdownComponents>;
+type ListProps = React.PropsWithChildren<{ className?: string; start?: number; node?: { position?: { start: { offset?: number } } } }>;
+/** The list or table that is the block, not one inside an item of it. */
+const isBlock = (node: ListProps['node']) => node?.position?.start.offset === 0;
+type TableProps = React.PropsWithChildren<{ node?: TableNode & ListProps['node'] }>;
+
+function Rest() {
+  return <>{React.useContext(RestOfBlock)}</>;
+}
+
+/** `components` for a block's first part: its list or table holds the other parts' items or rows too. */
+function withRest(components: AnswerComponents): AnswerComponents {
+  const { ul: List, ol: Numbered, table: Table } = components;
+  return {
+    ...components,
+    ul: ({ children, node, ...props }: ListProps) => <List {...props}>{children}{isBlock(node) && <Rest />}</List>,
+    ol: ({ children, node, ...props }: ListProps) => <Numbered {...props}>{children}{isBlock(node) && <Rest />}</Numbered>,
+    table: function FirstOfTable({ children, node }: TableProps) {
+      const place = React.useContext(TablePlaceContext);
+      return isBlock(node) ? <Table node={node} later={place?.nodes}>{children}<Rest /></Table> : <Table node={node}>{children}</Table>;
+    },
+  };
+}
+
+/** `components` for the later parts: their items or rows alone. */
+function restAlone(components: AnswerComponents): AnswerComponents {
+  const { ul: List, ol: Numbered, table: Table, thead: Head } = components;
+  return {
+    ...components,
+    ul: ({ children, node, ...props }: ListProps) => (isBlock(node) ? <>{children}</> : <List {...props}>{children}</List>),
+    ol: ({ children, node, ...props }: ListProps) => (isBlock(node) ? <>{children}</> : <Numbered {...props}>{children}</Numbered>),
+    table: function RestOfTable({ children, node }: TableProps) {
+      const place = React.useContext(TablePlaceContext);
+      useEffect(() => {
+        if (place && isBlock(node)) place.nodes.current[place.index] = node;
+      }, [place, node]);
+      return isBlock(node) ? <>{children}</> : <Table node={node}>{children}</Table>;
+    },
+    thead: ({ children, node }: ListProps) => (isBlock(node) ? null : <Head>{children}</Head>),
+  };
+}
+
+/**
+ * One block of the answer. A list or table is drawn in parts: a new word parses and draws the last of them alone. Any
+ * other block is one part, drawn the same way: a list that is none for a moment, its next line half written, keeps what
+ * is drawn.
+ */
+const AnswerBlock = React.memo(function AnswerBlock({ source, components, citationMaps }: MarkdownBlockProps) {
+  const parts = useMemo(() => partsOfBlock(source) ?? [source], [source]);
+  const first = useMemo(() => withRest(components), [components]);
+  const later = useMemo(() => restAlone(components), [components]);
+  const nodes = useRef<(TableNode | undefined)[]>([]);
+  const count = parts.length;
+  const places = useMemo<TablePlace[]>(() => Array.from({ length: count }, (_, index) => ({ nodes, index })), [count]);
+  // A table that got shorter (a correction) leaves no rows of the parts it no longer has.
+  useEffect(() => {
+    nodes.current.length = count;
+  }, [count]);
+  const draw = (part: string, i: number) => (
+    <TablePlaceContext.Provider key={i} value={places[i]}>
+      <MarkdownBlock
+        source={part}
+        components={i === 0 ? first : later}
+        rest={i > 0}
+        citationMaps={CITATION_MARKER.test(part) ? citationMaps : undefined}
+      />
+    </TablePlaceContext.Provider>
+  );
+  return <RestOfBlock.Provider value={parts.slice(1).map((part, i) => draw(part, i + 1))}>{draw(parts[0], 0)}</RestOfBlock.Provider>;
+});
 
 /** A citation marker (`[3]`): a block without one needn't redraw when only the citation data changes. */
 const CITATION_MARKER = /\[\d+\]/;
@@ -1566,14 +1667,16 @@ export const AnswerContent = React.memo(function AnswerContent({
 
   return (
     <Box ref={boxRef} className="answer-prose">
-      {blocks.map((block, i) => (
-        <MarkdownBlock
-          key={i}
-          source={block}
-          components={i === 0 ? openingComponents : components}
-          citationMaps={CITATION_MARKER.test(block) ? citationMaps : undefined}
-        />
-      ))}
+      <WritingContext.Provider value={Boolean(isStreaming)}>
+        {blocks.map((block, i) => (
+          <AnswerBlock
+            key={i}
+            source={block}
+            components={i === 0 ? openingComponents : components}
+            citationMaps={CITATION_MARKER.test(block) ? citationMaps : undefined}
+          />
+        ))}
+      </WritingContext.Provider>
     </Box>
   );
 });

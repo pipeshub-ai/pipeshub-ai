@@ -51,11 +51,13 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.config.constants.service import config_node_constants
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import VALUE_KINDS, EntityKind
 from app.modules.named_entities.linking.mentions import parse_mentions
+from app.modules.retrieval.context.hit_choice import choice_note, shown_records
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     UNKNOWN_KIND_PREFIX,
@@ -353,6 +355,8 @@ async def execute_find_records_by_value(
             dates_note(context),
         )))
 
+    choice = get_chat_extension().hit_choice(state)
+    records = await shown_records(choice, records)
     record_ids = [r["_key"] for r in records]
     remember_record_ids(state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in records})
     note_retrieved_by(state, "entity", graph_record_refs(records))
@@ -388,15 +392,16 @@ async def execute_find_records_by_value(
         lines.append(f"{more}: {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}")
     elif cursor:
         lines.append("That was the last page.")
-    else:
+    elif choice is None:
         lines.append(f"That is all {len(records)}.")
     if note := dates_note(context):
         lines.append(note)
-    lines.append(
-        f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
-        "knowledgegraph__navigate(node_id=...) to see where a record sits."
-    )
-    return True, "\n".join(lines)
+    if record_ids:
+        lines.append(
+            f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
+            "knowledgegraph__navigate(node_id=...) to see where a record sits."
+        )
+    return True, "\n".join(lines) + choice_note(choice)
 
 
 _UNLINKED_PREFIX = "name was not used: "
@@ -434,7 +439,10 @@ async def _link_name(
     # candidates not yet found readable keep a check running, so saying so would hint
     # that unreadable ones exist.
     if result.accepted:
-        return [candidate.entity_id for candidate in result.accepted], None, accepted_caveats(result, linking.names)
+        caveats = accepted_caveats(
+            result, linking.names, say_how_many=get_chat_extension().hit_choice(state) is None,
+        )
+        return [candidate.entity_id for candidate in result.accepted], None, caveats
     # The ones it may be, with the ids to pass; each passed the permission check to be offered.
     options = [*result.namesakes, *result.unchecked]
     ids = "; ".join(f'{linking.names.get(c.entity_id, c.name)}: "{c.entity_id}"' for c in options)

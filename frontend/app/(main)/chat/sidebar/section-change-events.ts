@@ -1,5 +1,6 @@
 import type { Socket } from 'socket.io-client';
 import { onNotificationSocket } from '@/lib/socket/notification-socket';
+import { whenPageSettled } from '@/lib/utils/page-opening';
 
 /**
  * The server's socket event to a person whose project chat may have changed section, or come into or left one of
@@ -9,6 +10,12 @@ import { onNotificationSocket } from '@/lib/socket/notification-socket';
 export const CHAT_SECTION_CHANGED_EVENT = 'chatSectionChanged';
 /** Events that land this close together read the lists once. */
 export const SECTION_CHANGE_SETTLE_MS = 250;
+/**
+ * A page that opens reads its lists before its socket is up, and a change in between reaches nobody. That is rare, so the
+ * read that finds it waits until the page has settled (`whenPageSettled`), and up to `spreadMs` more: people who open the
+ * app together would all ask for their lists twice just when the server has the most to do. Tests may set it.
+ */
+export const FIRST_CONNECT_READ = { spreadMs: 5_000 };
 
 export interface SectionChange {
   conversationId: string;
@@ -28,9 +35,13 @@ interface SectionChangeListener {
   accepts: (change: SectionChange) => boolean;
   /**
    * Reads the lists again. `changed` holds the chats the events named since the last read (none after a reconnect).
+   * `at`: when the last of it was heard (`performance.now()`, which no change of the clock moves); a list asked for
+   * after that has it already.
    * A rejection is the caller's: the next event or reconnect reads again.
    */
-  reread: (changed: ReadonlySet<string>) => Promise<void>;
+  reread: (changed: ReadonlySet<string>, at: number) => Promise<void>;
+  /** Listening stopped with a read still due: the lists may be behind, so whoever shows them next reads them again. */
+  leftBehind: () => void;
 }
 
 /**
@@ -38,11 +49,13 @@ interface SectionChangeListener {
  * and reads its lists once for a burst of them, and once more after a read that was already out when one came (it may
  * have read the chat as it was). The server keeps nothing for a socket that is down, so a socket that comes back after
  * a drop, a new one that replaced it, and one that first connects after the caller began listening (and so after its
- * lists were read) also read once, through the same settle. Only a socket already up when listening began reads
- * nothing. Returns the stop.
+ * lists were read) also read once, through the same settle; that last one later (`FIRST_CONNECT_READ`), unless a read
+ * for something heard meanwhile covers it. Only a socket already up when listening began reads nothing. Returns the stop.
  */
-export function listenForSectionChanges({ accepts, reread }: SectionChangeListener): () => void {
+export function listenForSectionChanges({ accepts, reread, leftBehind }: SectionChangeListener): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let dueAt = 0;
+  let heardAt = 0;
   let reading = false;
   let readAgain = false;
   let stopped = false;
@@ -50,8 +63,13 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
   // A reconnect or a new socket asked for a read of everything: events joining the burst do not narrow it.
   let full = false;
 
+  /** Lets the first connect's read go, while it waits for the page. */
+  let letGo: (() => void) | null = null;
+
   const read = async () => {
     timer = null;
+    letGo?.();
+    letGo = null;
     if (reading) {
       readAgain = true;
       return;
@@ -61,7 +79,7 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
     pending = new Set();
     full = false;
     try {
-      await reread(changed);
+      await reread(changed, heardAt);
     } catch {
       // The lists on screen stay; the next event or reconnect reads again.
     } finally {
@@ -72,9 +90,16 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
       }
     }
   };
-  const settle = (everything = false) => {
+  const settle = (everything = false, waitMs = SECTION_CHANGE_SETTLE_MS, heard = performance.now()) => {
     if (everything) full = true;
-    if (!stopped && timer === null) timer = setTimeout(() => void read(), SECTION_CHANGE_SETTLE_MS);
+    if (stopped) return;
+    heardAt = Math.max(heardAt, heard);
+    // A burst goes by its first timer; only the first connect's long wait gives way to what is heard meanwhile.
+    const due = performance.now() + waitMs;
+    if (timer !== null && dueAt <= due) return;
+    if (timer !== null) clearTimeout(timer);
+    dueAt = due;
+    timer = setTimeout(() => void read(), waitMs);
   };
 
   const onChange = (payload: unknown) => {
@@ -88,10 +113,29 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
   const onDisconnect = () => {
     missed = true;
   };
+  /** A socket has been up since the listening began: from then on a new one means that a line was lost. */
+  let wasUp = false;
+  const cameUp = () => {
+    if (wasUp) {
+      settle(true);
+      return;
+    }
+    wasUp = true;
+    // Whatever is heard while it waits reads everything, and so covers it.
+    full = true;
+    const heard = performance.now();
+    let waits = true;
+    const cancel = whenPageSettled(() => {
+      waits = false;
+      letGo = null;
+      settle(true, Math.random() * FIRST_CONNECT_READ.spreadMs, heard);
+    });
+    if (waits) letGo = cancel;
+  };
   const onConnect = () => {
     if (!missed) return;
     missed = false;
-    settle(true);
+    cameUp();
   };
 
   let listeningOn: Socket | null = null;
@@ -109,7 +153,8 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
     // Events before a socket is up reach nobody. One not up yet reads when it connects. One that came up while the
     // lists were shown, unheard (it replaced the one listened on, or there was none), reads now.
     missed = !socket.connected;
-    if (socket.connected && begun) settle(true);
+    if (socket.connected && begun) cameUp();
+    else if (socket.connected) wasUp = true;
     socket.on(CHAT_SECTION_CHANGED_EVENT, onChange);
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
@@ -119,6 +164,9 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
     stopped = true;
     stopSockets();
     detach();
+    if (timer === null && letGo === null) return;
     if (timer !== null) clearTimeout(timer);
+    letGo?.();
+    leftBehind();
   };
 }

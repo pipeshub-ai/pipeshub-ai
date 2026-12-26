@@ -209,6 +209,36 @@ export function memoryHolders(
   return [...found].sort();
 }
 
+/**
+ * The labels of the memories whose text the run's journal says reached its model: those its worker rendered
+ * (`x.pipeshub.memory.recalled`) and those its recall tool handed over (`foundMemory`). Each passed for the run's
+ * person when it was given. A skill's entry is left out: an admin approved its words for everyone
+ * who may load it, whoever could open what the run that wrote it had read.
+ */
+export function memoryLabels(
+  events: readonly RunEvent[],
+  runId: string,
+): TurnLabel[] {
+  const labels: TurnLabel[] = [];
+  for (const event of events) {
+    if (event.runId !== runId) continue;
+    const entries =
+      event.type === MEMORY_RECALLED_EVENT
+        ? event.data?.['entries']
+        : event.type === CITATIONS_EVENT
+          ? event.data?.['skillLabels']
+          : undefined;
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries as unknown[]) {
+      if (event.type === CITATIONS_EVENT && foundMemory(entry) === undefined)
+        continue;
+      const label = parseTurnLabel(record(entry)?.['label']);
+      if (label !== null) labels.push(label);
+    }
+  }
+  return labels;
+}
+
 /** The own-work label the worker pinned on the run's answer; null when it pinned none. */
 export function ownWorkLabel(
   events: readonly RunEvent[],

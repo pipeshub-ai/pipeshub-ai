@@ -51,6 +51,15 @@ import {
   useComposerFiltersStore,
 } from '@/chat/stores/composer-filters-store';
 import {
+  beginUpload,
+  endUpload,
+  filesIn,
+  openBoxKey,
+  setFilesIn,
+  stopUpload,
+  useComposerFiles,
+} from '@/chat/stores/composer-files-store';
+import {
   WebSearchSetupDialog,
 } from '@/chat/components/chat-panel/web-search-setup-dialog';
 import { useWebSearchConfigured, useWebSearchOrgOff, useWebSearchSwitchedOff } from '@/chat/hooks/use-web-search-configured';
@@ -78,8 +87,10 @@ import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { captureSession } from '@/lib/api/session-cache';
 import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
+import { requestExtrasOf } from '@/chat/utils/request-extras-of';
 import { slotWaitingCount } from '@/chat/interactions';
 import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
 import {
@@ -107,7 +118,7 @@ import { BuiltinResultRows } from '@/chat/components/message-area/builtin-result
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { attachmentErrorMessage } from '@/chat/utils/attachment-error';
 import { showRemoteRunInProgressToast } from '@/chat/utils/remote-run-toast';
-import { shouldQueueSend } from '@/chat/utils/queued-send';
+import { queueForReturn, queuedItem, shouldQueueSend } from '@/chat/utils/queued-send';
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
@@ -138,7 +149,7 @@ import { TextPreviewDialog } from '@/chat/components/text-preview-dialog';
 import { PastedSecretDialog, PERSONAL_CREDENTIALS_PATH } from '@/chat/components/pasted-secret-dialog';
 import { findPastedSecrets, redactPastedSecrets } from '@/chat/pasted-secrets';
 import { chatSlots } from '@/config';
-import { fetchOrgWithLogo } from '@/chat/api';
+import { useOrg } from '@/app/(main)/workspace/general/use-org';
 import type { ComposerSendExtra } from '../chat-extension';
 import type { ComposerInputHandle } from './composer/composer-input.types';
 import {
@@ -164,7 +175,7 @@ import type { ChatKnowledgeFilters, ChatSlot, CollectionMeta } from '@/chat/type
 import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
-import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
+import { useGiveBack, useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
 import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
@@ -199,7 +210,7 @@ import {
 type ChatInputVariant = 'full' | 'widget';
 
 const NO_ROWS: BuiltinRow[] = [];
-/** A chip for a file already stored with the question being edited. */
+/** A chip for a file the server has already: of a question being edited, or of one that did not go. */
 function chipForStoredFile(ref: AttachmentRef): UploadedFile {
   return {
     id: `stored-${ref.recordId}`,
@@ -425,7 +436,6 @@ export function ChatInput({
   messageRef.current = message;
   const [mentions, setMentions] = useState<MentionNode[]>([]);
   const [showUploadArea, setShowUploadArea] = useState(false);
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isPanelDragging, setIsPanelDragging] = useState(false);
   const [isExpanded, setIsExpanded] = useState(variant === 'full');
@@ -469,6 +479,13 @@ export function ChatInput({
   const isRegenerateMode = activeMessageAction?.type === 'regenerate';
   const isEditMode = activeMessageAction?.type === 'editQuery';
   const isActionMode = isRegenerateMode || isEditMode;
+
+  // Picked files wait in the chat they were picked in, as its unsent text does. A box that keeps no text has files of
+  // its own, and so has a question being edited: what the reader had attached waits meanwhile.
+  const ownFilesKey = React.useId();
+  const editFilesKey = `${ownFilesKey}:edit`;
+  const chatFilesKey = useChatStore((s) => (persistDraft ? openBoxKey(s, agentId) : ownFilesKey));
+  const [uploadedFiles, setUploadedFiles] = useComposerFiles(isEditMode ? editFilesKey : chatFilesKey);
 
   // Unsent text survives leaving the page, per conversation. Opt-in: the
   // collection widget and agent builder reuse this composer and have no thread to key on.
@@ -532,14 +549,6 @@ export function ChatInput({
   const hasFileChips = uploadedFiles.length > 0;
   const { start: canScrollLeft, end: canScrollRight } = useScrollEdges(chipsScrollRef, hasFileChips);
   /**
-   * Per-file AbortController keyed by `UploadedFile.id`. Held in a ref (not
-   * state) because controllers are imperative — they belong outside the
-   * render cycle. Used by `removeFile`/retry/unmount to cancel in-flight
-   * uploads cleanly. Entries are deleted in the upload finalizer so the map
-   * doesn't leak across long-lived sessions.
-   */
-  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
-  /**
    * Tracks whether Shift is currently held, so `handlePaste` can honor the
    * Cmd/Ctrl+Shift+V "paste as plain text" convention (bypasses the
    * large-paste → attachment conversion). `ClipboardEvent` does not expose
@@ -577,20 +586,10 @@ export function ChatInput({
   const temporaryChat = useChatStore((s) =>
     variant !== 'widget' && s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
   );
-  // The workspace's name, from the org request the sidebar already made (memoised: no second request).
-  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  // The workspace's name, from the org request the app already made as it opened.
   const wantsWorkspaceName = useWorkspacePlaceholder && placeholder === undefined && !isAgentChat;
-  useEffect(() => {
-    if (!wantsWorkspaceName) return;
-    let cancelled = false;
-    void fetchOrgWithLogo().then(({ org }) => {
-      const name = org?.shortName?.trim() || org?.registeredName?.trim() || null;
-      if (!cancelled) setWorkspaceName(name);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [wantsWorkspaceName]);
+  const { data: org } = useOrg(wantsWorkspaceName);
+  const workspaceName = org?.shortName?.trim() || org?.registeredName?.trim() || null;
   const resolvedPlaceholder =
     placeholder ??
     (waitingForYou
@@ -914,9 +913,31 @@ export function ChatInput({
     () => (composerInput.classicOnly ? { ...plusMenuCapabilities, harness: undefined } : plusMenuCapabilities),
     [composerInput.classicOnly, plusMenuCapabilities],
   );
-  // A text given back fills only an empty box: a draft restored in the same commit (`useComposerDraft`) stays.
-  const fillEmptyComposer = useCallback((text: string) => setMessage((current) => current || text), []);
-  useQueuedSendComposer(boxSlotId, message, fillEmptyComposer);
+  // What the reader was writing when an edit or a regeneration took the box.
+  const draftBeforeActionRef = useRef<{
+    slotId: string | null;
+    text: string;
+    mentions: MentionNode[];
+    quote: string | null;
+    quoteTruncated: boolean;
+  } | null>(null);
+  // A text given back joins the reader's own text, which waits while the box holds a question being edited. A chat
+  // opened during the edit takes its own in the box: the edit is over there, and what waited stays with its chat.
+  const joinOwnText = useCallback((change: (held: string) => string) => {
+    const waiting = isActionMode ? draftBeforeActionRef.current : null;
+    if (waiting?.slotId === activeSlotId) draftBeforeActionRef.current = { ...waiting, text: change(waiting.text) };
+    else setMessage(change);
+  }, [isActionMode, activeSlotId]);
+  const takeFilesBack = useCallback(
+    (refs: AttachmentRef[]) => setFilesIn(chatFilesKey, (held) => [...refs.map(chipForStoredFile), ...held]),
+    [chatFilesKey],
+  );
+  const giveBack = useGiveBack(message, joinOwnText, isInputFocused && !isActionMode);
+  const takeTextBack = useCallback((text: string, toEdit?: boolean) => {
+    giveBack(text, toEdit);
+    if (toEdit) setTimeout(() => composerRef.current?.focus(), 0);
+  }, [giveBack]);
+  useQueuedSendComposer(boxSlotId, message, takeTextBack, takeFilesBack);
 
   // Is the active slot currently streaming? The widget composer starts a new
   // chat, so a run left going on the chat page is not its run.
@@ -1588,45 +1609,21 @@ export function ChatInput({
     : modeColors.toggle;
 
   // ── Files of the question being edited ───────────────────────────
-  // Editing swaps the composer's files for the question's own; what the reader had attached
-  // is set aside and put back when the edit ends.
-  const stashedFilesRef = useRef<UploadedFile[] | null>(null);
-  const uploadedFilesRef = useRef(uploadedFiles);
-  useEffect(() => {
-    uploadedFilesRef.current = uploadedFiles;
-  });
-
-  /** Files picked while editing that the edit did not send are of no use: drop them. */
-  const discardNewEditFiles = useCallback(() => {
-    for (const file of uploadedFilesRef.current) {
+  const leaveEditFiles = useCallback((keepNew: boolean) => {
+    // Files picked while editing that the edit did not send are of no use: drop them.
+    for (const file of keepNew ? [] : filesIn(editFilesKey)) {
       if (file.existing) continue;
-      uploadControllersRef.current.get(file.id)?.abort();
-      uploadControllersRef.current.delete(file.id);
+      stopUpload(file.id);
       if (file.status === 'uploaded' && file.ref?.recordId) onDeleteFile?.(file.ref.recordId);
     }
-  }, [onDeleteFile]);
+    setFilesIn(editFilesKey, []);
+  }, [editFilesKey, onDeleteFile]);
 
   const enterEditFiles = useCallback((stored: AttachmentRef[]) => {
-    if (stashedFilesRef.current === null) {
-      const current = uploadedFilesRef.current;
-      for (const file of current) {
-        if (file.status === 'uploading') uploadControllersRef.current.get(file.id)?.abort();
-      }
-      stashedFilesRef.current = current.filter((file) => file.status !== 'uploading');
-    } else {
-      discardNewEditFiles();
-    }
-    setUploadedFiles(stored.map(chipForStoredFile));
+    leaveEditFiles(false);
+    setFilesIn(editFilesKey, stored.map(chipForStoredFile));
     setShowUploadArea(false);
-  }, [discardNewEditFiles]);
-
-  const leaveEditFiles = useCallback((keepNew: boolean) => {
-    const stashed = stashedFilesRef.current;
-    if (stashed === null) return;
-    stashedFilesRef.current = null;
-    if (!keepNew) discardNewEditFiles();
-    setUploadedFiles(stashed);
-  }, [discardNewEditFiles]);
+  }, [editFilesKey, leaveEditFiles]);
   const leaveEditFilesRef = useRef(leaveEditFiles);
   useEffect(() => {
     leaveEditFilesRef.current = leaveEditFiles;
@@ -1639,12 +1636,20 @@ export function ChatInput({
   // Regenerate: closes all panels, sets activeMessageAction, and pre-fills the
   // textarea with the original question text (dispatched from message-actions.tsx
   // as { messageId, text: question }).
-  const draftBeforeActionRef = useRef<{ text: string; mentions: MentionNode[] } | null>(null);
-
   const stashDraftBeforeAction = useCallback(() => {
     if (activeMessageAction) return;
-    draftBeforeActionRef.current = { text: message, mentions };
-  }, [activeMessageAction, mentions, message]);
+    draftBeforeActionRef.current = { slotId: activeSlotId, text: message, mentions, quote: quotedExcerpt, quoteTruncated: quotedExcerptTruncated };
+  }, [activeMessageAction, activeSlotId, mentions, message, quotedExcerpt, quotedExcerptTruncated]);
+
+  /** The action is over, sent or not: what the reader was writing before it is back in the box, or nothing. */
+  const putBackDraft = useCallback(() => {
+    const saved = draftBeforeActionRef.current;
+    draftBeforeActionRef.current = null;
+    setMessage(saved?.text ?? '');
+    setMentions(saved?.mentions ?? []);
+    setQuotedExcerpt(saved?.quote ?? null);
+    setQuotedExcerptTruncated(saved?.quoteTruncated ?? false);
+  }, []);
 
   const applyQuotedPayload = useCallback((text: string | undefined | null, quotedFromPayload?: string) => {
     const parsed = parseQuotedSelection(text ?? '');
@@ -1724,34 +1729,25 @@ export function ChatInput({
     setActiveMessageAction(null);
     setRegenModelOverride(null);
     useChatStore.getState().setRegenAnswers(null);
-    if (leavingAction) {
-      const saved = draftBeforeActionRef.current;
-      draftBeforeActionRef.current = null;
-      setMessage(saved?.text ?? '');
-      setMentions(saved?.mentions ?? []);
-    }
+    if (leavingAction) putBackDraft();
     setQuotedExcerpt(excerpt);
     setQuotedExcerptTruncated(Boolean(truncated));
     setTimeout(() => composerRef.current?.focus(), 0);
-  }, [activeMessageAction, dismissExpansionPanels, expandable, leaveEditFiles]);
+  }, [activeMessageAction, dismissExpansionPanels, expandable, leaveEditFiles, putBackDraft]);
 
   const handleDismissQuote = useCallback(() => {
     setQuotedExcerpt(null);
     setQuotedExcerptTruncated(false);
   }, []);
 
-  // Dismissing either action clears the pill bar and resets the textarea to empty.
+  // Dismissing either action clears the pill bar and puts the reader's own text back.
   const handleDismissAction = useCallback(() => {
     leaveEditFiles(false);
     setActiveMessageAction(null);
     setRegenModelOverride(null);
-    setQuotedExcerpt(null);
-    setQuotedExcerptTruncated(false);
     useChatStore.getState().setRegenAnswers(null);
-    draftBeforeActionRef.current = null;
-    setMessage('');
-    setMentions([]);
-  }, [leaveEditFiles]);
+    putBackDraft();
+  }, [leaveEditFiles, putBackDraft]);
 
   // A suggested next step lands here to be edited or sent by the person; it is never sent for them (UX5 FU-6).
   const handleFillComposer = useCallback((payload?: unknown) => {
@@ -1789,6 +1785,7 @@ export function ChatInput({
     leaveEditFilesRef.current(false);
     setActiveMessageAction(null);
     setRegenModelOverride(null);
+    setTextPreviewFileId(null);
     if (!persistDraft) {
       setQuotedExcerpt(null);
       setQuotedExcerptTruncated(false);
@@ -1818,13 +1815,11 @@ export function ChatInput({
     const edit = textChanged || filesChanged
       ? { query: nextQuery, ...(filesChanged ? { attachments: editedFiles } : {}) }
       : undefined;
-    // The files picked for the edit now belong to the question; what the reader had attached returns.
+    // The files picked for the edit now belong to the question; what the reader had attached and written returns.
     leaveEditFiles(true);
     setActiveMessageAction(null);
     setRegenModelOverride(null);
-    setQuotedExcerpt(null);
-    setQuotedExcerptTruncated(false);
-    setMessage('');
+    putBackDraft();
     // An answer in an agent thread or a private thread is re-asked on its own slot, an Edit as a Regenerate.
     const regenSlotId = activeMessageAction.slotId ?? activeSlotId;
     if (regenSlotId) {
@@ -1837,7 +1832,7 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, putBackDraft, quotedExcerpt, isAgentChat]);
 
   // Submitting the reopened question card regenerates as the bar's button does, with the bar's model.
   useEffect(() => {
@@ -2027,8 +2022,18 @@ export function ChatInput({
         toast.error(t('chat.atMenu.tooManySources', { max: MENTION_SOURCES_MAX, defaultValue: 'A message can name up to {{max}} sources.' }));
         return;
       }
-      const resolved = composerInput.resolveSend(message, () => submitRef.current?.(e));
-      if (!resolved) return;
+      let pressed = message;
+      const resolved = composerInput.resolveSend(message, () => {
+        // Another chat opened meanwhile: the box holds that chat's text, which nobody sent, or this one's for a moment
+        // still. A new chat that only got its slot meanwhile is the same chat.
+        const { activeSlotId: at, slots } = useChatStore.getState();
+        const gotItsSlot = sid === null && at !== null && !slots[at]?.convId && messageRef.current === pressed;
+        if (variant === 'widget' || at === sid || gotItsSlot) submitRef.current?.(e);
+      });
+      if (!resolved) {
+        pressed = composerRef.current?.getValue?.().text ?? message;
+        return;
+      }
       // What the box holds as it goes: resolving may rewrite it (a typed name becomes its chip), and a send the host
       // confirms later must not take that rewrite for more typing and leave the sent text in the box.
       const sentBox = composerRef.current?.getValue?.().text ?? message;
@@ -2058,7 +2063,7 @@ export function ChatInput({
         store.setCollectionNamesCache({ ...store.collectionNamesCache, ...names });
         store.setCollectionMetaCache({ ...store.collectionMetaCache, ...meta });
       }
-      const sentFiles = new Set(uploadedFiles.filter((f) => f.status === 'uploaded'));
+      const sentFiles = uploadedFiles.filter((f) => f.status === 'uploaded');
       const leftOut = uploadedFiles.filter((f) => f.status === 'error').map((f) => f.name);
       if (leftOut.length > 0) toast.error(t('chat.attachments.uploadFailedNamedRetry', { name: leftOut.join(', ') }));
       // A send the host confirms later may land after the person typed on: only what was sent leaves the box.
@@ -2066,29 +2071,32 @@ export function ChatInput({
         const now = messageRef.current;
         // Typed on while the send was out (the box empties as it goes): only what was sent leaves.
         if (now !== '' && now !== message && now !== sentBox) {
-          setUploadedFiles((files) => files.filter((f) => !sentFiles.has(f)));
           if (now.startsWith(sentBox)) composerRef.current?.setText(now.slice(sentBox.length).trimStart());
           return;
         }
         setMessage('');
         setMentions([]);
-        setUploadedFiles((files) => files.filter((f) => !sentFiles.has(f)));
         setShowUploadArea(false);
         setQuotedExcerpt(null);
         setQuotedExcerptTruncated(false);
         composerRef.current?.clear();
       };
-      // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
+      // The text and its files leave the box before the send: the page may swap this composer for another while it is in
+      // flight.
       const sentText = message;
       const sentFrom = draft.markSent();
+      const sameSession = captureSession();
       const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
       setMessage('');
+      setUploadedFiles((held) => held.filter((f) => !sentFiles.includes(f)));
       const putBack = () => {
         const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
         if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => draft.withPutBack(typedSince, sentText, sentFrom));
+        // Signed out meanwhile: the box may be the next person's by now.
+        if (sameSession()) setUploadedFiles((held) => [...sentFiles, ...held]);
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);
@@ -2112,9 +2120,13 @@ export function ChatInput({
   /** A /command sent while a task runs: sent as the next turn once that task ends. */
   const queueCommand = (slotId: string, name: string) => {
     const text = message.trim();
+    const item = queuedItem({ query: text, requestExtras: requestExtrasOf() });
     composerRef.current?.clear();
     toast.success(t('slashCommands.queued', { name }), { description: t('slashCommands.queuedDescription') });
-    void untilSlotIdle(slotId, Infinity).then(() => onSend?.(text));
+    void untilSlotIdle(slotId, Infinity).then(() => {
+      if (useChatStore.getState().activeSlotId === slotId) onSend?.(text);
+      else queueForReturn(slotId, item);
+    });
   };
 
   useEffect(() => {
@@ -2140,13 +2152,15 @@ export function ChatInput({
   const sendToRunningTask = (slotId: string) => {
     const text = message.trim();
     if (waitForUploads()) return;
-    const files = uploadedFiles;
-    const refs = files.filter((f) => f.status === 'uploaded' && f.ref).map((f) => f.ref!);
+    const files = uploadedFiles.filter((f) => f.status === 'uploaded' && f.ref);
+    const refs = files.map((f) => f.ref!);
     if (!text && refs.length === 0) return;
+    const item = queuedItem({ query: text, attachments: refs, requestExtras: requestExtrasOf() });
     composerRef.current?.clear();
-    setUploadedFiles([]);
+    setUploadedFiles((held) => held.filter((f) => !files.includes(f)));
     setShowUploadArea(false);
     void steerRunningTask(slotId, text, refs).then((outcome) => {
+      const stillOpen = useChatStore.getState().activeSlotId === slotId;
       if (outcome.status === 'queued') {
         // UXINT-5: shown in the reply at once, queued, until the run reads it; a toast alone was gone in seconds.
         const queued = useChatStore.getState().slots[slotId];
@@ -2160,11 +2174,16 @@ export function ChatInput({
         toast.success(t('chat.steering.nextRun'), { description: t('chat.steering.nextRunDescription') });
       } else if (outcome.status === 'not_active') {
         // The task finished meanwhile: this message starts the next one.
-        onSend?.(text, refs.length > 0 ? refs : undefined);
+        if (stillOpen) onSend?.(text, refs.length > 0 ? refs : undefined);
+        else queueForReturn(slotId, item);
       } else {
         toast.error(t('chat.steering.failed'));
-        setMessage((current) => (current.trim() ? current : text));
-        setUploadedFiles((current) => (current.length > 0 ? current : files));
+        if (stillOpen && !messageRef.current.trim()) {
+          setMessage(text);
+          setUploadedFiles((held) => [...files, ...held]);
+        } else {
+          queueForReturn(slotId, item, t('chat.steering.failed'));
+        }
       }
     });
   };
@@ -2216,39 +2235,19 @@ export function ChatInput({
   const startUpload = useCallback((file: UploadedFile) => {
     if (!onUploadFile) return;
 
-    // Replace any prior controller for this id (e.g. retry after error).
-    const prevCtrl = uploadControllersRef.current.get(file.id);
-    if (prevCtrl) prevCtrl.abort();
-    const controller = new AbortController();
-    uploadControllersRef.current.set(file.id, controller);
+    // Replaces any prior upload of this id (e.g. retry after error).
+    const signal = beginUpload(file.id);
 
-    setUploadedFiles((prev) =>
-      prev.map((f) =>
-        f.id === file.id ? { ...f, status: 'uploading', errorMessage: undefined } : f,
-      ),
-    );
-
-    onUploadFile(file.file, controller.signal)
+    onUploadFile(file.file, signal)
       .then((ref) => {
-        if (controller.signal.aborted) return;
-        setUploadedFiles((prev) =>
-          prev.map((f) => (f.id === file.id ? { ...f, status: 'uploaded', ref } : f)),
-        );
+        if (signal.aborted) return;
+        endUpload(file.id, { status: 'uploaded', ref });
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         const errorMessage = attachmentErrorMessage(file.name, err, t);
-        setUploadedFiles((prev) =>
-          prev.map((f) =>
-            f.id === file.id ? { ...f, status: 'error', errorMessage, ref: undefined } : f,
-          ),
-        );
+        endUpload(file.id, { status: 'error', errorMessage, ref: undefined });
         toast.error(errorMessage);
-      })
-      .finally(() => {
-        if (uploadControllersRef.current.get(file.id) === controller) {
-          uploadControllersRef.current.delete(file.id);
-        }
       });
   }, [onUploadFile, t]);
 
@@ -2349,7 +2348,7 @@ export function ChatInput({
     }
 
     setShowUploadArea(false);
-  }, [t, startUpload, uploadedFiles]);
+  }, [t, startUpload, uploadedFiles, setUploadedFiles]);
 
   const uploadAreaOpenRef = useRef(showUploadArea);
   uploadAreaOpenRef.current = showUploadArea;
@@ -2445,11 +2444,7 @@ export function ChatInput({
   const removeFile = useCallback((fileId: string) => {
     // Abort any in-flight upload for this chip so the network call and its
     // `.then`/`.catch` handlers don't write back into state after the chip is gone.
-    const ctrl = uploadControllersRef.current.get(fileId);
-    if (ctrl) {
-      ctrl.abort();
-      uploadControllersRef.current.delete(fileId);
-    }
+    stopUpload(fileId);
 
     // Capture the record ref before setState — Strict Mode runs updaters twice,
     // so any side effect inside an updater fires twice.
@@ -2468,7 +2463,7 @@ export function ChatInput({
     ) {
       onDeleteFile(fileToDelete.ref.recordId);
     }
-  }, [uploadedFiles, onDeleteFile]);
+  }, [uploadedFiles, setUploadedFiles, onDeleteFile]);
 
   const retryFile = useCallback((fileId: string) => {
     // Find the target outside the updater — Strict Mode runs updaters twice
@@ -2617,15 +2612,15 @@ export function ChatInput({
     };
   }, []);
 
-  // Abort any still-pending uploads on unmount so we don't write back into
-  // a destroyed component's state when the network finally responds.
-  useEffect(() => {
-    const controllers = uploadControllersRef.current;
-    return () => {
-      for (const ctrl of controllers.values()) ctrl.abort();
-      controllers.clear();
-    };
-  }, []);
+  // The files of a chat wait for its next box, uploads going on. This box's own, and a cancelled edit's, go with it.
+  useEffect(
+    () => () => {
+      leaveEditFilesRef.current(false);
+      for (const file of filesIn(ownFilesKey)) stopUpload(file.id);
+      setFilesIn(ownFilesKey, []);
+    },
+    [ownFilesKey],
+  );
 
   const scrollChips = useCallback((direction: 'left' | 'right') => {
     const el = chipsScrollRef.current;

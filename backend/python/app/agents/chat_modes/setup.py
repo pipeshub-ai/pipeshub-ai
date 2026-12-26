@@ -70,6 +70,7 @@ from app.agents.chat_modes.prefetch import (
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, FETCH_TOOL, ChatProfile
 from app.core.org_context import current_org_id, spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import (
     nameable_source_ids,
     picked_source_ids,
@@ -559,6 +560,7 @@ def start_prefetch(
             code_vector_scope=query_info.get("codeVectorScope"),
             # The turn's people: the graph context added to the hits names only what they admit.
             admit_ids=lambda ids: ids_by_turn_filters(context.tool_state, graph_provider, context.org_id, ids),
+            choice=get_chat_extension().hit_choice(context.tool_state),
         )
     )
 
@@ -586,6 +588,8 @@ def apply_prefetch(
     elif prefetch_result is not None and prefetch_result.failure_notice:
         goal.constraints.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
     if prefetch_result is None or prefetch_result.is_empty:
+        if prefetch_result is not None and prefetch_result.chosen_note:
+            goal.constraints.append(prefetch_result.chosen_note.strip())
         return
     context.tool_state["final_results"] = [
         *context.tool_state.get("final_results", []), *prefetch_result.final_results,
@@ -695,7 +699,7 @@ def apply_prefetch(
         if prefetch_result.incomplete_notice else ""
     )
     context_with_candidates = (
-        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix
+        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix + prefetch_result.chosen_note
     )
     # The records' headers name their sources, as a search tool's results do.
     nameable = nameable_source_ids(context.tool_state)
@@ -1919,6 +1923,8 @@ def _apply_private_prefetch(
         notes.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
     elif prefetch_result is not None and prefetch_result.incomplete_notice:
         notes.append(search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True))
+    if prefetch_result is not None and prefetch_result.chosen_note:
+        notes.append(prefetch_result.chosen_note.strip())
     passages: list[ShownPassage] = []
     mapper = CitationRefMapper()
     fixed_tools = fixed_tool_turn(context)

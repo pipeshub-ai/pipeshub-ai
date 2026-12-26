@@ -2428,6 +2428,8 @@ export interface ChatSlot {
     hasOlderMessages: boolean;
     isLoadingOlder: boolean;
   } | null;
+  /** While an older page is drawn (`utils/older-rows.ts`): the first of `messages` on the page. None: all of them are. */
+  drawnFrom?: string;
 
   /**
    * The stored rows `messages` was built from. "Load older messages" joins an
@@ -2474,6 +2476,10 @@ export interface ChatSlot {
   queue?: QueuedSend[];
   /** Text to give back to the composer (an edited queued question, a refused send); the composer takes it and clears it. */
   composerRestore?: string | null;
+  /** The files that go back with that text. */
+  composerRestoreFiles?: AttachmentRef[] | null;
+  /** The person took that text back to change it: the caret goes behind it. */
+  composerRestoreToEdit?: boolean;
   /** The composer holds text: a queued question is edited only into an empty box. */
   composerHasText?: boolean;
 }

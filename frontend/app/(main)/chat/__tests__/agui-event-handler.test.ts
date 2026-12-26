@@ -1464,6 +1464,107 @@ describe('createAGUIEventHandler — citations show once, numbered', () => {
     expect(shown(spies)).toBe(`${numbered} captain`);
   });
 
+  it('shows a line of code once, which the server sends whole after the tidied answer had its start', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const seen: string[] = [];
+    const step = (event: SSEEvent) => {
+      handle(event);
+      seen.push(shown(spies));
+    };
+    const ahead = (text: string) => tidied(text, Array.from(text).length);
+    const head = 'Here it is:\n\n```python\n';
+    const line = 'total = "\u{1f389} done"  # all\n';
+
+    handle(frame('TEXT_MESSAGE_START'));
+    step(frame('TEXT_MESSAGE_CONTENT', { delta: head }));
+    step(ahead(`${head}total = "\u{1f389}`));
+    step(frame('TEXT_MESSAGE_CONTENT', { delta: line }));
+    expect(seen.at(-1)).toBe(head + line);
+    // The next line comes in two pieces: the first stands there already, the second goes on after it.
+    step(ahead(`${head}${line}return tot`));
+    step(frame('TEXT_MESSAGE_CONTENT', { delta: 'return ' }));
+    expect(seen.at(-1)).toBe(`${head}${line}return tot`);
+    step(frame('TEXT_MESSAGE_CONTENT', { delta: 'total\n' }));
+    expect(seen.at(-1)).toBe(`${head}${line}return total\n`);
+    for (const text of seen) expect(text.split('total = ').length).toBeLessThanOrEqual(2);
+  });
+
+  it('shows that line once also when the page reads on after a break', () => {
+    const before = createAGUIEventHandler(makeCallbacks().callbacks);
+    const head = 'Here it is:\n\n```python\n';
+    before(frame('TEXT_MESSAGE_START'));
+    before(frame('TEXT_MESSAGE_CONTENT', { delta: head }));
+    before(tidied(`${head}total = 1`, `${head}total = 1`.length));
+
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks, undefined, {
+      resumeFrom: JSON.parse(JSON.stringify(before.checkpoint())) as ReturnType<typeof before.checkpoint>,
+    });
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'total = 1 + 1\n' }));
+    expect(shown(spies)).toBe(`${head}total = 1 + 1\n`);
+  });
+
+  it('goes by the words where the numbers part, as they do once the relay has taken a tag out', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const taken = '<key>'.length;
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'or not to ' }));
+    // Level with what stands here, though its number is ahead: the next words are new, also when they are the same ones.
+    handle(tidied('or not to ', 'or not to '.length + taken));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'to ' }));
+    expect(shown(spies)).toBe('or not to to ');
+    // Made before the last words came: nothing goes back to it.
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'be' }));
+    handle(tidied('or not to to ', 'or not to to '.length + taken));
+    expect(shown(spies)).toBe('or not to to be');
+  });
+
+  it.each([
+    ['level with it', '10', '0', '100'],
+    ['ahead of it', '10', ' days', '10 days'],
+  ])('and so where a citation was numbered in the same step, with the copy %s', (_where, came, next, whole) => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const numbered = 'Cost [1](https://h/record/r1/preview#blockIndex=0)\n';
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: `Cost [source](ref1)\n${came}` }));
+    // The server counts the Windows line end as two characters; the relay sent one.
+    const copy = next === '0' ? came : `${came}${next}`;
+    handle(tidied(`${numbered}${copy}`, `Cost [source](ref1)\r\n${copy}`.length, [{ chunkIndex: 1 }]));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: next }));
+    expect(shown(spies)).toBe(`${numbered}${whole}`);
+  });
+
+  it('keeps a copy that still hides a word which could begin the confidence line from taking back what stands there', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    handle(frame('TEXT_MESSAGE_START'));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'Rules ' }));
+    handle(tidied('Rules', 'Rules Confid'.length));
+    handle(frame('TEXT_MESSAGE_CONTENT', { delta: 'Confidential ones' }));
+    expect(shown(spies)).toBe('Rules Confidential ones');
+  });
+
+  it('keeps the numbers of an answer the person went on from, whose last copy leaves the confidence line out', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    const raw = 'You get 25 days [source](ref1). Ask HR for more.';
+    const numbered = 'You get 25 days [1](https://h/record/r1/preview#blockIndex=0). Ask HR for more.';
+    const line = '\n\nConfidence: High';
+    handle(frame('TEXT_MESSAGE_START', { messageId: 'm1' }));
+    handle(frame('TEXT_MESSAGE_CONTENT', { messageId: 'm1', delta: raw }));
+    handle(tidied(numbered, raw.length, [{ chunkIndex: 1 }]));
+    handle(frame('TEXT_MESSAGE_CONTENT', { messageId: 'm1', delta: line }));
+    handle(frame('TEXT_MESSAGE_END', { messageId: 'm1' }));
+    // Its number is not the count of what came here, as when the relay has taken a tag out.
+    handle(tidied(numbered, `${raw}${line}<key>`.length, [{ chunkIndex: 1 }]));
+    handle(frame('CUSTOM', { name: 'user_input', value: { messageSeq: 1, content: 'and in 2025?' } }));
+    const [parts] = spies.onParts.mock.calls.at(-1) as [Array<Record<string, unknown>>];
+    expect(parts[0]).toMatchObject({ type: 'text', content: numbered, citations: [{ chunkIndex: 1 }] });
+  });
+
   it('shows a group of citations only whole, so its count never changes', () => {
     const { callbacks, spies } = makeCallbacks();
     const handle = createAGUIEventHandler(callbacks);

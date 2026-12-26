@@ -163,6 +163,51 @@ describe('message actions copy answer', () => {
   });
 });
 
+describe('message actions copy what the answer shows', () => {
+  const maps = {
+    citationsOrder: { 1: 'c1', 2: 'c2', 3: 'c3' },
+    citations: {
+      c1: { recordName: 'news.html', webUrl: 'https://example.com/news' },
+      // A collection's file has no address to give.
+      c2: { recordName: 'Product roadmap.txt', webUrl: '/record/r-2', hideWeburl: true },
+      // A source this reader can't open: only its number came.
+      c3: { recordName: '', hideWeburl: true, unavailable: true },
+    },
+  } as never;
+  const copyOf = async (content: string, choice: string) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<Theme><MessageActions content={content} messageId="msg-1" citationMaps={maps} /></Theme>);
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText(choice));
+    cleanup();
+    return writeText.mock.calls[0][0] as string;
+  };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('leaves code as it is written, in both choices, whatever numbers it holds', async () => {
+    const code = '```js\nconst first = rows[1];\nconst none = items[0] ** 2;\n```';
+    const answer = `Run \`items[0] = rows[2]\` [1]:\n\n${code}`;
+    expect(await copyOf(answer, 'chat.markdownWithCitations')).toBe(
+      `Run \`items[0] = rows[2]\` [news](https://example.com/news):\n\n${code}`,
+    );
+    expect(await copyOf(answer, 'chat.onlyTextWithoutCitations')).toBe(
+      'Run items[0] = rows[2]:\n\nconst first = rows[1];\nconst none = items[0] ** 2;',
+    );
+  });
+
+  it('keeps a number that is no citation of the answer', async () => {
+    expect(await copyOf('Sales [2024] rose [1].', 'chat.markdownWithCitations')).toBe('Sales [2024] rose [news](https://example.com/news).');
+    expect(await copyOf('Sales [2024] rose [1].', 'chat.onlyTextWithoutCitations')).toBe('Sales [2024] rose.');
+  });
+
+  it('names a source that has no address, and leaves no gap for one the reader cannot open', async () => {
+    expect(await copyOf('It is **Maple** [2]. It ships [3].', 'chat.markdownWithCitations')).toBe('It is **Maple** [Product roadmap]. It ships.');
+  });
+});
+
 describe('message actions footer names only the model', () => {
   const renderWith = (parts?: { type: 'tool_call'; toolName: string }[]) =>
     render(

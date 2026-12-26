@@ -8407,6 +8407,7 @@
     "refusedApprover": "Only the person this task runs for, or an approver, can approve it.",
     "refusedNotAllowed": "You can't decide on this task.",
     "refusedClosed": "This request is no longer open.",
+    "refusedAccessLost": "Something this action used is no longer accessible, so it can't run. Deny it, then ask again in a new chat.",
     "expired": "Expired",
     "expiredDescription": "The task ended before anyone decided.",
     "noAuthority": "Only the person this task runs for, or an approver, can decide.",

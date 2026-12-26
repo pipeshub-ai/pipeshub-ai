@@ -8,7 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
-import { stripMarkdownAndCitations } from '@/lib/utils/formatters';
+import { outsideCode, stripMarkdownAndCitations } from '@/lib/utils/markdown-text';
 import type { ModelInfo, AppliedFilters, MessagePart } from '@/chat/types';
 import type { CitationMaps } from './response-tabs/citations';
 import { useCommandStore } from '@/lib/store/command-store';
@@ -125,25 +125,25 @@ export interface RoomToolbar {
   share?: React.ReactNode;
 }
 
+const citationOf = (chunkIndex: number, { citations, citationsOrder }: CitationMaps) => citations[citationsOrder[chunkIndex]];
+
 /**
  * Replace [N] citation markers in markdown with [recordName](webUrl) links
- * using the resolved citation data. Markers without a usable URL are removed.
+ * using the resolved citation data, or with [recordName] where there is no usable
+ * URL. A source the reader can't open has no name here: its marker is removed.
+ * Code, and a number that is no citation of this answer, stay as they are.
  */
 function resolveMarkdownCitations(text: string, citationMaps?: CitationMaps): string {
   if (!citationMaps) return text;
-  return text.replace(/\[{1,2}(\d+)\]{1,2}/g, (_match, numStr) => {
-    const chunkIndex = parseInt(numStr, 10);
-    const citationId = citationMaps.citationsOrder[chunkIndex];
-    const citation = citationId ? citationMaps.citations[citationId] : undefined;
-    if (!citation) return '';
+  return outsideCode(text, (words) => words.replace(/([ \t]*)\[{1,2}(\d+)\]{1,2}/g, (marker, space: string, numStr: string) => {
+    const citation = citationOf(parseInt(numStr, 10), citationMaps);
+    if (!citation) return marker;
     const link = citation.hideWeburl ? undefined : safeRecordUrl(citation.webUrl);
-    if (link) {
-      const name = citation.recordName.replace(/\.[^/.]+$/, '');
-      // A record's link is a path in this app: with the address in front it opens from anywhere it is pasted.
-      return `[${name}](${new URL(link, window.location.origin).href})`;
-    }
-    return '';
-  });
+    const name = (citation.recordName ?? '').replace(/\.[^/.]+$/, '');
+    // A record's link is a path in this app: with the address in front it opens from anywhere it is pasted.
+    if (link) return `${space}[${name}](${new URL(link, window.location.origin).href})`;
+    return name ? `${space}[${name}]` : '';
+  }));
 }
 
 async function submitFeedbackToApi(
@@ -500,9 +500,12 @@ export function MessageActions({
   const availableModels = useChatStore((s) => s.settings.availableModels);
 
   const handleCopyText = useCallback(() => {
-    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(content));
+    const plainText = stripMarkdownAndCitations(
+      chatExtension.answer.toPlainText(content),
+      citationMaps && ((n) => citationOf(n, citationMaps) !== undefined),
+    );
     copyToClipboard(plainText, t('chat.copiedAsText'));
-  }, [content, copyToClipboard, t]);
+  }, [content, citationMaps, copyToClipboard, t]);
 
   // `/copy` and `/feedback` (SLASH2) act on the last answer with these same handlers; none while it streams.
   const actionsRef = useRef<HTMLDivElement>(null);

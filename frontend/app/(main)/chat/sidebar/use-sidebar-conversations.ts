@@ -5,14 +5,16 @@ import { ChatApi, type FetchConversationsOptions } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { startListRead, withHeldTitles } from '@/chat/utils/held-titles';
-import { useAuthStore } from '@/config';
+import { chatSlots, useAuthStore } from '@/config';
 import { captureSession, onSessionEnd } from '@/lib/api/session-cache';
+import { forFirstScreen } from '@/lib/utils/page-opening';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { RAIL_UNPINNED_ROWS, SIDEBAR_CONVERSATIONS_PAGE_SIZE, SIDEBAR_LISTS_STALE_MS } from '../constants';
 import { anyWorking, onJobListsRefresh, useJobListsRefresh } from '@/lib/harness-jobs/swr-keys';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { listenForSectionChanges } from './section-change-events';
+import type { Conversation } from '@/chat/types';
 
 let inFlight: Promise<void> | null = null;
 /** Something changed after the load in flight started, so it runs once more when that one ends. */
@@ -21,6 +23,10 @@ let loadAgain = false;
 let loadedVersion = -1;
 /** Whether Your chats was last read with project chats left out (Projects on); null before it was read. */
 let ownedReadWithProjects: boolean | null = null;
+/** When (`performance.now()`) the rows on screen were asked for, per list: a change heard of before that is in them. */
+const askedAt: Record<SidebarList, number> = { owned: -Infinity, shared: -Infinity };
+/** When the last rail left before it had read a change it had heard of: rows asked for by then may lack it. */
+let behindAt = -Infinity;
 
 /** Longest the first read of Your chats waits for the feature flags before going with Projects off. */
 const FLAGS_WAIT_MS = 3000;
@@ -45,8 +51,18 @@ let stopSectionChanges: (() => void) | null = null;
 function listenForListChanges(): void {
   stopSectionChanges ??= listenForSectionChanges({
     accepts: () => true,
-    reread: () => loadSidebarConversations({ again: true }),
+    reread: (_changed, at) => rereadListsFrom(at),
+    leftBehind: () => {
+      behindAt = performance.now();
+    },
   });
+}
+
+/** Reads again the lists whose rows were asked for before `at`; the other one has what changed then. */
+function rereadListsFrom(at: number): Promise<void> {
+  const behind = SIDEBAR_LISTS.filter((list) => askedAt[list] <= at);
+  if (behind.length === 0) return Promise.resolve();
+  return behind.length === 1 && !inFlight ? refreshSidebarList(behind[0]) : loadSidebarConversations({ again: true });
 }
 
 function stopListeningForListChanges(): void {
@@ -78,21 +94,40 @@ export function sidebarListsAreFresh(now = Date.now()): boolean {
   return (
     conversationsLoadedAt !== null &&
     now - conversationsLoadedAt < SIDEBAR_LISTS_STALE_MS &&
-    loadedVersion === conversationsVersion
+    loadedVersion === conversationsVersion &&
+    SIDEBAR_LISTS.every((list) => askedAt[list] > behindAt)
   );
 }
 
 type SidebarList = 'owned' | 'shared';
+const SIDEBAR_LISTS: readonly SidebarList[] = ['owned', 'shared'];
+
+const holdsEnoughUnpinned = (rows: readonly Conversation[]): boolean =>
+  rows.filter((c) => c.isPinned !== true).length >= RAIL_UNPINNED_ROWS;
+
+/** Of a first page that brought more rows than the rail asks for, those it would have read by itself: More has the rest. */
+function railPart<P extends { hasNextPage: boolean }>(conversations: Conversation[], pagination: P) {
+  let kept = SIDEBAR_CONVERSATIONS_PAGE_SIZE;
+  while (kept < conversations.length && !holdsEnoughUnpinned(conversations.slice(0, kept))) kept += SIDEBAR_CONVERSATIONS_PAGE_SIZE;
+  if (kept >= conversations.length) return { conversations, pagination };
+  return { conversations: conversations.slice(0, kept), pagination: { ...pagination, hasNextPage: true } };
+}
 
 /**
  * Page 1 of one of the rail's lists, and the pages after it while they hold fewer than RAIL_UNPINNED_ROWS unpinned
  * chats: the server lists pins first, so the rail gets every pin and the newest chats under them, however many are
- * pinned.
+ * pinned. `first`: nothing of the list is on screen yet, so the slots may ask for more rows with it (`readRailFirst`).
  */
-async function readRailList(source: SidebarList, options: Omit<FetchConversationsOptions, 'source'>) {
-  let { conversations, pagination } = await ChatApi.fetchConversations(1, SIDEBAR_CONVERSATIONS_PAGE_SIZE, { source, ...options });
+async function readRailList(source: SidebarList, options: Omit<FetchConversationsOptions, 'source'>, first = false) {
+  const asked = performance.now();
+  // In whole pages, as the pages after it are counted.
+  const readPage = (limit = 1) =>
+    ChatApi.fetchConversations(1, Math.ceil(limit / SIDEBAR_CONVERSATIONS_PAGE_SIZE) * SIDEBAR_CONVERSATIONS_PAGE_SIZE, { source, ...options });
+  const answer = await (first && chatSlots.readRailFirst ? chatSlots.readRailFirst(source, readPage) : readPage());
+  let { conversations, pagination } = railPart(answer.conversations, answer.pagination);
   const listed = new Set(conversations.map((c) => c.id));
-  for (let page = 2; pagination.hasNextPage && conversations.filter((c) => c.isPinned !== true).length < RAIL_UNPINNED_ROWS; page += 1) {
+  const pagesRead = Math.max(1, Math.ceil(conversations.length / SIDEBAR_CONVERSATIONS_PAGE_SIZE));
+  for (let page = pagesRead + 1; pagination.hasNextPage && !holdsEnoughUnpinned(conversations); page += 1) {
     const next = await ChatApi.fetchConversations(page, SIDEBAR_CONVERSATIONS_PAGE_SIZE, { source, ...options });
     if (next.conversations.length === 0) break;
     // A chat that moved up between two reads comes again: it stays where it was first listed.
@@ -100,7 +135,7 @@ async function readRailList(source: SidebarList, options: Omit<FetchConversation
     next.conversations.forEach((c) => listed.add(c.id));
     pagination = next.pagination;
   }
-  return { conversations, pagination };
+  return { conversations, pagination, asked };
 }
 
 async function loadListsOnce(): Promise<void> {
@@ -121,15 +156,19 @@ async function loadListsOnce(): Promise<void> {
     let projectsEnabled = false;
     const readOwned = (enabled: boolean) => {
       projectsEnabled = enabled;
-      return readRailList('owned', { excludeProjectChats: enabled, ...quiet });
+      return readRailList('owned', { excludeProjectChats: enabled, ...quiet }, first);
     };
     const flags = useFeatureFlagsStore.getState();
-    const [owned, shared] = await Promise.all([
-      flags.flags !== null ? readOwned(selectProjectsEnabled(flags)) : projectsEnabledOnceKnown().then(readOwned),
-      readRailList('shared', quiet),
-    ]);
+    const [owned, shared] = await forFirstScreen(
+      Promise.all([
+        flags.flags !== null ? readOwned(selectProjectsEnabled(flags)) : projectsEnabledOnceKnown().then(readOwned),
+        readRailList('shared', quiet, first),
+      ]),
+    );
     if (!current()) return;
     loadedVersion = version;
+    askedAt.owned = owned.asked;
+    askedAt.shared = shared.asked;
     ownedReadWithProjects = projectsEnabled;
     useChatStore.setState({
       conversations: withHeldTitles(owned.conversations, read),
@@ -195,6 +234,7 @@ async function loadOneList(list: SidebarList): Promise<void> {
       suppressErrorToast: true,
     });
     if (!sameSession() || getCurrentUserId() !== userId) return;
+    askedAt[list] = result.asked;
     if (list === 'owned') ownedReadWithProjects = projectsEnabled;
     // The server lists a chat in one of the two only: one that moved here leaves the other list.
     const ids = new Set(result.conversations.map((c) => c.id));
@@ -343,6 +383,8 @@ function forgetLoads(): void {
   loadAgain = false;
   loadedVersion = -1;
   ownedReadWithProjects = null;
+  for (const list of SIDEBAR_LISTS) askedAt[list] = -Infinity;
+  behindAt = -Infinity;
   nextFocusLoadAt = 0;
   for (const flight of Object.values(listFlights)) {
     flight.promise = null;

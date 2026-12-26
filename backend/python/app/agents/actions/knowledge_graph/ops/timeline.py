@@ -108,6 +108,7 @@ from app.models.source_dates import (
     is_kb_upload,
     upload_times_undated,
 )
+from app.modules.retrieval.context.hit_choice import choice_note
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
@@ -136,6 +137,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult
     from app.agent_loop_lib.tools.base import Tool
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.retrieval.context.hit_choice import HitChoice
 
 logger = logging.getLogger(__name__)
 
@@ -698,6 +700,7 @@ async def execute_timeline_search(
                 )
         if isinstance(collected, str):
             return collected
+        choice = await _choose(state, collected.hits)
         outside_text = ""
         outside_count = 0
         if outside_task is not None and bounds:
@@ -709,6 +712,9 @@ async def execute_timeline_search(
                 await outside_task, bounds,
                 shown_virtual_ids=shown_virtual_ids, shown_record_ids=shown_record_ids,
             )
+            if choice is not None:
+                kept = await choice.beside({record.record_id for record in picked})
+                picked = [record for record in picked if kept is None or record.record_id in kept]
             outside_text = outside_dates_for_model(state, picked, FETCH_RECORD_TOOL_NAME)
             outside_count = len(picked)
         if not any(h.results for h in collected.hits):
@@ -722,7 +728,7 @@ async def execute_timeline_search(
                 " Before concluding it does not exist, search with knowledgegraph__search and no "
                 "date filters: a record's source date may fall outside this span."
             )
-            return _json("success", " ".join([message, *notes]) + outside_text)
+            return _json("success", " ".join([message, *notes]) + outside_text + choice_note(choice))
         if start_ms is None:
             notes.append(
                 f"No start was given, so this covers {_day(collected.start_ms)} on: a year before the "
@@ -731,7 +737,8 @@ async def execute_timeline_search(
         if outside_text:
             notes.append(outside_dates_pointer(outside_count).strip())
         return await _render_timeline(
-            state, query, date_field, "".join(f"{n}\n" for n in notes), collected, tail=outside_text,
+            state, query, date_field, "".join(f"{n}\n" for n in notes), collected,
+            tail=outside_text + choice_note(choice), choice=choice,
         )
     except STORE_FAILURES as exc:
         raise RunAborted("The settings the search needs can't be read") from exc
@@ -1051,7 +1058,7 @@ def _status_line(period_hits: _PeriodHits, has_matches: bool) -> str:  # noqa: F
 
 async def _render_timeline(
     state: ChatState, query: str, date_field: str, notes: str, collected: _Collected,
-    *, tail: str = "",
+    *, tail: str = "", choice: HitChoice | None = None,
 ) -> str | list[Part]:
     """The periods' best blocks within one search result's size; ``tail``,
     sized in, closes it."""
@@ -1064,7 +1071,7 @@ async def _render_timeline(
     from app.utils.image_admission import admission_from_state
 
     hits = collected.hits
-    contexts = await _build_contexts(state, hits)
+    contexts = await _build_contexts(state, hits, choice)
     for period_hits, context in zip(hits, contexts):
         if context is not None and context.storage_incomplete and not period_hits.incomplete:
             # Found by the search, but not readable for the answer: the period is neither empty nor whole.
@@ -1130,7 +1137,29 @@ async def _render_timeline(
     return tool_output("".join(shown.sections), shown.images, state)
 
 
-async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any]:
+async def _choose(state: ChatState, hits: list[_PeriodHits]) -> HitChoice | None:
+    """The chat extension's choice for the timeline, with what it doesn't show left out of ``hits``. Each period was a search of
+    its own, so the best match of every period is one of the best."""
+    from app.modules.agents.chat_extension import get_chat_extension
+    from app.modules.retrieval.context.hit_choice import hit_records, hit_vrid
+
+    choice = get_chat_extension().hit_choice(state)
+    if choice is None:
+        return None
+    first = [(period, period.results[0]) for period in hits if period.results]
+    rest = [(period, hit) for period in hits for hit in period.results[1:]]
+    shown = await choice.matches(
+        [*first, *rest], lambda found: hit_records(found[0].records)(found[1]), best=len(first),
+    )
+    kept = {id(hit) for _, hit in shown}
+    for period in hits:
+        period.results = [hit for hit in period.results if id(hit) in kept]
+        vrids = {hit_vrid(hit) for hit in period.results}
+        period.records = {vrid: record for vrid, record in period.records.items() if vrid in vrids}
+    return choice
+
+
+async def _build_contexts(state: ChatState, hits: list[_PeriodHits], choice: HitChoice | None = None) -> list[Any]:
     """Each period's hits as the units the model can be shown (None: no hits)."""
     from app.modules.retrieval.context.builder import KnowledgeContextBuilder
     from app.modules.retrieval.selection_scope import connection_sources_of
@@ -1149,6 +1178,7 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
         admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
+        choice=choice,
     )
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(

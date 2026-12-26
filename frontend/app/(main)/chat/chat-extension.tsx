@@ -26,6 +26,7 @@ import type {
   ChatSlot,
   Conversation,
   ConversationMessage,
+  ConversationsListResponse,
   MessagePart,
   PendingAskUserQuestion,
   QueuedSend,
@@ -139,6 +140,8 @@ export interface ChatQueueExtension {
    * removed; `null` shows the error in the thread, as for any send.
    */
   refusedReason(error: unknown): string | null;
+  /** A question taken off the queue to be edited is on its way to the box, with its files: what else it carries goes back too. */
+  toBox(slot: ChatSlot, item: QueuedSend): void;
 }
 
 export interface ChatExtension {
@@ -170,10 +173,16 @@ export interface ChatExtension {
     isOnScreen(slot: ChatSlot, activeSlotId: string | null): boolean;
     /** The slot of the chat this one is shown inside, if any: its finished answers open, and mark, that chat. */
     hostOf(slot: ChatSlot): string | undefined;
+    /** A run of this chat goes on that the slot does not stream: one the page follows another way. */
+    runGoing(slot: ChatSlot): boolean;
+    /** The question card is put to the person at this screen. */
+    asksViewer(card: PendingAskUserQuestion): boolean;
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
     hold(ctx: ChatSendContext): boolean;
+    /** Selected sources that go with the message being sent from this slot alone: a reopened chat does not go on with them. */
+    pickedForMessage(slotId: string): ReadonlySet<string>;
     /** Request fields for a composer send. */
     requestFields(slot: ChatSlot, message: ThreadMessageLike, ctx: { isAgent: boolean }): Partial<StreamChatRequest>;
     /** Request fields for a new message appended to the thread. */
@@ -302,6 +311,8 @@ export const ANSWER_INLINE_MARK = '';
 
 const NO_FIELDS = Object.freeze({}) as Record<string, never>;
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
 export const defaultChatExtension: ChatExtension = {
   formatConversationTitle: (title) => title,
   conversationFields: () => NO_FIELDS,
@@ -315,9 +326,12 @@ export const defaultChatExtension: ChatExtension = {
     isRetired: () => false,
     isOnScreen: () => false,
     hostOf: () => undefined,
+    runGoing: () => false,
+    asksViewer: () => true,
   },
   send: {
     hold: () => false,
+    pickedForMessage: () => NO_IDS,
     requestFields: () => NO_FIELDS,
     newMessageFields: () => NO_FIELDS,
     handoffCustom: () => NO_FIELDS,
@@ -366,6 +380,7 @@ export const defaultChatExtension: ChatExtension = {
     pairedSlotId: () => null,
     // Refused before the answer began (the request came back with an HTTP error): nothing was answered, so it waits.
     refusedReason: (error) => (error instanceof StreamError && error.status !== undefined ? error.message : null),
+    toBox: () => {},
   },
   pairs: {
     isStandalone: () => false,
@@ -748,6 +763,12 @@ export interface SharedChatsStart {
   emptyText: string;
 }
 
+/** A page of one of the rail's lists. */
+export interface RailListPage {
+  conversations: Conversation[];
+  pagination: ConversationsListResponse['pagination'];
+}
+
 export interface ChatSlots {
   useChatAccess(slotId: string | null): ChatAccess;
   usePageEffects(slotId: string | null): void;
@@ -756,6 +777,12 @@ export interface ChatSlots {
    * sets that have no rail effects leave it out.
    */
   useRailEffects?(): void;
+  /**
+   * The rail's first read of one of its lists. Slots that follow more of a person's chats than the rail keeps read them
+   * with this one request: `read` takes how many rows to ask for, and the rail keeps its own part of what comes back.
+   * Unset: the rail asks for its own rows.
+   */
+  readRailFirst?(source: 'owned' | 'shared', read: (limit?: number) => Promise<RailListPage>): Promise<RailListPage>;
   /**
    * Unset or `null`: Shared chats shows only while it has a chat, with no +. Set: it stays while empty, with its + and
    * `emptyText`. In a project's sidebar it gets that project, and `openNewChat` opens a new chat in it, where the chat

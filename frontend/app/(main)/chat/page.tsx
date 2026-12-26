@@ -52,6 +52,7 @@ import {
 } from '@/app/(main)/agents/api';
 import type { GetAgentResult } from '@/app/(main)/agents/types';
 import { useAgentDetail } from '@/chat/hooks/use-agent-detail';
+import { useMovableNode } from '@/chat/hooks/use-movable-node';
 import { showErrorToast } from '@/lib/api/error-toast';
 import { buildExternalStoreConfig, loadHistoricalMessages } from '@/chat/runtime';
 import { debugLog } from '@/chat/debug-logger';
@@ -76,6 +77,7 @@ import { ActivityPanelHost, useActivityPanelLayout, useActivityPanelStore, useJo
 import { BackgroundAgentsButton, BackgroundAgentsHost, useBackgroundAgentsOpen } from './components/background-agents';
 import { ChatGrantsButton } from './components/chat-grants';
 import { isCommandKey } from '@/lib/utils/platform';
+import { forFirstScreen } from '@/lib/utils/page-opening';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ComposerSkeleton, ConversationSkeletonColumn } from './components/message-area/conversation-skeleton';
 import { EmptyState } from '@/app/components/ui/empty-state';
@@ -928,9 +930,11 @@ function ChatContent() {
       try {
         // A failure that may pass is tried again, and the page says so: no toast for it.
         const options = { ...chatExtension.history.loadOptions(), quietWhenTransient: true };
-        const detail = historyAndShareAgentId
-          ? await AgentsApi.fetchAgentConversation(historyAndShareAgentId, convId, options)
-          : await ChatApi.fetchConversation(convId, undefined, undefined, options);
+        const detail = await forFirstScreen(
+          historyAndShareAgentId
+            ? AgentsApi.fetchAgentConversation(historyAndShareAgentId, convId, options)
+            : ChatApi.fetchConversation(convId, undefined, undefined, options),
+        );
         if (cancelled) return;
         if (generationOf() !== generation) {
           return retryStale(attempt);
@@ -1337,7 +1341,7 @@ function ChatContent() {
   const setupChat = useSetupChat(!embedded);
   const demoDataActive = useDemoDataActive();
   // Unknown reads as shown, as before the switch existed.
-  const demoHidden = useDemoDataStatus()?.include === false;
+  const demoHidden = useDemoDataStatus({ shown: !conversationId })?.include === false;
   const greetingName = useMemo(() => {
     const fallback = viewerName?.trim() ?? '';
     if (!profile) return fallback;
@@ -1353,8 +1357,20 @@ function ChatContent() {
     return fallback;
   }, [profile, viewerName]);
 
-  // Share state
-  const [isShareSidebarOpen, setIsShareSidebarOpen] = useState(false);
+  // Share state. The panel belongs to the chat it was opened on: this page shows one chat after another, and a panel left
+  // open (Back on a phone) must not go on to share the next.
+  const [shareOpenFor, setShareOpenFor] = useState<string | null>(null);
+  const isShareSidebarOpen = shareOpenFor !== null && shareOpenFor === conversationId;
+  const setIsShareSidebarOpen = useCallback(
+    (open: boolean) => setShareOpenFor(open ? conversationId ?? null : null),
+    [conversationId],
+  );
+  const shownConversation = useRef(conversationId);
+  useEffect(() => {
+    if (shownConversation.current === conversationId) return;
+    shownConversation.current = conversationId;
+    setShareOpenFor(null);
+  }, [conversationId]);
   const [sharedMembers, setSharedMembers] = useState<SharedAvatarMember[]>([]);
 
   const chatShareAdapter = chatSlots.useConversationShareAdapter(conversationId, historyAndShareAgentId);
@@ -1374,7 +1390,7 @@ function ChatContent() {
     if (!showConversationShare && isShareSidebarOpen) {
       setIsShareSidebarOpen(false);
     }
-  }, [showConversationShare, isShareSidebarOpen]);
+  }, [showConversationShare, isShareSidebarOpen, setIsShareSidebarOpen]);
 
   const forkDialog = forkMode({
     served: continuePrivatelyServed,
@@ -1408,13 +1424,13 @@ function ChatContent() {
       setIsShareSidebarOpen(open);
       onHeaderShareOpenChange?.(open);
     },
-    [onHeaderShareOpenChange],
+    [onHeaderShareOpenChange, setIsShareSidebarOpen],
   );
 
   const handleShareClick = useCallback(() => {
     if (!chatShareAdapter) return;
     setIsShareSidebarOpen(true);
-  }, [chatShareAdapter]);
+  }, [chatShareAdapter, setIsShareSidebarOpen]);
 
   // ── Load shared members for header avatars ───────────────────────
   // From the `sharedWith` the open conversation was loaded with (or the last
@@ -1753,6 +1769,10 @@ function ChatContent() {
       {!isMobile && !embedded && <ChatFooterLinks />}
     </Box>
   );
+  // The composer stands under the page until the chat has a list, then docks in the list it has: its own, or an
+  // extension's. The same box moves there, so nothing typed meanwhile is lost: another person's first message can land,
+  // or an own chat become a shared one, in the middle of a word.
+  const { place: composerPlace, node: composerNode } = useMovableNode(composerColumn);
 
   // Empty chat: just switch the mode off. With messages: the same exit as New chat, which deletes it.
   const closeTemporaryChat = () => {
@@ -2054,10 +2074,10 @@ function ChatContent() {
             {emptyState ?? (
               <ChatFrameTopContext.Provider value={frameTop ?? '0px'}>
                 <chatSlots.MessageList
-                  composer={dockComposer ? composerColumn : undefined}
+                  composer={dockComposer ? composerPlace : undefined}
                   renderDefault={() => (
                     <MessageList
-                      composer={dockComposer ? composerColumn : undefined}
+                      composer={dockComposer ? composerPlace : undefined}
                       topInset={listUnderBar ? CHAT_TOP_FADE_INSET : undefined}
                     />
                   )}
@@ -2093,7 +2113,7 @@ function ChatContent() {
                 }),
               }}
             >
-              {composerColumn}
+              {composerPlace}
             </Flex>
           </Box>
         )}
@@ -2264,12 +2284,14 @@ function ChatContent() {
       {/* Share Sidebar */}
       {showConversationShare && chatShareAdapter && (
         <ShareSidebar
+          key={conversationId}
           open={isShareSidebarOpen}
           onOpenChange={handleShareOpenChange}
           initialSearch={chatHeader.shareInitialSearch}
           adapter={chatShareAdapter}
           onShareSuccess={() => {
             chatShareAdapter.getSharedMembers().then((members) => {
+              if (shownConversation.current !== conversationId) return;
               chatHeader.onShareMembers?.(members);
               setSharedMembers(
                 members
@@ -2287,6 +2309,8 @@ function ChatContent() {
       )}
 
       {chatHeader.sidebars}
+
+      {composerNode}
 
       {/* Command palette overlay (⌘+K) */}
       {!embedded && (

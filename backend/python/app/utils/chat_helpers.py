@@ -2732,6 +2732,18 @@ def _named_record_ids(text: str) -> set[str]:
     return ids - {""}
 
 
+_FOLDERS_LINE = "Location: "
+_LOCATED_IN = re.compile(r"\((?:Record Group|Record) ID: ([^()\s]+)\)")
+
+
+def folders_named(text: object) -> set[str]:
+    """The folders and parents the ``Location`` line of a record's text names (``knowledge_graph.location``). Not the app
+    it is in, which is no news to anyone who can open the record."""
+    if not isinstance(text, str):
+        return set()
+    return {i for line in text.split("\n") if line.startswith(_FOLDERS_LINE) for i in _LOCATED_IN.findall(line)}
+
+
 def _says_external_parent(text: object) -> bool:
     return isinstance(text, str) and any(
         line.startswith(_EXTERNAL_PARENT_LINE) and line != f"{_EXTERNAL_PARENT_LINE}N/A"

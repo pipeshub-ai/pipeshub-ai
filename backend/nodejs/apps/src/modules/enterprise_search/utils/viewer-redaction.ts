@@ -311,6 +311,8 @@ export interface Readable {
   deadline?: number;
   /** Put to the query service in this read without an answer: not asked again, and still unknown. */
   unsettled?: Set<string>;
+  /** Rows left unconfirmed with every question about them answered: asked again, they are no clearer. */
+  unconfirmable?: Set<string>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
   /**
@@ -1746,6 +1748,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         mine && readable.publishedUnread?.has(id) === true,
     };
   };
+  /** Turns with a question still open: unconfirmed anywhere else, a row stays so (`Readable.unconfirmable`). */
+  const open = new Set<number>();
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
     // judged without what its label, or its `sourcesRead`, says the run read as the agent. In an agent's chat
@@ -1757,15 +1761,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
-    const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
+    const strict = judgedBy(m, t, own, (named ? namedDeps : askerDeps)[t]);
     const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
     const again = againDeps[t];
     return read === undefined || again === undefined
       ? strict
-      : judgedBy(m, own, { ...again, ids: [...again.ids, ...read] });
+      : judgedBy(m, t, own, { ...again, ids: [...again.ids, ...read] });
   };
   const judgedBy = (
     m: M,
+    t: number,
     own: ReturnType<typeof usedBy>,
     deps: TurnDeps | undefined,
   ): HiddenMarker | null => {
@@ -1798,10 +1803,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
       return ANSWER_LOST;
-    const unverified =
-      own.unknown ||
+    const unasked =
       ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
       urls.some((u) => !readable.asked.has(`u:${u}`));
+    if (unasked) open.add(t);
+    const unverified = own.unknown || unasked;
     return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
   };
   // A turn that runs past what could be read may hold records nobody saw: its answers are
@@ -1835,11 +1841,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // Unconfirmed over an earlier answer, which a later check may clear: never a `Readable.unconfirmable`.
+  const unconfirm = (i: number): void => {
+    answerVerdict[i] = ANSWER_UNCONFIRMED;
+    open.add(turnOf[i] ?? 0);
+  };
   let ownHidden = false;
   const unread: number[] = [];
   messages.forEach((m, i) => {
     if (answerVerdict[i] === null && mayRepeat(m)) {
-      if (ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
+      if (ownHidden) unconfirm(i);
       else unread.push(i);
     }
     if (answerVerdict[i] !== null && !ofAnother(m)) ownHidden = true;
@@ -1869,7 +1880,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       isBuilt ||=
         answerVerdict[before] !== null && !ofAnother(messages[before] as M);
     }
-    if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    if (isBuilt) unconfirm(i);
     return false;
   });
   if (toRead.length > 0) {
@@ -1881,7 +1892,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       opts as RedactOptions<ViewerMessage>,
     );
     toRead.forEach((i) => {
-      if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
+      if (built.has(messages[i] as M)) unconfirm(i);
     });
   }
   const turnVerdict = new Map<number, HiddenMarker>();
@@ -1914,15 +1925,28 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
   };
   // Another person's row, hidden or shown, names none of their runs.
-  const hiddenFor = (m: M, v: HiddenMarker): M =>
-    (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
+  const hiddenFor = (m: M, v: HiddenMarker, t: number): M => {
+    if (
+      v === ANSWER_UNCONFIRMED &&
+      known !== undefined &&
+      readable.failed !== true &&
+      opts.checkFailed !== true &&
+      !open.has(t) &&
+      !unreadTurn(t)
+    )
+      (known.unconfirmable ??= new Set()).add(String(m._id));
+    return (
+      isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)
+    ) as M;
+  };
   return messages.map((m, i) => {
+    const t = turnOf[i] ?? 0;
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
-      if (v !== null) return hiddenFor(m, v);
+      if (v !== null) return hiddenFor(m, v, t);
     } else if (m.messageType === 'tool_call') {
-      const v = turnVerdict.get(turnOf[i] ?? 0);
-      if (v !== undefined) return hiddenFor(m, v);
+      const v = turnVerdict.get(t);
+      if (v !== undefined) return hiddenFor(m, v, t);
     }
     if (!isOthers(m)) {
       const kept = keptVerdict(m);

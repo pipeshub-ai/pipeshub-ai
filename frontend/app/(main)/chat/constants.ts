@@ -230,6 +230,9 @@ export const AGENT_CONVERSATIONS_PAGE_SIZE = 20;
  *  "load older messages" infinite scroll). Must match the backend's default limit. */
 export const CONVERSATION_MESSAGES_PAGE_SIZE = 20;
 
+/** The most messages the server gives at a time: what a jump far back asks for. */
+export const CONVERSATION_MESSAGES_PAGE_MAX = 100;
+
 /**
  * Shared content column for message body and composer. The message *scroll*
  * stays full-pane width (scrollbar on the pane edge); only the inner content

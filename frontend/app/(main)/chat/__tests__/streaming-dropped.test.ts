@@ -7,10 +7,17 @@
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { installMemoryStorage, jwtExpiringIn, sseFrame, sseResponse, type StreamPlan } from '@/lib/api/__tests__/sse-response';
+import { installMemoryStorage, jsonResponse, jwtExpiringIn, sseFrame, sseResponse, type StreamPlan } from '@/lib/api/__tests__/sse-response';
 import type { ConversationMessage, PendingAskUserQuestion, StreamChatRequest } from '../types';
 
 installMemoryStorage();
+
+// Who is signed in, as the key of a chat's draft names them.
+const signedIn = vi.hoisted(() => ({ userId: null as string | null }));
+vi.mock('@/lib/utils/jwt', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/utils/jwt')>()),
+  getUserIdFromToken: () => signedIn.userId,
+}));
 
 vi.mock('@/config', async () => {
   const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
@@ -21,6 +28,7 @@ vi.mock('@/config', async () => {
 });
 
 const { useAuthStore } = await import('@/lib/store/auth-store');
+const { clearSessionCache } = await import('@/lib/api/session-cache');
 const { useChatStore } = await import('../store');
 const { streamMessageForSlot, streamRegenerateForSlot, cancelStreamForSlot } = await import('../streaming');
 const { GIVE_UP_AFTER_MS, regenerationOnServer, sendOnServer, withReadRows } = await import('../utils/follow-dropped-run');
@@ -28,6 +36,8 @@ const { getThreadMessagePlainText, loadHistoricalMessages } = await import('../r
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { useToastStore } = await import('@/lib/store/toast-store');
+const { markSentFromQueue, queueOf, queuedItem } = await import('../utils/queued-send');
+const { loadDraft, loadDraftFields, saveDraft } = await import('../utils/composer-draft');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialState = useChatStore.getState();
@@ -485,6 +495,122 @@ describe('a question whose stream drops', () => {
     await pass(3_000);
     await second;
     expect(texts(slotId).slice(2)).toEqual([['user', Q], ['assistant', WHOLE], ['user', 'And Q4?'], ['assistant', 'Higher.']]);
+  });
+});
+
+describe('a question that never left', () => {
+  const FILE = { recordId: 'r1', recordName: 'q3.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
+  const noConnection = () => {
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  };
+
+  it('asked without a connection is back in the box at once, with its file, and the chat is as it was', async () => {
+    const srv = server(EARLIER);
+    const slotId = openChat();
+    noConnection();
+    await streamMessageForSlot(slotId, Q, request({ attachments: [FILE] }));
+
+    expect(slot(slotId)).toMatchObject({ isStreaming: false, currentStatusMessage: null, composerRestore: Q, composerRestoreFiles: [FILE] });
+    expect(texts(slotId)).toEqual([['user', 'Hello'], ['assistant', 'Hi there.']]);
+    expect(toasts()).toEqual([CHAT_STREAM_ERROR_MESSAGES.offline]);
+    expect(srv.checks(), 'there is nothing to ask the server about').toBe(0);
+  });
+
+  it('that waited in the queue waits there again, first, with the reason', async () => {
+    const slotId = openChat();
+    const item = queuedItem({ query: Q });
+    const sent = request();
+    markSentFromQueue(item, sent);
+    noConnection();
+    await streamMessageForSlot(slotId, Q, sent);
+
+    expect(queueOf(slot(slotId))).toEqual([{ ...item, failed: CHAT_STREAM_ERROR_MESSAGES.offline }]);
+    expect(slot(slotId).composerRestore ?? null).toBeNull();
+    expect(texts(slotId)).toHaveLength(2);
+  });
+
+  it('is not one the server had begun to answer, whatever the browser says of its connection', async () => {
+    const srv = server(EARLIER);
+    const slotId = openChat();
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    drops();
+    const run = streamMessageForSlot(slotId, Q, request());
+    srv.asked();
+    await pass(3_000);
+    expect(slot(slotId)).toMatchObject({ isStreaming: true, streamingContent: HALF });
+    expect(slot(slotId).composerRestore ?? null).toBeNull();
+    srv.answered();
+    await pass(3_000);
+    await run;
+    expect(texts(slotId).slice(2)).toEqual([['user', Q], ['assistant', WHOLE]]);
+  });
+});
+
+describe('a session that ends as a question goes', () => {
+  const signOut = () => {
+    signedIn.userId = null;
+    clearSessionCache();
+  };
+  const draft = () => loadDraft(`pipeshub-chat-draft:u1:-:${CONV}`);
+  beforeEach(() => {
+    window.localStorage.clear();
+    signedIn.userId = 'u1';
+  });
+
+  it('leaves it as the draft of its chat, whichever is known first: the refusal or the sign-out', async () => {
+    const refused = openChat();
+    fetchMock.mockResolvedValueOnce(jsonResponse(401, {}));
+    await streamMessageForSlot(refused, Q, request());
+    expect(draft()).toBe(Q);
+    // Signed in all the same: asked again and there, it is no draft any more.
+    server(EARLIER);
+    drops();
+    const again = streamMessageForSlot(refused, Q, request());
+    await pass(100);
+    expect(draft()).toBe('');
+    cancelStreamForSlot(refused);
+    await pass(60_000);
+    await again;
+
+    const slotId = openChat();
+    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    void streamMessageForSlot(slotId, 'And Q4?', request({ query: 'And Q4?' }));
+    await pass(0);
+    signOut();
+    expect(draft()).toBe('And Q4?');
+  });
+
+  it.each([
+    ['the session ends while it is on its way', () => new Promise<never>(() => {})],
+    ['it is refused first', async () => jsonResponse(401, {})],
+  ])('puts it before what was typed since, quote and all, also when the box saves that only as it goes: %s', async (_when, answer) => {
+    const key = `pipeshub-chat-draft:u1:-:${CONV}`;
+    const slotId = openChat();
+    fetchMock.mockImplementationOnce(answer);
+    void streamMessageForSlot(slotId, Q, request());
+    await pass(0);
+    const quote = { excerpt: 'the SLA is 99.9%', truncated: true };
+    saveDraft(key, 'and the ye', quote);
+    signOut();
+    expect(draft()).toBe(`${Q}\nand the ye`);
+    // The box goes with the session, and saves its own text on the way.
+    saveDraft(key, 'and the year before?', quote);
+    expect(loadDraftFields(key)).toEqual({
+      text: `${Q}\nand the year before?`,
+      quotedExcerpt: quote.excerpt,
+      quotedExcerptTruncated: true,
+    });
+  });
+
+  it('keeps nothing of one the server has', async () => {
+    server(EARLIER);
+    const slotId = openChat();
+    fetchMock.mockImplementationOnce(async (_url, init) => sseResponse({ chunks: HALF_STREAMED, hang: true, signal: init?.signal } as StreamPlan));
+    void streamMessageForSlot(slotId, Q, request());
+    await pass(100);
+    signOut();
+    expect(draft()).toBe('');
   });
 });
 

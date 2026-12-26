@@ -404,6 +404,7 @@ export async function streamSSERequest<T = unknown>(
   const { onEvent, onError, onResponse, onChunk, onRequest, signal, method = 'POST' } = options;
 
   let responseStarted = false;
+  let offline = false;
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
@@ -426,6 +427,8 @@ export async function streamSSERequest<T = unknown>(
     };
 
     onRequest?.();
+    // Sent all the same: a server on this very machine answers without any connection.
+    offline = navigator.onLine === false;
     const response = isElectron()
       ? await streamingFetch(`${getApiBaseUrl()}${url}`, requestInit)
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
@@ -477,7 +480,7 @@ export async function streamSSERequest<T = unknown>(
     if (error instanceof Error && error.name === 'AbortError') {
       return;
     }
-    onError(streamFailure(error, responseStarted, CHAT_STREAM_ERROR_MESSAGES));
+    onError(streamFailure(error, responseStarted, CHAT_STREAM_ERROR_MESSAGES, offline));
   }
 }
 

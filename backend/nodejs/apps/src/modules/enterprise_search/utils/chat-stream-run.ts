@@ -3,7 +3,7 @@
  * The handlers keep their own parsers and persistence; they only feed this what they already see.
  * No answer or error text is logged: ids (bound once), counts, classes and codes.
  */
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import {
   bindLogContext,
   markRequestFailed,
@@ -18,9 +18,16 @@ import {
   levelFor,
 } from '../../../libs/utils/error-class';
 import type { IAIResponse } from '../types/conversation.interfaces';
+import { AGUIEventType, frameAGUI } from './agui';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { isClassifiedFailureAnswer } from './utils';
 import type { ResponseWatchable } from './stream-lifecycle';
+
+/**
+ * The AI service takes a question in well under this. Past it the question waits there for its turn, behind the others
+ * being answered (`turn_gate.py`), and its asker is told so.
+ */
+export const QUEUED_AFTER_MS = 3_000;
 
 const EVENT = 'chat_stream.end';
 const BAD_FRAME = 'chat_stream.bad_frame';
@@ -145,7 +152,8 @@ export class ChatStreamRun {
 
   constructor(
     private readonly req: Request,
-    res: ResponseWatchable,
+    private readonly res: ResponseWatchable &
+      Partial<Pick<Response, 'headersSent' | 'write'>>,
   ) {
     res.on('close', () => {
       if (!res.writableEnded) this.clientLeft = true;
@@ -162,14 +170,35 @@ export class ChatStreamRun {
     });
   }
 
-  /** Opens the AI stream; remembers the error it throws, so the end line knows the call line reported it. */
+  /**
+   * Opens the AI stream; remembers the error it throws, so the end line knows the call line reported it. While that
+   * takes long the client is told that its question waits.
+   */
   async open<T>(start: () => Promise<T>): Promise<T> {
+    const waiting = setTimeout(() => {
+      this.tellQueued();
+    }, QUEUED_AFTER_MS);
     try {
       return await start();
     } catch (error) {
       this.openError = error;
       throw error;
+    } finally {
+      clearTimeout(waiting);
     }
+  }
+
+  private tellQueued(): void {
+    const { res } = this;
+    // Before the stream's head a failure still answers with its own status.
+    if (res.headersSent !== true || res.writableEnded === true) return;
+    res.write?.(
+      frameAGUI(AGUIEventType.STATE_SNAPSHOT, {
+        snapshot: { status: 'queued' },
+      }),
+    );
+    // `compression` holds small writes back until told.
+    (res as { flush?: () => void }).flush?.();
   }
 
   /** A chunk from the AI service: bytes, SSE frames (`\n\n`, also across chunks), first-byte time. */

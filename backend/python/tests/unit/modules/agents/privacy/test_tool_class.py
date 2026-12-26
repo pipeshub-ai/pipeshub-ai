@@ -91,6 +91,9 @@ def test_a_tool_that_names_what_it_showed_is_records(path: str) -> None:
         "/tools/internaltools/ask_user_question",
         "/tools/agent_builder/draft_agent",
         "/tools/database_sandbox/execute_sqlite",
+        # Where the executor puts a call to a tool the run does not have: nothing runs.
+        "/unresolved/web_search",
+        "/unresolved/jira__search",
     ],
 )
 def test_a_tool_computed_from_its_own_arguments_adds_nothing(path: str) -> None:

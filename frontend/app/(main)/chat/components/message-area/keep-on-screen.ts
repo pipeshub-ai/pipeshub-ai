@@ -19,6 +19,12 @@ export const viewFollowsEnd = (): boolean =>
 
 export const TRAIL_FOLD_EVENT = 'trailfold';
 
+/** On the chat's scroller while it goes along with the answer being written: from its start until the reader scrolls up. */
+export const GOES_ALONG_ATTR = 'data-goes-along';
+
+/** Whether the chat that `el` is in goes along with the answer being written now. */
+export const goesAlong = (el: Element): boolean => el.closest(`.chat-message-scroll[${GOES_ALONG_ATTR}]`) !== null;
+
 export interface ScreenHold {
   stop: () => void;
   /** Puts the target back before a commit is painted. */
