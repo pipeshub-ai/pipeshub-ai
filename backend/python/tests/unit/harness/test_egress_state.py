@@ -39,6 +39,7 @@ from harness_core.testing.sandbox.egress_contracts import (
     EgressStateStoreContract,
     HostResolverContract,
 )
+from tests.unit.harness.store_outage import DownStore, outage_configuration_service
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -273,7 +274,7 @@ PROXY_DOCUMENT = "/services/agentHarness/components/egressProxy"
 
 
 class ComponentConfig(FakeConfig):
-    """The proxy's own document as the store answers it: a value, absent (``None``), or an outage."""
+    """The proxy's own document as a store that answers gives it: a value, or absent (``None``)."""
 
     def __init__(self, document: object) -> None:
         self.document = document
@@ -281,9 +282,16 @@ class ComponentConfig(FakeConfig):
     async def get_config(self, key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if key != PROXY_DOCUMENT:
             return await super().get_config(key, *args, **kwargs)
-        if isinstance(self.document, Exception):
-            raise self.document
         return self.document
+
+
+class ProxyDocumentDown(DownStore):
+    """Down for the proxy's own document only, so the start gets past the gateway endpoints it reads first."""
+
+    async def get_key(self, key: str, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+        if key == PROXY_DOCUMENT:
+            return await super().get_key(key, raise_on_error=raise_on_error)
+        return await FakeConfig().get_config(key)
 
 
 @pytest.fixture
@@ -294,20 +302,22 @@ def sandbox_plane(no_redis: None, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_an_unreadable_store_is_not_read_as_keys_not_published(sandbox_plane: None) -> None:
-    config = ComponentConfig(ConnectionError("store down"))
+    # The real service: it answers a failed read as "not set" unless the caller asks it to raise.
+    config = outage_configuration_service()
     with pytest.raises(ConnectionError):
-        await egress_state.component_sealing_keys(config)  # type: ignore[arg-type]
+        await egress_state.component_sealing_keys(config)
     with pytest.raises(ConnectionError):
-        await egress_state.durable_state(config)  # type: ignore[arg-type]
+        await egress_state.durable_state(config)
 
 
 async def test_the_proxy_does_not_start_without_credential_keys_it_could_not_read(
     sandbox_plane: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENT_HARNESS_STATE_URL", "http://127.0.0.1:1")
-    config = ComponentConfig(ConnectionError("store down"))
+    config = outage_configuration_service()
+    config.store = ProxyDocumentDown()  # type: ignore[assignment]
     with pytest.raises(ConnectionError):
-        await create_service(config, clock=ManualClock(), ids=RandomIds())  # type: ignore[arg-type]
+        await create_service(config, clock=ManualClock(), ids=RandomIds())
 
 
 @pytest.mark.parametrize("document", [None, {}, {"egressSealing": None}])
