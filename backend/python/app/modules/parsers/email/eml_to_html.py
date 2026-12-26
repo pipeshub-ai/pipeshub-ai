@@ -45,6 +45,8 @@ _MAX_HEADER_CHARS = 64 * 1024
 # Real mail nests a handful of multiparts; choosing a version in each level takes time quadratic in the depth.
 _MAX_DEPTH = 100
 _PART_HEADER = re.compile(r"^content-(?:type|transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
+# What notes about a web request don't hold, unlike "Content-Type: application/json".
+_ATTACHMENT_HEADER = re.compile(r"^content-(?:transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _headers(message: Message) -> dict[str, str]:
@@ -99,14 +101,17 @@ def _parts(root: Message, *, one_version: bool = True) -> Iterator[Message]:
 
 
 def _best_version(versions: list[Message]) -> list[Message]:
-    """The version to read, HTML first, with the attached files among the others: those are listed whatever is read."""
+    """The version to read, HTML first, with the attached files in the others: those are listed whatever is read."""
     for wanted in ("text/html", "text/plain"):
         for version in reversed(versions):
             if any(
                 p.get_content_type() == wanted and not _attached(p) and _shows_text(p)
                 for p in _parts(version, one_version=False)
             ):
-                return [v for v in versions if v is version or _attached(v)]
+                return [
+                    p for v in versions
+                    for p in ([v] if v is version else filter(_attached, _parts(v, one_version=False)))
+                ]
     return versions
 
 
@@ -182,8 +187,8 @@ def _source(content: bytes) -> tuple[bytes, bool]:
     source = text.encode("utf-8", "replace")
     if _is_mail(source):
         return source, True
-    # Part headers without a mail's own (a line of junk came first): still a mail's source, encoded attachments included.
-    raise (NeverTextFileError if _PART_HEADER.search(text) else UnreadableFileError)("eml", damaged_file_reason("eml"))
+    # An attachment's headers without a mail's own (a line of junk came first): still a mail's source.
+    raise (NeverTextFileError if _ATTACHMENT_HEADER.search(text) else UnreadableFileError)("eml", damaged_file_reason("eml"))
 
 
 def _declare_utf8(message: Message) -> None:

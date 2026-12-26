@@ -154,6 +154,23 @@ def test_a_mail_saved_as_utf_16_is_read_as_the_mail_it_is(codec: str) -> None:
     assert "the body" in page and "a.txt" in page and "U0VDUkVU" not in page
 
 
+def test_a_file_inside_the_version_not_read_is_still_listed() -> None:
+    logo = _part('image/png; name="logo.png"', b"iVBORw0KGgo=", "Content-Transfer-Encoding: base64", "Content-Disposition: inline")
+    related = _multipart("related", _part("text/html", b"<title>t</title>"), logo, boundary="inner")
+    page = eml_to_html(_HEADERS + _multipart("alternative", _part("text/plain", b"plain body here"), related))
+    assert "plain body here" in page and "logo.png (image/png" in page
+
+
+@pytest.mark.parametrize("html", [
+    b"<html><head><title>t</title><style>p{}</style><body><p>the message</p></body></html>",  # </head> may be left out
+    b"<html><head><title>t</title><p>the message</p></html>", b"<html><head>the message</head></html>",
+    b"<p>the message</p><!DOCTYPE html><html><body>quoted</body></html>", b"<html><body>quoted</body></html><p>the message</p>",
+])
+def test_a_message_outside_the_body_tag_is_not_lost(html: bytes) -> None:
+    page = eml_to_html(_HEADERS + _multipart("alternative", _part("text/plain", b"plain"), _part("text/html", html)))
+    assert "the message" in _body(page) and "p{}" not in page and "DOCTYPE" not in _body(page)
+
+
 def test_accents_in_a_transcoded_mail_are_read_whatever_charset_it_declares() -> None:
     mail = (_HEADERS + _multipart(
         "mixed", _part("text/plain; charset=windows-1252", b"caf\xe9 \x96 raw"),
@@ -204,7 +221,9 @@ def test_what_an_export_puts_ahead_of_the_headers_is_skipped(prefix: bytes) -> N
     assert "<strong>From:</strong> a@x.test" in eml_to_html(prefix + _HEADERS + b"\r\nhi")
 
 
-@pytest.mark.parametrize("content", [b"", b"   ", b"just prose\nand: a colon\n", b"\x89PNG\r\n\x1a\n" + b"\x00" * 100])
+@pytest.mark.parametrize("content", [
+    b"", b"   ", b"just prose\nand: a colon\n", b"HTTP notes\n\nContent-Type: application/json\nThe payload is JSON.\n",
+    b"\x89PNG\r\n\x1a\n" + b"\x00" * 100])
 def test_a_file_that_is_not_a_mail_is_damaged(content: bytes) -> None:
     with pytest.raises(UnreadableFileError) as caught:
         eml_to_html(content)

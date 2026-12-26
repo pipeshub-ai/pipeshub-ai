@@ -38,8 +38,7 @@ _NO_DATE_YEAR = 1601
 _REMOTE_ATTRIBUTES = ("src", "srcset", "href", "xlink:href", "poster", "background")
 # Tags that load or embed something from elsewhere, or style that can (url(...)).
 _DROPPED_TAGS = (
-    "script", "style", "head", "title", "meta", "link", "base", "iframe", "frame", "frameset",
-    "object", "embed", "applet",
+    "script", "style", "title", "meta", "link", "base", "iframe", "frame", "frameset", "object", "embed", "applet",
 )
 _IMAGE_TAGS = ("img", "picture", "source", "image", "input", "video", "audio", "body", "table", "td")
 
@@ -62,7 +61,7 @@ def _strip_remote(soup: BeautifulSoup) -> None:
 
 
 def body_html(fragment: str) -> str:
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, Doctype
 
     soup = BeautifulSoup(fragment, "html.parser")
     _strip_remote(soup)
@@ -71,8 +70,12 @@ def body_html(fragment: str) -> str:
     for tag in soup.find_all(style=True):
         if "url(" in str(tag["style"]).lower().replace(" ", ""):
             del tag["style"]
-    body = soup.find("body")
-    return body.decode_contents() if body is not None else str(soup)
+    # Every part of the page, not the body alone: </head> may be left out, and a reply may stand ahead of the page it quotes.
+    for tag in soup.find_all(["html", "head", "body"]):
+        tag.unwrap()
+    for doctype in soup.find_all(string=lambda text: isinstance(text, Doctype)):
+        doctype.extract()
+    return str(soup)
 
 
 def text_html(text: str) -> str:
