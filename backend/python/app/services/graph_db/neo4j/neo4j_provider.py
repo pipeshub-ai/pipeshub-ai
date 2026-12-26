@@ -25370,7 +25370,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         holders, _ = await self._kh_v3_cross_read(user_key, apps, None, with_ids=False)
         if not holders:
             return holders, {}
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""
             UNWIND $others AS app
             // Bounded per connector before collecting, as `_kh_v3_cross_read`: a connector holds at most the bound + 1 ids.
@@ -25385,7 +25385,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             RETURN app, ids
             """,
-            parameters={"holders": holders, "others": apps, "limit": self._KH_CROSS_MAX + 1}, plain=True,
+            parameters={"holders": holders, "others": apps, "limit": self._KH_CROSS_MAX + 1},
         )
         return holders, {r["app"]: list(r["ids"] or []) for r in rows or []}
 
@@ -25393,8 +25393,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         self, user_key: str, others: list[str], transaction: str | None, *, with_ids: bool = True,
     ) -> tuple[list[list[str | None]], list[str]]:
         """The viewer's holders, ``[holder, the one connector its grants count in, or None for any]``, and (``with_ids``) the first
-        ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on."""
-        rows = await self.client.execute_query(
+        ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on. Both statements go
+        through ``_kh_query``, as the listing's others do: a listing or an opened record waits for them, so their plans are kept."""
+        rows = await self._kh_query(
             f"""
             MATCH (u:User {{id: $user_key}})
             OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
@@ -25412,7 +25413,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             RETURN u.id AS user, kh_badges AS badges, kh_orgs AS orgs, kh_linked AS linked
             """,
-            parameters={"user_key": user_key}, txn_id=transaction, plain=True,
+            parameters={"user_key": user_key}, txn_id=transaction,
         )
         row = (rows or [{}])[0]
         if not row.get("user"):
@@ -25424,7 +25425,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         holders += [[holder, connector] for connector, holder in row.get("linked") or [] if connector and holder]
         if not with_ids:
             return holders, []
-        granted = await self.client.execute_query(
+        granted = await self._kh_query(
             f"""
             UNWIND $holders AS kh_h
             // a SourceAccount is named sourceAccounts/<id> (_kh_holder_key): the label is matched with the id
@@ -25441,7 +25442,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             RETURN collect(id) AS ids
             """,
             parameters={"holders": holders, "others": others, "limit": self._KH_CROSS_MAX + 1},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         return holders, list((granted or [{}])[0].get("ids") or [])
 
