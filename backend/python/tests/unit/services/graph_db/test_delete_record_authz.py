@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, DeleteSource
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
@@ -99,8 +99,24 @@ class TestNeo4jDeleteRecordAuthz:
         provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "ukey-a", None, org_id="org-A")
 
     @pytest.mark.asyncio
-    async def test_connector_record_in_same_org_is_deleted_without_kb_check(self) -> None:
+    @pytest.mark.parametrize("roles", [[], ["READER"], ["COMMENTER", None]])
+    @pytest.mark.parametrize("soft", [False, True])
+    async def test_connector_record_without_a_deleting_role_is_forbidden(self, roles: list, *, soft: bool) -> None:
         provider = _neo4j(_record(ORG_A))
+        provider.client.execute_query = AsyncMock(return_value=[{"role": role} for role in roles])
+        provider.soft_delete_records = AsyncMock()
+
+        result = await provider.delete_record("rec-1", "user-a", ORG_A, soft_delete=soft)
+
+        assert (result["success"], result["code"]) == (False, 403)
+        provider._delete_records_with_their_types.assert_not_awaited()
+        provider.soft_delete_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_connector_record_with_a_deleting_role_is_deleted_without_kb_check(self) -> None:
+        provider = _neo4j(_record(ORG_A))
+        provider.client.execute_query = AsyncMock(
+            side_effect=lambda query, **_k: [{"role": "WRITER"}] if "RETURN DISTINCT role" in query else [])
 
         result = await provider.delete_record("rec-1", "user-a", ORG_A)
 
@@ -123,7 +139,7 @@ class TestNeo4jDeleteRecordAuthz:
         with patch.object(provider, "delete_record", wraps=provider.delete_record) as delete:
             await provider.delete_record_by_external_id("conn-1", "ext-1", "user-a")
 
-        delete.assert_awaited_once_with("rec-1", "user-a", ORG_A, None)
+        delete.assert_awaited_once_with("rec-1", "user-a", ORG_A, None, delete_source=DeleteSource.CONNECTOR)
         provider._delete_records_with_their_types.assert_awaited_once()
 
     @pytest.mark.asyncio

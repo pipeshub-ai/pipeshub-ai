@@ -17,6 +17,7 @@ from app.config.constants.arangodb import (
 )
 from app.core.org_context import current_org_id
 from app.services.graph_db import attr_rev
+from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -44,15 +45,6 @@ if TYPE_CHECKING:
 _ORG_FIELD = "orgId"  # the org property of a graph document
 # The roles that may delete a connector's record on a user's request, as on ArangoDB (Drive, Gmail, Outlook, Local FS); a connector not listed needs
 # OWNER or WRITER, so a user who can only view a record never deletes it.
-_DELETE_ROLES = {
-    Connectors.GOOGLE_DRIVE.value: ("OWNER", "WRITER", "FILEORGANIZER"),
-    Connectors.GOOGLE_MAIL.value: ("OWNER", "WRITER"),
-    Connectors.OUTLOOK.value: ("OWNER",),
-    Connectors.OUTLOOK_INDIVIDUAL.value: ("OWNER",),
-    Connectors.LOCAL_FS.value: ("OWNER",),
-}
-_DEFAULT_DELETE_ROLES = ("OWNER", "WRITER")
-
 
 _CHUNK = 5000      # nodes removed per statement (and per transaction, when a connector is deleted in batches)
 _HANDLES = "connectorDeleteHandles"      # the ids a delete in batches must still name after the nodes are gone: written in the transaction that removes them
@@ -404,8 +396,7 @@ class DeleteMixin(PgBase):
                     WHERE b.org_id = $1 AND b.coll = 'permission' AND b.to_coll = p.from_coll AND b.to_id = p.from_id
                     AND b.doc->>'type' = 'USER')
                   AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = p.from_coll AND g.id = p.from_id)))""", current_org_id(), record_id, user_key, record.get("connectorId") or "", transaction=transaction)
-        allowed = _DELETE_ROLES.get(record.get("connectorName", ""), _DEFAULT_DELETE_ROLES)
-        if not any(r["role"] in allowed for r in rows):
+        if not may_delete(record.get("connectorName", ""), {r["role"] for r in rows}):
             return {"success": False, "code": 403, "reason": "User lacks permission to delete this record"}
         return None
 
