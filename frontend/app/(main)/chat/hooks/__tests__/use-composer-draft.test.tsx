@@ -2,7 +2,7 @@ import React, { StrictMode, useEffect, useState } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { DRAFT_SAVE_DEBOUNCE_MS, useComposerDraft } from '../use-composer-draft';
-import { DRAFT_MAX_CHARS, loadDraft, saveDraft } from '../../utils/composer-draft';
+import { DRAFT_MAX_CHARS, keepUnsent, loadDraft, saveDraft } from '../../utils/composer-draft';
 
 const KEY_A = 'pipeshub-chat-draft:u1:-:conv-a';
 const KEY_B = 'pipeshub-chat-draft:u1:-:conv-b';
@@ -84,6 +84,21 @@ describe('useComposerDraft — coming back', () => {
     expect(box().value).toBe('half a question');
     wait(DRAFT_SAVE_DEBOUNCE_MS + 50);
     expect(loadDraft(KEY_A)).toBe('half a question');
+  });
+
+  it('shows a message that did not go before the text typed since, and lets go of it once deleted', () => {
+    const { unmount } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+    type('typed since');
+    // The session ended: the message is kept first, then the page goes and the box saves its own text.
+    keepUnsent(KEY_A, 'sent, never arrived');
+    act(() => void window.dispatchEvent(new Event('pagehide')));
+    unmount();
+
+    render(<Harness draftKey={KEY_A} slotId="s2" />);
+    expect(box().value).toBe('sent, never arrived\ntyped since');
+    type('typed since');
+    wait(DRAFT_SAVE_DEBOUNCE_MS);
+    expect(loadDraft(KEY_A)).toBe('typed since');
   });
 
   it('restores the draft once the signed-in user becomes known', () => {
@@ -522,6 +537,17 @@ describe('useComposerDraft — a message that was just sent', () => {
       expect(loadDraft(KEY_B)).toBe('draft of B');
       rerender(<Harness draftKey={KEY_A} slotId="s1" />);
       expect(box().value).toBe('refused message\ntyped since');
+    });
+
+    it('does so too when the box is gone by then', () => {
+      const { unmount } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      type('typed since');
+      const { unmarkSent } = controls!;
+      unmount();
+
+      expect(unmarkSent('refused message', from)).toBe(false);
+      expect(loadDraft(KEY_A)).toBe('refused message\ntyped since');
     });
 
     it.each([[0, 1], [1, 0]])('files two refused texts in the order they were sent, whichever is refused first (%i, %i)', (...order) => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { clearDraft, loadDraftFields, saveDraft, type DraftQuote } from '../utils/composer-draft';
+import { clearDraft, loadDraftFields, saveDraft, takeDraft, type DraftQuote } from '../utils/composer-draft';
 
 /** How long typing must pause before the draft is written to storage. */
 export const DRAFT_SAVE_DEBOUNCE_MS = 400;
@@ -124,7 +124,7 @@ export function useComposerDraft({
 
     // Read now, not inside the state updater: a strict-mode remount flushes the
     // still-empty box in between, which would otherwise erase the draft first.
-    const stored = loadDraftFields(draftKey);
+    const stored = takeDraft(draftKey);
     if (leavingKey || userChanged) {
       // Another conversation, or another person: show that draft, or nothing.
       setMessage(stored.text);
@@ -162,6 +162,9 @@ export function useComposerDraft({
     return () => {
       window.removeEventListener('pagehide', flush);
       flush();
+      // Gone: a text refused later joins that draft instead of taking its place.
+      ownerKeyRef.current = null;
+      lastRef.current = null;
     };
   }, [canSave, persist]);
 

@@ -64,7 +64,7 @@ import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
 import { purgeJustClosedChat } from './utils/purge-temporary-chat';
-import { clearDraft, keepUnsent, loadDraft } from './utils/composer-draft';
+import { dropUnsent, keepUnsent } from './utils/composer-draft';
 import { draftKeyOfSlot } from './utils/draft-key-of-slot';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
@@ -1330,10 +1330,7 @@ export async function streamMessageForSlot(
   };
   const stopKeeping = onSessionEnd(({ refetch }) => {
     stopKeeping();
-    if (refetch) return;
-    keepAsDraft();
-    // Again once the box, which goes with the session, has saved what it held.
-    setTimeout(keepAsDraft);
+    if (!refetch) keepAsDraft();
   });
   let sendSettled = false;
   const settleSend = (outcome: SendAttempt<true>): boolean => {
@@ -1341,7 +1338,7 @@ export async function streamMessageForSlot(
     sendSettled = true;
     if ('sent' in outcome) {
       stopKeeping();
-      if (draftKey && loadDraft(draftKey) === query) clearDraft(draftKey);
+      if (draftKey) dropUnsent(draftKey, query);
     }
     // Here, so every way of asking counts, and a refused one does not. A card answer is not a question.
     if ('sent' in outcome && !options?.resumeAskUserQuestion && !options?.reuseRowId) {

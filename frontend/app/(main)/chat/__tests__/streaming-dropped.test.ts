@@ -581,10 +581,13 @@ describe('a session that ends as a question goes', () => {
     expect(draft()).toBe('And Q4?');
   });
 
-  it('puts it before what was typed since, quote and all, also when the box saves that only as it goes', async () => {
+  it.each([
+    ['the session ends while it is on its way', () => new Promise<never>(() => {})],
+    ['it is refused first', async () => jsonResponse(401, {})],
+  ])('puts it before what was typed since, quote and all, also when the box saves that only as it goes: %s', async (_when, answer) => {
     const key = `pipeshub-chat-draft:u1:-:${CONV}`;
     const slotId = openChat();
-    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    fetchMock.mockImplementationOnce(answer);
     void streamMessageForSlot(slotId, Q, request());
     await pass(0);
     const quote = { excerpt: 'the SLA is 99.9%', truncated: true };
@@ -593,7 +596,6 @@ describe('a session that ends as a question goes', () => {
     expect(draft()).toBe(`${Q}\nand the ye`);
     // The box goes with the session, and saves its own text on the way.
     saveDraft(key, 'and the year before?', quote);
-    await pass(10);
     expect(loadDraftFields(key)).toEqual({
       text: `${Q}\nand the year before?`,
       quotedExcerpt: quote.excerpt,

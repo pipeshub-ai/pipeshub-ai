@@ -73,7 +73,7 @@ function parseDraft(raw: string | null): StoredDraft | null {
   return null;
 }
 
-export function loadDraftFields(key: string): DraftFields {
+function readFields(key: string): DraftFields {
   const storage = getStorage();
   if (!storage) return EMPTY_DRAFT;
   try {
@@ -95,6 +95,20 @@ export function loadDraftFields(key: string): DraftFields {
   } catch {
     return EMPTY_DRAFT;
   }
+}
+
+/** `lines` stand in `text` as they are, not as part of a longer line. */
+export const holds = (text: string, lines: string): boolean => `\n${text}\n`.includes(`\n${lines}\n`);
+export const onLines = (...texts: string[]): string => texts.filter(Boolean).join('\n');
+
+/** A message that did not go has an entry of its own: the box may still save its own text as it goes away. */
+const unsentKey = (key: string): string => `${key}:unsent`;
+
+/** The draft, with a message that did not go before what was typed since, once. */
+export function loadDraftFields(key: string): DraftFields {
+  const draft = readFields(key);
+  const unsent = readFields(unsentKey(key)).text;
+  return holds(draft.text, unsent) ? draft : { ...draft, text: onLines(unsent, draft.text) };
 }
 
 export function loadDraft(key: string): string {
@@ -129,10 +143,6 @@ function pruneDrafts(storage: Storage, now: number): void {
   }
 }
 
-/** `lines` stand in `text` as they are, not as part of a longer line. */
-export const holds = (text: string, lines: string): boolean => `\n${text}\n`.includes(`\n${lines}\n`);
-export const onLines = (...texts: string[]): string => texts.filter(Boolean).join('\n');
-
 /** Empty text and no excerpt removes the draft. Over-long text is left unsaved. */
 export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
   if (areChatDraftWritesBlocked()) return;
@@ -160,9 +170,23 @@ export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
   }
 }
 
-/** A message that did not go is in the draft again, once, before what was typed since. */
+/** The draft for its box. From here on all of it is the box's text, to change or delete. */
+export function takeDraft(key: string): DraftFields {
+  const draft = loadDraftFields(key);
+  if (readFields(unsentKey(key)).text) {
+    saveDraft(key, draft.text, { excerpt: draft.quotedExcerpt, truncated: draft.quotedExcerptTruncated });
+    // Too long together to be stored: the two stay apart.
+    if (readFields(key).text === draft.text) clearDraft(unsentKey(key));
+  }
+  return draft;
+}
+
+/** Keeps a message that did not go, for the next box of this draft. */
 export function keepUnsent(key: string, message: string): void {
-  const { text, quotedExcerpt, quotedExcerptTruncated } = loadDraftFields(key);
-  if (holds(text, message)) return;
-  saveDraft(key, onLines(message, text), { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated });
+  if (!holds(loadDraft(key), message)) saveDraft(unsentKey(key), onLines(readFields(unsentKey(key)).text, message));
+}
+
+/** It went after all, or waits somewhere else. */
+export function dropUnsent(key: string, message: string): void {
+  if (readFields(unsentKey(key)).text === message) clearDraft(unsentKey(key));
 }

@@ -20,8 +20,9 @@ const streamed = vi.hoisted(() => ({
 // The default extension, read once loaded: importing it from the factory would load the chat modules against the real
 // `@/config` instead of this one.
 const config = vi.hoisted(() => ({ chatExtension: null as unknown, chatSlots: null as unknown }));
+const auth = vi.hoisted(() => ({ user: null as { id: string } | null }));
 vi.mock('@/config', () => ({
-  useAuthStore: { getState: () => ({}) },
+  useAuthStore: { getState: () => auth },
   logoutAndRedirect: vi.fn(),
   get chatExtension() {
     return config.chatExtension;
@@ -307,6 +308,16 @@ describe('the tab keeps its queue', () => {
     expect(heldSendsOf('conv-1').map((q) => q.query)).toEqual(['survives the reload']);
     act(() => vi.advanceTimersByTime(2000));
     vi.useRealTimers();
+  });
+
+  it('for the person who queued it: the next one to sign in in this tab neither sees nor sends it', () => {
+    auth.user = { id: 'ada' };
+    keepHeldSends('conv-1', [{ query: 'mine', clientMessageId: 'c-1', queuedAt: 1 }]);
+    auth.user = { id: 'ben' };
+    expect(heldSendsOf('conv-1')).toEqual([]);
+    auth.user = { id: 'ada' };
+    expect(heldSendsOf('conv-1').map((q) => q.query)).toEqual(['mine']);
+    auth.user = null;
   });
 
   it('works without storage, never throwing', () => {

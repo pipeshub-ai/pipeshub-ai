@@ -38,9 +38,10 @@ function useRestoredText(
 
   useEffect(() => {
     if (!slotId || restore === null) return;
-    const { composerRestoreFiles: files, composerRestoreToEdit: toEdit } = useChatStore.getState().slots[slotId] ?? {};
-    if (toEdit) giveText(restore, true);
-    else giveText(restore);
+    const { composerRestore: given, composerRestoreFiles: files, composerRestoreToEdit: toEdit } = useChatStore.getState().slots[slotId] ?? {};
+    if (given == null) return;
+    if (toEdit) giveText(given, true);
+    else giveText(given);
     if (files) giveFiles?.(files);
     useChatStore.getState().updateSlot(slotId, { composerRestore: null, composerRestoreFiles: null, composerRestoreToEdit: false });
   }, [slotId, restore, giveText, giveFiles]);

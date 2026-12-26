@@ -4,6 +4,7 @@ import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
+import { getCurrentUserId } from './current-user-id';
 
 /*
  * The questions queue: a question asked while the chat is busy waits its turn instead of being refused, several of
@@ -228,7 +229,9 @@ export function dropQueuedFor(conversationId: string): void {
   keepHeldSends(conversationId, []);
 }
 
-const HELD_PREFIX = 'ph-conv-held:';
+/** Per person: the next one to sign in in this tab must not send what the last one queued in a chat both have. */
+const heldKey = (conversationId: string): string =>
+  ['ph-conv-held', getCurrentUserId(), conversationId].filter(Boolean).join(':');
 
 function tabStorage(): Storage | null {
   try {
@@ -244,8 +247,8 @@ function tabStorage(): Storage | null {
  */
 export function keepHeldSends(conversationId: string, queue: readonly QueuedSend[]): void {
   try {
-    if (queue.length > 0) tabStorage()?.setItem(HELD_PREFIX + conversationId, JSON.stringify(queue));
-    else tabStorage()?.removeItem(HELD_PREFIX + conversationId);
+    if (queue.length > 0) tabStorage()?.setItem(heldKey(conversationId), JSON.stringify(queue));
+    else tabStorage()?.removeItem(heldKey(conversationId));
   } catch {
     // The queue works without storage, only not past a reload or a dropped slot.
   }
@@ -259,7 +262,7 @@ const isHeld = (value: unknown): value is QueuedSend =>
 /** The tab's copy, oldest first. A copy holding one send rather than a list reads as a queue of one. */
 export function heldSendsOf(conversationId: string): QueuedSend[] {
   try {
-    const raw = tabStorage()?.getItem(HELD_PREFIX + conversationId);
+    const raw = tabStorage()?.getItem(heldKey(conversationId));
     const held: unknown = raw ? JSON.parse(raw) : null;
     const list = Array.isArray(held) ? held : held ? [held] : [];
     // One past the cap: a held question is kept even when the queue is full.
