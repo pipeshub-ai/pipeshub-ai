@@ -23,7 +23,7 @@ import {
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
 import { checkSources } from '@/chat/utils/check-sources';
-import { appliedFiltersFromNodes, filtersToRestore, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, filtersToRestore, noteDeletedSources, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
@@ -984,7 +984,10 @@ function ChatContent() {
         if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, restoreProjectId);
         // Access may have changed since the question was asked: a source the person can't open now shows as one, and is
         // not sent. An agent's and a project's sources are the server's to say.
-        if (!forAgentChat && !restoreProjectId) void checkSources(useChatStore.getState().settings.filters);
+        if (!forAgentChat && !restoreProjectId) {
+          noteDeletedSources(messages.map((msg) => msg.appliedFilters));
+          void checkSources(useChatStore.getState().settings.filters);
+        }
         // The effort the last question was sent with, unless one was chosen since the page opened. From the question,
         // not the chat: the chat keeps an old effort when a later question is sent without one.
         const effortCtx = ctxKeyFromAgent(historyAndShareAgentId);

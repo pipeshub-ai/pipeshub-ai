@@ -92,6 +92,9 @@ describe('storedScopeOf: the scope a question is stored with', () => {
     expect(storedScopeOf({ noSources: true }), 'outside a project').to.equal(undefined)
     expect(storedScopeOf({}, true)).to.equal(undefined)
     expect(storedScopeOf({ filters: {} }, true)).to.equal(undefined)
+    // Limited by something else alone: still the whole project, not every source off.
+    expect(storedScopeOf({ createdAfter: '2026-01-01' }, true)).to.deep.equal({ ...filters, narrowed: false, createdAfter: '2026-01-01' })
+    expect(storedScopeOf({ filters: { entityFilters: { name: 'Acme' } } }, true)).to.deep.equal({ ...filters, narrowed: false, limitedFurther: true })
     // What the page sends says it itself; its lists alone are kept as sent.
     for (const appliedFilters of [filters, { ...filters, narrowed: false }]) {
       expect(storedScopeOf({ appliedFilters }, true)).to.equal(appliedFilters)

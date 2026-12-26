@@ -205,6 +205,25 @@ describe('regenerating with an edited question', () => {
     expect(questionOf(slotId)).toBe('Old question');
   });
 
+  it('in a project, keeps every source off, but not for a question that says nobody narrowed them', async () => {
+    for (const [narrowed, off] of [[undefined, true], [true, true], [false, undefined]] as const) {
+      fetchMock.mockReset();
+      const slotId = newSlot();
+      const [asked, answer] = slot(slotId).messages;
+      const applied = { apps: [], kb: [], ...(narrowed !== undefined && { narrowed }) };
+      useChatStore.getState().updateSlot(slotId, {
+        projectId: 'p-1',
+        messages: [{ ...asked, metadata: { custom: { appliedFilters: applied } } }, answer],
+      });
+      fetchMock.mockImplementationOnce(async () => sseResponse([frame('RUN_FINISHED', { result: {} })]));
+      vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: { conversation: conversationWith('Old question', 'new answer') } });
+
+      await streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: [], kb: [] });
+
+      expect(sentBody().noSources, String(narrowed)).toBe(off);
+    }
+  });
+
   it('puts the stored question back when the request fails', async () => {
     const slotId = newSlot();
     fetchMock.mockResolvedValueOnce(jsonResponse(500, {}));
@@ -920,6 +939,17 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
     await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost', 'open'], kb: [] });
     expect(sentBody().filters).toEqual({ apps: ['open'], kb: [] });
+  });
+
+  it('goes out without the closed one when internal search is off', async () => {
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: false } },
+    });
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
+    expect(sentBody()).toMatchObject({ agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).not.toHaveProperty('filters');
   });
 
   it('sends nothing when no other is left, and gives an edit back to the box', async () => {

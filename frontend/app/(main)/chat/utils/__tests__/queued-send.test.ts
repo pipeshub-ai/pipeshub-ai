@@ -4,6 +4,7 @@
  * a copy across a reload; deleting or archiving the chat drops it.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { SetStateAction } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 import '@/lib/__tests__/test-i18n';
@@ -55,6 +56,7 @@ const {
   clearQueue,
   dropQueuedFor,
   editQueued,
+  giveBackWithFiles,
   heldSendsOf,
   keepHeldQuestion,
   keepHeldSends,
@@ -184,8 +186,17 @@ describe('a question the setup card lets go of', () => {
     expect(queueOf(slot(slotId))).toHaveLength(MAX_QUEUED_SENDS + 1);
     expect(queueOf(slot(slotId))[0]).toMatchObject({ query: 'held', attachments, mentionIds: ['kb-1'] });
     expect(queueOf(slot(slotId))[0].failed).toBeTruthy();
-    keepHeldSends('conv-1', queueOf(slot(slotId)));
     expect(heldSendsOf('conv-1')).toHaveLength(MAX_QUEUED_SENDS + 1);
+  });
+});
+
+describe('given back while another chat is in front', () => {
+  it('a question with files is in the copy the tab keeps', () => {
+    const slotId = streamingChat();
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+    giveBackWithFiles(slotId, { query: 'mine', attachments: [FILE] }, 'Not sent.');
+    expect(heldSendsOf('conv-1')).toMatchObject([{ query: 'mine', attachments: [FILE], failed: 'Not sent.' }]);
+    expect(heldSendsOf('conv-other')).toEqual([]);
   });
 });
 
@@ -290,19 +301,30 @@ describe('the tab keeps its queue', () => {
 });
 
 describe('the box', () => {
-  it('takes an edited question back only while empty, and the slot knows when it holds text', () => {
+  it('takes a question back before what it holds, and the slot knows when it holds text', () => {
     const slotId = streamingChat();
-    const setText = vi.fn();
+    let box = '';
+    const setText = vi.fn((next: SetStateAction<string>) => {
+      box = typeof next === 'function' ? next(box) : next;
+    });
     const hook = renderHook(({ text }) => useQueuedSendComposer(slotId, text, setText), { initialProps: { text: '' } });
     act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'edit me' }));
-    expect(setText).toHaveBeenCalledWith('edit me');
+    expect(box).toBe('edit me');
     expect(slot(slotId).composerRestore).toBeNull();
 
     hook.rerender({ text: 'typing' });
     expect(slot(slotId).composerHasText).toBe(true);
-    setText.mockClear();
-    act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'not over a draft' }));
-    expect(setText).not.toHaveBeenCalled();
+    box = 'typing';
+    act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: 'refused' }));
+    expect(box).toBe('refused\ntyping');
     expect(slot(slotId).composerRestore).toBeNull();
+  });
+
+  it('is not free for a queued question while an earlier one is edited in it, also with its text cleared', () => {
+    const slotId = streamingChat();
+    const hook = renderHook(({ paused }) => useQueuedSendComposer(slotId, '', vi.fn(), paused), { initialProps: { paused: true } });
+    expect(slot(slotId).composerHasText).toBe(true);
+    hook.rerender({ paused: false });
+    expect(slot(slotId).composerHasText).toBe(false);
   });
 });
