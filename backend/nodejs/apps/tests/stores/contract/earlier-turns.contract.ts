@@ -285,7 +285,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   });
 
   for (const named of [false, true])
-    it(`an earlier owner's answer from before one said what its run read is judged by what it names, by the page and for a model alike, and goes as its text (${named ? 'naming' : 'not naming'} them)`, async () => {
+    it(`an earlier owner's answer from before one said what its run read is shown on the page by what it names, and goes to a model as another person's turn (${named ? 'naming' : 'not naming'} them)`, async () => {
       const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
       const parts = [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }];
       const made = () => inOrg(
@@ -308,9 +308,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       for (const how of ASKS) {
         const all = await told(how, org, ann, await made(), [READ]);
         sinon.restore();
-        expect(among(all), how).to.deep.equal(['siskin', 'brambling']);
-        for (const name of ['siskin', 'brambling'])
-          expect(all.find((t) => t.content === `${name} answered`), `${how}, ${name}`).to.not.have.any.keys('tool_results', 'referenceData');
+        expect(among(all), how).to.deep.equal([]);
+        // Hers beside them go as they are.
+        expect(answersOf(all, 'plover'), how).to.have.length(1);
         expect(JSON.stringify(all), how).to.not.include('the tool found this').and.not.include('the reference');
       }
     });
