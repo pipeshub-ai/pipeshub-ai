@@ -111,6 +111,7 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "POST", "/api/v1/entity/internal/project-access/limit"): {"principal:erase"},
     # Node's projects: grants on a project's files. The caller, when it names one, has to own the collection.
     ("kb", "POST", "/api/v1/kb/{kb_id}/permissions"): {"project-files:grant"},
+    ("kb", "DELETE", "/api/v1/kb/{kb_id}/permissions"): {"project-files:grant"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
     ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},

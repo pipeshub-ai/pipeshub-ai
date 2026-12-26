@@ -1276,9 +1276,9 @@ async def update_kb_permission(
     "/{kb_id}/permissions",
     response_model=RemovePermissionResponse,
     responses={403: {"model": ErrorResponse}},
-    # Node's project visibility/member writes (project:write) revoke on the project's linked KB.
+    # Node's project visibility/member writes (project:write) revoke on the project's linked KB, with a service token as they grant.
     dependencies=[
-        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_WRITE)),
+        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_WRITE, service_scopes=(TokenScopes.PROJECT_FILES_GRANT,))),
         Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
     ],
 )
@@ -1294,12 +1294,15 @@ async def remove_kb_permission(
     try:
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
+        by_project = body.get("byProject") is True
+        if by_project != is_service_token(request.state.user) or (by_project and not user_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PROJECT_FILES_SHARING_REASON)
         result = await kb_service.remove_kb_permission(
             kb_id=kb_id,
             requester_id=user_id,
             user_ids=body.get("userIds"),
             team_ids=body.get("teamIds"),
-            by_project=body.get("byProject") is True,
+            by_project=by_project,
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)

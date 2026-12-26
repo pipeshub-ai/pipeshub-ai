@@ -28,6 +28,8 @@ import {
   ProjectSharingChangedError,
 } from '../../../../src/modules/projects/services/project-kb.service'
 import * as accessMark from '../../../../src/modules/projects/services/project-access-mark'
+import { runWithRequestContext } from '../../../../src/libs/context/request-context'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
@@ -324,11 +326,13 @@ describe('project.controller', () => {
         }) as never)
         const next = createMockNext()
 
-        await updateProject(createMockAppConfig())(
-          createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
-          createMockResponse(),
-          next,
-        )
+        const user = { orgId: VALID_OID2, userId: VALID_OID }
+        await runWithRequestContext({ rootId: 'test', ...user }, () => asRequestUser(user, () =>
+          updateProject(createMockAppConfig())(
+            createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
+            createMockResponse(),
+            next,
+          )))
 
         expect(teams.has(allOrg)).to.equal(syncFails)
         expect(connector.getCalls().some((call) => call.args[1] === HttpMethod.POST), 'gives nothing').to.be.false
