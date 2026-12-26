@@ -682,6 +682,25 @@ for (const bin of pgBins()) {
         });
         expect(await bind(owner, 'owner')).to.deep.include({ ownerId: owner });
 
+        // Handed over: its owner was not its first, so its workspace and earlier turns are told apart from theirs.
+        expect(
+          await conversations.transferOwners(org, [sessionId], owner, stranger),
+        ).to.deep.equal([sessionId]);
+        expect(await bind(stranger, 'owner')).to.deep.include({
+          ownerId: stranger,
+          shared: true,
+          takenOver: true,
+        });
+        expect(
+          await sessions.findStreamAccess(scope(stranger)),
+        ).to.deep.include({ audience: 'owner', takenOver: true });
+        await conversations.transferOwners(org, [sessionId], stranger, owner);
+        expect(await bind(owner, 'owner')).to.not.have.property('takenOver');
+        expect(await sessions.findStreamAccess(scope(owner))).to.deep.equal({
+          audience: 'owner',
+          title: 'A question',
+        });
+
         // A legacy pin is never taken over; a deleted session binds nothing.
         const legacy = await newSession(org, owner);
         await transactAs(
@@ -1279,6 +1298,32 @@ for (const bin of pgBins()) {
           expect(hostFieldsOf(reply)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: run.runId });
           expect(failure).to.include({ messageType: 'error', errorCode: 'quarantined', authorUserId: answered });
           expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: failing.runId });
+        });
+
+        it("the chat says whose run failed; why, only for its owner's own, which names them", async () => {
+          const [org, owner, collaborator] = [hexOrg(), hexOrg(), hexOrg()];
+          const failures: RunTranscript[] = [
+            { kind: 'failure', code: 'quarantined', message: 'It kept failing.' },
+            {
+              kind: 'answer',
+              completion: { answer: 'It kept failing.', answerMatchType: 'Error', errorCode: 'model_failed', citations: [] },
+              questions: [],
+            } as unknown as RunTranscript,
+          ];
+          for (const failure of failures) {
+            for (const actor of [owner, collaborator]) {
+              const sessionId = await newSession(org, owner);
+              const run = runOf(org, sessionId, actor, actor === collaborator);
+              await transactAs((tx) => lean.saveRunTranscript(run, failure, tx), org);
+              const { rows } = await stack!.admin((c) =>
+                c.query('SELECT status, failed_run_by, fail_reason, conversation_errors FROM conversation.chat_sessions WHERE id = $1', [sessionId]),
+              );
+              const [chat] = rows;
+              expect([chat.status, chat.failed_run_by]).to.deep.equal(['Failed', actor]);
+              expect(chat.fail_reason).to.equal(actor === owner ? 'It kept failing.' : null);
+              expect(chat.conversation_errors.map((e: { requestedBy?: string }) => e.requestedBy)).to.deep.equal(actor === owner ? [owner] : []);
+            }
+          }
         });
 
         it("a run without them writes no host's fields; only its answer gets the maker's", async () => {

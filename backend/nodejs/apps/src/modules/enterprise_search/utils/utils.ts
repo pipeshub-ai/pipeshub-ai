@@ -29,7 +29,6 @@ import {
   idOf as idOfValue,
   isWithheld,
   readerView,
-  visibleRows,
   VIA_SHARE,
   WITHHELD,
   rememberAnswerClosures,
@@ -69,12 +68,15 @@ import {
   type NewMessage,
   type NewSessionError,
   type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
   type SessionListQuery,
 } from '../../../libs/repositories/conversation';
 import { isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
+import { chatsShowingWords, SEARCHED_ANSWERS } from './shown-matches';
 import { IAIResponse } from '../types/conversation.interfaces';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
@@ -304,11 +306,6 @@ export const validateAndEscapeSearch = (
  * newest `limit` of those chats that `sessionFilter` also accepts, so matches
  * elsewhere can never crowd them out of the capped result.
  */
-/** A search checks this many of the caller's newest matching answers. */
-const SEARCH_ANSWERS_CHECKED = 200;
-/** The search's reader check gives up after this; what it could not check does not match. */
-const SEARCH_CHECK_TIMEOUT_MS = 1000;
-
 export const findSessionIdsMatchingContent = async (
   orgId: string,
   escapedSearch: string,
@@ -316,11 +313,14 @@ export const findSessionIdsMatchingContent = async (
     ownerId,
     parts,
     limit = 10000,
+    identity,
   }: {
     ownerId: string;
     /** The list the search narrows, its own search left out: only sessions it reaches match. */
     parts: readonly ConversationListPart[];
     limit?: number;
+    /** What the check of an answer calls out as (`Reader.identity`). */
+    identity?: unknown;
   },
 ): Promise<string[]> => {
   if (!isValidId(ownerId)) {
@@ -329,7 +329,7 @@ export const findSessionIdsMatchingContent = async (
   const found = await getConversationRepository().findContentCandidates(
     { orgId, userId: ownerId, parts },
     escapedSearch,
-    { sessions: limit, answers: SEARCH_ANSWERS_CHECKED },
+    { sessions: limit, ...SEARCHED_ANSWERS },
   );
   if (found.truncated) {
     logger.warn(
@@ -338,23 +338,14 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
-  // The newest matches are checked; past them, fewer hits, never more.
-  const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
-  if (unseen.length > 0) {
-    const verdicts = await visibleRows(
-      { userId: ownerId, orgId, member: true },
-      { userId: ownerId, orgId },
-      unseen,
-      { member: true, ownerId, timeoutMs: SEARCH_CHECK_TIMEOUT_MS },
-    );
-    for (const answer of unseen) {
-      const verdict = verdicts.get(answer._id)?.verdict;
-      if (verdict === 'visible' || verdict === 'consented') {
-        sessions.add(answer.sessionId);
-      }
-    }
-  }
+  // An answer matches only where the words stand in it as the caller's page shows it now. The newest matches are
+  // checked; past them, fewer hits, never more.
+  const shown = await chatsShowingWords(
+    { orgId, userId: ownerId, identity },
+    escapedSearch,
+    found.answers.filter((a) => !sessions.has(a.sessionId)),
+  );
+  for (const sessionId of shown) sessions.add(sessionId);
   return [...sessions].slice(0, limit);
 };
 
@@ -547,7 +538,8 @@ export const updateMessageById = async (
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
  * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -556,6 +548,7 @@ export const updateUserQueryContent = (
   orgId: { toString(): string } | string,
   tx?: Tx | null,
   files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
@@ -564,6 +557,7 @@ export const updateUserQueryContent = (
     content,
     files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -671,6 +665,9 @@ export const getMessages = async (
     sort?: 1 | -1;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** See `ConversationRepository.listMessages`. */
+    withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
@@ -685,6 +682,8 @@ export const getMessages = async (
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
       withLabels: options.withLabels,
+      withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,
@@ -2225,6 +2224,7 @@ export const buildListQuery = async (
       contentMatchIds: await findSessionIdsMatchingContent(o.orgId, escaped, {
         ownerId: String(req.user?.userId ?? ''),
         parts: [part],
+        identity: callerIdentityOf(req),
       }),
     };
   }

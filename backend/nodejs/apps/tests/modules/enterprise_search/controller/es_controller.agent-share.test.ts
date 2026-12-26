@@ -644,6 +644,24 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
         expect(deletes(s)).to.deep.equal(['art', 'art'])
       })
 
+      it('a chat taken over takes back what each owner it had gave', async () => {
+        const s = setup()
+        withAttachment(s)
+        shareWith(s, RECIPIENT)
+        const earlier = 'e'.repeat(24)
+        Object.assign(s.store.session(s.agentChatId)!, { metadata: { handedOver: [{ from: earlier, seq: 1 }] } })
+
+        const out = await unshareRecipient(s)
+
+        expect(out.status).to.equal(200)
+        const askedAs = s.ai.calls.filter((c) => c.method === 'DELETE').map((c) => {
+          const token = String(new Headers(c.headers as never).get('authorization')).split('.')[1]!
+          return [(JSON.parse(Buffer.from(token, 'base64url').toString()) as { userId: string }).userId, ATT.test(c.url) ? 'att' : 'art']
+        })
+        const once = [[String(owner.userId), 'att'], [String(owner.userId), 'art'], [earlier, 'att'], [earlier, 'art']]
+        expect(askedAs).to.deep.equal([...once, ...once])
+      })
+
       it('an attachment added while the revokes run is revoked after the commit', async () => {
         const s = setup()
         withAttachment(s)

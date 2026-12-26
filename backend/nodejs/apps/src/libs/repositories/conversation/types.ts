@@ -297,22 +297,31 @@ export interface ConversationListQuery extends ConversationListPart {
   editionSelect?: string;
 }
 
+/** How much a content search reads: sessions, answers in all, and the newest answers of one session. */
+export interface ContentSearchLimits {
+  sessions: number;
+  answers: number;
+  answersPerSession: number;
+}
+
+/** An answer whose stored text matches a search, by its place: its text is read for the reader check. */
+export interface MatchingAnswer {
+  _id: string;
+  sessionId: string;
+  seq: number;
+}
+
 /** Sessions of a list whose owner's own words match a search, and the answers the reader check decides on. */
 export interface ContentCandidates {
   /** Sessions where a question or note of the caller's matched, at most the limit. */
   sessionIds: string[];
   /** More sessions matched than the limit: older matches may be missing. */
   truncated: boolean;
-  /** The caller's newest matching answers (and failed answers) outside those sessions, for the reader check. */
-  answers: Array<{
-    _id: string;
-    sessionId: string;
-    messageType: string;
-    requestedBy?: string;
-    labelVer?: string;
-    content: string;
-    parts?: unknown[];
-  }>;
+  /**
+   * The caller's newest matching answers (and failed answers) outside those sessions, newest first and of each session
+   * its newest few (`answersPerSession`), for the reader check.
+   */
+  answers: MatchingAnswer[];
 }
 
 /** An access policy's own change to a session (an edition's archive for one member), in the document store's terms. */
@@ -555,6 +564,15 @@ export interface QuestionFiles {
   putBy: string | readonly FilePutBy[];
 }
 
+/** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
+export interface QuestionWriter {
+  userId: string;
+  /** Write only while the question still has this change stamp: put back an edit, never what came after it. */
+  atChangeRev?: number;
+  appliedFilters?: NewMessage['appliedFilters'];
+  referenceData?: NewMessage['referenceData'];
+}
+
 export interface CitationDto {
   _id: string;
   content: string;
@@ -705,6 +723,13 @@ export interface VisibleSummaryRow {
   agentKey?: string;
   projectId?: string;
   isArchived?: boolean;
+}
+
+/** The messages of a session from one place (`seq`) to another, both included. */
+export interface SessionPlaces {
+  sessionId: string;
+  fromSeq: number;
+  toSeq: number;
 }
 
 export interface ContentMatches {
@@ -1203,7 +1228,7 @@ export interface ConversationRepository {
       parts: readonly ConversationListPart[];
     },
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates>;
   /** The projection the conversation page needs, for what the user can see. */
   findVisibleSummary(q: SessionListQuery): Promise<SessionSummary | null>;
@@ -1586,6 +1611,9 @@ export interface ConversationRepository {
   /**
    * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
+   * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
+   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is. Null too when
+   * the question was written since `writer.atChangeRev`.
    */
   updateUserQueryContent(
     messageId: string,
@@ -1594,6 +1622,7 @@ export interface ConversationRepository {
     content: string,
     files?: QuestionFiles,
     tx?: Tx,
+    writer?: QuestionWriter,
   ): Promise<MessageDto | null>;
   /** Who put each file on a live question there; none for an id that is no live question of that session. */
   whoPutQuestionFiles(
@@ -1679,6 +1708,13 @@ export interface ConversationRepository {
       order?: 'asc' | 'desc';
       /** A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. */
       withLabels?: boolean;
+      /**
+       * In a chat that was handed over, a row someone else than its owner wrote names them as its sender too: a turn's
+       * history is read so.
+       */
+      withSenders?: boolean;
+      /** The caller read in this unit that the chat had one owner only: on MongoDB it is not looked up again. */
+      neverHandedOver?: boolean;
       /** Only messages after this seq (a keyset page); with `skip` it counts from there. */
       afterSeq?: number;
       maxSeq?: number;
@@ -1688,10 +1724,13 @@ export interface ConversationRepository {
     },
     tx?: Tx,
   ): Promise<MessageRow[]>;
-  /** One page of sessions' messages in a single read, grouped by session, oldest first. */
+  /**
+   * One page of sessions' messages in a single read, grouped by session, oldest first; with `places`, only the messages
+   * at them.
+   */
   listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>>;
   /**
    * The text of the owner's own live messages up to `lastSeq` that carry an artifact marker (`::artifact[`), for a
@@ -2067,7 +2106,8 @@ export interface ConversationRepository {
   /**
    * The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer
    * holds a share of them; the ids moved. In a transaction, a session another transfer moved first is not among them.
-   * Each keeps whose it was and up to which row, for its files (`listOwnedChatsHolding`).
+   * The repository each works on is cleared: the next owner chooses their own. Each keeps whose it was and up to which
+   * row, for its files (`listOwnedChatsHolding`).
    */
   transferOwners(
     orgId: string,

@@ -58,6 +58,27 @@ const own = async (a: Row, known: Readable, opts: Record<string, unknown> = {}):
   (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [question, a], () => DANA, { known, ...opts }))[1] as Row;
 const texts = (r: Row): unknown[] => (r.parts ?? []).map((p) => (p as { content?: unknown }).content);
 
+describe("an answer to another person's question, by its reader's own run", () => {
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
+  afterEach(() => {
+    setConversationRepository();
+    sinon.restore();
+  });
+
+  it('is shown though a source only the question picked could not be checked, and only while all that it read is open', async () => {
+    const CARL = 'c00000000000000000000001';
+    const asked: Row = { ...question, authorUserId: CARL, appliedFilters: { apps: [], kb: [{ id: 'kb-1', name: 'Plans' }] } };
+    const answered: Row = { _id: 'a2', sessionId: CHAT, seq: 2, messageType: 'bot_response', content: 'Twenty days.', requestedBy: DANA, inReplyTo: 'q1', citations: [], sourcesRead: { recordIds: ['r-1'], complete: true } };
+    const read = async (known: Readable): Promise<Row> =>
+      (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [asked, answered], (m) => (m._id === 'q1' ? CARL : DANA), { known }))[1] as Row;
+    const unchecked = (known: Readable): Readable => ({ ...known, askNoOne: true });
+
+    expect((await read(unchecked(settled(['r-1'])))).content).to.equal('Twenty days.');
+    expect((await read(unchecked(settled([], ['r-1'])))).answerHidden).to.deep.equal({ ...ANSWER_LOST });
+    expect((await read(unchecked(settled([])))).answerHidden).to.deep.equal({ ...ANSWER_UNCONFIRMED });
+  });
+});
+
 describe("the answers an asker's own failed run keeps", () => {
   beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
   afterEach(() => {

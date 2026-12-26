@@ -20,6 +20,7 @@ import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
 import { withoutHandOvers } from '../chat-files';
+import { handedOverChats, notAnEarlierOwners } from '../hand-overs/mongo';
 import {
   PROJECT_LIST_ORDER,
   type ListIndex,
@@ -32,6 +33,8 @@ import type {
   AgentArchiveGroup,
   ChatSessionDto,
   ContentCandidates,
+  ContentSearchLimits,
+  MatchingAnswer,
   ConversationListFilter,
   ConversationListPart,
   ConversationListQuery,
@@ -395,10 +398,56 @@ export async function listConversations(
   return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
 }
 
+/**
+ * The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all.
+ * Read in batches of what is still wanted, each without the sessions that gave theirs, so one chat full of matches is
+ * not read to its end: a batch that finds less than it asked for has filled another session, or is the last.
+ */
+export async function newestMatchingAnswers(
+  filter: QueryFilter<IChatSessionMessageDocument>,
+  limits: Pick<ContentSearchLimits, 'answers' | 'answersPerSession'>,
+): Promise<MatchingAnswer[]> {
+  const out: MatchingAnswer[] = [];
+  if (limits.answersPerSession <= 0) return out;
+  const taken = new Map<string, number>();
+  const full: unknown[] = [];
+  let before: unknown;
+  while (out.length < limits.answers) {
+    const wanted = limits.answers - out.length;
+    const rest = [
+      ...(filter.$and ?? []),
+      ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
+      ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
+    ];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        ...filter,
+        ...(rest.length > 0 && { $and: rest }),
+      }),
+    )
+      .sort({ _id: -1 })
+      .limit(wanted)
+      .select('_id sessionId seq')
+      .lean()
+      .exec();
+    for (const row of rows) {
+      const sessionId = String(row.sessionId);
+      const n = (taken.get(sessionId) ?? 0) + 1;
+      if (n > limits.answersPerSession) continue;
+      taken.set(sessionId, n);
+      if (n === limits.answersPerSession) full.push(row.sessionId);
+      out.push({ _id: String(row._id), sessionId, seq: row.seq });
+    }
+    if (rows.length < wanted) break;
+    before = rows[rows.length - 1]?._id;
+  }
+  return out;
+}
+
 export async function findContentCandidates(
   q: { orgId: string; userId: string; parts: readonly ConversationListPart[] },
   escapedSearch: string,
-  limits: { sessions: number; answers: number },
+  limits: ContentSearchLimits,
 ): Promise<ContentCandidates> {
   const none: ContentCandidates = {
     sessionIds: [],
@@ -430,12 +479,13 @@ export async function findContentCandidates(
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
-    // A row with no author is the owner's: only the owner added turns before authorship was stored.
+    // A row with no author is the owner's of its time (`notAnEarlierOwners`).
     authorUserId: { $in: [owner, null] },
     requestedBy: { $in: [owner, null] },
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
     content: { $regex: escapedSearch, $options: 'i' },
+    ...notAnEarlierOwners(owner, await handedOverChats(own, q.orgId)),
     ...NOT_REMOVED,
   };
   // The caller's own words match as they are; their own answers only while the reader check shows them.
@@ -455,22 +505,18 @@ export async function findContentCandidates(
   const sessionIds = rows.slice(0, limits.sessions).map((r) => String(r._id));
   // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
   const matched = new Set(sessionIds);
-  const answers = await ChatSessionMessage.find(
+  const answers = await newestMatchingAnswers(
     asQueryFilter<IChatSessionMessageDocument>({
       ...matching,
       sessionId: { $in: own.filter((id) => !matched.has(String(id))) },
       messageType: { $in: ANSWER_ROW_TYPES },
     }),
-  )
-    .sort({ _id: -1 })
-    .limit(limits.answers)
-    .select('_id sessionId messageType requestedBy labelVer content parts')
-    .lean()
-    .exec();
+    limits,
+  );
   return {
     sessionIds,
     truncated: scanCut || rows.length > limits.sessions,
-    answers: toPlain<ContentCandidates['answers']>(answers),
+    answers,
   };
 }
 

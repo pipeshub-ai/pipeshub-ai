@@ -1,3 +1,4 @@
+import { writerOf } from '../../conversation/chat-files';
 import { asMongoTx } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { ClientSession, Types } from 'mongoose';
@@ -38,6 +39,7 @@ import {
   ConversationStatus,
   ConversationWriter,
   RunTranscript,
+  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { isAnswerRow } from './answer-rows';
@@ -142,12 +144,17 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
     ref: ConversationRef,
     answerId: string,
     txHandle: Tx | ClientSession,
-  ): Promise<UserTurn | null> {
+  ): Promise<RetractedQuestion | null> {
     const tx = asMongoTx(txHandle);
     if (!Types.ObjectId.isValid(answerId)) return null;
     const tail = (await getMessages(
       ref.sessionId,
-      { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, sort: -1 },
+      {
+        orgId: ref.orgId,
+        limit: REGENERATE_TAIL_MESSAGES,
+        sort: -1,
+        withSenders: true,
+      },
       tx,
     )) as Array<IMessage & { _id: Types.ObjectId | string; seq: number }>;
     const answerAt = tail.findIndex((m) => isAnswerRow(m.messageType));
@@ -172,7 +179,10 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: String(question._id),
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {
@@ -390,7 +400,7 @@ const answerOf = (
  * which names who asked it and is kept with the session's newest. Why a run failed can quote what it read, so a
  * collaborator's reason stays on its error message, whose reader check decides who sees it.
  */
-const runFailedOn = (
+export const runFailedOn = (
   run: HarnessRun,
   reason: string | null | undefined,
   error: NewSessionError | undefined,
@@ -408,7 +418,7 @@ const runFailedOn = (
 };
 
 /** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (
+export const failed = (
   run: HarnessRun,
   reason: string,
   code: string,

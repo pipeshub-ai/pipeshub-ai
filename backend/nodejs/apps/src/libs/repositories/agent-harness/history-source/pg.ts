@@ -87,7 +87,7 @@ export class PgHarnessHistorySource implements HistorySource<Tx> {
     // UX2: the labels say what the imported history read; only the import's label is derived from them.
     const rows = await repo.listMessages(
       ref.sessionId,
-      { orgId: ref.orgId, withLabels: true },
+      { orgId: ref.orgId, withLabels: true, withSenders: true },
       tx,
     );
     return {

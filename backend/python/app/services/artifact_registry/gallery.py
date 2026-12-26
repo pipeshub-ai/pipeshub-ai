@@ -157,6 +157,23 @@ class ArtifactListPage(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
 
 
+def _place(order: list[str], batch: list[str]) -> None:
+    """Add the new ids of `batch` to `order` where the batch has them: before the next id already there, else after the
+    last one, else at the end. A scan that stepped back can meet a new file before those it read."""
+    known = set(order)
+    new: list[str] = []
+    end = len(order)
+    for key in dict.fromkeys(batch):
+        if key not in known:
+            new.append(key)
+            continue
+        at = order.index(key)
+        order[at:at] = new
+        end = at + len(new) + 1
+        new = []
+    order[end:end] = new
+
+
 class ArtifactGalleryService:
     def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
@@ -174,12 +191,14 @@ class ArtifactGalleryService:
         # shortcut: every matching file is read for each page; ask the stores for it if one person's files run to many
         # thousands.
         opened: dict[str, ArtifactListItem] = {}
-        read = 0
+        met: set[str] = set()
+        order: list[str] = []
+        skip = 0
         while True:
             rows, _ = await self._graph.list_accessible_artifacts(
                 user_id=user_key,
                 org_id=actor.org_id,
-                skip=read,
+                skip=skip,
                 limit=_LIST_BATCH,
                 search=query.search,
                 artifact_types=artifact_types,
@@ -190,16 +209,25 @@ class ArtifactGalleryService:
                 sort_order=sort_order,
                 ownership="all",
             )
-            for item in await self._opened(user_key, actor, rows or []):
-                # A file made while the batches are read moves the rest along: one is met twice at most.
-                _ = opened.setdefault(item.artifact_id, item)
-            read += len(rows or [])
-            if len(rows or []) < _LIST_BATCH:
+            rows = rows or []
+            ids = [str(row["id"]) for row in rows]
+            # Files deleted or made while the batches are read move the rest along. Each batch begins with the last row
+            # of the one before; one that holds no row met before may begin too far on, so the scan steps back.
+            if skip > 0 and met.isdisjoint(ids):
+                skip = max(skip - _LIST_BATCH, 0)
+                continue
+            for item in await self._opened(user_key, actor, [row for row in rows if str(row["id"]) not in met]):
+                opened[item.artifact_id] = item
+            met.update(ids)
+            _place(order, ids)
+            if len(rows) < _LIST_BATCH:
                 break
+            skip += len(rows) - 1
+        listed = [opened[key] for key in order if key in opened]
         tabs = {
-            "all": list(opened.values()),
-            "mine": [item for item in opened.values() if item.role == "OWNER"],
-            "shared": [item for item in opened.values() if item.role != "OWNER"],
+            "all": listed,
+            "mine": [item for item in listed if item.role == "OWNER"],
+            "shared": [item for item in listed if item.role != "OWNER"],
         }
         total = len(tabs[ownership])
         return ArtifactListPage(

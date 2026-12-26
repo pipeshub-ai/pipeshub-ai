@@ -274,11 +274,21 @@ const requireRecordPermissionsRevoked = async (
 const revokesFor = (
   change: ShareChange,
   attachmentRecordIds: readonly string[],
+): ConversationPermissionSyncOptions[] =>
+  // Only a file's owner can take it back, as only they give it (`viewed`): in a chat taken over, each earlier owner too.
+  [...new Set([change.ownerId, ...(change.earlierOwnerIds ?? [])])].flatMap(
+    (ownerId) => revokesInNameOf(ownerId, change, attachmentRecordIds),
+  );
+
+const revokesInNameOf = (
+  grantorUserId: string,
+  change: ShareChange,
+  attachmentRecordIds: readonly string[],
 ): ConversationPermissionSyncOptions[] => {
   const grantor = {
     appConfig: change.appConfig,
     method: HttpMethod.DELETE,
-    grantorUserId: change.ownerId,
+    grantorUserId,
     orgId: change.orgId,
     requestId: change.requestId,
     conversationId: change.conversationId,
@@ -307,6 +317,8 @@ export interface ShareChange {
   conversationId: string;
   /** The conversation's owner, who grants on the records they own. */
   ownerId: string;
+  /** For an unshare, whose chat it was before (`earlierOwnersOf`). */
+  earlierOwnerIds?: readonly string[];
   orgId: string;
   userIds: readonly string[];
   requestId?: string;
@@ -316,7 +328,7 @@ export interface ConversationView {
   appConfig: AppConfig;
   conversationId: string;
   ownerId: string;
-  /** Whose chat it was before (`earlierOwnersOf`): the files they left in it are still theirs. */
+  /** Whose chat it was before (`earlierFileOwnersOf`): the files they left in it are still theirs. */
   earlierOwnerIds?: readonly string[];
   viewerId: string;
   orgId: string;

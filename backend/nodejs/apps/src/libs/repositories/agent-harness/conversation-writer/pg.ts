@@ -1,8 +1,8 @@
+import { writerOf } from '../../conversation/chat-files';
 import {
   getConversationRepository,
   type HarnessSessionRow,
   type NewMessage,
-  type RunStateChange,
 } from '../../conversation';
 import type { Tx } from '../../uow';
 import type {
@@ -14,7 +14,6 @@ import type {
 import {
   buildAIFailureResponseMessage,
   buildAIResponseMessage,
-  buildSessionError,
   buildUserQueryMessage,
   classifiedFailureChange,
   REGENERATE_TAIL_MESSAGES,
@@ -29,12 +28,13 @@ import type {
   ConversationStatus,
   ConversationWriter,
   RunTranscript,
+  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { isAnswerRow } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
-import { runFailureFields, withHostFields } from './mongo';
+import { failed, runFailedOn, runFailureFields, withHostFields } from './mongo';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 
 type DurableRun = Pick<
@@ -119,13 +119,18 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null> {
+  ): Promise<RetractedQuestion | null> {
     if (!hasValidIds(answerId)) return null;
     const repo = getConversationRepository();
     const tail = (
       await repo.listMessages(
         ref.sessionId,
-        { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, order: 'desc' },
+        {
+          orgId: ref.orgId,
+          limit: REGENERATE_TAIL_MESSAGES,
+          order: 'desc',
+          withSenders: true,
+        },
         tx,
       )
     ).map((row) => row.dto);
@@ -151,7 +156,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: question._id,
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {
@@ -204,7 +212,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
             ),
           ),
         ],
-        failed(transcript.message, transcript.code),
+        failed(run, transcript.message, transcript.code),
       );
       return true;
     }
@@ -296,11 +304,8 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ...(modelInfo !== undefined ? { modelInfo } : {}),
         lastActivityAt: Date.now(),
         status: change.status,
-        ...(change.failReason !== undefined
-          ? { failReason: change.failReason }
-          : {}),
-        ...(change.appendError !== undefined
-          ? { appendError: change.appendError }
+        ...(change.status === CONVERSATION_STATUS.FAILED
+          ? runFailedOn(run, change.failReason, change.appendError)
           : {}),
       },
     );
@@ -334,11 +339,3 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     );
   }
 }
-
-/** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (reason: string, code: string): RunStateChange => ({
-  status: CONVERSATION_STATUS.FAILED,
-  failReason: reason,
-  lastActivityAt: Date.now(),
-  appendError: buildSessionError(reason, code),
-});
