@@ -688,8 +688,9 @@ class SourceAccounts:
         runs after a successful check under the same lock, so no other listing of the connector runs in between.
         ``asserted``: each pair is the source saying which account holds the address now, not a page of a listing, so
         a remembered account missing from them is judged at once instead of waiting for the listing to end. Each pair is
-        judged alone and is not kept as listed in the run, and a pair naming an account that lost the address to a new
-        one is not judged at all: a source's grant to an earlier account is no proof it holds the address again."""
+        judged alone and is not kept as listed in the run. A pair without a time that names an account which lost the
+        address to a new one is not judged at all: a source's grant to an earlier account is no proof it holds the
+        address again. A pair with a time is judged by the times (``_dated``), whichever account it names."""
         if self._pending and self._run[0] != get_run_sync_id():
             await self.settle()          # an earlier run's listing ended without a grant written after it
         try:
