@@ -60,7 +60,7 @@ def _graph(
         return {"role": role} if role else None
 
     gp.get_edge = AsyncMock(side_effect=get_edge)
-    gp.get_typed_records_batch = AsyncMock(side_effect=lambda ids: {rid: record for rid in ids if rid == record.id})
+    gp.get_typed_records_batch = AsyncMock(side_effect=lambda ids, **_: {rid: record for rid in ids if rid == record.id})
     gp.get_nodes_by_field_in = AsyncMock(return_value=[{"id": record.id, "provenance": provenance}])
     return gp
 
@@ -151,6 +151,7 @@ async def test_a_link_is_refused_while_the_version_it_serves_is_closed(route: An
     record.version = 2
     gp = _graph(record, {(f"key-{reader}", "art-1"): role}, provenance=stored_provenance([], ["closed-1"]))
     with patch("app.connectors.api.router._resolve_record_content_response", AsyncMock()) as serve, \
+            patch("app.harness.knowledge.service.KnowledgePublications.disclosed", AsyncMock(return_value=set())), \
             pytest.raises(HTTPException) as refused:
         await route(reader, gp)
     assert (refused.value.status_code, refused.value.detail) == (404, "Record not found")
