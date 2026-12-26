@@ -1798,6 +1798,29 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       },
     );
 
+    it('a question refused after another chat was opened waits in its own chat with its files', async () => {
+      const slotId = openActiveConversation();
+      const refusal = deferred<boolean>();
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile: vi.fn() });
+      onSend.mockReturnValue(refusal.promise);
+      await act(async () => pick(pdf()));
+      type('With a file');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      const other = useChatStore.getState().createSlot('conv-other');
+      act(() => useChatStore.setState({ activeSlotId: other }));
+      type('For the other chat');
+      await act(async () => refusal.resolve(false));
+
+      const { slots } = useChatStore.getState();
+      expect(slots[slotId].queue).toMatchObject([{ query: 'With a file', attachments: [ref('rec-new')], failed: expect.any(String) }]);
+      expect(slots[other].queue ?? []).toEqual([]);
+      // Nothing of it stays in the other chat's box.
+      expect(composer().value).toBe('For the other chat');
+      onSend.mockClear();
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('For the other chat', undefined, undefined);
+    });
+
     it('is not kept when the person closes it during that check', async () => {
       const slotId = openActiveConversation();
       const check = deferred<unknown>();
