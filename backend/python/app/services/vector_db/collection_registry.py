@@ -110,9 +110,15 @@ class UnnamedAssessment:
     epoch_model: str | None
     epoch_conflict: bool
 
-    @property
-    def restorable(self) -> bool:
-        return self.probe is not None and self.probe.verdict is Verdict.PASS and not self.epoch_conflict
+
+def lost_label(entry: ManagedCollection) -> bool:
+    """Whether ``entry`` is a records collection whose entry names no model: what the heal and the repair command restore.
+
+    Records only. The memory collection names no model on purpose where the store keeps one embedding space per org
+    (``MemoryIndex``: the model is each org's space's), and its points carry no record or block id to sample by; adoption,
+    which wrote the entries that lost their model, adopts records collections only.
+    """
+    return entry.collection_type == CollectionType.RECORDS.value and not entry.embedding_model
 
 
 @dataclass
@@ -136,9 +142,7 @@ def _heal_refusal(found: UnnamedAssessment, org_ids: list[str]) -> str | None:
         return "no_orgs"
     if found.epoch_conflict:
         return "epoch_binds_another_model"
-    if probe.scan_capped:
-        return "scan_capped"
-    if probe.verdict is not Verdict.PASS:
+    if probe.verdict is not Verdict.PASS:  # a capped scan is inconclusive with reason scan_capped
         return probe.reason or probe.verdict.value
     return None
 
@@ -954,7 +958,7 @@ class CollectionRegistry:
             report.unreadable = True
             return report
         for entry in managed:
-            if entry.embedding_model or (only is not None and entry.name not in only):
+            if not lost_label(entry) or (only is not None and entry.name not in only):
                 continue
             try:
                 found = await self.assess_unnamed_entry(

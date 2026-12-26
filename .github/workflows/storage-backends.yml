@@ -203,6 +203,6 @@ jobs:
           allow=()
           # Without a replica set a failed unit of work rolls nothing back, so the saved-search case that needs the rollback skips.
           if [ "${{ matrix.rs_available }}" = false ]; then
-            allow=(--allow "MongoSemanticSearchRepository against a real MongoDB delete::QA-CIT3b-4: ")
+            allow=(--allow "MongoSemanticSearchRepository against a real MongoDB delete::delete drops the rows in the caller's unit: a unit that fails keeps the hits and their rows")
           fi
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/mongo-junit.xml" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (state hidden)=3" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (fingerprint)=15" "${allow[@]}"

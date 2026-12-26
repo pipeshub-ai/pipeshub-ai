@@ -261,6 +261,7 @@ async def _give_back_items(
 ) -> list[dict[str, Any]]:
     """Returns the items that wait for their project."""
     heir_key, heir_user_id = str(record["heirKey"]), record.get("heirUserId")
+    # Which project file collections are the person's, by the last restore; None: restored by a Node API that doesn't say.
     theirs = record.get(_THEIRS)
 
     async def held_by_heir() -> dict[str, dict[str, Any]]:
@@ -394,9 +395,10 @@ async def give_back_handover(
     returned: dict[str, str | None] | None = None,
     projects_to_follow: bool = False,
 ) -> int:
-    """A restored user gets back each recorded item the heir still holds unchanged; the record then goes. ``returned``
-    names the collections of the projects that came back from ``heir_user_id``, each with the role the heir has there as
-    a member of the project (None: they are none); those come back while the heir holds them, whatever they are called.
+    """A restored user gets back each recorded item the heir still holds unchanged; the items then leave the record.
+    ``returned`` names the collections of the projects that came back from ``heir_user_id``, each with the role the heir
+    has there as a member of the project (None: they are none); those come back while the heir holds them, whatever they
+    are called.
     A project's collection it does not name stays. Without ``returned`` nothing is known of the projects, as with an API
     service of the version before: their recorded collections then come back like any other.
     ``projects_to_follow``: the projects did not come back yet, so what the record says of their collections stays for the
@@ -405,8 +407,6 @@ async def give_back_handover(
     unnamed = returned is None and not projects_to_follow
     returned = returned if returned and heir_user_id else {}
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True)
-    # Which project file collections are the person's, by the last restore; None: restored by a Node API that doesn't say.
-    theirs = record.get(_THEIRS) if isinstance(record, dict) else None
     if not isinstance(record, dict) or not record.get("heirKey"):
         record = {}
     if not record and not returned:
@@ -433,16 +433,14 @@ async def give_back_handover(
         raise next(iter(done.failed.values()))
     if waiting:
         await _keep_only(config_service, handover_key(org_id, user_id), waiting, record.get("items") or [])
-    elif record and theirs is None:
-        await forget_handover(config_service, org_id, user_id)
     elif record:
         def left_over(current: Any) -> Any:  # noqa: ANN401
             # A record that went meanwhile (the user was erased) stays gone.
-            if not isinstance(current, dict) or _THEIRS not in current:
+            if not isinstance(current, dict):
                 return NO_CHANGE
             # What another removal recorded meanwhile is for the next restore.
             left = [i for i in current.get("items") or [] if i not in (record.get("items") or [])]
-            return {**current, "items": left} if left else {_THEIRS: current[_THEIRS]}
+            return {**current, "items": left} if left else {k: v for k, v in current.items() if k == _THEIRS}
 
         await config_service.update_config(handover_key(org_id, user_id), left_over, keep_in_cache=False)
     return len(done.given)
