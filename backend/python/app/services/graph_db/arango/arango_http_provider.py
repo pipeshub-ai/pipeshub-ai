@@ -28140,13 +28140,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 "org_id": org_id,
                 "connector_ids": list(connector_ids),
                 "within": within_param(within),
-                "scan_cap": cap,
+                # One past the cap: a scope holding exactly ``cap`` candidates is then not read as capped, which made a
+                # caller that grows the cap scan the same candidates again.
+                "scan_cap": cap + 1,
             },
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         found = (rows or [{}])[0] or {}
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
-        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
+        return RecordCandidates(keys[:cap], capped=bool(found.get("capped")) or len(keys) > cap, walk=walk,
                                 walk_capped=walk_capped)
 
     async def get_recent_record_keys(

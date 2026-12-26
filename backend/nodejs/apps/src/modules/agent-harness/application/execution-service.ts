@@ -107,10 +107,12 @@ import {
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
 import {
+  labelWithRead,
   SourcesRead,
   readNothingOf,
   sourcesReadOfRun,
   withAllNamed,
+  withCallsCounted,
 } from '../domain/sources-read';
 import {
   assertControlCurrent,
@@ -1866,14 +1868,21 @@ export class ExecutionService {
     const events = [...prior, ...pending];
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
-    const label = await this.turnLabel(run, events);
+    const work = await this.workLabel(run, events);
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
-    const own = withAllNamed(
-      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId),
-      run.sourcesGiven,
+    const own = withCallsCounted(
+      withAllNamed(
+        (await this.sourcesRead(run, events)) ??
+          readNothingOf(events, run.runId),
+        run.sourcesGiven,
+        events,
+        run.runId,
+      ),
+      work,
       events,
       run.runId,
     );
+    const label = labelWithRead(await this.turnLabel(run, events, work), own);
     const read =
       own !== undefined &&
       ((label.memories?.length ?? 0) > 0 ||
@@ -1995,25 +2004,44 @@ export class ExecutionService {
   private async turnLabel(
     run: HarnessRun,
     events: readonly JournalEvent[],
+    work?: TurnLabel,
+  ): Promise<TurnLabel> {
+    try {
+      return joinLabels([
+        work ?? (await this.workLabel(run, events)),
+        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
+      ]);
+    } catch (error) {
+      return this.unjoined(run, error);
+    }
+  }
+
+  /** The part of `turnLabel` that is the run's own: its work and its children's, without what earlier runs read. */
+  private async workLabel(
+    run: HarnessRun,
+    events: readonly JournalEvent[],
   ): Promise<TurnLabel> {
     try {
       return joinLabels([
         runLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
-        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
     } catch (error) {
-      // A label that cannot be joined is unknown; the run's ending never waits on it.
-      this.logger.warn(
-        'turn_labels.join_failed',
-        harnessLogMeta('turn_labels.join_failed', {
-          ...runLogFields(run),
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'unknown_label',
-        }),
-      );
-      return joinLabels([null]);
+      return this.unjoined(run, error);
     }
+  }
+
+  /** A label that cannot be joined is unknown; the run's ending never waits on it. */
+  private unjoined(run: HarnessRun, error: unknown): TurnLabel {
+    this.logger.warn(
+      'turn_labels.join_failed',
+      harnessLogMeta('turn_labels.join_failed', {
+        ...runLogFields(run),
+        errorType: error instanceof Error ? error.name : typeof error,
+        choice: 'unknown_label',
+      }),
+    );
+    return joinLabels([null]);
   }
 
   private async childLabels(

@@ -31124,7 +31124,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "org_id": org_id,
             "connector_ids": list(connector_ids),
             "within": within_param(within),
-            "scan_cap": cap,
+            # One past the cap: a scope holding exactly ``cap`` candidates is then not read as capped, which made a
+            # caller that grows the cap scan the same candidates again.
+            "scan_cap": cap + 1,
         }
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
@@ -31136,7 +31138,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         else:
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
-        return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+        return RecordCandidates(keys[:cap], capped=len(keys) > cap, walk=walk, walk_capped=walk_capped)
 
     async def get_recent_record_keys(
         self,

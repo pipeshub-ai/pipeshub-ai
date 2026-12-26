@@ -16321,7 +16321,7 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent, notice]
+          enum: [text, reasoning, tool_call, sub_agent, user_input, notice]
         content:
           type: string
         code:
@@ -16393,13 +16393,32 @@ components:
             `text` part followed by a `user_input` part the run took
             (`consumed` is not `false`), with nothing between them but
             `reasoning`, `plan`, `notice` or `context_compacted` parts, can
-            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
+            be its answer to the message before. A failed or stopped run marks such an answer `keptAnswer`,
+            except where the run still ended with an answer that has the citations (see `keptAnswer`). Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
         keptAnswer:
           type: boolean
           description: |
             On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+            Absent when a stopped run was still finished with an answer, or a failed one has citations: those citations
+            cover the earlier answers too, and only their place tells them apart (see `isFinal`).
+        messageSeq:
+          type: integer
+          description: "On a `user_input` part: the message's number in its run."
+        consumed:
+          type: boolean
+          description: "On a `user_input` part: `false` when the run ended before it took the message."
+        attachments:
+          type: array
+          description: "On a `user_input` part: the files the message named, those the reader can open."
+          items:
+            $ref: '#/components/schemas/ChatAttachmentRef'
+        askedByOther:
+          type: boolean
+          description: |
+            On a `user_input` part of an answer someone else reads, or keeps a copy of: whether someone other than the
+            reader added the message.
         answerHidden:
           allOf:
             - $ref: '#/components/schemas/HiddenAnswer'
@@ -16813,6 +16832,7 @@ components:
             - no_longer_accessible
             - no_access
             - access_check_unavailable
+            - sources_not_known
             - personal
             - agent
             - deleted
@@ -16824,7 +16844,11 @@ components:
             picked source) gives `no_longer_accessible`, whether it is missing or not accessible.
             On the reader's own answer in an agent's or a project's chat, a picked
             source counts only when the question names it with an @ mention.
-            `access_check_unavailable`: access could not be confirmed; try again. In a shared chat, someone else's answer, judged
+            `access_check_unavailable`: access could not be confirmed; try again.
+            `sources_not_known`: the answer used something
+            whose readers can't be determined (a connector or MCP tool's result,
+            or code), so only the person who asked can read it; trying again
+            changes nothing. In a shared chat, someone else's answer, judged
             by its label, gives one class of reason and never which source, tool,
             agent or earlier answer it was: `no_access`, it used something the
             reader can't open (also an earlier answer hidden from them, or a label
@@ -65665,7 +65689,8 @@ paths:
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
             requests, or the model took too long to respond: try again later.
-            Also returned when that provider refused the request: the message
+            Also returned when that provider refused the request, or when the
+            embedding model is unavailable: the message
             says what to check. Also returned when
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
@@ -65890,7 +65915,8 @@ paths:
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
             Also returned when the embedding model's provider is limiting requests, or the model took too long to respond: try again later.
-            Also returned when that provider refused the request: the message says what to check.
+            Also returned when that provider refused the request, or when the embedding model is
+            unavailable: the message says what to check.
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
             and `message` say the results are incomplete. A search run in parts (a filter naming more
