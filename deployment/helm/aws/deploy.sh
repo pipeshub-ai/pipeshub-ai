@@ -3,7 +3,7 @@
 # TLS, S3, backups, and the Helm release. Safe to re-run; every step skips
 # what already exists. See docs/deployment/aws-eks.md.
 #
-#   ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1
+#   ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --inbound-cidrs 203.0.113.0/24
 #   ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --destroy
 #   ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 \
 #     --existing-cluster --cluster my-cluster --zone us-east-1a
@@ -38,6 +38,8 @@ STORAGE_CLASS="${STORAGE_CLASS:-gp3}"
 SECRET_NAME="${SECRET_NAME:-pipeshub-ai-secrets}"
 CONFIGURE_BUCKET=false
 DISCARD_KEY=false
+PIPESHUB_INBOUND_CIDRS="${PIPESHUB_INBOUND_CIDRS:-}"
+PIPESHUB_ALLOW_PUBLIC_ACCESS="${PIPESHUB_ALLOW_PUBLIC_ACCESS:-}"
 ACTION=deploy
 
 usage() {
@@ -51,6 +53,14 @@ and upgrades the Helm release.
 
 Required for a deploy (--destroy and --render-cluster-config do not need it):
   --domain HOST            Public hostname for PipesHub, e.g. pipeshub.example.com
+
+Required for a new install with an internet-facing load balancer (the default;
+--existing-cluster makes an internal one):
+  --inbound-cidrs A,B      Address ranges that may reach the load balancer, e.g.
+                           203.0.113.0/24,198.51.100.7/32. Until the first
+                           administrator exists, anyone who reaches it can create
+                           it. A re-run without this keeps the ranges in use
+  --allow-public-access    Accept a load balancer open to the whole internet
 
 Options:
   --region REGION          AWS region (default: AWS_REGION or aws configure)
@@ -118,6 +128,8 @@ while [[ $# -gt 0 ]]; do
     --release) RELEASE="$2"; shift 2 ;;
     --hosted-zone-id) HOSTED_ZONE_ID="${2#/hostedzone/}"; shift 2 ;;
     --cert-arn) CERT_ARN="$2"; shift 2 ;;
+    --inbound-cidrs) PIPESHUB_INBOUND_CIDRS="$2"; shift 2 ;;
+    --allow-public-access) PIPESHUB_ALLOW_PUBLIC_ACCESS=true; shift ;;
     --kms-key-arn) KMS_KEY_ARN="$2"; shift 2 ;;
     --k8s-version) K8S_VERSION="$2"; shift 2 ;;
     --zones) ZONES="$2"; shift 2 ;;
@@ -155,6 +167,8 @@ note() { printf '    %s\n' "$*"; }
 die() { printf '%sdeploy-eks:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
 # shellcheck source=registry-auth.sh
 source "${AWS_DIR}/registry-auth.sh"
+# shellcheck source=ingress-access.sh
+source "${AWS_DIR}/ingress-access.sh"
 on_error() { # exit code, line, command
   printf '%sdeploy-eks:%s failed (exit %s) at line %s: %s\n' "$C_RED" "$C_RESET" "$1" "$2" "$3" >&2
   printf '    Fix the cause and re-run the same command; finished steps are skipped.\n' >&2
@@ -207,6 +221,11 @@ if [[ "$ACTION" == deploy ]]; then
   fi
   [[ "${PIPESHUB_INGRESS:-true}" == true ]] \
     || die "PIPESHUB_INGRESS=false is for install.sh. deploy.sh creates the certificate and DNS record for the Ingress"
+  # Ranges given here need no cluster to be judged. Whether they are required is settled in the plan.
+  if [[ -n "$PIPESHUB_INBOUND_CIDRS" ]]; then
+    if $EXISTING_CLUSTER; then resolve_inbound_cidrs single-az new
+    else resolve_inbound_cidrs "${PIPESHUB_TOPOLOGY:-dedicated}" new; fi
+  fi
 fi
 
 export PATH="${PIPESHUB_BIN_DIR:-${PIPESHUB_HOME:-${HOME}/.pipeshub}/bin}:${PATH}"
@@ -792,6 +811,20 @@ check_secret_key() {
   SAVED_KEY="" LIVE_KEY=""
 }
 
+# Runs in the plan: a new cluster takes an hour, so a missing --inbound-cidrs must not be found by install.sh at its end.
+check_ingress_access() {
+  local topology="${PIPESHUB_TOPOLOGY:-dedicated}"
+  if $EXISTING_CLUSTER; then topology=single-az; fi
+  if cluster_exists; then
+    use_private_kubeconfig
+    resolve_inbound_cidrs "$topology" live
+    drop_private_kubeconfig
+  else
+    resolve_inbound_cidrs "$topology" new
+  fi
+  note "access       ${INGRESS_ACCESS}"
+}
+
 # One line per Secret holding a secret-key: namespace, name, rotation entry, owning release.
 # The template prints no values.
 KEY_SECRETS_TEMPLATE='{{range .items}}{{if .data}}{{if index .data "secret-key"}}{{.metadata.namespace}} {{.metadata.name}} {{if index .data "secret-key-previous"}}previous{{else if index .data "secret-key-next"}}next{{else}}-{{end}} {{if .metadata.annotations}}{{or (index .metadata.annotations "meta.helm.sh/release-name") "-"}}{{else}}-{{end}}{{"\n"}}{{end}}{{end}}{{end}}'
@@ -1242,6 +1275,7 @@ if [[ -n "$HOSTED_ZONE_ID" ]]; then
     note "dns record   ${DOMAIN} exists ($(dns_record_target)). It is changed only if it points at this install's load balancer"
   fi
 fi
+check_ingress_access
 check_secret_key
 if $USE_CUSTOM_IMAGE; then
   if $USE_PRIVATE_IMAGE; then
@@ -1506,6 +1540,7 @@ if [[ -n "$HOSTED_ZONE_ID" ]]; then
   [[ -z "$ALB_HOST" ]] || remember_dns_target "$ALB_HOST"
 fi
 ALLOWED_ORIGINS="$FRONTEND_PUBLIC_URL" PIPESHUB_HOST="$DOMAIN" ALB_CERT_ARN="$CERT_ARN" \
+  PIPESHUB_INBOUND_CIDRS="$PIPESHUB_INBOUND_CIDRS" PIPESHUB_ALLOW_PUBLIC_ACCESS="$PIPESHUB_ALLOW_PUBLIC_ACCESS" \
   "${AWS_DIR}/install.sh"
 unset PIPESHUB_DOCKER_TOKEN DOCKER_TOKEN PIPESHUB_SECRET_KEY
 
@@ -1642,6 +1677,7 @@ if $healthy; then
   note "${FRONTEND_PUBLIC_URL}/api/v1/health returned 200"
 else
   note "not reachable yet. DNS can take a few minutes. Retry: curl ${FRONTEND_PUBLIC_URL}/api/v1/health"
+  note "It answers only addresses the load balancer admits: ${INGRESS_ACCESS}"
 fi
 fi
 
