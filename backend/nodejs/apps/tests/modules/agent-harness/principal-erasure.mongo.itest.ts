@@ -159,8 +159,8 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     await ChatSession.updateOne({ _id: privateOne.sessionId }, { $set: { isShared: false, sharedWith: [] } });
     const messagesBefore = await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sharedOne.sessionId) });
 
-    const handed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
-    expect(handed).to.deep.equal({ erased: 1, transferred: 1 });
+    const removed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId, { onlyLive: true });
+    expect(removed).to.include({ _id: o.memberId, isDeleted: true });
     // The move and the cut commit together: the moved conversation's workspace is retired for the admin; the
     // erased private one is not touched.
     const retired = await workspaces.head(o.orgId, sessionWorkspaceId(sharedOne.sessionId));
@@ -267,7 +267,7 @@ describe('CLEANUP-G2c: a deleted user\'s control-plane data on a MongoDB replica
     await grants.put({ orgId: o.orgId, actor: 'system' }, member, 0, [entry]);
     await grants.put({ orgId: o.orgId, actor: 'system' }, admin, 0, [entry]);
 
-    await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
+    await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId, { onlyLive: true });
     await new PrincipalErasureRunner<Tx>({
       jobs: new MongoPrincipalErasureJobs(),
       orgSteps: null,

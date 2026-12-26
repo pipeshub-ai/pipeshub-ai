@@ -2,8 +2,9 @@
 have no other active owner.
 
 Shares the user gave others stay: only the user's own OWNER edge moves. Each item is selected by "still created
-by the user" and its creator is rewritten last, so a second run finds nothing and a crashed one resumes. Every call
-is on the graph interface, so the same steps run on every graph store.
+by the user" and moves in one transaction, its creator with its owner's edges: a second run finds nothing, a crashed one
+resumes, and an heir named in between never shares an item with one named before. Every call is on the graph interface,
+so the same steps run on every graph store.
 """
 
 from __future__ import annotations
@@ -76,17 +77,41 @@ def runs_as_creator(agent: dict[str, Any]) -> bool:
     return bool(agent.get("isServiceAccount")) and not agent.get("serviceAccountUserId")
 
 
-async def _move_owner_edge(graph: Any, user_key: str | None, heir_key: str, key: str, collection: str, **edge: Any) -> None:  # noqa: ANN401
+async def _move_owner_edge(tx_store: Any, user_key: str | None, heir_key: str, key: str, collection: str, **edge: Any) -> None:  # noqa: ANN401
     """The heir's edge becomes OWNER (created, or its role replaced); the user's edge goes."""
     now = get_epoch_timestamp_in_ms()
-    await graph.batch_create_edges([{
+    await tx_store.batch_create_edges([{
         "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": collection,
         "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now, **edge,
     }], _PERMISSION)
     if user_key:
-        await graph.batch_delete_edges(
+        await tx_store.batch_delete_edges(
             [{"from_id": user_key, "from_collection": _USERS, "to_id": key, "to_collection": collection}], _PERMISSION,
         )
+
+
+async def _move_item(
+    graph: Any, user_key: str | None, to_key: str, collection: str, key: str, update: dict[str, Any],  # noqa: ANN401
+) -> None:
+    """The item is the new owner's (``update`` names them as its creator), all of it or nothing."""
+
+    async def write(tx_store: Any) -> None:  # noqa: ANN401
+        txn = tx_store.txn
+        # First: it locks the item.
+        await graph.update_node(key, collection, update, txn)
+        if collection != _APPS:
+            await _move_owner_edge(tx_store, user_key, to_key, key, collection)
+            return
+        await _move_owner_edge(
+            tx_store, user_key, to_key, key, _APPS,
+            externalPermissionId="", lastUpdatedTimestampAtSource=update["updatedAtTimestamp"],
+        )
+        await tx_store.ensure_app_membership(to_key, _USERS, key, is_external=False)
+        if user_key:
+            # A restore makes them a member again of what comes back; what the heir keeps is not theirs to read.
+            await drop_membership(graph, user_key, key, txn)
+
+    await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
 
 
 def from_elsewhere(membership: dict[str, Any]) -> bool:
@@ -189,6 +214,11 @@ async def _give_team(
     return await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
 
 
+def project_owners(payload: dict[str, Any]) -> dict[str, str]:
+    """``project_owners`` of ``transfer_user_ownership``, as an event says it; none when an older sender wrote it."""
+    return {str(c["id"]): str(c["ownerUserId"]) for c in payload.get("projectCollections") or [] if c.get("id") and c.get("ownerUserId")}
+
+
 async def transfer_user_ownership(
     graph: Any,  # noqa: ANN401 - IGraphDBProvider
     org_id: str,
@@ -200,6 +230,7 @@ async def transfer_user_ownership(
     record: RecordMoves | None = None,
     only_shared: bool = False,
     also_to_inactive: Literal["everything", "project files"] | None = None,
+    project_owners: dict[str, str] | None = None,
 ) -> TransferResult:
     """Moves the user's knowledge bases (created by ``user_id``), agents and templates (created by ``user_key``).
     Without ``user_key`` (no graph user is known) only the knowledge bases move. A team they alone owned gets the heir as
@@ -213,7 +244,10 @@ async def transfer_user_ownership(
     An heir who can't use the account raises ``HeirNotActiveError`` before anything is recorded or moved: what they got
     would be out of everyone's reach, and go with their own purge. ``also_to_inactive`` names what such an heir gets all
     the same; an heir who can act gets everything. The project files stay from an heir who was removed: their own removal
-    has passed the projects on to someone else by then.
+    has passed the projects on to someone else by then. This is for files whose owner is not in ``project_owners``.
+
+    ``project_owners`` names, by collection, who owns its project: it goes to them, who may be an earlier heir. While the
+    project is still the user's own, it stays too.
     """
     heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
@@ -224,10 +258,13 @@ async def transfer_user_ownership(
         raise HeirNotActiveError(f"heir {heir_user_id} is removed or switched off")
     files_only = not can_act and also_to_inactive == "project files"
     result = TransferResult(heir_key=heir_key)
+    project_owners = project_owners or {}
 
     kbs = await graph.get_nodes_by_filters(
         _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": user_id}, raise_on_error=True,
     )
+    of_projects = [kb for kb in kbs if project_owners.get(_key(kb), user_id) != user_id]
+    kbs = [kb for kb in kbs if _key(kb) not in project_owners]
     agents = await graph.get_nodes_by_filters(
         CollectionNames.AGENT_INSTANCES.value, {"createdBy": user_key}, raise_on_error=True,
     ) if user_key else []
@@ -235,6 +272,7 @@ async def transfer_user_ownership(
         CollectionNames.AGENT_TEMPLATES.value, {"createdBy": user_key}, raise_on_error=True,
     ) if user_key else []
     if files_only:
+        # Not ``of_projects``: those go to their project's owner, whoever the heir is.
         has_projects = heir.get("isActive") is not False
         kbs, agents, templates = [kb for kb in kbs if has_projects and kb.get("isHidden") is True], [], []
     if only_shared:
@@ -250,7 +288,7 @@ async def transfer_user_ownership(
     teams = await _teams_left_without_owner(graph, org_id, user_key, heir_key) if user_key and not files_only else []
     if dry_run:
         result.teams = len(teams)
-        result.kbs, result.agents, result.templates = len(kbs), len(agents), len(templates)
+        result.kbs, result.agents, result.templates = len(kbs) + len(of_projects), len(agents), len(templates)
         result.deactivated_agents = sum(1 for a in agents if runs_as_creator(a))
         return result
 
@@ -259,6 +297,19 @@ async def transfer_user_ownership(
     now = get_epoch_timestamp_in_ms()
     # (collection, key, the item before, its update), planned first so ``record`` sees them all before any moves.
     planned: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+    # Who gets a collection that does not go to the heir: (user id, graph key), by collection.
+    others: dict[str, tuple[str, str]] = {}
+    not_found: set[str] = set()
+    for kb in of_projects:
+        key = _key(kb)
+        owner_id = project_owners[key]
+        # Also when their account is switched off or removed: the project is still theirs, and moves with their own removal.
+        owner_key = _key(await graph.get_user_by_user_id(owner_id, raise_on_error=True, org_id=org_id) or {})
+        if not owner_key:
+            not_found.add(owner_id)
+            continue
+        others[key] = (owner_id, owner_key)
+        planned.append((_APPS, key, kb, {"createdBy": owner_id, "updatedAtTimestamp": now}))
     for kb in kbs:
         key = _key(kb)
         if not key:
@@ -290,7 +341,8 @@ async def transfer_user_ownership(
                 if (v := doc.get(f, True if f == "isActive" else None)) is not None
             },
                 # What a collection is called from now on: a restore knows by it whether the heir changed it.
-                **({"name": update.get("name", doc.get("name"))} if c == _APPS else {})}
+                **({"name": update.get("name", doc.get("name"))} if c == _APPS else {}),
+                **({"heirUserId": others[key][0], "heirKey": others[key][1]} if c == _APPS and key in others else {})}
             for c, key, doc, update in planned
         ] + [
             {"c": _TEAMS, "id": team_id, "at": now, "set": {"role": (held or {}).get("role")}} for team_id, held in teams
@@ -303,21 +355,16 @@ async def transfer_user_ownership(
         await notify_principals_changed(org_id, user_ids=[heir_user_id])  # what is shared with a team is the heir's to read now
 
     for collection, key, _doc, update in planned:
+        to_key = others[key][1] if collection == _APPS and key in others else heir_key
+        await _move_item(graph, user_key, to_key, collection, key, update)
         if collection == _APPS:
-            await _move_owner_edge(
-                graph, user_key, heir_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
-            )
-            await graph.ensure_app_membership(heir_key, _USERS, key, is_external=False)
-            if user_key:
-                # A restore makes them a member again of what comes back; what the heir keeps is not theirs to read.
-                await drop_membership(graph, user_key, key)
             result.kbs += 1
+        elif collection == CollectionNames.AGENT_INSTANCES.value:
+            result.agents += 1
+            result.deactivated_agents += "isActive" in update
         else:
-            await _move_owner_edge(graph, user_key, heir_key, key, collection)
-            if collection == CollectionNames.AGENT_INSTANCES.value:
-                result.agents += 1
-                result.deactivated_agents += "isActive" in update
-            else:
-                result.templates += 1
-        await graph.update_node(key, collection, update)
+            result.templates += 1
+    if not_found:
+        # Not to the heir instead: the files stay until the event is delivered again.
+        raise HeirNotFoundError(f"project owner(s) {sorted(not_found)} have no graph user")
     return result

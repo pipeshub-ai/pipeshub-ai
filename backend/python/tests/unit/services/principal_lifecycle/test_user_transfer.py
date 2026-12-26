@@ -154,6 +154,22 @@ async def test_an_heir_who_cannot_act_gets_only_the_project_files_or_everything(
     assert (rest.kbs, rest.agents, rest.templates, rest.teams) == (3 - files_moved, 3, 1, 4)
 
 
+@pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}])
+async def test_a_projects_files_go_to_its_named_owner_whatever_became_of_the_heir(state: dict) -> None:
+    g = _with_teams()
+    g.docs["users"]["hk"].update(state)
+    g.put("apps", "kb-project", orgId=ORG, type="KB", createdBy="u1", name="project:p1", isHidden=True)
+    g.link("permission", "users", "uk", "apps", "kb-project", role="OWNER")
+
+    moved = await _transfer(g, also_to_inactive="project files", project_owners={"kb-project": "u2"})
+
+    assert (moved.kbs, moved.agents, moved.templates, moved.teams) == (1, 0, 0, 0)
+    assert g.docs["apps"]["kb-project"]["createdBy"] == "u2"
+    assert g.edge("permission", "users", "u2k", "apps", "kb-project")["role"] == "OWNER"
+    assert g.edge("permission", "users", "hk", "apps", "kb-project") is None
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
+
+
 async def test_every_skill_of_theirs_moves_to_the_heir_shared_ones_with_their_shares() -> None:
     g = _world()
     g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")

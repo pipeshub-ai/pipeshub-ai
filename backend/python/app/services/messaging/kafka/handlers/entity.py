@@ -25,6 +25,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.config.constants.service_accounts import is_a_service_account
 from app.connectors.core.base.connector.connector_service import (
     connector_sync_lock,
     note_sync_started,
@@ -95,6 +96,7 @@ from app.services.principal_lifecycle.user_connectors import (
     org_connector_ids,
 )
 from app.services.principal_lifecycle.user_handover import (
+    follow_projects,
     give_back_handover,
     record_handover,
     returned_collections,
@@ -102,6 +104,7 @@ from app.services.principal_lifecycle.user_handover import (
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from app.services.principal_lifecycle.user_transfer import (
     HeirNotActiveError,
+    project_owners,
     transfer_user_ownership,
 )
 from app.utils import error_class
@@ -606,12 +609,14 @@ class EntityEventService(BaseEventService):
                 payload["userId"], org_id=org_id, raise_on_error=True
             )
             user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
-            if not user_key:
+            # A service account is found by its userId alone. Its address may have been another account's, and that one's
+            # graph user, with all it was given, is never the new account's.
+            if not user_key and not is_a_service_account(payload):
                 existing_user = await self.graph_provider.get_user_by_email(
                     payload["email"], raise_on_error=True, org_id=org_id
                 )
                 user_key = existing_user.id if existing_user else None
-                if user_key and not bootstrap and payload.get("kind") != "service":
+                if user_key and not bootstrap:
                     user_key = await self._unless_another_account(org_id, payload["userId"], payload["email"], user_key)
 
             current_timestamp = get_epoch_timestamp_in_ms()
@@ -631,17 +636,14 @@ class EntityEventService(BaseEventService):
                 if not arango_graph_store():
                     # A person's account now holds the node, so the orphan sweep must never take it.
                     user_data["connectorStub"] = False
-                # Set on the existing node too: a service account that is
-                # restored, or recreated under an address the graph already
-                # knows, arrives here rather than below. Left alone when
+                # Set on the existing node too: a redelivered event arrives
+                # here rather than below. Left alone when
                 # absent, so an older producer cannot blank a value a newer
                 # one has already set. Nodes that predate the field are filled
                 # in by the backfill, not from here.
                 if payload.get("kind"):
                     user_data["kind"] = payload["kind"]
-                # Sent by restore, which has just switched the account back on
-                # in the collection that owns the answer. Left alone when
-                # absent, so a producer that says nothing cannot change it.
+                # From the collection that owns the answer. Left alone when absent, so a producer that says nothing cannot change it.
                 if payload.get("isDisabled") is not None:
                     user_data["isDisabled"] = bool(payload["isDisabled"])
             else:
@@ -1155,20 +1157,22 @@ class EntityEventService(BaseEventService):
             # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
             # rest (skills included), so a restore inside the grace window still finds it all.
             delete_data = payload.get("deleteData") is True
+            owners = project_owners(payload)
+            await follow_projects(self.graph_provider, config_service, org_id, user_id, user_key, owners)
             user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
             is_service = (user or {}).get("kind") == "service"
             transfer = partial(
                 transfer_user_ownership, self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                record=record if heir_key else None, only_shared=delete_data,
+                record=record if heir_key else None, only_shared=delete_data, project_owners=owners,
             )
             passed_on = True
             try:
                 moved = await transfer()
             except HeirNotActiveError:
                 # Another delivery would find the same. An heir who is only switched off has the person's projects, and
-                # their files belong with them; a removed one has passed them on, so the files wait. What else the person owned stays theirs: a restore finds it, and the purge, which
-                # chooses an heir again, moves it. A service account's name can be used again before that, on the same
-                # graph user, so nothing may stay with it.
+                # their files belong with them; a removed one has passed them on, so the files wait. What else the person
+                # owned stays theirs: a restore finds it, and the purge, which chooses an heir again, moves it. A service
+                # account never comes back, so nothing waits for it.
                 moved = await transfer(also_to_inactive="everything" if is_service else "project files")
                 passed_on = is_service
                 self.logger.warning(
@@ -1185,8 +1189,8 @@ class EntityEventService(BaseEventService):
                     user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
                     skills, moved.teams, reassigned,
                 )
-            # A person comes back with what was shared with them. A service account made again under the same name is a
-            # new one on the same graph user, so nothing shared with the old one may be left on it.
+            # A person comes back with what was shared with them. A service account never does: the next one of its name
+            # is another account, so nothing stays shared with this one.
             if is_service:
                 async with self.graph_data_store.transaction() as tx_store:
                     await tx_store.delete_edges_from(user_key, CollectionNames.USERS.value, CollectionNames.PERMISSION.value)
@@ -1223,6 +1227,7 @@ class EntityEventService(BaseEventService):
             connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
             delete_data=payload.get("deleteData") is True,
             requested_at=_request_time(payload.get("requestedAt")),
+            project_owners=project_owners(payload),
             passed_on_chats=(
                 [str(c) for c in payload["passedOnChats"]] if isinstance(payload.get("passedOnChats"), list) else None
             ),

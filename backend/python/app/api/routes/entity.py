@@ -1274,7 +1274,8 @@ async def limit_project_access_route(request: Request) -> JSONResponse:
 class ProjectAccessEndRequest(BaseModel):
     """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
     is about to come back. Those have no default: a caller that could not tell must not have an owner's access taken. What
-    was given at ``givenBefore`` (epoch ms) or later stays."""
+    was given at ``givenBefore`` (epoch ms) or later stays. With ``only`` it ends on those collections alone, an empty list
+    being none."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -1282,6 +1283,7 @@ class ProjectAccessEndRequest(BaseModel):
     keep: list[str]
     restore: bool
     givenBefore: int | None = Field(default=None, gt=0)
+    only: list[str] | None = None
 
 
 class ProjectAccessTaken(BaseModel):
@@ -1319,7 +1321,7 @@ async def end_project_access_route(request: Request, body: ProjectAccessEndReque
     try:
         taken = await end_project_file_access(
             services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
-            restore=body.restore, given_before=body.givenBefore,
+            restore=body.restore, given_before=body.givenBefore, only=body.only,
         )
     except Exception as e:
         logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
