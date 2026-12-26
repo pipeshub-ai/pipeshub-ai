@@ -418,6 +418,36 @@ class TestRemovalsDropTheConnector:
         tx.batch_delete_edges.assert_not_awaited()
         _dropped_after_commit(events)
 
+    async def test_a_deadlock_repeats_the_whole_write_in_one_real_transaction(self, notify, events) -> None:
+        """Real on every store (``explicit``), so one stopped partway leaves neither the folder nor the edge alone."""
+        deadlock = type("TransientError", (Exception,), {})
+        tx = AsyncMock()
+        tx.get_record_by_external_id = AsyncMock(return_value=_placed_record("folder-ext"))
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/folder-1"}])
+        tx.delete_parent_child_edge_to_record = AsyncMock(side_effect=[deadlock("DeadlockDetected"), None])
+        proc = _processor(tx, events)
+        proc._link_record_to_group = AsyncMock()
+        begin = MagicMock(side_effect=proc.data_store_provider.transaction)
+        proc.data_store_provider.transaction = begin
+
+        assert await proc.forget_record_place(_placed_record("folder-ext")) is True
+
+        assert [c.kwargs for c in begin.call_args_list] == [{"explicit": True}] * 2
+        assert tx.delete_edge.await_count == 2 and tx.batch_update_nodes.await_count == 1
+        notify.assert_called_once()
+
+    async def test_a_record_with_no_place_left_is_not_written_again(self, notify, events) -> None:
+        tx = AsyncMock()
+        record = _placed_record(None)
+        tx.get_record_by_external_id = AsyncMock(return_value=record)
+        tx.get_edges_from_node = AsyncMock(return_value=[])
+        proc = _processor(tx, events)
+
+        assert await proc.forget_record_place(record) is False
+
+        assert [c[0] for c in tx.mock_calls] == ["get_record_by_external_id", "get_edges_from_node"]
+        notify.assert_not_called()
+
     @pytest.mark.parametrize("stored", ["deleted", "placed-elsewhere"])
     async def test_a_record_deleted_or_placed_again_since_it_was_read_is_left_alone(self, notify, events, stored) -> None:
         tx = AsyncMock()

@@ -9169,13 +9169,17 @@ class DataSourceEntitiesProcessor:
         if inherited:
             await self._access_changed([connector_id])
 
+    @retry_on_deadlock()
     async def forget_record_place(self, record: Record) -> bool:
         """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
         until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
-        record is gone or was placed elsewhere since ``record`` was read. Returns whether it was written."""
+        record is gone, was placed elsewhere since ``record`` was read, or has no place left to leave. Returns whether
+        it was written."""
         if await self.skips_permission_writes(record.connector_id):
             return False
-        async with self.data_store_provider.transaction() as tx_store:
+        # One real transaction on every store: stopped partway, the record would keep the folder without inheriting
+        # from it, and a later sync would take that folder as its place.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
             stored = await tx_store.get_record_by_external_id(
                 record.connector_id, record.external_record_id, raise_on_error=True
             )
@@ -9185,7 +9189,9 @@ class DataSourceEntitiesProcessor:
                 or stored.record_group_id != record.record_group_id
             ):
                 return False
-            await self._drop_inherit_edges(tx_store, stored.id)
+            inherited = await self._drop_inherit_edges(tx_store, stored.id)
+            if not inherited and not stored.parent_external_record_id:
+                return False
             if stored.parent_external_record_id:
                 await tx_store.delete_parent_child_edge_to_record(stored.id)
                 await tx_store.batch_update_nodes(

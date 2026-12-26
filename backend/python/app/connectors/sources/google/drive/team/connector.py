@@ -3452,6 +3452,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             except Exception as e:
                 self.logger.warning(f"Whether anyone else can open file {file_id} is still not settled: {e}")
                 left.append(entry)
+        if left:
+            self.logger.warning(
+                f"{len(left)} removed files are still undecided on list {undecided_key} (first: "
+                f"{left[0].partition(':')[0]}); they are checked again on later runs"
+            )
         if left != entries:
             await self.drive_delta_sync_point.update_sync_point(
                 self._undecided_part_key(undecided_key, part), {UNDECIDED_REMOVALS: left}

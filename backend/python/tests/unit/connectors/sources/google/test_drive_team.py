@@ -1,6 +1,7 @@
 """Tests for GoogleDriveTeamConnector (app/connectors/sources/google/drive/team/connector.py)."""
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -2471,6 +2472,20 @@ class TestForeignSharedDrive:
         assert self._written(connector) == ["a"]
         assert json.loads(state[self.ROOT_MARKER]["drives"]) == ["own-drive"]
 
+    async def test_the_next_manager_lists_the_root_when_the_first_cannot(self, connector) -> None:
+        state, second = self._root_check(connector, ["a", "kept"], listed=lambda **_: {"files": [{"id": "kept"}]})
+        first = MagicMock(files_list=AsyncMock(side_effect=self._google_says(500)), files_get=AsyncMock())
+        connector.synced_users = [self._user("first@example.com"), self._user("manager@example.com")]
+        connector._drive_members_by_role = AsyncMock(return_value=(["first@example.com", "manager@example.com"], []))
+        connector._manager_sources["first@example.com"] = first
+
+        await connector._check_stored_root_items_once()
+
+        assert self._stopped(connector) == ["rec-a"] and self._written(connector) == ["a"]
+        first.files_get.assert_not_awaited()
+        assert second.files_get.await_count == 1
+        assert json.loads(state[self.ROOT_MARKER]["drives"]) == ["own-drive"]
+
     @pytest.mark.parametrize("reason", ["no-manager", "source-access-not-copied"])
     async def test_a_root_nobody_can_list_is_left_for_a_later_run(self, connector, reason) -> None:
         state, source = self._root_check(connector, ["a"], listed=lambda **_: {"files": []})
@@ -2562,20 +2577,45 @@ class TestForeignSharedDrive:
         connector.data_entities_processor.forget_record_place.assert_not_awaited()
 
     @pytest.mark.parametrize("walked", [True, False], ids=["the-drives-feed-is-read-for-them", "it-is-not"])
-    async def test_a_users_own_feed_leaves_the_place_to_the_drives_feed_when_that_is_read_for_them(
-        self, connector, walked
+    @pytest.mark.parametrize("answered", [True, False], ids=["answered", "google-fails"])
+    async def test_a_users_own_feed_takes_an_item_out_of_its_place_and_is_not_held_by_one_google_fails_for(
+        self, connector, walked, answered
     ) -> None:
+        """Asked whether or not their pass over the drive has a checkpoint: one listed from the start reports no removal."""
+        stored, source = self._reported_removed(
+            connector, parent="folder-F", file=self._google_says(404 if answered else 500),
+            place={"id": "folder-F", "driveId": "own-drive"},
+        )
+        user = self._user("bob@example.com")
+        connector._drives_walked = {("own-drive", "bob@example.com")} if walked else set()
+        connector._park_undecided_removal = AsyncMock()
+
+        with contextlib.nullcontext() if answered or walked else pytest.raises(_RemovalUndecided):
+            await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive", own_feed=True)
+
+        assert connector.data_entities_processor.forget_record_place.await_count == (1 if answered else 0)
+        parked = [c.args for c in connector._park_undecided_removal.await_args_list]
+        assert parked == ([(connector._undecided_key(user, "own-drive"), "file-1:own-drive")] if walked and not answered else [])
+        connector.data_entities_processor.delete_permission_from_record.assert_awaited_once()
+
+    @pytest.mark.parametrize("outcome", ["undecided", "fails", "settled"])
+    async def test_each_run_names_the_removed_files_that_are_still_undecided(self, connector, outcome) -> None:
+        from app.connectors.sources.google.drive.team.connector import _Settled
+
         stored, source = self._reported_removed(
             connector, parent="folder-F", file=self._google_says(404), place={"id": "folder-F", "driveId": "own-drive"}
         )
         user = self._user("bob@example.com")
-        connector._drives_walked = {("own-drive", "bob@example.com")} if walked else set()
+        key = connector._undecided_key(user, "own-drive")
+        await connector._park_undecided_removal(key, "file-1:own-drive")
+        settle = AsyncMock(side_effect=RuntimeError("no answer") if outcome == "fails" else None,
+                           return_value=_Settled.UNDECIDED if outcome == "undecided" else _Settled.LOST)
 
-        await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive", own_feed=True)
-
-        forget = connector.data_entities_processor.forget_record_place
-        assert forget.await_count == source.files_get.await_count // 2 == (0 if walked else 1)
-        connector.data_entities_processor.delete_permission_from_record.assert_awaited_once()
+        for _ in range(2):
+            connector.logger = MagicMock()
+            await connector._recheck_undecided_removals(key, user, source, settle)
+            named = [c.args[0] for c in connector.logger.warning.call_args_list if "still undecided" in c.args[0]]
+            assert [("file-1" in line, key in line) for line in named] == ([] if outcome == "settled" else [(True, True)])
 
     @pytest.mark.parametrize("gone", [True, False], ids=["already-deleted", "still-opens-it"])
     async def test_a_deleted_item_or_one_the_reporter_still_opens_is_not_moved(self, connector, gone) -> None:

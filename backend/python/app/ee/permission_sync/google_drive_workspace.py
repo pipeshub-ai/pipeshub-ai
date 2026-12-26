@@ -1205,11 +1205,18 @@ class GoogleDriveWorkspacePermissionsMixin:
         await self.data_entities_processor.delete_permission_from_record(
             record_id=record.id, user_email=user.email, connector_id=record.connector_id
         )
-        # A member's own feed (``own_feed``) leaves the item's place to the drive's feed, read for them after it: asked
-        # here too, one item Google keeps failing for would keep the user's drives from being read.
-        item_drive_id = drive_id or record.external_record_group_id
-        if not (own_feed and (item_drive_id, (user.email or "").lower()) in self._drives_walked):
+        try:
             await self._forget_place_the_reporter_contradicts(record, user, sources, drive_id)
+        except _RemovalUndecided as e:
+            item_drive_id = drive_id or record.external_record_group_id
+            if not own_feed or (item_drive_id, (user.email or "").lower()) not in self._drives_walked:
+                raise
+            # Held here, one item Google keeps failing for would keep the user's drives from being read. Their pass
+            # over the drive asks again, each run until it is answered, whatever its checkpoint is.
+            self.logger.warning(f"{e}; it is checked again with the user's pass over the drive")
+            await self._park_undecided_removal(
+                self._undecided_key(user, item_drive_id), f"{record.external_record_id}:{item_drive_id}"
+            )
         if drive_id:
             return
         items, pending, seen = [record], [record.external_record_id], set()
@@ -1660,13 +1667,13 @@ class GoogleDriveWorkspacePermissionsMixin:
                 managers = (await self._drive_members_by_role(drive_id))[0]
                 if not managers:
                     continue
-                misplaced, source = await self._stored_root_items_not_at_the_root(drive_id, managers[0])
+                misplaced, manager, source = await self._stored_root_items_not_at_the_root(drive_id, managers)
                 for record in misplaced:
                     await self.data_entities_processor.stop_inheriting_permissions(record.id, self.connector_id)
                 left = [r for r in misplaced if r.id > after.get(drive_id, "")]
                 batch = left[:budget]
                 budget -= len(batch)
-                placed = [await self._place_as_manager(r, drive_id, managers[0], source) for r in batch]
+                placed = [await self._place_as_manager(r, drive_id, manager, source) for r in batch]
             except Exception as e:
                 self.logger.warning(
                     f"The root items of shared drive {drive_id} could not be compared ({type(e).__name__}: {e}); "
@@ -1685,10 +1692,36 @@ class GoogleDriveWorkspacePermissionsMixin:
             )
 
     async def _stored_root_items_not_at_the_root(
-        self, drive_id: str, manager: str
-    ) -> tuple[list[Record], GoogleDriveDataSource]:
-        """The drive's stored records without a folder, stand-ins included, that its root does not have as the Manager
-        lists it, by id, and the Manager's source. A failed or short listing raises."""
+        self, drive_id: str, managers: list[str]
+    ) -> tuple[list[Record], str, GoogleDriveDataSource]:
+        """The drive's stored records without a folder, stand-ins included, that its root does not have, by id, and the
+        Manager who listed it with their source: the first of them whose listing is whole. With none it raises."""
+        asked = managers[:MAX_IMPERSONATION_CANDIDATES]
+        for manager in asked:
+            try:
+                source, at_root = await self._root_as_manager(drive_id, manager)
+                break
+            except Exception as e:
+                if manager == asked[-1]:
+                    raise
+                self.logger.warning(f"A Manager of drive {drive_id} could not list its root ({_failure_summary(e)}); the next is asked")
+        group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
+        misplaced: list[Record] = []
+        page_after, page_size = None, drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
+        while group is not None and group.id:
+            records = await self.data_entities_processor.get_records_by_status(
+                self.connector_id, None, limit=page_size, record_group_id=group.id, after_key=page_after
+            )
+            misplaced += [
+                r for r in records if not r.parent_external_record_id and r.external_record_id not in at_root
+            ]
+            if len(records) < page_size:
+                break
+            page_after = records[-1].id
+        return sorted(misplaced, key=lambda r: r.id), manager, source
+
+    async def _root_as_manager(self, drive_id: str, manager: str) -> tuple[GoogleDriveDataSource, set[str]]:
+        """The Manager's source and the ids at the drive's root as they list it. A failed or short listing raises."""
         source = self._manager_sources.get(manager)
         if source is None:
             user = next(u for u in self.synced_users if u.email and u.email.lower() == manager and u.is_active)
@@ -1710,20 +1743,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             at_root.update(f["id"] for f in page)
         if walk.incomplete:
             raise RuntimeError("the root was not listed in full")
-        group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
-        misplaced: list[Record] = []
-        page_after, page_size = None, drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
-        while group is not None and group.id:
-            records = await self.data_entities_processor.get_records_by_status(
-                self.connector_id, None, limit=page_size, record_group_id=group.id, after_key=page_after
-            )
-            misplaced += [
-                r for r in records if not r.parent_external_record_id and r.external_record_id not in at_root
-            ]
-            if len(records) < page_size:
-                break
-            page_after = records[-1].id
-        return sorted(misplaced, key=lambda r: r.id), source
+        return source, at_root
 
     async def _place_as_manager(
         self, record: Record, drive_id: str, manager: str, source: GoogleDriveDataSource

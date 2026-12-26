@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from drive_world import DriveWorld, FileState
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.connectors.core.sync.sync_runner import _unlink_what_full_sync_missed
 from app.connectors.sources.google.drive.team.connector import (
     FOREIGN_SHARED_DRIVE_DESCRIPTION,
@@ -30,6 +30,8 @@ from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import
     DriveSyncIncomplete,
 )
 from app.core.org_context import OrgContext, bind
+from app.models.entities import FileRecord, RecordGroup, RecordGroupType, RecordType
+from app.models.permission import EntityType, Permission, PermissionType
 
 from ...graph_db.postgres.pg_support import OrgBound
 from ..processor_harness import build_processor
@@ -251,9 +253,13 @@ STORES = ["arango", "neo4j", *(["postgres"] if os.environ.get("PG_CORE_URL") els
 
 
 @pytest.fixture(params=STORES)
-async def graph(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, arango_provider: object, neo4j_provider: object,
-) -> AsyncIterator[Callable[[str], object]]:
+def store(request: pytest.FixtureRequest) -> object | None:
+    """The provider of the case's own store, so a case needs no other one running; None for PostgreSQL."""
+    return None if request.param == "postgres" else request.getfixturevalue(f"{request.param}_provider")
+
+
+@pytest.fixture
+async def graph(store: object | None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[[str], object]]:
     """The graph each org's sync writes to, by org: one store, as on one deployment."""
     if not os.environ.get("SECRET_KEY"):
         monkeypatch.setenv("SECRET_KEY", "simulated")
@@ -264,7 +270,7 @@ async def graph(
 
     monkeypatch.setattr(asyncio, "sleep", no_wait)
     monkeypatch.setattr(googleapiclient.http, "time", type("T", (), {"sleep": staticmethod(lambda _s: None)}))
-    if request.param == "postgres":
+    if store is None:
         from app.core.db import DbConfig, KernelDB
         from app.services.graph_db.postgres.provider import PostgresGraphProvider
         db = KernelDB(DbConfig.from_env("connectors"))
@@ -275,8 +281,7 @@ async def graph(
         finally:
             await db.close()
     else:
-        provider = arango_provider if request.param == "arango" else neo4j_provider
-        yield lambda _org: provider
+        yield lambda _org: store
 
 
 @contextlib.asynccontextmanager
@@ -953,3 +958,158 @@ async def test_a_foreign_drive_its_admin_is_a_member_of(sim: Sim) -> None:
     del sim.world.drives[FOREIGN]["members"][BOB]
     await sim.sync()
     assert await sim.wrong() == []
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own-drive", "foreign-drive"])
+@pytest.mark.parametrize("checkpoint", ["kept", "dropped"])
+async def test_a_file_moved_below_a_limited_folder_nobody_sees_closes_with_or_without_the_drives_checkpoint(
+    sim: Sim, own: bool, checkpoint: str
+) -> None:
+    """A drive listed from the start reports no removal, so a member's own feed settles it."""
+    foreign(sim, {ALICE: "reader", BOB: "reader"})
+    sim.world.drives[FOREIGN]["foreign"] = not own
+    sim.world.folder("hidden", "hidden", parent=FOREIGN)
+    sim.world.limit("hidden")
+    sim.world.add_item("x", "x.txt", parent=FOREIGN)
+    await sim.sync()
+    assert await sim.opens(ALICE, "x") and await sim.opens(BOB, "x")
+    if checkpoint == "dropped":
+        for user in sim.connector.synced_users:
+            await sim.connector._read_drive_from_the_start(user.source_user_id, FOREIGN)
+    sim.world.move("x", "hidden")
+
+    await sim.sync()
+
+    assert await sim.wrong(["x", "f0"]) == []
+    assert not await sim.opens(ALICE, "x") and not await sim.opens(BOB, "x")
+
+
+# The items of the contract below: (id, folder it is in, whether it inherits, people granted on it).
+PLACED = [
+    ("open-dir", None, True, ()), ("limited-dir", None, False, (BOB,)),
+    ("in-open", "open-dir", True, (ERIN,)), ("in-limited", "limited-dir", True, (ERIN,)), ("at-root", None, True, (ERIN,)),
+    ("stays", "open-dir", True, ()),
+]
+
+
+async def _write_placed_items(sim: Sim) -> None:
+    """One drive with Alice as its member, as a sync stores it: Bob is let into the limited folder, Erin holds a grant
+    of her own on three files, Carol holds nothing."""
+    def reads(*emails: str) -> list[Permission]:
+        return [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in emails]
+
+    common = {"connector_name": Connectors.GOOGLE_DRIVE_WORKSPACE, "connector_id": sim.connector_id}
+    with sim.bound():
+        await sim.processor.on_new_record_groups([(
+            RecordGroup(org_id=sim.org, name="Drive", external_group_id="D", group_type=RecordGroupType.DRIVE, **common),
+            reads(ALICE),
+        )])
+        for item, folder, inherits, people in PLACED:
+            is_dir = item.endswith("-dir")
+            await sim.processor.on_new_records([(FileRecord(
+                id=str(uuid.uuid4()), org_id=sim.org, record_name=item, record_type=RecordType.FILE, version=0,
+                origin=OriginTypes.CONNECTOR, external_record_id=item, external_record_group_id="D",
+                parent_external_record_id=folder, parent_record_type=RecordType.FILE if folder else None,
+                inherit_permissions=inherits, is_file=not is_dir, extension=None if is_dir else "txt",
+                mime_type="application/vnd.google-apps.folder" if is_dir else "text/plain", **common,
+            ), reads(*people))])
+
+
+async def _readers(sim: Sim, *, items: Sim | None = None) -> dict[str, set[str]]:
+    """Who of ``sim`` opens each item, by the check every request goes through; ``items``: another org's items."""
+    out: dict[str, set[str]] = {}
+    for item, *_ in PLACED:
+        record = await (items or sim).record(item)
+        for email, user_id in sim.user_ids.items():
+            for asked in {sim, items or sim}:
+                with asked.bound():
+                    if await asked.provider.check_record_access_with_details(user_id, asked.org, record.id):
+                        out.setdefault(item, set()).add(email)
+    return out
+
+
+async def _stored(sim: Sim, item: str) -> tuple:
+    """The record's folder and every edge of it, both ways."""
+    record = await sim.record(item)
+    node, ends = f"{CollectionNames.RECORDS.value}/{record.id}", set()
+    with sim.bound():
+        for edges in EDGES:
+            ends |= {(edges, "to", _end(e, "to")) for e in await sim.provider.get_edges_from_node(node, edges)}
+            ends |= {(edges, "from", _end(e, "from")) for e in await sim.provider.get_edges_to_node(node, edges)}
+    return record.id, record.parent_external_record_id, record.record_group_id, frozenset(ends)
+
+
+async def _derived_agrees(sim: Sim, *, copy_first: bool = False) -> None:
+    """On PostgreSQL the access check is answered from tables derived from the graph once a connector is copied into
+    them: that is how it is asked here, and after each write they hold what the graph does. Nothing elsewhere."""
+    if not isinstance(sim.provider, OrgBound):
+        return
+    from app.services.graph_db.postgres.kg import backfill, drainer
+
+    from ...graph_db.postgres.kg_fresh import verify_as_read
+    db = sim.provider._p._db
+    if copy_first:
+        assert (await backfill.backfill(db, sim.org, sim.connector_id)).flipped
+        await backfill.promote(db, sim.org, sim.connector_id)
+    await drainer.drain_org(db, sim.org)
+    assert await verify_as_read(db, sim.org, sim.connector_id) == []
+
+    async def answers(tx: object) -> bool:
+        return await drainer.serves(tx, sim.org, sim.connector_id)
+
+    with sim.bound():
+        assert await db.run(answers)
+
+
+async def test_an_item_taken_out_of_its_place_is_open_only_to_people_granted_on_it(graph: Callable[[str], object]) -> None:
+    """The contract of ``forget_record_place`` on each store, with a second org holding the same ids and people."""
+    org_a, org_b = uuid.uuid4().hex[:24], uuid.uuid4().hex[:24]
+    people = (ALICE, BOB, CAROL, ERIN)
+    ours, theirs = (Sim(graph(org), org, fakes.FakeGoogleHttp(), people=people) for org in (org_a, org_b))
+    async with _org(ours, hold=False), _org(theirs, hold=False):
+        await _write_placed_items(ours)
+        await _write_placed_items(theirs)
+        for sim in (ours, theirs):
+            await _derived_agrees(sim, copy_first=True)
+        before = {
+            "open-dir": {ALICE}, "limited-dir": {BOB}, "in-open": {ALICE, ERIN}, "in-limited": {BOB, ERIN},
+            "at-root": {ALICE, ERIN}, "stays": {ALICE},
+        }
+        assert await _readers(ours) == before
+        assert await _readers(theirs) == before
+        others = [await _stored(theirs, item) for item, *_ in PLACED]
+        untouched = [await _stored(ours, item) for item in ("open-dir", "limited-dir", "stays")]
+
+        first = {item: await ours.record(item) for item in ("in-open", "in-limited", "at-root")}
+        with ours.bound():
+            for record in first.values():
+                assert await ours.processor.forget_record_place(record) is True
+        for sim in (ours, theirs):
+            await _derived_agrees(sim)
+
+        assert await _readers(ours) == {**before, "in-open": {ERIN}, "in-limited": {ERIN}, "at-root": {ERIN}}
+        group_id = first["at-root"].record_group_id
+        groups, inherits, belongs = (c.value for c in (
+            CollectionNames.RECORD_GROUPS, CollectionNames.INHERIT_PERMISSIONS, CollectionNames.BELONGS_TO))
+        after = {item: await _stored(ours, item) for item in first}
+        for item, (record_id, folder, group, ends) in after.items():
+            assert (record_id, folder, group) == (first[item].id, None, group_id), item
+            assert (belongs, "to", f"{groups}/{group_id}") in ends, item
+            assert not [e for e in ends if e[0] == inherits], item
+        # What is around them stays: only the folders lose the child they no longer hold.
+        for was, now in zip(untouched, [await _stored(ours, i) for i in ("open-dir", "limited-dir", "stays")], strict=True):
+            gone = was[3] - now[3]
+            assert was[:3] == now[:3] and not now[3] - was[3]
+            assert {end for _, _, end in gone} <= {f"{CollectionNames.RECORDS.value}/{r.id}" for r in first.values()}
+
+        # A second call, with the record as first read and as it is now, changes nothing.
+        with ours.bound():
+            for item, record in first.items():
+                assert await ours.processor.forget_record_place(record) is False
+                assert await ours.processor.forget_record_place(await ours.record(item)) is False
+        assert {item: await _stored(ours, item) for item in first} == after
+
+        # Neither org opens the other's items, and the other org's are as they were written.
+        assert await _readers(theirs, items=ours) == {} and await _readers(ours, items=theirs) == {}
+        assert [await _stored(theirs, item) for item, *_ in PLACED] == others
+        assert await _readers(theirs) == before
