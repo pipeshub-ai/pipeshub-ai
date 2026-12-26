@@ -15,6 +15,9 @@ SECRET_NAME="${SECRET_NAME:-pipeshub-ai-secrets}"
 STORAGE_CLASS="${STORAGE_CLASS:-gp3}"
 PIPESHUB_TOPOLOGY="${PIPESHUB_TOPOLOGY:-dedicated}"
 PIPESHUB_INGRESS="${PIPESHUB_INGRESS:-true}"
+# A key deploy.sh restored from Secrets Manager. Unexported, so helm and kubectl do not inherit it.
+RESTORED_SECRET_KEY="${PIPESHUB_SECRET_KEY:-}"
+unset PIPESHUB_SECRET_KEY
 
 die() { echo "install-eks: $*" >&2; exit 1; }
 # A TLS policy of the ALB is accepted only when AWS names it as TLS 1.2 or newer
@@ -106,14 +109,31 @@ if kubectl get secret -n "${NAMESPACE}" "${SECRET_NAME}" >/dev/null 2>&1; then
   echo "install-eks: reusing secret ${SECRET_NAME}"
 else
   echo "install-eks: creating secret ${SECRET_NAME}"
-  kubectl create secret generic "${SECRET_NAME}" -n "${NAMESPACE}" \
-    --from-literal=secret-key="$(openssl rand -hex 32)" \
-    --from-literal=mongodb-username=root \
-    --from-literal=mongodb-password="$(openssl rand -hex 24)" \
-    --from-literal=redis-password="$(openssl rand -hex 24)" \
-    --from-literal=neo4j-password="$(openssl rand -hex 24)" \
-    --from-literal=qdrant-api-key="$(openssl rand -hex 24)"
+  secret_key="${RESTORED_SECRET_KEY:-$(openssl rand -hex 32)}"
+  mongodb_password="$(openssl rand -hex 24)"
+  redis_password="$(openssl rand -hex 24)"
+  neo4j_password="$(openssl rand -hex 24)"
+  qdrant_api_key="$(openssl rand -hex 24)"
+  # A manifest on stdin: an argument would be visible in the process list.
+  b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+  kubectl create -f - <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${SECRET_NAME}
+  namespace: ${NAMESPACE}
+type: Opaque
+data:
+  secret-key: $(b64 "$secret_key")
+  mongodb-username: $(b64 root)
+  mongodb-password: $(b64 "$mongodb_password")
+  redis-password: $(b64 "$redis_password")
+  neo4j-password: $(b64 "$neo4j_password")
+  qdrant-api-key: $(b64 "$qdrant_api_key")
+EOF
+  unset secret_key mongodb_password redis_password neo4j_password qdrant_api_key
 fi
+unset RESTORED_SECRET_KEY
 
 helm dependency build "${CHART}"
 
@@ -121,6 +141,22 @@ helm dependency build "${CHART}"
 if [[ "${PIPESHUB_INGRESS}" == true ]]; then
   : "${PIPESHUB_HOST:?Set PIPESHUB_HOST, for example pipeshub.example.com}"
 fi
+
+# The app asks for this token when the first account is created. A Secret made before the token, or restored, lacks
+# it: add it, never replace it. The patch goes on stdin, not on the command line.
+ensure_setup_token() {
+  local held token
+  held="$(kubectl get secret -n "${NAMESPACE}" "${SECRET_NAME}" -o 'jsonpath={.data.setup-token}')"
+  [[ -z "$held" ]] || return 0
+  # On its own line: a failure inside the printf's argument would be lost, and an empty token saved.
+  if ! token="$(openssl rand -hex 16)" || [[ -z "$token" ]]; then
+    echo "install-eks: could not generate the setup token" >&2
+    return 1
+  fi
+  printf '{"stringData":{"setup-token":"%s"}}\n' "$token" \
+    | kubectl patch secret -n "${NAMESPACE}" "${SECRET_NAME}" --type merge --patch-file /dev/stdin >/dev/null
+}
+ensure_setup_token
 
 # ADR-OPS-07: the security profile. A new release adopts the hardened one; an existing release keeps what it runs (the
 # value it was given, else the compatibility profile it has run since before the switch existed), so re-running this
@@ -137,7 +173,7 @@ release_hardened() {
     echo true; return
   fi
   given="$(helm get values "${RELEASE}" --namespace "${NAMESPACE}" -o yaml 2>/dev/null \
-    | sed -n 's/^hardened:[[:space:]]*"\{0,1\}\([A-Za-z0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | head -n 1)"
+    | sed -n 's/^hardened:[[:space:]]*"\{0,1\}\([A-Za-z0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | sed -n 1p)"
   case "$(printf '%s' "$given" | tr '[:upper:]' '[:lower:]')" in
     true|1|yes|on) echo true ;;
     *) echo false ;;
@@ -248,7 +284,7 @@ fi
 # so every signed-in query request fails with 503 until the key exists.
 # By label: deploy/<name> can resolve to a Redis pod, whose labels its selector also matches.
 app_pod="$(kubectl get pods -n "${NAMESPACE}" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" \
-  --field-selector=status.phase=Running -o name | head -1)"
+  --field-selector=status.phase=Running -o name | sed -n 1p)"
 if [[ -z "${app_pod}" ]] \
   || ! kubectl exec -i -n "${NAMESPACE}" "${app_pod}" -c pipeshub-ai -- sh -c 'cd /app/python && python3 -' <<'PY'; then
 import asyncio, logging, os
@@ -289,3 +325,5 @@ else
   echo "install-eks: ingress is disabled; publish ${FRONTEND_PUBLIC_URL} with your own ingress"
 fi
 echo "install-eks: set blob storage to S3 before anyone uploads a file. See docs/deployment/aws-eks.md"
+echo "install-eks: the first account asks for the setup token. Read it with:"
+echo "  kubectl get secret ${SECRET_NAME} -n ${NAMESPACE} -o jsonpath='{.data.setup-token}' | base64 -d"

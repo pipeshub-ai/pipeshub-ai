@@ -2,7 +2,7 @@
 
 Node calls this when an org is deleted, and again from the org's erasure job
 once every session's erasure completed; this takes what no session names: every artifact, chat
-attachment (sent or not), skill candidate and agent version of the org, one
+attachment (sent or not), skill candidate, agent version and memory chat node of the org, one
 bounded page per call, in that order. Each eraser is idempotent and stores'
 bytes go before the graph nodes, so Node repeats the call while ``remaining``
 and after a crash. The org's knowledge publications are erased by the
@@ -16,6 +16,7 @@ from typing import Any
 
 from app.agents.agent_loop.skills.graph_store import erase_org_skill_candidates
 from app.agents.versions import AgentVersionStore
+from app.harness.memory_graph import MemoryGraph
 from app.services.artifact_registry.erasure import ArtifactEraser
 from app.services.chat_attachments.erasure import AttachmentBlobs, AttachmentEraser
 
@@ -33,6 +34,8 @@ class OrgErasureReport:
     remaining: bool
     # The frozen definitions, prompts included, of the org's agents (OWD-14).
     agent_versions: int = 0
+    # Memory's chat-record nodes (memory v2 CHAT-3): no reconciliation visits a deleted org.
+    chat_nodes: int = 0
 
 
 async def _nobody(_user_id: str, _record_ids: list[str]) -> set[str]:
@@ -58,4 +61,7 @@ async def erase_org_page(
     if more or candidates:
         return OrgErasureReport(0, 0, 0, candidates, remaining=True)
     versions, more = await AgentVersionStore(graph).erase_org(org_id, page=page)
-    return OrgErasureReport(0, 0, 0, 0, remaining=more or versions > 0, agent_versions=versions)
+    if more or versions:
+        return OrgErasureReport(0, 0, 0, 0, remaining=True, agent_versions=versions)
+    nodes, more = await MemoryGraph(graph).erase_org_page(org_id, page)
+    return OrgErasureReport(0, 0, 0, 0, remaining=more or nodes > 0, chat_nodes=nodes)

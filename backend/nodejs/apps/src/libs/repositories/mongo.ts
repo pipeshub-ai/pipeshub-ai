@@ -292,12 +292,21 @@ export async function mongoDrainRequested(): Promise<boolean> {
 }
 
 /**
- * The server's `hello` reply (topology, wire version, clock): read-only, so the store fence has nothing to wrap. The one admin
- * command repository code outside this file sends goes through here, so the write lint can tell it from an unfenced write.
+ * The server's `hello` reply (topology, wire version, clock): read-only, so the store fence has nothing to wrap. The admin
+ * commands repository code outside this file sends go through here and `mongoReplicaSetConfig`, so the write lint can tell
+ * them from an unfenced write.
  */
 export async function mongoHello(
   db: Db | undefined = mongoose.connection.db,
 ): Promise<Document> {
   if (!db) throw new Error('MongoDB is not connected');
   return db.admin().command({ hello: 1 });
+}
+
+/** The replica-set config (`replSetGetConfig`): read-only. A login without the privilege gets a `MongoServerError`. */
+export async function mongoReplicaSetConfig(
+  db: Db | undefined = mongoose.connection.db,
+): Promise<Document> {
+  if (!db) throw new Error('MongoDB is not connected');
+  return db.admin().command({ replSetGetConfig: 1 });
 }

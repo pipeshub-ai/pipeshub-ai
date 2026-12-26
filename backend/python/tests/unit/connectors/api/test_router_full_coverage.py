@@ -1164,7 +1164,7 @@ class TestReindexConnectorKbAuth:
 
     @pytest.mark.asyncio
     async def test_kb_reindex_no_permission_denied(self):
-        """User with no KB role cannot reindex."""
+        """User with no KB role cannot reindex: answered as an unknown id (test_reindex_connector_same_answer.py)."""
         from app.connectors.api.router import reindex_connector
         
         request = MagicMock()
@@ -1197,8 +1197,7 @@ class TestReindexConnectorKbAuth:
                 kafka_service=kafka,
             )
         
-        assert exc.value.status_code == 403
-        assert "Insufficient KB permissions" in exc.value.detail
+        assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_non_kb_connector_registry_miss_404(self):

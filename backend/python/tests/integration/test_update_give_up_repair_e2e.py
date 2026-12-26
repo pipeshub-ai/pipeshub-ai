@@ -284,7 +284,7 @@ async def _deliver_sync(world, payload: dict[str, Any]) -> None:
 @pytest.mark.parametrize("scope_fields", [False, True])
 async def test_give_up_then_the_queued_sync_heals_an_app_grant(world, monkeypatch: pytest.MonkeyPatch, scope_fields: bool) -> None:
     if scope_fields:
-        monkeypatch.setenv("ACL_SCOPE_FIELDS", "true")
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     g = world.graph
     # The grant: the record moves to an app the viewer can read; its same-bytes update must carry it to the points.
     await g.update_node(world.rec, RECORDS, {"connectorId": world.conn2})
@@ -296,7 +296,7 @@ async def test_give_up_then_the_queued_sync_heals_an_app_grant(world, monkeypatc
                      "hits_new_app": await world.container_hits(world.conn2), "stamps": await world.stamps(), "sync_events": len(events)}
     heal()  # the store is healthy again
     if scope_fields:
-        monkeypatch.setenv("ACL_SCOPE_FIELDS", "true")
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     await _deliver_sync(world, events[0]["payload"])
     doc = await g.get_document(world.rec, RECORDS)
     after_sync = {"reason": doc.get("reason"), "points": await world.points(), "hits_new_app": await world.container_hits(world.conn2),

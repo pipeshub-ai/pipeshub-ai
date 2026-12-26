@@ -22,6 +22,8 @@ def _store(held: list | None = None) -> tuple[GraphTransactionStore, MagicMock, 
         replace_record_permissions=rec("write"), create_edges_if_absent=rec("write"),
         get_user_by_source_id=AsyncMock(return_value=MagicMock(id="u1", email="u1@example.com")),
         get_user_group_by_external_id=AsyncMock(return_value=MagicMock(id="g1")),
+        # the structure bookkeeping reads the connector of each node a grant touches: none of these belongs to a connector
+        get_nodes_by_field_in=AsyncMock(return_value=[]),
     )
     store = GraphTransactionStore(provider, "txn-1", explicit=True)
     store.graph_provider = provider
@@ -141,7 +143,7 @@ async def test_a_write_conflict_is_logged_by_its_type_and_code_never_its_text(mo
 
     provider = MagicMock(begin_transaction=AsyncMock(return_value="t"), rollback_transaction=AsyncMock(), commit_transaction=AsyncMock(),
                          is_write_conflict=MagicMock(return_value=True), is_transient_error=MagicMock(return_value=True),
-                         opens_explicit_transaction=MagicMock(return_value=True), lock_external_app_memberships=AsyncMock(return_value=[]))
+                         opens_explicit_transaction=MagicMock(return_value=True), get_nodes_by_field_in=AsyncMock(return_value=[]), lock_external_app_memberships=AsyncMock(return_value=[]))
     provider.logger = logging.getLogger("conflict-text-test")
     store = GraphDataStore(MagicMock(), provider)
     store.logger = provider.logger
@@ -233,7 +235,7 @@ async def test_a_grant_whose_app_lock_conflicts_every_time_fails_after_the_bound
     provider = MagicMock(begin_transaction=AsyncMock(return_value="t"), rollback_transaction=AsyncMock(), commit_transaction=AsyncMock(),
                          batch_create_edges=AsyncMock(side_effect=Conflict("write-write conflict")),
                          is_write_conflict=MagicMock(return_value=True), is_transient_error=MagicMock(return_value=True),
-                         opens_explicit_transaction=MagicMock(return_value=True), lock_external_app_memberships=AsyncMock(return_value=[]))
+                         opens_explicit_transaction=MagicMock(return_value=True), get_nodes_by_field_in=AsyncMock(return_value=[]), lock_external_app_memberships=AsyncMock(return_value=[]))
     provider.logger = logging.getLogger("app-lock-conflict-test")
     store = GraphDataStore(provider.logger, provider)
 
@@ -284,7 +286,7 @@ def _locking_provider(fail_first: bool = False) -> tuple[MagicMock, list[set[str
     provider = MagicMock(begin_transaction=AsyncMock(side_effect=lambda **_: f"t{len(seen)}"), rollback_transaction=AsyncMock(),
                          commit_transaction=AsyncMock(), batch_create_edges=AsyncMock(side_effect=write),
                          is_write_conflict=MagicMock(return_value=True), is_transient_error=MagicMock(return_value=True),
-                         opens_explicit_transaction=MagicMock(return_value=True), lock_external_app_memberships=AsyncMock(return_value=[]))
+                         opens_explicit_transaction=MagicMock(return_value=True), get_nodes_by_field_in=AsyncMock(return_value=[]), lock_external_app_memberships=AsyncMock(return_value=[]))
     provider.logger = logging.getLogger("app-lock-held-test")
     return provider, seen
 
@@ -417,7 +419,7 @@ async def test_a_team_write_run_again_keeps_what_its_first_attempt_read() -> Non
         return True
     provider = MagicMock(begin_transaction=AsyncMock(return_value="t"), rollback_transaction=AsyncMock(), commit_transaction=AsyncMock(),
                          batch_create_edges=AsyncMock(side_effect=write), is_write_conflict=MagicMock(return_value=True),
-                         is_transient_error=MagicMock(return_value=True), opens_explicit_transaction=MagicMock(return_value=True),
+                         is_transient_error=MagicMock(return_value=True), opens_explicit_transaction=MagicMock(return_value=True), get_nodes_by_field_in=AsyncMock(return_value=[]),
                          lock_external_app_memberships=AsyncMock(side_effect=[[("users", "u1", "app1")], [], []]),
                          external_memberships_kept=AsyncMock(return_value=[("users", "u1", "app1")]),
                          ensure_app_membership=AsyncMock())

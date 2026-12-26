@@ -401,7 +401,9 @@ export function ShareSidebar({
       }
 
       const names = selectedItems.map((s) => s.name).join(', ');
-      toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
+      const sharedWith = t('shareSidebar.sharedWith', { names });
+      if (adapter.sharedHint) toast.success(sharedWith, { description: adapter.sharedHint });
+      else toast.success(t('shareSidebar.accessShared'), { description: sharedWith });
 
       setSelectedItems([]);
       updateSearchQuery('');

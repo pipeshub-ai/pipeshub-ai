@@ -52,6 +52,7 @@ from helper.graph_provider_utils import (  # noqa: E402
     wait_for_sync_completion,
     wait_until_graph_condition,
 )
+from helper.source_removal import group_removed  # noqa: E402
 from helper.storage_incremental import settle_record_baseline  # noqa: E402
 from helper.web_fixtures import WebFixtures, html_page  # noqa: E402
 from pipeshub_client import PipeshubClient, PipeshubClientError  # noqa: E402  # type: ignore[import-not-found]
@@ -185,7 +186,7 @@ class TestRSSFeedLifecycle:
         )
         for guid in CHANGELOG_GUIDS:
             await _wait_gone(graph_provider, connector_id, guid)
-        assert await graph_provider.get_record_group_by_external_id(connector_id, changelog_url) is None, (
+        assert await group_removed(graph_provider, connector_id, changelog_url), (
             "TC-FEED-002: the changelog feed's group is still there after it left the settings"
         )
 

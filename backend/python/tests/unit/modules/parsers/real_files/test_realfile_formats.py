@@ -196,7 +196,7 @@ class TestPdf:
         content = make_pdf([["Invoice 1042", "Total due: 950 EUR"], ["Page two terms", "Net 30 days"]])
         parser = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger, MagicMock()))
         with patch(
-            "app.modules.parsers.pdf.pdfplumber_opencv_processor.get_llm_for_role",
+            "app.utils.llm.get_llm_for_role",
             AsyncMock(side_effect=AssertionError("a text-only PDF must not need an LLM")),
         ):
             container = (await parser.parse(content, "invoice.pdf")).block_container
@@ -230,7 +230,7 @@ class TestPdf:
         c.save()
         parser = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger, MagicMock()))
         with patch(
-            "app.modules.parsers.pdf.pdfplumber_opencv_processor.get_llm_for_role",
+            "app.utils.llm.get_llm_for_role",
             AsyncMock(side_effect=RuntimeError("no LLM in this test")),
         ):
             container = (await parser.parse(out.getvalue(), "registers.pdf")).block_container

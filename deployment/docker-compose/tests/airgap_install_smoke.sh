@@ -199,7 +199,7 @@ log "install.sh --no-pull: ready in $((SECONDS - started))s"
 app="$(compose_cmd ps -q pipeshub-ai)"
 [[ "$(docker inspect "$app" --format '{{.Config.Image}}')" == "$APP_IMAGE" ]] || die "the app does not run $APP_IMAGE"
 for want in TELEMETRY_COLLECTION_FLAG=false UPDATE_CHECK=off HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HARNESS_ENGINE_RUNS=true; do
-  docker exec "$app" printenv "${want%%=*}" | grep -qx "${want#*=}" || die "the app container does not run with $want"
+  docker exec "$app" printenv "${want%%=*}" | grep -x "${want#*=}" >/dev/null || die "the app container does not run with $want"
 done
 
 # --- 3. No route out, then a turn, a job and a PDF ------------------------------------------------------------
@@ -219,7 +219,8 @@ E2E_ADMIN_PASSWORD=$admin_password
 EOF
 seed() {
   E2E_API="http://127.0.0.1:$PORT" E2E_ADMIN_EMAIL="$admin_email" E2E_ADMIN_PASSWORD="$admin_password" \
-    E2E_LLM_KEY="$LLM_KEY" E2E_STATE="$RUN_DIR/seed.json" python3 "$E2E_DIR/seed.py" "$1" >>"$OUT/seed.log" 2>&1 \
+    E2E_LLM_KEY="$LLM_KEY" E2E_STATE="$RUN_DIR/seed.json" \
+    PIPESHUB_SETUP_TOKEN="$(grep -E '^PIPESHUB_SETUP_TOKEN=' "$WORK/.env" | cut -d= -f2-)" python3 "$E2E_DIR/seed.py" "$1" >>"$OUT/seed.log" 2>&1 \
     || die "seed.py $1 failed ($OUT/seed.log)"
 }
 seed seed

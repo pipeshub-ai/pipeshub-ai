@@ -239,7 +239,7 @@ class IndexingPipeline:
                     collection_name=collection_name,
                     filter=filter_dict,
                 )
-        self.logger.info(
+        self.logger.debug(
             "Deleted existing vector points for virtual_record_id %s in %s before re-embed",
             virtual_record_id,
             collection_name,
@@ -1676,7 +1676,7 @@ class IndexingPipeline:
                 )
 
         if not safe_virtual_record_ids:
-            self.logger.info(
+            self.logger.debug(
                 "No virtual record IDs are eligible for bulk deletion after safety checks"
             )
             return
@@ -1712,12 +1712,12 @@ class IndexingPipeline:
 
         safe_virtual_record_ids = confirmed_virtual_record_ids
         if not safe_virtual_record_ids:
-            self.logger.info(
+            self.logger.debug(
                 "No virtual record IDs survived the deletion confirmation pass"
             )
             return
 
-        self.logger.info(
+        self.logger.debug(
             f"Proceeding with bulk deletion for {len(safe_virtual_record_ids)} safe virtual record IDs"
         )
 
@@ -1777,7 +1777,7 @@ class IndexingPipeline:
                         filter=filter_dict,
                     ))
                 deleted_virtual_record_ids.extend(batch)
-                self.logger.info(f"Deleted embeddings for batch {batch_num}")
+                self.logger.debug(f"Deleted embeddings for batch {batch_num}")
 
             except Exception as e:
                 self.logger.error(f"Failed to delete embeddings for batch {batch_num}: {error_text(e)}")

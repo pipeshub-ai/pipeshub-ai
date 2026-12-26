@@ -156,6 +156,7 @@ function mongoForkBackend(): MongoForkBackend {
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
         ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
+        ...(conversation.handedOver !== undefined ? { metadata: { handedOver: conversation.handedOver } } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {
@@ -203,11 +204,14 @@ function mongoForkBackend(): MongoForkBackend {
           .lean<Array<Record<string, unknown>>>()
       ).map(
         (message): StoredMessage => ({
+          ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
+          ...partAuthorOf(message['metadata']),
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,
           foreignTurn: message['foreignTurn'] === true,
           copied: message['copied'] === true,
+          ...(message['appliedFilters'] ? { appliedFilters: message['appliedFilters'] as Record<string, unknown> } : {}),
           citations: ((message['citations'] as Array<{ citationId: Record<string, unknown> | null }>) ?? []).map((link) => ({
             citationId: String((link.citationId?.['_id'] as Types.ObjectId | undefined) ?? ''),
             data: link.citationId === null ? null : (link.citationId as unknown as ForkCitationData),
@@ -230,13 +234,18 @@ class RecordingFolders implements SandboxFolderEraser {
   }
 }
 
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
+
 describe('SS3 continue privately on a MongoDB replica set', function () {
   this.timeout(180_000);
   before(connectHarnessMongo);
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
 
-  describeSessionForkContract('MongoDB', mongoForkBackend);
+  describeSessionForkContract('MongoDB', mongoForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
 
   it('AT-1 (model history): the fork\'s first durable run is given Bob\'s turn and stubs, nothing of Alice\'s', async () => {
     const world = forkWorld(mongoForkBackend());

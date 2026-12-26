@@ -8,7 +8,7 @@ import sinon from 'sinon'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { settle } from './chat-test-harness'
-import { RUN, appConfig, delta, finalAnswer, flows, startStream, asOwnerRequest } from './streaming-flows'
+import { RUN, appConfig, delta, finalAnswer, flows, startStream, asOwnerRequest, overFailure } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -116,7 +116,7 @@ describe('chat stream parser behaviour baseline', () => {
       })
 
       it('forwards a root RUN_ERROR once, as the relay writes it, and saves its reason and code the way this route does', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         const reason = 'This conversation is too long for the selected model.'
 
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Partial'))
@@ -141,7 +141,7 @@ describe('chat stream parser behaviour baseline', () => {
       })
 
       it('a RUN_ERROR without a message saves the generic reason', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
 
         run.ai.send('RUN_ERROR', { runId: RUN, code: 7 })
         run.ai.finish()
@@ -159,7 +159,7 @@ describe('chat stream parser behaviour baseline', () => {
 
       it('keeps an approved TOOL_CALL_START on the partial answer saved when the run is abandoned, beside its other steps', async () => {
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
 
         run.ai.send('TOOL_CALL_START', { toolCallId: 'approved_1', toolCallName: 'mcp_jira_create_issue', approved: true })
         run.ai.send('TOOL_CALL_START', { toolCallId: 'call-2', toolCallName: 'search' })

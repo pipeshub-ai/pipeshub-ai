@@ -53,6 +53,16 @@ export interface ClaimOptions {
   candidateBatch: number;
   /** How far to walk before giving up for this pass. */
   maxScan: number;
+  /**
+   * The topics this claimer serves (a dispatch lane): only rows of `only`, and none of `except`. Absent: every topic.
+   * The hold-back rule is the same: an older undelivered row of the same `orderingKey` blocks, whatever its topic.
+   */
+  topics?: OutboxTopics;
+}
+
+export interface OutboxTopics {
+  only?: readonly string[];
+  except?: readonly string[];
 }
 
 export interface OutboxRepository {
@@ -65,7 +75,14 @@ export interface OutboxRepository {
    * entity is still undelivered) and marks it as taken. Null when none is.
    */
   claimNext(opts: ClaimOptions): Promise<OutboxEventRow | null>;
+  /**
+   * Takes up to `limit` due events at once, each free to go as `claimNext` decides, so at most one per `orderingKey`:
+   * they may be published in parallel. For a lane whose rows come faster than one claim per row can take them.
+   */
+  claimBatch(opts: ClaimOptions, limit: number): Promise<OutboxEventRow[]>;
   markPublished(id: string): Promise<void>;
+  /** `markPublished` of several, in one write. */
+  markPublishedMany(ids: readonly string[]): Promise<void>;
   /** Back to `pending` with a later retry time. */
   markFailed(
     id: string,
