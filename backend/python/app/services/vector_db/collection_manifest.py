@@ -153,7 +153,13 @@ class CollectionManifestStore:
         search it: a write of that model replaces the entry, any other model is refused."""
         return dict(self._kept)
 
-    async def record(self, entry: ManagedCollection, *, only_if_absent: bool = False) -> bool:
+    async def record(
+        self,
+        entry: ManagedCollection,
+        *,
+        only_if_absent: bool = False,
+        only_if_still: ManagedCollection | None = None,
+    ) -> bool:
         """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
         No-ops when the stored entry is already identical, so the steady-state
@@ -164,6 +170,10 @@ class CollectionManifestStore:
         decided the entry was missing may have read a store that failed, and replacing the entry would erase the
         embedding model it names. A stored value this release cannot read (a newer release's shape, say) counts as an
         entry: it may name the model, and ``ensure_collection``, which knows the model, is the one to replace it.
+
+        ``only_if_still`` writes only while the stored entry is exactly that one, checked in the write itself (a
+        compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
+        caller looked is never replaced: restoring a lost model must not overwrite a model a writer just recorded.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -172,8 +182,13 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
-                if existing == entry or (
-                    only_if_absent and (existing is not None or entry.name in seen.malformed or entry.name in seen.kept)
+                if (
+                    existing == entry
+                    or (
+                        only_if_absent
+                        and (existing is not None or entry.name in seen.malformed or entry.name in seen.kept)
+                    )
+                    or (only_if_still is not None and existing != only_if_still)
                 ):
                     return False
                 if existing is not None and existing.collection_type != entry.collection_type:
@@ -191,10 +206,15 @@ class CollectionManifestStore:
                         self._remember(entry.name, entry)
                         return True
                     continue
-                # Its own key holds an entry being replaced or, for adoption, a tombstone. Adoption writes only while
-                # the key still holds what it read: a writer that recorded the collection since must not be replaced.
-                if not await self._put(key, asdict(entry), only_if=seen.own_raw[entry.name] if only_if_absent else None):
-                    continue
+                # Adoption and a restore write only while the key still holds the value as read (not as this release
+                # would write it: a key stored without a field parses as the entry and would never equal its asdict()),
+                # so a writer that recorded the collection since is never replaced.
+                conditional = only_if_absent or only_if_still is not None
+                if not await self._put(key, asdict(entry), only_if=seen.own_raw[entry.name] if conditional else None):
+                    if only_if_still is not None:
+                        self._cache = None  # another process wrote the key since the read: the next read is fresh
+                        return False
+                    continue  # adoption: the next read finds the writer's entry and leaves it
                 self._remember(entry.name, entry)
                 return True
             raise RuntimeError(

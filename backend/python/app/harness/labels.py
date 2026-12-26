@@ -49,6 +49,7 @@ from app.models.citation_source import LIVE_SOURCE_KIND, is_live_record_id
 from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.fold import FoldIncompatible, fold_run
+from harness_core.memories.packet import PACKET_SLOT, gave_passages
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -757,6 +758,11 @@ class SessionSourceLedger:
                     self._principals[run] = principal
             elif event.type == MEMORY_RECALLED_EVENT:
                 if _gave_memory(event.data.get("entries")):
+                    self._memory.add(self._memory_source(run))
+            elif event.type == "loop.state_saved":
+                # The pre-run packet (memory v2 B1) gave the run passages of the person's other conversations.
+                slots = event.data.get("slots")
+                if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
                     self._memory.add(self._memory_source(run))
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
