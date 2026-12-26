@@ -151,10 +151,12 @@ for (const bin of pgBins()) {
           seed: (conversation) =>
             inOrg(conversation.orgId, async () => {
               const { orgId, ownerId } = conversation;
+              const owners = conversation.handedOver ?? [];
+              const first = owners[0]?.from ?? ownerId;
               const session = await repo().createSession({
                 orgId,
-                userId: ownerId,
-                initiator: ownerId,
+                userId: first,
+                initiator: first,
                 title: conversation.title,
                 lastActivityAt: 1,
                 status: 'Complete',
@@ -172,7 +174,9 @@ for (const bin of pgBins()) {
                   sharedWith: conversation.shares.map(([userId, accessLevel]) => ({ userId, accessLevel })),
                 });
               }
-              for (const message of conversation.messages) {
+              for (const [i, message] of conversation.messages.entries()) {
+                const at = owners.findIndex((h) => h.seq === i);
+                if (at >= 0) await repo().transferOwners(orgId, [session._id], owners[at]!.from, owners[at + 1]?.from ?? ownerId);
                 const citations = message.citations?.length
                   ? await repo().createCitations(message.citations.map((data) => ({ ...data })) as never)
                   : [];
@@ -192,6 +196,9 @@ for (const bin of pgBins()) {
                     appendError: { message: 'It failed.', errorType: 'interrupted', messageId: String(row?._id), metadata: new Map([['ranAction', true]]) },
                   });
               }
+              // Handed over after its last message.
+              const last = owners.findIndex((h) => h.seq === conversation.messages.length);
+              if (last >= 0) await repo().transferOwners(orgId, [session._id], owners[last]!.from, owners[last + 1]?.from ?? ownerId);
               return session._id;
             }),
           memoryOff: async (sessionId) => {
@@ -239,6 +246,7 @@ for (const bin of pgBins()) {
               senderId: dto.senderId ?? null,
               foreignTurn: dto.foreignTurn === true,
               copied: dto.copied === true,
+              ...(dto.appliedFilters ? { appliedFilters: dto.appliedFilters as Record<string, unknown> } : {}),
               // Read with citations, a link's `citationId` is the citation row (null when it is gone), as Mongo populates it.
               citations: ((dto.citations ?? []) as unknown as Array<{ citationId: Record<string, unknown> | null }>).map(
                 (link) => ({

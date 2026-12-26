@@ -11,11 +11,19 @@ export interface ConversationRef {
   sessionId: string;
 }
 
+/** Who put a file on a question that does not say it itself. */
+export interface FilePutBy {
+  recordId: string;
+  userId: string;
+}
+
 export interface UserTurn {
   query: string;
   appliedFilters?: Record<string, unknown>;
   chatMode: string;
   attachments: Array<Record<string, unknown>>;
+  /** Whose files a question asked again carries: they stay theirs, whoever asks it now. */
+  filesPutBy?: FilePutBy[];
   /** A collaborator sent it (SS2): recorded so history knows whose turn it is. */
   senderId?: string;
   /** The /command `query` was expanded from (SLASH1); a regenerate asks the same text again. */
@@ -24,8 +32,15 @@ export interface UserTurn {
   hostFields?: Record<string, unknown>;
 }
 
+/** A question taken back to be asked again, and whose it was. */
+export interface RetractedQuestion extends UserTurn {
+  questionId: string;
+  /** Who asked it; absent when the row names no one: the chat owner's. */
+  askedBy?: string;
+}
+
 /** The turn a regenerate took back: its question, and the messages added while it was answered, in their order. */
-export interface RetractedTurn extends UserTurn {
+export interface RetractedTurn extends RetractedQuestion {
   added: AddedMessage[];
 }
 

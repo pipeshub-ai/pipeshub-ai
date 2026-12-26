@@ -165,6 +165,7 @@ import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
+import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
@@ -180,6 +181,7 @@ import {
   BELOW_APP_KEYS,
   bucketFor,
   hasAnyFilter,
+  openSources,
   removeSelected,
   sameSelection,
   selectedIds,
@@ -209,6 +211,16 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
     ref,
     existing: true,
   };
+}
+
+/** Says that none of the picked sources can be opened. While it is on screen, a refused send needs no toast. */
+function NothingOpenLine() {
+  useEffect(() => nothingOpenLineShown(), []);
+  return (
+    <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
+      {nothingOpenText('picked')}
+    </Text>
+  );
 }
 
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
@@ -974,6 +986,8 @@ export function ChatInput({
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
+  const nothingOpen = useChatStore((s) => variant !== 'widget' && isPlainChat(s, s.activeSlotId, agentId) && picksAreClosed(s));
+  const showsNothingOpen = nothingOpen && !isActionMode;
   const canAcceptDrop = !isRegenerateMode && !isSearchMode && settings.queryMode !== 'web-search';
   const composerFilters = variant === 'widget' ? widgetFilters : settings.filters;
   const selectedKbCount = selectedIds(composerFilters).length;
@@ -986,11 +1000,12 @@ export function ChatInput({
   const mentionOnlyUnder = useMemo(() => (isProjectChat && projectScope ? projectMentionRoots(projectScope) : null), [isProjectChat, projectScope]);
   const mentionProjectFiles = isProjectChat ? (projectScope?.linkedKnowledgeBaseId ?? null) : null;
   // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
-  const mentionSourceScope = isAgentChat
+  const composerSourceScope = isAgentChat
     ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
     : isProjectChat
       ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
       : null;
+  const mentionSourceScope = useMemo(() => composerSourceScope && openSources(composerSourceScope), [composerSourceScope]);
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -2073,7 +2088,7 @@ export function ChatInput({
       setMessage('');
       const putBack = () => {
         const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
-        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => [sentText, typedSince].filter(Boolean).join('\n'));
+        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => draft.withPutBack(typedSince, sentText, sentFrom));
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);
@@ -3473,6 +3488,9 @@ export function ChatInput({
                 </Button>
               ) : null}
             </Flex>
+          ) : null}
+          {showsNothingOpen ? (
+            <NothingOpenLine />
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (

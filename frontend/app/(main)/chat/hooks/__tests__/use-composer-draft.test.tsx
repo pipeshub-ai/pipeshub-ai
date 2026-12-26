@@ -509,6 +509,16 @@ describe('useComposerDraft — a message that was just sent', () => {
       expect(box().value).toBe('refused message\ntyped since');
     });
 
+    it.each([[0, 1], [1, 0]])('files two refused texts in the order they were sent, whichever is refused first (%i, %i)', (...order) => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const texts = ['first', 'second'];
+      const from = texts.map(sendFrom);
+      type('typed since');
+      rerender(<Harness draftKey={KEY_B} slotId="s2" />);
+      for (const i of order) refuse(texts[i], from[i]);
+      expect(loadDraft(KEY_A)).toBe('first\nsecond\ntyped since');
+    });
+
     it('keeps the text while a question is being edited, and puts it back when the edit is over', () => {
       const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
       const from = sendFrom('refused message');
@@ -546,6 +556,23 @@ describe('useComposerDraft — a message that was just sent', () => {
       refuse('hello world', from);
       rerender(<Harness draftKey={KEY_A} slotId="s1" />);
       expect(box().value).toBe('hello world\nworld');
+    });
+
+    it('keeps every word when storage could not take the draft, too long or full', () => {
+      const long = 'x'.repeat(DRAFT_MAX_CHARS);
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      type('');
+      let from: ReturnType<NonNullable<typeof controls>['markSent']>;
+      act(() => void (from = controls!.markSent()));
+      type('typed since');
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      act(() => void controls!.unmarkSent(long, from));
+      expect(loadDraft(KEY_A)).not.toContain(long);
+      type('');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+
+      expect(box().value).toBe(`${long}\ntyped since`);
     });
 
     it('puts two texts refused during one edit back, once each', () => {

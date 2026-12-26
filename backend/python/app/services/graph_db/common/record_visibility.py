@@ -78,6 +78,35 @@ def cypher_searchable_record(var: str, completed_param: str = "completedStatus")
     return f"({var}.indexingStatus = ${completed_param} OR {var}.{HAS_INDEXED_COPY} = true)"
 
 
+# A queryable record: one the record query filters and counts, indexed or not. Live, real (no placeholder, no internal
+# record), in the org. Search keeps the searchable gate above; the record query never adds an indexing term, so a record
+# synced with its fields and grants counts before, and whether or not, its text is indexed.
+def cypher_queryable_record(var: str, org_param: str = "org_id") -> str:
+    """Needs ``$<org_param>``. Only the boolean true marks a placeholder or an internal record."""
+    # The flat live term: the OR form plans as a Union of one connector seek per branch, each reading the whole connector.
+    return (f"{var}.orgId = ${org_param} AND {cypher_record_visibility_flat(var, RecordVisibility.LIVE)} "
+            f"AND NOT coalesce({var}.isPlaceholder = true, false) AND NOT coalesce({var}.isInternal = true, false)")
+
+
+def aql_queryable_record(var: str, org_param: str = "org_id") -> str:
+    """Needs ``@<org_param>``."""
+    return (f"{var}.orgId == @{org_param} AND {aql_live_record(var)} "
+            f"AND {var}.isPlaceholder != true AND {var}.isInternal != true")
+
+
+def sql_queryable_record(alias: str, org_param: str) -> str:
+    """For a ``graph.nodes`` row; ``org_param`` is the caller's placeholder for the org id."""
+    return (f"{alias}.doc->>'orgId' = {org_param} AND {sql_live_record(alias)} "
+            f"AND coalesce({alias}.doc->'isPlaceholder', 'null'::jsonb) <> 'true'::jsonb "
+            f"AND coalesce({alias}.doc->'isInternal', 'null'::jsonb) <> 'true'::jsonb")
+
+
+def is_queryable_record(record: Mapping[str, object], org_id: str) -> bool:
+    """The Python form of the queryable-record predicate, for a stored document."""
+    return (record.get("orgId") == org_id and is_live_record(record)
+            and record.get("isPlaceholder") is not True and record.get("isInternal") is not True)
+
+
 def aql_record_visibility(var: str, visibility: RecordVisibility) -> str:
     """A boolean AQL expression selecting ``var`` by ``visibility``."""
     visibility = RecordVisibility(visibility)

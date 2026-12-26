@@ -4649,6 +4649,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Error shutting down parse worker pool: {error_text(e)}")
     try:
+        from app.modules.parsers.pdf.table_hybrid_flow import shutdown_shadow
+        await shutdown_shadow()
+    except Exception as e:
+        logger.error(f"Error stopping the table shadow run: {e}")
+    try:
         from app.modules.parsers.pdf.docling_processor import shutdown_docling_pool
         shutdown_docling_pool()
     except Exception as e:
@@ -4675,6 +4680,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("Accessible-records cache closed")
     except Exception as e:
         logger.error(f"Error closing accessible-records cache: {error_text(e)}")
+
+    try:
+        from app.services.permissions.wiring import stop_scope_generation_follower
+
+        await stop_scope_generation_follower()
+    except Exception as e:
+        error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:

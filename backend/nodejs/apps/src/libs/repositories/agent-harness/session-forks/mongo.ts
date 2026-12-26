@@ -5,7 +5,9 @@ import {
   type NewMessage,
   type ChatSessionDto,
 } from '../../conversation';
+import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
+import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
 import {
@@ -141,7 +143,9 @@ export function sourceMessage(
     });
   }
   const sender = senderOf(message);
+  const id = message['_id'] as StoredId;
   return {
+    ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),
     content: typeof message['content'] === 'string' ? message['content'] : '',
@@ -230,7 +234,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey conversationErrors +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey metadata conversationErrors +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -258,12 +262,14 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       .lean<Json[]>();
     return {
       participants: sessionParticipantsOf(session),
+      ...(takenOver(session) ? { takenOver: true as const } : {}),
       sessionType: isAgent ? 'agent' : 'chat',
       agentKey: isAgent ? (session.agentKey ?? null) : null,
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: messages.map((message) =>
+      messages: (await withTheirOwners(messages, scope.orgId)).map((message) =>
+        // Read raw, it holds everyone's failures.
         sourceMessage(message, session.conversationErrors),
       ),
     };

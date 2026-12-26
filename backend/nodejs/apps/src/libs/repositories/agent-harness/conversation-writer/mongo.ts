@@ -1,3 +1,4 @@
+import { writerOf } from '../../conversation/chat-files';
 import { asMongoTx } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { ClientSession, Types } from 'mongoose';
@@ -103,6 +104,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
+      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
       _id: messageId,
       ...(turn.senderId !== undefined
         ? { senderId: new Types.ObjectId(turn.senderId) }
@@ -138,7 +140,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       asMongoTx(txHandle),
     );
     return found != null && isAnswerRow(found.messageType)
-      ? withAsker(ref, found, asMongoTx(txHandle))
+      ? withAsker(found)
       : null;
   }
 
@@ -151,7 +153,12 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
     if (!Types.ObjectId.isValid(answerId)) return null;
     const tail = (await getMessages(
       ref.sessionId,
-      { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, sort: -1 },
+      {
+        orgId: ref.orgId,
+        limit: REGENERATE_TAIL_MESSAGES,
+        sort: -1,
+        withSenders: true,
+      },
       tx,
     )) as Array<IMessage & { _id: Types.ObjectId | string; seq: number }>;
     const answerAt = tail.findIndex((m) => isAnswerRow(m.messageType));
@@ -160,6 +167,15 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       .slice(answerAt + 1)
       .find((m) => m.messageType === 'user_query');
     if (question === undefined) return null;
+    // Read before the row goes: the question is written again below everything, as a new row of whoever asks now.
+    const filesPutBy = question.attachments?.length
+      ? await getConversationRepository().whoPutQuestionFiles(
+          ref.orgId,
+          ref.sessionId,
+          String(question._id),
+          tx,
+        )
+      : undefined;
     // The tail is newest first, so every row from the question on is in it.
     await getConversationRepository().deleteMessages(
       tail.filter((m) => m.seq >= question.seq).map((m) => String(m._id)),
@@ -167,7 +183,10 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: String(question._id),
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {
@@ -181,6 +200,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       attachments: (question.attachments ?? []) as unknown as Array<
         Record<string, unknown>
       >,
+      ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
       added: addedMessages(tail[answerAt]?.parts),
     };

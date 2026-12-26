@@ -129,7 +129,9 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
             " AND granted.connectorId == @connectorId"
         )
         assert query.count(seed_filter) == 4
-        assert re.search(rf"FOR record IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        assert re.search(rf"FOR record, kh_we IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        # the walk stops where the check could not climb back up, and returns only nodes under a hierarchy parent
+        assert "PRUNE " in query and "kh_we != null AND (" in query and "FILTER kh_we == null OR" in query
 
 
 @pytest.mark.asyncio

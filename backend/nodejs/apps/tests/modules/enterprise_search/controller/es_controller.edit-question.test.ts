@@ -6,6 +6,8 @@ import * as searchUtils from '../../../../src/modules/enterprise_search/utils/ut
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
+import * as askedAgain from '../../../../src/modules/enterprise_search/utils/question-asked-again'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { turnDeps } from '../helpers/turn-deps'
 import { settle } from './chat-test-harness'
@@ -52,6 +54,8 @@ function editFlow(options: {
   question?: string
   /** Files stored with the question. */
   storedFiles?: Array<typeof FILE_A>
+  /** Who put them there, where that is noted. */
+  storedPutBy?: Array<{ recordId: string; userId: string }>
   /** Files the request sends; omitted sends none. */
   files?: Array<typeof FILE_A>
   /** A card turn the chat went through before the last question. */
@@ -62,6 +66,8 @@ function editFlow(options: {
   answersSentTwice?: boolean | string
   /** A message added while the reply that asked the card was written. */
   addedBeforeCard?: string
+  /** Whose the chat was until it was handed to the one who asks now. */
+  handedOverFrom?: string
   /** The row asked again is an earlier failure, which a run that is ended writes over. */
   failed?: boolean
 }): Flow {
@@ -100,7 +106,7 @@ function editFlow(options: {
       }
       const turn = options.turn ?? 'plain'
       if (turn !== 'card-without-question') {
-        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [] } as never)
+        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], filesPutBy: options.storedPutBy } as never)
       }
       if (turn !== 'plain') {
         // The card sits on the reply itself, or in a `tool_call` row of its own.
@@ -138,6 +144,10 @@ function editFlow(options: {
       if (options.unansweredQuestion) {
         store.addMessage(session, { messageType: 'user_query', content: options.unansweredQuestion })
       }
+      if (options.handedOverFrom)
+        sinon.stub(handOvers, 'handedOverChats').resolves(
+          new Map([[String(session._id), { ownerId: String(OWNER), handedOver: [{ from: options.handedOverFrom, seq: session.get('nextSeq') as number }] }]]),
+        )
       store.writes.length = 0
       return {
         params: { conversationId: String(session._id), messageId: String(bot._id) },
@@ -160,6 +170,8 @@ const lastQuestion = (run: Awaited<ReturnType<typeof startStream>>) =>
 
 const filesOf = (row: Record<string, unknown> | undefined): string[] =>
   ((row?.attachments as Array<{ recordId: string }> | undefined) ?? []).map((file) => file.recordId)
+const lastQuestionPutBy = (run: Awaited<ReturnType<typeof startStream>>): unknown =>
+  run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.filesPutBy
 const lastQuestionFiles = (run: Awaited<ReturnType<typeof startStream>>) =>
   filesOf(run.messages().filter((m) => m.messageType === 'user_query').at(-1))
 const sentFiles = (run: Awaited<ReturnType<typeof startStream>>) =>
@@ -712,6 +724,8 @@ describe('es_controller editing the last question', () => {
 
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-b'])
       expect(lastQuestion(run)).to.equal('What changed in v2?')
+      expect(lastQuestionPutBy(run), 'the editor put it there').to.deep.equal([{ recordId: 'rec-b', userId: String(OWNER) }])
+      expect(run.res.body, 'and the page is not told').to.not.include('filesPutBy')
     })
 
     it('adds a file next to the stored ones', async () => {
@@ -1064,16 +1078,99 @@ describe('es_controller editing the last question', () => {
 
     it('puts the question, files and title back when the new answer cannot be saved', async () => {
       sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
-      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] })
+      const storedPutBy = [{ recordId: 'rec-a', userId: 'someone-else' }]
+      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B], storedPutBy })
 
       run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
+      expect(lastQuestionPutBy(run), 'as they had been put').to.deep.equal(storedPutBy)
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       // The error saved after it must not carry the edited title either.
       expect(writtenTitles()).to.deep.equal([])
+    })
+
+    describe('in a chat that was handed over', () => {
+      const BOB = 'b0b0b0b0b0b0b0b0b0b0b0b0'
+      const lastRow = (run: Awaited<ReturnType<typeof startStream>>, type: string) => {
+        const row = run.messages().filter((m) => m.messageType === type).at(-1)
+        const id = (v: unknown): string | null => (v == null ? null : (v as { toString(): string }).toString())
+        return { content: row?.content, author: id(row?.authorUserId), asker: id(row?.requestedBy) }
+      }
+
+      /** The earlier owner's files that whoever asks now can open. */
+      const canOpen = (...files: Array<typeof FILE_A>) => {
+        const real = askedAgain.questionAskedAgain
+        sinon.stub(askedAgain, 'questionAskedAgain').callsFake(async (...args) => {
+          const asked = await real(...args)
+          return asked && { ...asked, attachments: files }
+        })
+      }
+
+      it("stores the new words as those of whoever wrote them, and the earlier owner's file as theirs", async () => {
+        canOpen(FILE_A)
+        const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], handedOverFrom: BOB })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: 'What changed in v2?', author: String(OWNER), asker: null })
+        expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-a', userId: BOB, assumed: true }])
+        expect(lastRow(run, 'bot_response')).to.deep.equal({ content: 'Two things.', author: null, asker: String(OWNER) })
+      })
+
+      for (const saved of [true, false]) {
+        it(`${saved ? 'stores' : 'puts back'} the files of a question it takes over${saved ? ' as it is asked: without one its editor cannot open' : ', the closed one too, when the new answer cannot be saved'}`, async () => {
+          canOpen(FILE_B)
+          if (!saved) sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
+          const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A, FILE_B], handedOverFrom: BOB })
+          expect(sentFiles(run)).to.deep.equal(['rec-b'])
+          run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+          await end(run)
+
+          expect(lastQuestionFiles(run)).to.deep.equal(saved ? ['rec-b'] : ['rec-a', 'rec-b'])
+          if (saved) expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-b', userId: BOB, assumed: true }])
+        })
+      }
+
+      it('leaves a question asked again without new words as it was, and gives the answer to whoever asked', async () => {
+        const run = await start({ handedOverFrom: BOB })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
+        expect(lastRow(run, 'bot_response').asker).to.equal(String(OWNER))
+      })
+
+      for (const [how, type, payload] of [
+        ['fails part way', 'RUN_ERROR', { runId: RUN, message: 'The AI model is not responding right now.', code: 'stream_error' }],
+        ['ends in an error answer', 'RUN_FINISHED', { runId: RUN, result: FAILURE }],
+      ] as const)
+        for (const edit of [undefined, 'What changed in v2?'])
+          it(`leaves the answer, whose the question is and its files when ${edit ? 'an edit' : 'a regenerate'} of the next owner's ${how}`, async () => {
+            canOpen(FILE_B)
+            const storedPutBy = [{ recordId: 'rec-a', userId: BOB }]
+            const run = await start({ edit, storedFiles: [FILE_A], ...(edit && { files: [FILE_B] }), storedPutBy, handedOverFrom: BOB })
+            run.ai.send(type, payload)
+            await end(run)
+
+            expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
+            expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
+            expect(lastQuestionPutBy(run)).to.deep.equal(storedPutBy)
+            expect(lastRow(run, 'bot_response')).to.deep.equal({ content: 'An older answer.', author: null, asker: null })
+            expect(run.messages().filter((m) => m.messageType === 'error')).to.deep.equal([])
+            expect(String(run.conversation().failedRunBy)).to.equal(String(OWNER))
+          })
+
+      it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
+        sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
+        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB })
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
+      })
     })
 
     it('puts the question back and keeps the card rows when the new answer of a card turn cannot be saved', async () => {

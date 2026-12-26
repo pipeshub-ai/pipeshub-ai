@@ -1,3 +1,4 @@
+import { writerOf } from '../../conversation/chat-files';
 import {
   getConversationRepository,
   type HarnessSessionRow,
@@ -85,6 +86,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
+      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),
     };
     const known = accounted ?? (await lockAccounted(ref, tx));
@@ -115,7 +117,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
     );
     return found != null && isAnswerRow(found.messageType)
-      ? withAsker(ref, found, tx)
+      ? withAsker(found)
       : null;
   }
 
@@ -129,7 +131,12 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     const tail = (
       await repo.listMessages(
         ref.sessionId,
-        { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, order: 'desc' },
+        {
+          orgId: ref.orgId,
+          limit: REGENERATE_TAIL_MESSAGES,
+          order: 'desc',
+          withSenders: true,
+        },
         tx,
       )
     ).map((row) => row.dto);
@@ -139,6 +146,15 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       .slice(answerAt + 1)
       .find((m) => m.messageType === 'user_query');
     if (question === undefined) return null;
+    // Read before the row goes: the question is written again below everything, as a new row of whoever asks now.
+    const filesPutBy = question.attachments?.length
+      ? await repo.whoPutQuestionFiles(
+          ref.orgId,
+          ref.sessionId,
+          question._id,
+          tx,
+        )
+      : undefined;
     // The tail is newest first, so every row from the question on is in it.
     await repo.deleteMessages(
       tail.filter((m) => m.seq >= question.seq).map((m) => m._id),
@@ -146,7 +162,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: question._id,
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {
@@ -160,6 +179,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       attachments: (question.attachments ?? []) as unknown as Array<
         Record<string, unknown>
       >,
+      ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
       added: addedMessages(tail[answerAt].parts),
     };

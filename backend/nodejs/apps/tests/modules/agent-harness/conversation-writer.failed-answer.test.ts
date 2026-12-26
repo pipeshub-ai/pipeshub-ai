@@ -43,7 +43,7 @@ const row = (n: number, messageType: 'bot_response' | 'error', content: string):
 });
 
 /** The chat's rows, held as the repository would hold them; the writer reads and deletes through it. */
-const chat = (rows: Row[]): Row[] => {
+const chat = (rows: Row[], putBy: Array<{ recordId: string; userId: string }> = []): Row[] => {
   const held = [...rows];
   const repository = {
     findLive: async () => null,
@@ -54,6 +54,8 @@ const chat = (rows: Row[]): Row[] => {
       mine.sort((a, b) => (q.order === 'desc' ? b.seq - a.seq : a.seq - b.seq));
       return mine.slice(0, q.limit ?? mine.length).map((dto) => ({ dto }));
     },
+    whoPutQuestionFiles: async (orgId: string, sessionId: string, messageId: string) =>
+      orgId === ORG && sessionId === SESSION && held.some((r) => r._id === messageId) ? putBy : [],
     deleteMessages: async (ids: string[]) => {
       const before = held.length;
       held.splice(0, held.length, ...held.filter((r) => !ids.includes(r._id)));
@@ -87,6 +89,23 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     const asked = await writer.retractLastAnswer(ref, id(4), TX);
     expect(asked).to.deep.include({ query: 'And for contractors?', chatMode: 'quick' });
     expect(held.map((r) => r.content)).to.deep.equal(['What is the leave policy?', 'Twenty-five days.']);
+    expect(asked, 'no files, nothing to say of them').to.not.have.property('filesPutBy');
+  });
+
+  it('the question asked again says whose files it carries, read before its row goes', async () => {
+    const putBy = [{ recordId: 'file-1', userId: id(77) }];
+    chat([{ ...question(1, 'What does it say?'), attachments: [{ recordId: 'file-1' }] }, row(2, 'error', FAILED)], putBy);
+    const asked = await writer.retractLastAnswer(ref, id(2), TX);
+    expect(asked).to.deep.include({ attachments: [{ recordId: 'file-1' }], filesPutBy: putBy });
+  });
+
+  it('the question asked again says which one it is and who asked it, by any name its row gives', async () => {
+    for (const by of ['senderId', 'authorUserId', 'requestedBy'] as const) {
+      chat([{ ...question(1, 'What does it say?'), [by]: id(77) }, row(2, 'bot_response', 'This.')]);
+      expect(await writer.retractLastAnswer(ref, id(2), TX)).to.deep.include({ questionId: id(1), askedBy: id(77) });
+    }
+    chat([question(1, 'What does it say?'), row(2, 'bot_response', 'This.')]);
+    expect(await writer.retractLastAnswer(ref, id(2), TX)).to.not.have.property('askedBy');
   });
 
   it('a failure a later answer followed is not the last answer: nothing is taken back', async () => {

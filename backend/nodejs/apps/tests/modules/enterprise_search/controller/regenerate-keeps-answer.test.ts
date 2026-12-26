@@ -291,6 +291,17 @@ describe('a regenerate that fails keeps the stored answer', () => {
     })
   }
 
+  for (const [whose, ranBy] of [["the owner's", OWNER], ["another person's", String(new Types.ObjectId())]] as const)
+    it(`${whose} failed try that acted is still known once the chat's list of failures has dropped it`, async () => {
+      const w = world(false)
+      await replaceMessageWithError(w.status() as never, w.botId, 'It failed.', null, 'auth_error', undefined, undefined, { requestedBy: new Types.ObjectId(ranBy), ranAction: () => true })
+      expect(w.row().metadata).to.deep.include({ ranAction: 'yes' })
+      w.store.session(String(w.session._id))!.set('conversationErrors', [])
+
+      const again = await w.regenerate()
+      expect(String(again.eventsOf('RUN_ERROR')[0]?.data.message)).to.contain('ran an action')
+    })
+
   it("another person's failed try that acted is kept without its reason, which the owner is not to read", async () => {
     const w = world(false)
     const other = new Types.ObjectId()

@@ -20,6 +20,8 @@ const FILTER_ITEM = [
   'extension',
   'mimeType',
   'mentioned',
+  'picked',
+  'redacted',
 ] as const;
 const FILTER_KEYS = [
   'apps',
@@ -76,7 +78,7 @@ export const shapeMessageMetadata = (v: unknown): Obj | null =>
       'aiTransactionId',
       // A turn of another member copied into a fork: who said it, for the memory parts registry only.
       'partAuthorId',
-      // An answer copied from another chat: whether it ran an action there.
+      // An answer copied from another chat: whether it ran an action there. Or one a failed new try of acted.
       'ranAction',
     ]),
   ) ?? null;
@@ -111,6 +113,10 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {
@@ -133,7 +139,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
 }
 
 export const shapeReference = (r: unknown): Obj =>
-  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata']);
+  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata', 'redacted']);
 
 export const shapeTool = (t: unknown): Obj =>
   pick(t, ['toolName', 'toolResult']);

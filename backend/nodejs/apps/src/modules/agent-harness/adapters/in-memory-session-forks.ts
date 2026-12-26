@@ -30,6 +30,8 @@ export interface InMemoryConversation {
   durable?: boolean;
   /** The person turned memory off for it; absent: on. */
   memoryOff?: true;
+  /** It was somebody else's before its owner's. */
+  takenOver?: true;
   deleted: boolean;
   messages: InMemoryMessage[];
 }
@@ -118,25 +120,31 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
     return Promise.resolve(
       structuredClone({
         participants: conversation.participants,
+        ...(conversation.takenOver === true
+          ? { takenOver: true as const }
+          : {}),
         sessionType: conversation.sessionType,
         agentKey: conversation.agentKey,
         title: conversation.title,
         modelInfo: conversation.modelInfo,
         durable: conversation.durable === true,
-        messages: conversation.messages.map((message): ForkSourceMessage => ({
-          messageType: message.messageType,
-          senderId: message.senderId,
-          content: message.content,
-          citations: message.citations.flatMap((link) => {
-            const data = this.citations.get(link.citationId);
-            if (data === undefined) return [];
-            const { citationId: _id, ...use } = link;
-            return [{ ...use, data }];
+        messages: conversation.messages.map(
+          (message, at): ForkSourceMessage => ({
+            id: `${scope.sessionId}:${String(at)}`,
+            messageType: message.messageType,
+            senderId: message.senderId,
+            content: message.content,
+            citations: message.citations.flatMap((link) => {
+              const data = this.citations.get(link.citationId);
+              if (data === undefined) return [];
+              const { citationId: _id, ...use } = link;
+              return [{ ...use, data }];
+            }),
+            fields: message.fields,
+            label: message.label ?? null,
+            ...(message.stored !== undefined && { stored: message.stored }),
           }),
-          fields: message.fields,
-          label: message.label ?? null,
-          ...(message.stored !== undefined && { stored: message.stored }),
-        })),
+        ),
       }),
     );
   }

@@ -20,7 +20,10 @@ export interface StoredAnswer {
   askedBy?: string;
   /** A failed try to generate it again, which left it as it was, carried out an action (`withFailedTries`). */
   actedSince?: boolean;
-  /** Of an answer copied from another chat: what that chat knew of its actions (`withToldAction`). */
+  /**
+   * Of an answer copied from another chat: what that chat knew of its actions (`withToldAction`). Else `yes` when a
+   * failed try to generate it again acted (`markAnswerActed`).
+   */
   metadata?: { ranAction?: ToldAction } | null;
 }
 
@@ -29,7 +32,7 @@ export type ToldAction = 'yes' | 'unknown';
 
 /**
  * In the metadata of a chat's stored failure: the try to generate its message again carried out an action first. In
- * that of a copied answer: a `ToldAction`.
+ * that of an answer: a `ToldAction`.
  */
 export const RAN_ACTION = 'ranAction';
 

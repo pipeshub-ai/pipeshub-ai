@@ -186,6 +186,13 @@ describe('compare.controller', () => {
     expect(remove.called).to.equal(true);
   });
 
+  it('refuses a branch of a temporary chat, which would outlive it', async () => {
+    (repo.findOwned as sinon.SinonStub).resolves(parent({ isTemporary: true } as never));
+    const out = await call(createCompareBranchHandler(), { conversationId: PARENT }, { userMessageId: MSG });
+    expect(out.error?.statusCode).to.equal(400);
+    expect((fork.createCompareBranch as sinon.SinonStub).called).to.equal(false);
+  });
+
   it('drops a raced extra branch and reports the collision', async () => {
     (repo.listBranches as sinon.SinonStub)
       .onFirstCall()
@@ -396,6 +403,66 @@ describe('compare.controller', () => {
         if (goes) expect(out.status, label).to.equal(200);
         else expect(out.error, label).to.include({ statusCode: 400, message: LOST });
       }
+    });
+
+    const OTHER = '111111111111111111111111';
+    const discarded = () => (repo.discardBranches as sinon.SinonStub).args.flatMap(([, , ids]) => ids as string[]);
+    const heldAs = async (_scope: unknown, id: string) => ({ sessionId: id, runId: 'r', previousStatus: CONVERSATION_STATUS.COMPLETE });
+
+    it('is seen when it acted right before the choice held it', async () => {
+      (repo.listBranches as sinon.SinonStub).resolves([branch()]);
+      rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({})] });
+      repo.reserveRun!.callsFake(async (scope: unknown, id: string) => {
+        rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({ parts: ACTED })] });
+        return heldAs(scope, id);
+      });
+      expect((await choose('primary')).error?.statusCode).to.equal(400);
+      expect(discarded()).to.deep.equal([]);
+      expect(repo.releaseRun!.callCount).to.equal(1);
+    });
+
+    it('is not removed while it is still being written', async () => {
+      (repo.listBranches as sinon.SinonStub).resolves([branch()]);
+      rowsAre({ [PARENT]: [answer({})], [BRANCH]: [] });
+      repo.reserveRun!.rejects(new ConflictError('already running'));
+      const out = await choose('primary');
+      expect(out.error?.statusCode).to.equal(409);
+      expect(out.error?.message).to.include('still being answered');
+      expect(discarded()).to.deep.equal([]);
+    });
+
+    it('is not removed as another answer to the same question', async () => {
+      (repo.listBranches as sinon.SinonStub).resolves([branch(), branch({ _id: OTHER })]);
+      repo.reserveRun!.callsFake(heldAs);
+      rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({})], [OTHER]: [answer({ parts: ACTED })] });
+      expect((await choose(BRANCH)).error?.statusCode).to.equal(400);
+      expect(discarded()).to.deep.equal([]);
+      rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({})], [OTHER]: [answer({})] });
+      expect((await choose(BRANCH)).status).to.equal(200);
+      expect(discarded()).to.have.members([BRANCH, OTHER]);
+    });
+
+    for (const choice of [BRANCH, 'primary'])
+      it(`stays, and does not stand in the way, when it is of an earlier question (${choice === BRANCH ? 'the other answer' : 'primary'} is kept)`, async () => {
+        const earlier = branch({ _id: OTHER, compareFromMessageId: 'ffffffffffffffffffffffff', metadata: { compareFromSeq: 1 } } as never);
+        (repo.listBranches as sinon.SinonStub).resolves([earlier, branch()]);
+        repo.reserveRun!.callsFake(heldAs);
+        rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({})], [OTHER]: [answer({ parts: ACTED })] });
+        expect((await choose(choice)).status).to.equal(200);
+        expect(discarded()).to.deep.equal([BRANCH]);
+        // One that did nothing goes.
+        repo.discardBranches!.resetHistory();
+        rowsAre({});
+        expect((await choose(choice)).status).to.equal(200);
+        expect(discarded()).to.have.members([OTHER, BRANCH]);
+      });
+
+    it('leaves the chat in the state of the answer it keeps, not in that of the hold', async () => {
+      (repo.listBranches as sinon.SinonStub).resolves([branch({ status: CONVERSATION_STATUS.INPROGRESS })]);
+      repo.reserveRun!.callsFake(heldAs);
+      rowsAre({ [PARENT]: [answer({})], [BRANCH]: [answer({})] });
+      expect((await choose(BRANCH)).status).to.equal(200);
+      expect(repo.recordRunState!.firstCall.args[1]).to.include({ status: CONVERSATION_STATUS.COMPLETE });
     });
 
     it('is told by the journal of the run that wrote it, in its own organization, and refused when that cannot be read', async () => {

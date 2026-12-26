@@ -47,12 +47,15 @@ import { detachAgentFromSlackBots } from '../../configuration_manager/controller
 import {
   getConversationRepository,
   type ChatSessionDto,
+  type MessageDto,
   type ConversationListPart,
   type EditionRowFilter,
   type EditionSessionFilter,
   type ConversationRepository,
+  type QuestionWriter,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
+import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
 import {
   getSemanticSearchRepository,
@@ -98,6 +101,7 @@ import {
   AiSearchResponse,
   IAgentConversation,
   IAIResponse,
+  FilePutBy,
   IChatAttachmentRef,
   IChatSessionDocument,
   IMessage,
@@ -195,6 +199,7 @@ import {
   ConversationExtensions,
   conversationExtensions,
   type ProjectPlacement,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
@@ -262,6 +267,7 @@ import {
   userFacingChatError,
 } from '../utils/chat-error-messages';
 import {
+  compareAskerOf,
   copyArtifactsForFork,
   copySessionUpToMessage,
   redactMarkedCitationRows,
@@ -271,6 +277,8 @@ import {
   resolveForks,
   resolveForkProjectId,
 } from '../utils/fork-conversation';
+import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
+import { questionAskedAgain } from '../utils/question-asked-again';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
@@ -1801,6 +1809,7 @@ export const getConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: session.initiator ?? '',
+        earlierOwnerIds: earlierFileOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -1885,7 +1894,7 @@ export const getConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 
@@ -3256,12 +3265,36 @@ async function regenerateAnswersInternal(
       Array.isArray(editBody.attachments)
         ? uniqueAttachmentFiles(editBody.attachments as IChatAttachmentRef[])
         : undefined;
+    // Another person's question, as whoever asks now may take it; undefined: asked as stored.
+    const asked = await questionAskedAgain(
+      { userId: String(userId), orgId: String(orgId) },
+      validationResult.conversation as unknown as ChatSessionDto,
+      shownQuestion as unknown as MessageDto,
+      (req.body as { filters?: Record<string, unknown> }).filters ?? {},
+      {
+        identity: callerIdentityOf(req),
+        ownWords: requestedQuery !== '' || replacementAnswers !== undefined,
+      },
+    );
+    if (asked !== undefined) {
+      req.body = {
+        ...(req.body as object),
+        ...(asked.dates && {
+          ...Object.fromEntries(TURN_DATE_KEYS.map((key) => [key, undefined])),
+          ...asked.dates,
+        }),
+        filters: asked.filters,
+      };
+    }
+    const shownText = asked?.query ?? shownQuestion.content;
+    const shownFiles =
+      (asked?.attachments as unknown as IChatAttachmentRef[] | undefined) ??
+      shownQuestion.attachments;
     const textChanged =
-      Boolean(requestedQuery) &&
-      requestedQuery !== shownQuestion.content.trim();
+      Boolean(requestedQuery) && requestedQuery !== shownText.trim();
     const attachmentsChanged =
       requestedAttachments !== undefined &&
-      !sameAttachmentFiles(requestedAttachments, shownQuestion.attachments);
+      !sameAttachmentFiles(requestedAttachments, shownFiles);
     // An unchanged edit is a plain regenerate; only a real change rewrites the stored question.
     const isEdit = textChanged || attachmentsChanged;
     if (isEdit && replacementAnswers) {
@@ -3279,16 +3312,22 @@ async function regenerateAnswersInternal(
         'Can only edit the last question in the conversation',
       );
     }
-    const editedQuery = isEdit ? requestedQuery || shownQuestion.content : null;
+    const editedQuery = isEdit ? requestedQuery || shownText : null;
     // A card turn is asked again from its first question, edited or not: redoing only the reply to
     // the stored answers would keep the old card and its answers, with no way to choose again.
     // Changed answers (`replacementAnswers`) redo the reply to the card instead, so they keep the turn.
     const turnQuery =
-      editedQuery ??
-      (cardEdit && !replacementAnswers ? shownQuestion.content : null);
+      editedQuery ?? (cardEdit && !replacementAnswers ? shownText : null);
+    // Another person's question becomes the editor's with the files it is asked with, not with one they can't open.
+    const filesLeftOut =
+      isEdit &&
+      asked !== undefined &&
+      !sameAttachmentFiles(shownFiles ?? [], shownQuestion.attachments);
     const editedAttachments = attachmentsChanged
       ? requestedAttachments
-      : undefined;
+      : filesLeftOut
+        ? (shownFiles ?? [])
+        : undefined;
     const staleAskToolCallIds = validationResult.staleAskToolCallIds;
     // Set only once the request is accepted: an error that reaches the catch below with a
     // conversation in hand replaces the stored answer, which a refused edit must not do.
@@ -3314,8 +3353,19 @@ async function regenerateAnswersInternal(
     // The history is what came before the question being answered again; the turn itself (its
     // question, its answer and any `tool_call` rows beside them) is left out by position.
     // A card turn asked again starts from its first question, so its card rows are not history.
-    const askedQuestion =
+    const storedQuestion =
       turnQuery !== null && cardEdit ? shownQuestion : userQuery;
+    const askedQuestion: TurnRow =
+      asked === undefined
+        ? storedQuestion
+        : {
+            ...storedQuestion,
+            content: replacementAnswers ?? asked.query,
+            attachments: shownFiles,
+            appliedFilters: asked.appliedFilters,
+            // What it replies to, and refers to, was its author's pick.
+            ...{ replyTo: undefined, referenceData: undefined },
+          };
     const regenHistory = await deps.feed.historyBefore(
       existingConversation._id,
       askedQuestion.seq,
@@ -3412,14 +3462,34 @@ async function regenerateAnswersInternal(
       turnQuery !== null && cardEdit ? cardEdit.intermediateIds : [];
     const originalTitle = existingConversation.title;
     let editedQuestionSaved = false;
+    let filesBeforeEdit: FilePutBy[] = [];
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
+    // The new words are whoever asks now's, with the picks this turn asks with; a question put back is whose it was.
+    const asksNow: QuestionWriter = {
+      userId: String(userId),
+      appliedFilters: (asked ?? shownQuestion).appliedFilters,
+    };
+    const askedBefore = (row: TurnRow): QuestionWriter => ({
+      userId:
+        compareAskerOf(row, String(existingConversation?.userId)) ??
+        String(userId),
+      appliedFilters: row.appliedFilters,
+      referenceData: row.referenceData,
+    });
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
       if (!editedQuery) {
         turnAnswered = true;
         return;
+      }
+      if (editedAttachments) {
+        filesBeforeEdit = await getConversationRepository().whoPutQuestionFiles(
+          String(existingConversation.orgId),
+          String(existingConversation._id),
+          shownQuestion._id,
+        );
       }
       const editedRow = await updateUserQueryContent(
         shownQuestion._id,
@@ -3427,7 +3497,11 @@ async function regenerateAnswersInternal(
         existingConversation._id,
         existingConversation.orgId,
         session,
-        editedAttachments,
+        editedAttachments && {
+          attachments: editedAttachments,
+          putBy: String(userId),
+        },
+        asksNow,
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3453,6 +3527,8 @@ async function regenerateAnswersInternal(
             existingConversation._id,
             existingConversation.orgId,
             session,
+            undefined,
+            askedBefore(userQuery),
           );
         } catch (err: unknown) {
           logger.error('Failed to put the original answers back', {
@@ -3472,7 +3548,11 @@ async function regenerateAnswersInternal(
           existingConversation._id,
           existingConversation.orgId,
           session,
-          editedAttachments ? (shownQuestion.attachments ?? []) : undefined,
+          editedAttachments && {
+            attachments: shownQuestion.attachments ?? [],
+            putBy: filesBeforeEdit,
+          },
+          askedBefore(shownQuestion),
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {
@@ -3519,8 +3599,11 @@ async function regenerateAnswersInternal(
       content: string;
       command?: IMessage['command'];
     }): string =>
-      (keepsTypedOnly(question.command) ? regenerateQuery(res) : undefined) ??
-      question.content;
+      asked !== undefined && asked.query !== shownQuestion.content
+        ? asked.query
+        : ((keepsTypedOnly(question.command)
+            ? regenerateQuery(res)
+            : undefined) ?? question.content);
 
     // Prepare AI payload
     const aiPayload: Record<string, unknown> = {
@@ -3536,7 +3619,9 @@ async function regenerateAnswersInternal(
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:
         editedAttachments ??
-        (turnQuery !== null ? shownQuestion : userQuery).attachments ??
+        (turnQuery !== null || asked !== undefined
+          ? shownFiles
+          : userQuery.attachments) ??
         [],
       // New fields for multi-model support
       modelKey: req.body.modelKey || null,
@@ -3759,6 +3844,8 @@ async function regenerateAnswersInternal(
               existingConversation._id,
               existingConversation.orgId,
               session,
+              undefined,
+              asksNow,
             );
             if (!answersRow) {
               throw new InternalServerError(
@@ -5051,7 +5138,7 @@ export const listAllArchivesConversation =
         storedMessages,
       );
       const messagesBySession = new Map<string, any[]>();
-      for (const message of allMessages) {
+      for (const message of viewWriters(allMessages, String(userId))) {
         const key = message.sessionId;
         const bucket = messagesBySession.get(key);
         if (bucket) {
@@ -5382,7 +5469,13 @@ export const search =
 
       // An agent searching on a user's behalf sends false: its searches are not
       // the user's history, and saving one stores a citation for every hit.
-      if (body.saveHistory === false) {
+      // Not saved by design: an answer with no searchResults that storage left incomplete (records matched by name
+      // only). A saved copy keeps neither the flag nor the name-only matches, so it would read back as a search that
+      // matched nothing, and a faithful copy would be a snapshot of an outage that is stale when read.
+      const storageLeftNothing =
+        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown }).storageIncomplete === true &&
+        !aiResponse.data.searchResults?.length;
+      if (body.saveHistory === false || storageLeftNothing) {
         res.status(HTTP_STATUS.OK).json({
           searchResponse: buildSearchResponseForClient(
             aiResponse.data as AiSearchResponse & Record<string, unknown>,
@@ -7405,6 +7498,7 @@ export const getAgentConversationById =
         appConfig,
         conversationId: sessionId,
         ownerId: initiatorId,
+        earlierOwnerIds: earlierFileOwnersOf(session),
         viewerId: String(userId),
         orgId: String(orgId),
         page,
@@ -7495,7 +7589,7 @@ export const getAgentConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 
