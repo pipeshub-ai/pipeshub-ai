@@ -187,6 +187,8 @@ class FakeRecordsDb:
         self.user_groups: list[tuple[Any, list[Any]]] = []
         self.deleted_groups: list[str] = []
         self.withdrawn_users: list[Any] = []
+        # Whether each withdrawal also took the users' own grants (``drop_grants``), in call order.
+        self.withdrawals_dropping_grants: list[bool] = []
         self.deleted: list[str] = []
         self.content_updates: list[Any] = []
         self.permission_updates: list[tuple[Any, list[Any]]] = []
@@ -262,6 +264,7 @@ class FakeRecordsDb:
 
     async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
         self.withdrawn_users.extend(users)
+        self.withdrawals_dropping_grants.append(drop_grants)
 
     async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         self.user_groups.extend(groups)

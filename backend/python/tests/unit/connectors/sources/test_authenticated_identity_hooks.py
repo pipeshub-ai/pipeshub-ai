@@ -1463,6 +1463,8 @@ class TestJiraDataCenterSyncOrder:
         conn._eligible_users = step("eligible", [MagicMock()])
         conn._note_newly_listed = step("noted", set())
         conn._withdraw_unlisted_app_users = step("withdraw")
+        conn._own_account_unlicensed = MagicMock(return_value=False)
+        conn._tell_mass_withdrawal = AsyncMock()
         conn.register_authenticated_source_user = step("register", error=_AtlassianStop())
         return conn
 

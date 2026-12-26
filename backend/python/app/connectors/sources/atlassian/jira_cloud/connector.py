@@ -50,6 +50,7 @@ from app.connectors.core.base.connector.connector_service import (
     IncompleteSyncError,
 )
 from app.connectors.core.base.connector.failure_notices import (
+    ProductAccessLostError,
     ReconnectRequiredError,
     note_token_accepted,
     notify_init_failed,
@@ -124,7 +125,9 @@ from app.connectors.sources.atlassian.core.people import (
     WITHDRAW_CONFIRMATIONS,
     absent_accounts_due,
     atlassian_person,
+    holds_application_role,
     jira_user,
+    product_access_needs_confirming,
     ticket_people,
 )
 from app.connectors.sources.atlassian.core.read_outcome import (
@@ -641,6 +644,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._user_listing: SourceUserListing | None = None
         # Members of the product groups this run, by account id; None when they could not be read.
         self._licensed_account_ids: set[str] | None = None
+        # Set when this run's product access read was confirmed and drops more linked accounts than go at once.
+        self._product_access_mass_drop: bool = False
         # True when this sync kept stored groups, roles, a lead, a project or its issues after
         # a read that may pass on a later run (408, 429, 5xx, a transport error);
         # full_sync_coverage() then reports the read as incomplete.
@@ -913,7 +918,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         """Whether ``error`` ended the run because Jira no longer accepts the sign-in, after telling its owner."""
         if not isinstance(error, ReconnectRequiredError):
             return False
-        if not await switched_off_after_rejection(self, error):
+        # The token still works: counting it as rejected could switch the connector off.
+        if isinstance(error, ProductAccessLostError) or not await switched_off_after_rejection(self, error):
             await notify_reconnect(self, str(error))
         return True
 
@@ -1252,11 +1258,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
             # An account missing from the list is gone only after a complete read; one it shows deactivated or
             # without product access is ineligible whatever the read.
-            await self._withdraw_ineligible_app_users(
+            linked_before = len(self._stored_app_users)
+            withdrawn = await self._withdraw_ineligible_app_users(
                 jira_users, unlicensed_ids | (
                     self._deactivated_account_ids if self._directory_read_complete() else self._shown_inactive_ids)
             )
             await self._link_authenticated_account()
+            await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
+            await self._tell_mass_withdrawal(withdrawn=withdrawn, linked=linked_before)
             # Saving a group replaces its members, so on an unfinished user read a group whose
             # members are stored keeps them.
             groups_members_map = await self._sync_user_groups(jira_users)
@@ -2531,6 +2540,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._note_newly_listed(jira_users)
             if jira_users:
                 await self._link_app_users(jira_users)
+            await self._stop_if_account_unlicensed(withdrawn=0, linked=len(self._stored_app_users))
             groups_members_map = await self._sync_user_groups(jira_users)
             # Only keys and leads are needed: skip the permission scheme read of every project.
             raw_projects = await self._list_projects_with_filter(*self._project_keys_filter())
@@ -3078,7 +3088,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         the connector, and no other account is linked. Roles read in full with no group license nobody.
         """
         self._licensed_account_ids = None
+        self._product_access_mass_drop = False
         licensed = await self._read_licensed_ids(app_roles_mapping)
+        if licensed is not None:
+            licensed = await self._confirmed_licensed_ids(licensed)
         if licensed is None:
             keep = {u.source_user_id for u in self._stored_app_users} | {self._authenticated_jira_account_id}
             self.logger.warning("⚠️ Jira product access could not be read; linking no new Jira user this sync")
@@ -3090,6 +3103,86 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 f"👥 {len(jira_users) - len(kept)} Jira user(s) without Jira product access left out"
             )
         return kept
+
+    async def _confirmed_licensed_ids(self, licensed: set[str]) -> set[str] | None:
+        """``licensed``, or None (unread) when it would take the connector's own account out, or many linked accounts at
+        once, and this sync cannot confirm it. Jira answers an account without product access 200 with empty lists, so
+        such a read is acted on at once, but only after ``/myself?expand=applicationRoles`` agrees on the connector's
+        own account and a second read of the roles and their groups gives the same set. A held count across syncs is
+        not used here: the read is per group with its own outcome, and waiting would keep access Jira took away."""
+        linked = {u.source_user_id for u in self._stored_app_users if u.source_user_id}
+        me = self._authenticated_jira_account_id
+        if not product_access_needs_confirming(licensed, linked, me):
+            return licensed
+        self._product_access_mass_drop = me in licensed if me else False
+        holds_role = await self._own_application_roles() if me else None
+        again: set[str] | None = None
+        if holds_role is not None and holds_role == (me in licensed):
+            again = await self._read_licensed_ids(await self._fetch_application_roles_to_groups_mapping())
+        if again == licensed:
+            return licensed
+        self._product_access_mass_drop = False
+        self._kept_unread_access = True
+        log_event(
+            self.logger, "jira.product_access.read_disagrees", level=logging.WARNING,
+            connector_id=self.connector_id, linked_count=len(linked), withdrawn_count=len(linked - licensed),
+            licensed_count=len(licensed), second_read_count=None if again is None else len(again),
+            own_account_role_read=holds_role is not None,
+        )
+        return None
+
+    async def _own_application_roles(self) -> bool | None:
+        """Whether Jira shows the connector's own account holding an application role; None when it does not say."""
+        try:
+            response = await self._call_with_retry(
+                lambda ds: ds.get_current_user(expand="applicationRoles"), ctx="reading the account's product access",
+            )
+            if response.status != HttpStatusCode.OK.value:
+                return None
+            data = self._safe_json_parse(response, "GET /myself?expand=applicationRoles")
+            if not isinstance(data, dict) or data.get("accountId") != self._authenticated_jira_account_id:
+                return None
+            return holds_application_role(data)
+        except Exception as e:
+            log_skipped_part(self.logger, e, "Could not read the Jira account's product access")
+            return None
+
+    async def _stop_if_account_unlicensed(self, *, withdrawn: int, linked: int) -> None:
+        """Raise once Jira says, confirmed, that the connector's own account has no product access. Every later read
+        would answer as for an anonymous visitor (no issue, no grant), and a removal pass would take that for content
+        gone, so nothing after this runs. Access was already withdrawn by then; records stay."""
+        me, licensed = self._authenticated_jira_account_id, self._licensed_account_ids
+        if not me or licensed is None or me in licensed:
+            return
+        log_event(
+            self.logger, "jira.product_access.connector_account_unlicensed", level=logging.WARNING,
+            connector_id=self.connector_id, linked_count=linked, withdrawn_count=withdrawn, licensed_count=len(licensed),
+        )
+        raise ProductAccessLostError(
+            "Jira says the account this connector signs in as no longer has Jira product access, so it cannot read "
+            "issues. Syncing stopped there, and nothing it could not read was removed. Give the account Jira access, "
+            "or reconnect the connector with an account that has it."
+        )
+
+    async def _tell_mass_withdrawal(self, *, withdrawn: int, linked: int) -> None:
+        """One warning when a confirmed product access read took many linked accounts out at once."""
+        if not self._product_access_mass_drop or not withdrawn:
+            return
+        log_event(
+            self.logger, "jira.product_access.mass_withdrawal", level=logging.WARNING,
+            connector_id=self.connector_id, linked_count=linked, withdrawn_count=withdrawn,
+            licensed_count=len(self._licensed_account_ids or ()),
+        )
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title("removed users without Jira access"),
+            message=(
+                f"{withdrawn} of {linked} linked Jira users no longer have Jira product access, so they lost access to "
+                "Jira in PipesHub. Jira was read twice and agreed. If this is not expected, check the site's product "
+                "access in Atlassian Administration."
+            ),
+        )
 
     async def _read_licensed_ids(self, app_roles_mapping: dict[str, list[dict[str, str]]]) -> set[str] | None:
         """The account ids with Jira product access, or None when they can't be read in full."""
@@ -3174,10 +3267,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         ]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
-    async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
+    async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> int:
         """Take the connector away from stored users whose account Jira reports deactivated or
         without product access, unless another account with their email was kept this run (``_link_app_users``
-        took the old account's grants when it linked that one)."""
+        took the old account's grants when it linked that one). Returns how many lost it."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
         gone = [
             u for u in self._stored_app_users
@@ -3213,6 +3306,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
             # No longer linked: the rest of this sync must not count them as linked accounts.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]
+        return len(gone)
 
     async def _link_authenticated_account(self) -> None:
         """The user who configured the connector reads what its Jira account reads (``authenticatedAs``), and that link

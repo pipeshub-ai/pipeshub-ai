@@ -133,6 +133,7 @@ def _jira(cls: type) -> MagicMock:
     c._without_unproven_handovers = AsyncMock(side_effect=lambda users: (users, []))
     c._note_newly_listed = AsyncMock(return_value=[])
     c._read_server_version = AsyncMock()
+    c._stop_if_account_unlicensed = AsyncMock()
     return c
 
 

@@ -1425,6 +1425,8 @@ class TestFetchUsersPhases:
         mapping = await connector._fetch_application_roles_to_groups_mapping()
         assert connector._app_roles_read is read
         users = self._three(connector)
+        # The connector's own account drops out, so /myself is asked too: it agrees, holding no role.
+        connector._own_application_roles = AsyncMock(return_value=False)
         assert await connector._keep_licensed_users(users, mapping) == ([] if read else users[:2])
 
     @pytest.mark.asyncio
@@ -1456,8 +1458,10 @@ class TestFetchUsersPhases:
         assert connector._app_roles_read is True
         connector._fetch_group_members = AsyncMock(return_value=(["linked", "new"], True))
         users = self._three(connector)
+        # The connector's own account drops out, so /myself is asked and the roles are read twice: both agree.
+        connector._own_application_roles = AsyncMock(return_value=False)
         assert await connector._keep_licensed_users(users, mapping) == [users[0], users[2]]
-        connector._fetch_group_members.assert_awaited_once_with("g1", "g1")
+        assert [c.args for c in connector._fetch_group_members.await_args_list] == [("g1", "g1"), ("g1", "g1")]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", [
