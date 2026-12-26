@@ -1732,6 +1732,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listMessagesOfRuns(org, [s._id], [])).to.deep.equal([]);
     });
 
+    it('listStepsOfRuns reads the steps of the answers these runs wrote in one chat, removed ones too, and nothing else of them', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user), other = await open(org, user);
+      const deep = { type: 'tool_call', toolName: 'c', status: 'completed', args: 'kept below two levels' };
+      const answer = (runId: string, parts: unknown[], over: object = {}) =>
+        ({ messageType: 'bot_response', content: 'SECRET-TEXT', runId, parts, ...over }) as unknown as NewMessage;
+      const parts = [
+        { type: 'text', content: 'SECRET-TEXT' },
+        { type: 'tool_call', toolCallId: 'x', toolName: 'jira__search', status: 'failed', args: 'SECRET-ARGS', resultPreview: 'SECRET-RESULT' },
+        { type: 'sub_agent', parts: [{ type: 'tool_call', toolName: 'b', status: 'completed', args: 'SECRET-ARGS', parts: [deep] }] },
+      ];
+      const sourcesRead = { recordIds: ['r'], complete: true, callsCounted: true };
+      const [a, gone] = written(
+        await repo.appendMessages(s._id, org, [answer('run-1', parts, { sourcesRead }), answer('run-2', parts), answer('run-3', [])]),
+        3,
+      );
+      await repo.appendMessages(other._id, org, [answer('run-1', [])]);
+      expect(await repo.retireMessages(s._id, org, [gone!._id], user)).to.equal(1);
+      expect(a).to.not.equal(undefined);
+      const read = (await repo.listStepsOfRuns(org, s._id, ['run-1', 'run-2'])).sort((x, y) => x.runId.localeCompare(y.runId));
+      expect(read.map((r) => [r.runId, r.removed])).to.deep.equal([['run-1', false], ['run-2', true]]);
+      expect(read[0]).to.deep.equal({
+        runId: 'run-1',
+        removed: false,
+        parts: [
+          { type: 'text' },
+          { type: 'tool_call', toolName: 'jira__search', status: 'failed' },
+          { type: 'sub_agent', parts: [{ type: 'tool_call', toolName: 'b', status: 'completed', parts: [deep] }] },
+        ],
+        sourcesRead,
+      });
+      expect(JSON.stringify(read)).to.not.contain('SECRET');
+      expect(await repo.listStepsOfRuns(fx.newId(), s._id, ['run-1']), 'another org').to.deep.equal([]);
+      expect(await repo.listStepsOfRuns(org, s._id, []), 'no run').to.deep.equal([]);
+    });
+
     it("the reader check's kept closures: nothing for a key never kept, nothing of another org, nothing for an empty list", async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

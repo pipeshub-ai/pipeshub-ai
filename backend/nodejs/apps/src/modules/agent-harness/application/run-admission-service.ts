@@ -71,6 +71,7 @@ import {
   SourceStatus,
 } from '../ports/record-access';
 import { sourceKey } from '../projection/citation-source';
+import { withTimeout } from '../../../libs/services/cache/fail-fast-cache';
 import {
   MAX_JUDGED_RUNS,
   MAX_VISIBLE_RUNS,
@@ -245,6 +246,15 @@ type CheckedHistory = Pick<
   | 'sourcesGivenThrough'
 >;
 
+/** Past this long, no turn of another person is given to the run: each stays a stub. */
+const OTHERS_TURNS_TIMEOUT_MS = 5_000;
+
+interface OthersTurnsLimits {
+  visible: number;
+  judged: number;
+  timeoutMs: number;
+}
+
 /** With `shownRuns`: the other participants' runs whose answers the reader check shows the sender; absent where nothing checks. */
 type HistoryChecked = CheckedHistory & { shownRuns?: ReadonlySet<string> };
 
@@ -348,8 +358,8 @@ export interface RunAdmissionServiceOptions {
   turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   /** What the stored answers of those turns say beside their labels. Absent: only the labels decide (no chat module). */
   countedAnswers?: CountedAnswers;
-  /** How many turns of others a run may be given, and how many are judged for that; absent: the constants. */
-  othersTurns?: { visible: number; judged: number };
+  /** How many turns of others a run may be given, how many are judged for that and for how long; absent: the constants. */
+  othersTurns?: OthersTurnsLimits;
   /** The run's root span (P9, `HARNESS_OTEL`); absent: none is recorded. */
   tracer?: HarnessTracer;
   /**
@@ -443,7 +453,7 @@ export class RunAdmissionService {
   private readonly collaboratorTurns?: CollaboratorTurnsSetting;
   private readonly turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   private readonly countedAnswers?: CountedAnswers;
-  private readonly othersTurns: { visible: number; judged: number };
+  private readonly othersTurns: OthersTurnsLimits;
   private readonly repin?: (context: PolicyContext) => Promise<void>;
   private readonly quotaCaps?: AdmissionQuotaCapsSource;
   private readonly codingEngine?: RunAdmissionServiceOptions['codingEngine'];
@@ -533,6 +543,7 @@ export class RunAdmissionService {
     this.othersTurns = options.othersTurns ?? {
       visible: MAX_VISIBLE_RUNS,
       judged: MAX_JUDGED_RUNS,
+      timeoutMs: OTHERS_TURNS_TIMEOUT_MS,
     };
     this.repin = options.repin;
     this.codingEngine = options.codingEngine;
@@ -1141,27 +1152,12 @@ export class RunAdmissionService {
       return [];
     }
     let candidates: LabelledTurn[];
+    const stopped = new AbortController();
     try {
-      candidates = await this.store.labelledTurns(
-        request.orgId,
-        request.sessionId,
-        request.actorId,
-        this.countedAnswers === undefined
-          ? this.othersTurns.visible
-          : this.othersTurns.judged,
+      candidates = await withTimeout(
+        this.countedTurns(request, request.sessionId, stopped.signal),
+        this.othersTurns.timeoutMs,
       );
-      if (candidates.length > 0 && this.countedAnswers !== undefined) {
-        // What came before the oldest of so many is not known.
-        if (candidates.length >= this.othersTurns.judged) return [];
-        const counted = await this.countedAnswers({
-          orgId: request.orgId,
-          sessionId: request.sessionId,
-          runIds: candidates.map((turn) => turn.id),
-        });
-        candidates = candidates
-          .slice(0, this.othersTurns.visible)
-          .filter((turn) => counted.has(turn.id));
-      }
     } catch (error) {
       this.logger.warn(
         'turn_labels.read_failed',
@@ -1174,6 +1170,8 @@ export class RunAdmissionService {
         }),
       );
       return [];
+    } finally {
+      stopped.abort();
     }
     if (candidates.length === 0) return [];
     const passed = await this.turnLabels.passingAnswers(
@@ -1189,6 +1187,32 @@ export class RunAdmissionService {
     return [...passed]
       .filter((runId) => shownRuns?.has(runId) !== false)
       .sort();
+  }
+
+  /** The newest turns of others whose stored answers, and those of every turn before them, allow them (`CountedAnswers`). */
+  private async countedTurns(
+    request: SubmitDurableRun,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<LabelledTurn[]> {
+    const { orgId, actorId } = request;
+    const { visible, judged } = this.othersTurns;
+    const newest =
+      (await this.store.labelledTurns?.(orgId, sessionId, actorId)) ?? [];
+    if (newest.length === 0 || this.countedAnswers === undefined)
+      return newest;
+    const runIds =
+      (await this.store.labelledRunIds?.(orgId, sessionId, actorId, judged)) ??
+      [];
+    // What came before the oldest of so many is not known.
+    if (runIds.length === 0 || runIds.length >= judged) return [];
+    const counted = await this.countedAnswers({
+      orgId,
+      sessionId,
+      runIds,
+      signal,
+    });
+    return newest.slice(0, visible).filter((turn) => counted.has(turn.id));
   }
 
   /** An unreadable setting reads as off: a collaborator is refused, never let through unchecked. */

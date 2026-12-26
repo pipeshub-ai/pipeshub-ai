@@ -213,9 +213,9 @@ describe("the runs whose answer another person's model may be given", () => {
   beforeEach(() => {
     asked = [];
     setConversationRepository({
-      listMessagesOfRuns: async (...args: unknown[]) => {
+      listStepsOfRuns: async (...args: unknown[]) => {
         asked.push(args);
-        return rows;
+        return rows.map(({ runId, removedAt, parts, sourcesRead }) => ({ runId, removed: removedAt != null, parts, sourcesRead }));
       },
     } as never);
   });
@@ -235,7 +235,7 @@ describe("the runs whose answer another person's model may be given", () => {
       ];
       expect(await counted('run-1', 'run-2', 'run-3'), JSON.stringify(over)).to.deep.equal(['run-1']);
     }
-    expect(asked[0]).to.deep.equal([ORG, [CHAT], ['run-1', 'run-2', 'run-3']]);
+    expect(asked[0]).to.deep.equal([ORG, CHAT, ['run-1', 'run-2', 'run-3']]);
     rows = [row(2, 'bot_response', { runId: 'run-1', ...whole }), row(4, 'bot_response', { runId: 'run-2', ...whole })];
     expect(await counted('run-1', 'run-2')).to.deep.equal(['run-1', 'run-2']);
   });
@@ -265,5 +265,11 @@ describe("the runs whose answer another person's model may be given", () => {
     rows = rows.filter((r) => r['runId'] !== 'run-3');
     expect(await counted(...ids)).to.deep.equal(['run-0', 'run-1', 'run-2']);
     expect(asked).to.have.length(1);
+    const stopped = new AbortController();
+    stopped.abort();
+    asked = [];
+    const work = countedAnswers({ orgId: ORG, sessionId: CHAT, runIds: ids, signal: stopped.signal });
+    expect(await work.then(() => 'answered', () => 'stopped')).to.equal('stopped');
+    expect(asked, 'nobody waits for it').to.have.length(0);
   });
 });

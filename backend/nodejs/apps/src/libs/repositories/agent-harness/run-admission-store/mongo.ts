@@ -1224,9 +1224,33 @@ export class MongoRunAdmissionStore
     orgId: string,
     sessionId: string,
     actorId: string,
-    limit = MAX_VISIBLE_RUNS,
   ): Promise<LabelledTurn[]> {
-    const runs = await AgentRunModel.find({
+    const runs = await this.othersLabelled(orgId, sessionId, actorId)
+      .limit(MAX_VISIBLE_RUNS)
+      .select('runId label')
+      .lean();
+    return runs.map((run) => ({
+      id: run.runId,
+      label: parseTurnLabel((run as { label?: unknown }).label),
+    }));
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    const runs = await this.othersLabelled(orgId, sessionId, actorId)
+      .limit(limit)
+      .select('runId')
+      .lean();
+    return runs.map((run) => run.runId);
+  }
+
+  /** What `labelledTurns` lists, newest first. */
+  private othersLabelled(orgId: string, sessionId: string, actorId: string) {
+    return AgentRunModel.find({
       orgId,
       sessionId,
       parent: null,
@@ -1234,15 +1258,7 @@ export class MongoRunAdmissionStore
       'label.complete': true,
       // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
       'requires.features': { $ne: PINNED_HISTORY_FEATURE },
-    })
-      .sort({ createdAt: -1, _id: -1 })
-      .limit(limit)
-      .select('runId label')
-      .lean();
-    return runs.map((run) => ({
-      id: run.runId,
-      label: parseTurnLabel((run as { label?: unknown }).label),
-    }));
+    }).sort({ createdAt: -1, _id: -1 });
   }
 
   async findAdmission(

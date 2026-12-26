@@ -17,4 +17,6 @@ export type CountedAnswers = (scope: {
   sessionId: string;
   /** Ended runs with a label, newest first: each stored its answer in the same write. */
   runIds: readonly string[];
+  /** Aborted: nobody waits for the answer any more. */
+  signal?: AbortSignal;
 }) => Promise<ReadonlySet<string>>;

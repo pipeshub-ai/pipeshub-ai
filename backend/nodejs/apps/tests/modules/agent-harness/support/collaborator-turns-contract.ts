@@ -111,8 +111,8 @@ export function describeCollaboratorTurnsContract(
     let holders: MemoryHolderFixture;
     /** The runs whose stored answer's own steps allow it; undefined: no chat module is bound. */
     let counted: CountedAnswers | undefined;
-    /** Of the turns of others, how many a run may be given and how many are judged for that; undefined: the product's. */
-    let othersTurns: { visible: number; judged: number } | undefined;
+    /** Of the turns of others, how many a run may be given, how many are judged for that and for how long; undefined: the product's. */
+    let othersTurns: { visible: number; judged: number; timeoutMs: number } | undefined;
     /** What the earlier answers of the chat used, by who asks; undefined: no check of them is bound. */
     let givenTo: ((actorId: string) => SourcesGiven) | undefined;
 
@@ -835,8 +835,8 @@ export function describeCollaboratorTurnsContract(
       const visibleOf = async (admitted: RunAdmissionResult) =>
         (await backend.executionStore.readClaimSubject(orgId, admitted.run.runId))?.audience?.visibleRuns;
 
-      const storedLabels = (sessionId: string, viewer: string, limit?: number) =>
-        backend.admissionStore.labelledTurns!(orgId, sessionId, viewer, limit);
+      const storedLabels = (sessionId: string, viewer: string) =>
+        backend.admissionStore.labelledTurns!(orgId, sessionId, viewer);
 
       it('ST-1: a turn stores its own work joined with the run it saw before it', async () => {
         const first = await send(alice);
@@ -913,7 +913,8 @@ export function describeCollaboratorTurnsContract(
         await answer(second, labelOf('r1'));
         const asked: unknown[] = [];
         counted = async (scope) => {
-          asked.push({ ...scope, runIds: [...scope.runIds].sort() });
+          const { signal: _signal, ...of } = scope;
+          asked.push({ ...of, runIds: [...scope.runIds].sort() });
           return new Set([first.run.runId]);
         };
         const mine = await send(bob, { sessionId: first.sessionId });
@@ -984,7 +985,7 @@ export function describeCollaboratorTurnsContract(
         });
 
         it('S2-1g: an answer from before the turns a run may be given still decides for them', async () => {
-          othersTurns = { visible: 2, judged: 10 };
+          othersTurns = { visible: 2, judged: 10, timeoutMs: 5_000 };
           const used = await chat('jira__search_issues');
           await next(used.sessionId);
           await next(used.sessionId);
@@ -1006,9 +1007,25 @@ export function describeCollaboratorTurnsContract(
           const { sessionId } = await chat();
           await next(sessionId);
           await next(sessionId);
-          expect(await storedLabels(sessionId, bob, 2)).to.have.length(2);
-          othersTurns = { visible: 1, judged: 3 };
+          const ids = (await storedLabels(sessionId, bob)).map(({ id }) => id);
+          expect(ids).to.have.length(3);
+          expect(await backend.admissionStore.labelledRunIds!(orgId, sessionId, bob, 2)).to.deep.equal(ids.slice(0, 2));
+          expect(await backend.admissionStore.labelledRunIds!(orgId, sessionId, alice, 9)).to.deep.equal([]);
+          expect(await backend.admissionStore.labelledRunIds!(userId(), sessionId, bob, 9), 'another org').to.deep.equal([]);
+          othersTurns = { visible: 1, judged: 3, timeoutMs: 5_000 };
           expect(await givenToBob(sessionId)).to.equal(undefined);
+        });
+
+        it('S2-1i: none passes when the answers are not read in time, and the read stops', async () => {
+          const { sessionId } = await chat();
+          let stopped: AbortSignal | undefined;
+          counted = ({ signal }) => {
+            stopped = signal;
+            return new Promise(() => undefined);
+          };
+          othersTurns = { visible: 100, judged: 500, timeoutMs: 50 };
+          expect(await givenToBob(sessionId)).to.equal(undefined);
+          expect(stopped?.aborted).to.equal(true);
         });
       });
 
