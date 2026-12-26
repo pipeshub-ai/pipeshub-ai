@@ -23,6 +23,7 @@ from app import platform_events
 from app.modules.indexing import replay_set
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.paid_cache import access as paid_cache_access
+from app.services.paid_cache.cache import DeleteMarkersNotSet
 from app.services.paid_cache.store import PURGE_BATCH_MAX
 from app.services.vector_db.rebuild_state import redis_from_config_service
 from app.utils import error_class
@@ -104,8 +105,8 @@ async def purge_paid_results(
     config_service: ConfigurationService, org_id: str, record_ids: Sequence[str], *, until: float | None = None,
 ) -> list[str]:
     """Purge the records' paid-result folders and answer the ids still to purge. Never raises: one org's storage must not
-    stop its caller. Ends at ``until`` (loop time; ``PURGE_SECONDS`` from now without it), and at the first batch of which
-    nothing was purged (the storage is down)."""
+    stop its caller. Ends at ``until`` (loop time; ``PURGE_SECONDS`` from now without it), and at the first batch the
+    storage refused as a whole (it is down). A batch purged without its delete markers is not done, but the next one goes on."""
     left = dict.fromkeys(record_ids)
     ids = list(left)
     failure: BaseException | None = None
@@ -115,11 +116,12 @@ async def purge_paid_results(
             for i in range(0, len(ids), PURGE_BATCH_MAX):
                 chunk = ids[i:i + PURGE_BATCH_MAX]
                 outcomes = await cache.delete_records(org_id, chunk)
-                done = [r for r in chunk if outcomes.get(r) is None]
-                failure = next((error for error in outcomes.values() if error is not None), failure)
-                for r in done:
-                    del left[r]
-                if not done:
+                for r in chunk:
+                    if outcomes.get(r) is None:
+                        del left[r]
+                errors = [error for error in outcomes.values() if error is not None]
+                failure = errors[0] if errors else failure
+                if len([e for e in errors if not isinstance(e, DeleteMarkersNotSet)]) == len(chunk):
                     break
     except Exception as exc:
         failure = exc

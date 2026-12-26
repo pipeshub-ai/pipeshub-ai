@@ -5,7 +5,7 @@ A connector or knowledge base delete removes its records with one graph cascade 
 the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
 recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
 the ids the graph no longer holds are redacted through Node (``redact_record_text``), then their stored model results are
-purged; the ids whose purge failed or ran out of time stay in the intent. Ids the graph still holds stay in it while
+purged, also when the redaction failed; the ids whose purge failed or ran out of time stay in the intent. Ids the graph still holds stay in it while
 the connector is still being deleted (a cascade that stopped part way can leave records a later listing no longer
 finds), and go once the connector is gone or its delete was reverted. An intent not settled stays
 and the ``conversationRecordRedaction`` janitor task settles it, an unarmed one once it is a day old (its delete died
@@ -78,10 +78,9 @@ async def settle_entry(
     """Redact the entry's ids the graph no longer holds and purge their stored model results, until ``purge_until`` (loop
     time); an id not purged stays in the entry, and nothing raises for it. While its connector is still being deleted,
     the ids the graph still holds stay in the entry: a cascade that stopped part way can leave records a later listing no
-    longer finds.
-    Once the connector is gone or its delete was reverted, nothing is left to wait for, and the entry goes. How many
-    records it redacted (would redact, with ``dry_run``, which changes nothing). Raises when the graph, Node or the store
-    could not answer; the entry then stays for a retry (every step is idempotent)."""
+    longer finds. Once the connector is gone or its delete was reverted, nothing is left to wait for, and the entry
+    goes. How many records it redacted (would redact, with ``dry_run``, which changes nothing). Raises when the graph,
+    Node or the store could not answer; the entry then stays for a retry (every step is idempotent)."""
     org_id = entry.get("orgId")
     ids = entry.get("recordIds")
     held: list[str] = []
@@ -97,27 +96,33 @@ async def settle_entry(
             )
             if dry_run:
                 return len(gone)
-            if gone:
-                await redact_record_text(config_service, org_id, gone, transport)
-            gone_set = set(gone)
-            held = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i and i not in gone_set]
-            if held:
-                app = await graph.get_document(
-                    str(entry.get("connectorId") or ""), CollectionNames.APPS.value, raise_on_error=True,
-                )
-                if app is None:
-                    # The connector is gone: a later cascade (a retry's, whose own intent may not name these ids) can
-                    # have removed held records after the read above. Read them again before the entry goes.
-                    late = await gone_record_ids(graph, held)
-                    if late:
-                        await redact_record_text(config_service, org_id, late, transport)
-                        gone = [*gone, *late]
-                    held = []
-                elif app.get("status") != _DELETING:
-                    held = []
+            failure: Exception | None = None
+            try:
+                if gone:
+                    await redact_record_text(config_service, org_id, gone, transport)
+                gone_set = set(gone)
+                held = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i and i not in gone_set]
+                if held:
+                    app = await graph.get_document(
+                        str(entry.get("connectorId") or ""), CollectionNames.APPS.value, raise_on_error=True,
+                    )
+                    if app is None:
+                        # The connector is gone: a later cascade (a retry's, whose own intent may not name these ids) can
+                        # have removed held records after the read above. Read them again before the entry goes.
+                        late = await gone_record_ids(graph, held)
+                        if late:
+                            gone = [*gone, *late]
+                            await redact_record_text(config_service, org_id, late, transport)
+                        held = []
+                    elif app.get("status") != _DELETING:
+                        held = []
+            except Exception as exc:
+                failure = exc      # raised below: the purge does not need Node's redaction route
             # Not a confirmed delete's: ``deleteRecord`` purges its own, and the id may name a live record again.
             if gone and entry.get("confirmed") is not True:
                 unpurged = await paid_results_cleanup.purge_paid_results(config_service, org_id, gone, until=purge_until)
+            if failure is not None:
+                raise failure
     if left := [*held, *unpurged]:
         # A store failure raises and the entry stays for a retry; one removed since it was read stays removed.
         await config_service.update_config(

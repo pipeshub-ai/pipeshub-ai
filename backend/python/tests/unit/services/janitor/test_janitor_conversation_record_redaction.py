@@ -158,11 +158,11 @@ async def _drain(task: ConversationRecordRedactionTask, graph: Graph, *, dry_run
 
 
 async def _drain_with(
-    task: ConversationRecordRedactionTask, graph: Graph, config: AsyncMock, *, dry_run: bool = False,
+    task: ConversationRecordRedactionTask, graph: Graph, config: AsyncMock, *, dry_run: bool = False, cursor: dict | None = None,
 ) -> dict[str, int]:
     """Every batch of one run, as the runner chains them; the summed counts."""
     totals = {"processed": 0, "deleted": 0, "skipped": 0, "batches": 0}
-    cursor: dict = {}
+    cursor = cursor or {}
     while True:
         result = await task.run_batch(make_ctx(graph, cursor=cursor, dry_run=dry_run, config=config))
         for k in ("processed", "deleted", "skipped"):
@@ -343,14 +343,16 @@ async def test_a_delete_intent_is_settled_first_even_when_the_org_holds_no_recor
     assert result.deleted >= 2
 
 
-async def test_a_delete_intent_whose_redaction_fails_stays_and_the_batch_raises_for_the_runner() -> None:
+async def test_a_delete_intent_whose_redaction_fails_stays_and_the_batch_raises_for_the_runner(results: MemoryResultStore) -> None:
+    """Its stored model results go all the same: they do not need Node's redaction route."""
+    await _store_result(PaidResultCache(results, InProcessLocks()), "org-a", "gone-1")
     key = f"{DIRECTORY}org-a/kb1/x"
     config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1"], "requestedAt": 1, "armed": True}})
 
     with pytest.raises(IndexingError):
         await ConversationRecordRedactionTask(Node({}, fail=REDACT_PATH)).run_batch(make_ctx(_graph(), config=config))
 
-    assert key in config.held
+    assert key in config.held and results.paths("org-a", "gone-1") == []
 
 
 async def test_an_unarmed_intent_of_a_delete_still_running_is_left_alone() -> None:
@@ -620,5 +622,5 @@ async def test_a_slow_purge_ends_the_page_and_the_next_batch_goes_on(monkeypatch
     first = await task.run_batch(make_ctx(_graph(), config=config))
     assert len(node.redacted) == 1 and first.more and first.cursor["intents"] == f"{DIRECTORY}org-a/kb1/0"
 
-    await _drain_with(task, _graph(), config)
+    await _drain_with(task, _graph(), config, cursor=first.cursor)
     assert not [k for k in config.held if k.startswith(DIRECTORY)]

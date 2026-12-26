@@ -55,7 +55,6 @@ from app.services.paid_cache.store import (
     VersionedBytes,
 )
 from app.services.redis.connection_provider_factory import default_redis_mode
-from app.utils import error_class
 
 T = TypeVar("T")
 
@@ -83,6 +82,10 @@ DEFAULT_WAIT_S = MAX_WAIT_S
 def enabled() -> bool:
     """``PAID_CACHE=off`` switches the cache off: every call computes."""
     return os.getenv("PAID_CACHE", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+class DeleteMarkersNotSet(ConnectionError):
+    """The records' results were purged, but no shared delete marker stops a parse still running from storing more."""
 
 
 class RefreshPurgeInProgress(ConnectionError):
@@ -446,8 +449,9 @@ class PaidResultCache:
     async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
         """``delete_record`` for the records a connector or knowledge base delete removed: the markers first, so a parse
         still running for one stores nothing more, then the purge, which goes on when the markers cannot be set. The ids
-        then get that error though they were purged: a parse still running may store again, so the caller repeats them."""
-        unfenced: BaseException | None = None
+        then get ``DeleteMarkersNotSet`` though they were purged: a parse still running may store again, so the caller
+        repeats them."""
+        unfenced: DeleteMarkersNotSet | None = None
         try:
             backend = await self._backend()
             now = str(int(wall_clock() * 1000))
@@ -459,8 +463,8 @@ class PaidResultCache:
             if not getattr(backend, "shared", False):
                 self.logger.warning("Paid-result delete markers of %d record(s) reached this process only: a parse still running for one can store a result", len(record_ids))
         except Exception as exc:
-            unfenced = exc
-            error_class.log_failure(self.logger, "paid_cache.delete_markers_not_set", exc, level=logging.WARNING, records=len(record_ids))
+            unfenced = DeleteMarkersNotSet("the delete markers were not set")
+            unfenced.__cause__ = exc
         outcomes = await self.purge_records(org_id, record_ids)
         return {r: error or unfenced for r, error in outcomes.items()}
 

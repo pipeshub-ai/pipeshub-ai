@@ -15,6 +15,7 @@ import pytest
 from app.connectors.services import paid_results_cleanup as mod
 from app.modules.indexing import replay_set
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.paid_cache.cache import DeleteMarkersNotSet
 from app.utils.error_class import classify_error
 from tests.support.log_capture import failure_line
 
@@ -127,6 +128,14 @@ async def test_a_purge_never_raises_and_ends_when_the_storage_is_down(monkeypatc
 
     assert await mod.purge_paid_results(MagicMock(), "o1", ids) == ids
     delete.assert_awaited_once()
+
+
+async def test_a_purge_without_delete_markers_goes_through_every_batch_and_no_id_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = [f"r{i}" for i in range(250)]
+    delete = _cache(monkeypatch, lambda _org, chunk: dict.fromkeys(chunk, DeleteMarkersNotSet()))
+
+    assert await mod.purge_paid_results(MagicMock(), "o1", ids) == ids
+    assert [r for c in delete.await_args_list for r in c.args[1]] == ids
 
 
 async def test_a_purge_ends_at_its_time_limit_and_keeps_what_it_did(monkeypatch: pytest.MonkeyPatch) -> None:
