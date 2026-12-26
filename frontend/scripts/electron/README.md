@@ -46,7 +46,7 @@ Only in a build that carries the native bundle; without it the app asks for a se
 | Stub launcher for tests | `electron/__tests__/stub-launcher.ts` |
 | Stage the real bundle into the package | `npm run electron:stage-launcher` with `PIPESHUB_NATIVE_BUNDLE=<dir>` or `PIPESHUB_NATIVE_BUNDLE_URL=<.tar.gz URL>#sha256=<hex>` (what `bundle.sh --archive` makes; the download is refused without its SHA-256 or when it differs); with neither, the app is built without local mode. A bundle is for one platform and architecture, so set `ELECTRON_ARCH` too |
 | e2e (Linux needs `xvfb-run`) | `npm run test:electron:e2e` after `build:electron` + `electron:prepare` |
-| e2e against the real bundle (first run, adopt, service death + Retry) | `PIPESHUB_E2E_BUNDLE=<bundle> npm run test:electron:e2e` (add `PIPESHUB_E2E_PACKAGED=<built app executable>` to run the packaged app) |
+| e2e against the real bundle (first run, adopt, service death + Retry) | `PIPESHUB_E2E_BUNDLE=<bundle> npm run test:electron:e2e -- tests/electron/real-bundle.spec.ts` (add `PIPESHUB_E2E_PACKAGED=<built app executable>` to run the packaged app) |
 | One architecture / another output folder | `ELECTRON_ARCH=arm64 ELECTRON_OUT_DIR=/path npm run electron:build:mac` |
 
 ## Signing

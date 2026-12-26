@@ -771,6 +771,7 @@
           "checking": "Buscando una copia en ejecución…"
         },
         "errors": {
+          "stop_failed": "PipesHub no se detuvo por completo y es posible que algunas partes sigan en ejecución. Inténtalo de nuevo o reinicia este equipo.",
           "launcher_missing": "Esta versión no incluye el servidor local de PipesHub.",
           "spawn_failed": "No se ha podido iniciar el servidor local de PipesHub.",
           "port_in_use": "Otro programa ya está usando un puerto de red que PipesHub necesita. Ciérralo e inténtalo de nuevo.",
@@ -7408,6 +7409,8 @@
         "files": "Archivos: {{count}}",
         "remove": "Quitar",
         "addError": "No se ha podido añadir el repositorio",
+        "notSaved": "Archivos no guardados en el servidor: {{count}}",
+        "listError": "No se pudo leer la lista de repositorios de este equipo.",
         "removeError": "No se ha podido quitar el repositorio",
         "states": {
           "empty": "Vacío",

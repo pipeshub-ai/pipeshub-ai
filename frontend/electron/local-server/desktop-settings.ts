@@ -28,11 +28,11 @@ export class DesktopSettingsStore {
     const next = { ...this.value };
     if (patch.mode === null || patch.mode === 'local' || patch.mode === 'remote') next.mode = patch.mode;
     if (typeof patch.keepRunningInTray === 'boolean') next.keepRunningInTray = patch.keepRunningInTray;
-    this.value = next;
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
     fs.renameSync(tmp, this.file);
+    this.value = next; // only once saved: what is reported is what a restart will find
     return this.get();
   }
 

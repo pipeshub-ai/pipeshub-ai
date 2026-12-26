@@ -800,6 +800,7 @@
           "checking": "Hledá se spuštěná instance…"
         },
         "errors": {
+          "stop_failed": "PipesHub se nezastavil úplně, některé jeho části mohou stále běžet. Zkuste to znovu nebo restartujte tento počítač.",
           "launcher_missing": "Toto sestavení neobsahuje místní server PipesHub.",
           "spawn_failed": "Místní server PipesHub se nepodařilo spustit.",
           "port_in_use": "Síťový port, který PipesHub potřebuje, už používá jiný program. Zavřete ho a zkuste to znovu.",
@@ -7520,6 +7521,8 @@
         "files": "Soubory: {{count}}",
         "remove": "Odebrat",
         "addError": "Repozitář se nepodařilo přidat",
+        "notSaved": "Soubory neuložené na serveru: {{count}}",
+        "listError": "Seznam repozitářů na tomto počítači se nepodařilo přečíst.",
         "removeError": "Repozitář se nepodařilo odebrat",
         "states": {
           "empty": "Prázdný",

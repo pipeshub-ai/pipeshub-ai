@@ -13,10 +13,10 @@
  * The bundle must hold its Node (node/bin/node) and the launcher (launcher/src/main.ts); there is no Windows bundle.
  */
 import { createHash } from 'crypto';
-import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
-import { dirname, join, resolve } from 'path';
+import { basename, dirname, join, resolve, sep } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
@@ -57,10 +57,19 @@ async function download(spec, work) {
   return existsSync(join(nested, 'launcher')) ? nested : unpacked;
 }
 
+/** The path with links resolved, also when its last parts do not exist yet. */
+const real = (path) => (existsSync(path) ? realpathSync(path) : join(real(dirname(path)), basename(path)));
+const holds = (outer, inner) => inner === outer || inner.startsWith(outer + sep);
+
+const { PIPESHUB_NATIVE_BUNDLE: folder, PIPESHUB_NATIVE_BUNDLE_URL: url } = process.env;
+if (folder) {
+  // The destination is emptied first: with one inside the other that deletes the bundle it was given.
+  const [from, to] = [real(resolve(folder)), real(resolve(DEST))];
+  if (holds(from, to) || holds(to, from)) throw new Error(`PIPESHUB_NATIVE_BUNDLE (${from}) and the staging folder (${to}) overlap; nothing was changed`);
+}
 rmSync(DEST, { recursive: true, force: true });
 mkdirSync(DEST, { recursive: true });
 
-const { PIPESHUB_NATIVE_BUNDLE: folder, PIPESHUB_NATIVE_BUNDLE_URL: url } = process.env;
 if (folder || url) {
   const work = folder ? null : mkdtempSync(join(tmpdir(), 'pipeshub-native-'));
   try {

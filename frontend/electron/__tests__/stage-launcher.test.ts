@@ -82,6 +82,16 @@ test('a bundle folder is staged as it is; with no bundle the folder is empty', a
   assert.deepEqual(fs.readdirSync(f.dest), []);
 });
 
+test('a bundle folder that overlaps the staging folder is refused, and neither is touched', async (t) => {
+  const f = await fixture(t);
+  for (const dest of [f.folder, path.dirname(f.folder), path.join(f.folder, 'staged')]) {
+    const { code, out } = await run('stage-launcher.mjs', [dest], { PIPESHUB_NATIVE_BUNDLE: f.folder });
+    assert.notEqual(code, 0, dest);
+    assert.match(out, /overlap/);
+    assert.deepEqual(fs.readdirSync(f.folder).sort(), ['launcher', 'node', 'pg']);
+  }
+});
+
 test('one bundle is never packed for several platforms or architectures', async () => {
   for (const [mode, arch] of [['all', 'x64'], ['mac', ''], ['win', 'x64']]) {
     const { code, out } = await run('build.mjs', [mode], { PIPESHUB_NATIVE_BUNDLE: '/some/bundle', ELECTRON_ARCH: arch });

@@ -1,9 +1,12 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import Module from 'module';
 import * as os from 'os';
+import * as http from 'http';
+import type { AddressInfo } from 'net';
 import * as path from 'path';
+import { DesktopCredentialsStore } from '../local-sync/persistence/credentials';
 import type { LocalModeDeps } from '../local-mode';
 
 // Outside Electron `require('electron')` is a path (or throws when its binary was not downloaded).
@@ -16,7 +19,7 @@ loader._load = load;
 
 type Handler = (event: unknown, payload?: unknown) => Promise<Record<string, unknown>>;
 
-function setup(settings: object, wasPicked: (folder: string) => boolean = () => false) {
+function setup(settings: object, wasPicked: (folder: string) => boolean = () => false, creds: DesktopCredentialsStore | null = null) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-local-mode-'));
   fs.writeFileSync(path.join(userData, 'desktop-settings.json'), JSON.stringify(settings));
   const handlers = new Map<string, Handler>();
@@ -24,7 +27,7 @@ function setup(settings: object, wasPicked: (folder: string) => boolean = () => 
     app: { getPath: () => userData, isPackaged: false },
     ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
     getWindow: () => null,
-    getCredentials: () => null,
+    getCredentials: () => creds,
     wasPicked,
     env: { PIPESHUB_LAUNCHER: '/nowhere', PIPESHUB_LAUNCHER_ARGS: 'not json' }, // resolves to no launcher
   } as unknown as LocalModeDeps);
@@ -54,4 +57,75 @@ test('a repository folder the person did not choose in the dialog is refused, an
   // The chosen one passes this check and stops at the next: there is no local server to send it to.
   assert.match(String((await t.call('local-repo/add', { rootPath: chosen })).error), /LOCAL_MODE_REQUIRED/);
   t.cleanup();
+});
+
+/** Signed in to a local server that answers as told, with its launcher running. */
+async function signedIn(t: TestContext, answer: (req: { method: string; url: string }) => { status?: number; body: unknown } | Promise<{ status?: number; body: unknown }>) {
+  const calls: { method: string; url: string; user: string }[] = [];
+  const server = http.createServer((req, res) => {
+    req.resume().on('end', async () => {
+      const claims = JSON.parse(Buffer.from(String(req.headers.authorization).split('.')[1], 'base64url').toString());
+      const call = { method: String(req.method), url: String(req.url).replace('/api/v1/local-repos', ''), user: claims.userId };
+      calls.push(call);
+      const { status = 200, body } = await answer(call);
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const creds = new DesktopCredentialsStore({ deviceId: 'd', deviceName: 'n' } as never);
+  const signIn = (userId: string, n = 0) => creds.setAccessToken({
+    accessToken: `h.${Buffer.from(JSON.stringify({ userId, orgId: 'o', exp: Date.now() / 1000 + 3600 + n })).toString('base64url')}.s`, apiBaseUrl: url,
+  });
+  const m = setup({ mode: 'local' }, () => true, creds);
+  (m.mode as unknown as { launcher: unknown }).launcher = { status: { state: 'running', url } };
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-folder-'));
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'a');
+  t.after(() => { server.close(); m.cleanup(); fs.rmSync(folder, { recursive: true, force: true }); });
+  return { ...m, creds, signIn, calls, folder };
+}
+
+test('a folder one account began to send is never finished as another account; a token refresh does not stop it', async (t) => {
+  let during: () => void = () => {};
+  const s = await signedIn(t, ({ method, url }) => {
+    if (method === 'PUT' && !url.endsWith('/files')) { during(); return { body: {} }; }
+    return { body: { upload: [], deleted: [], unchanged: 1, rejected: [], state: 'syncing', stored: [] } };
+  });
+  s.signIn('alice');
+  during = () => { s.creds.clear(); s.signIn('bob'); };
+  const switched = await s.call('local-repo/add', { rootPath: s.folder });
+  assert.equal(switched.ok, false);
+  assert.match(String(switched.error), /sign-in/);
+  assert.deepEqual(s.calls.map((c) => [c.method, c.user]), [['PUT', 'alice']]);
+
+  // Also when the new token came without a sign-out in between.
+  s.signIn('alice');
+  during = () => { s.signIn('bob'); };
+  assert.equal((await s.call('local-repo/add', { rootPath: s.folder })).ok, false);
+  assert.equal(s.calls.some((c) => c.user === 'bob'), false);
+
+  s.signIn('alice');
+  during = () => { s.signIn('alice', 60); };
+  assert.equal((await s.call('local-repo/add', { rootPath: s.folder })).ok, true);
+});
+
+test('the list shows the signed-in account its own folders only', async (t) => {
+  const s = await signedIn(t, () => ({ body: { repos: [], upload: [], deleted: [], unchanged: 1, rejected: [], state: 'syncing' } }));
+  s.signIn('alice');
+  assert.equal((await s.call('local-repo/add', { rootPath: s.folder })).ok, true);
+  assert.equal(((await s.call('local-repo/list')) as unknown as unknown[]).length, 1);
+  s.signIn('bob');
+  assert.deepEqual(await s.call('local-repo/list'), []);
+});
+
+test('a repository the server does not have can be removed; another refusal keeps it', async (t) => {
+  let status = 409;
+  const s = await signedIn(t, ({ method }) => ({ status, body: { detail: method === 'PUT' ? 'You already have 20 repositories' : 'no', repos: [] } }));
+  s.signIn('alice');
+  assert.equal((await s.call('local-repo/add', { rootPath: s.folder })).ok, false);
+  const [entry] = JSON.parse(fs.readFileSync(path.join(s.userData, 'local-repos.json'), 'utf8'));
+  assert.equal((await s.call('local-repo/remove', { repoKey: entry.repoKey })).ok, false);
+  status = 404;
+  assert.equal((await s.call('local-repo/remove', { repoKey: entry.repoKey })).ok, true);
+  assert.equal(fs.readFileSync(path.join(s.userData, 'local-repos.json'), 'utf8'), '[]');
 });

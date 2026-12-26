@@ -773,6 +773,7 @@
           "checking": "正在检查是否已有实例在运行…"
         },
         "errors": {
+          "stop_failed": "PipesHub 未完全停止，部分组件可能仍在运行。请重试，或重启这台电脑。",
           "launcher_missing": "此版本不包含本地 PipesHub 服务器。",
           "spawn_failed": "无法启动本地 PipesHub 服务器。",
           "port_in_use": "PipesHub 需要的网络端口已被其他程序占用。请关闭该程序后重试。",
@@ -7288,6 +7289,8 @@
         "files": "文件：{{count}}",
         "remove": "移除",
         "addError": "无法添加仓库",
+        "notSaved": "未保存到服务器的文件：{{count}}",
+        "listError": "无法读取这台电脑上的代码库列表。",
         "removeError": "无法移除仓库",
         "states": {
           "empty": "空",

@@ -3,6 +3,7 @@ import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { ignoreRule, type IgnoreTest } from './gitignore';
 
 /**
  * Pushes a folder into the local server's code graph over `/api/v1/local-repos`
@@ -59,11 +60,11 @@ export class LocalRepoClient {
     return this.call<{ limits: RepoLimits } & RepoStatus>('PUT', `/${repoKey}`, { name });
   }
   manifest(repoKey: string, body: { files: ManifestEntry[]; complete: boolean; deleted?: string[] }) {
-    return this.call<{ upload: string[]; deleted: string[]; unchanged: number; rejected: { path: string; reason: string }[] }>(
+    return this.call<{ upload: string[]; deleted: string[]; unchanged: number; rejected: RejectedFile[] }>(
       'POST', `/${repoKey}/manifest`, body);
   }
   upload(repoKey: string, files: { path: string; sha256: string; content: string }[]) {
-    return this.call<{ stored: string[]; rejected: { path: string; reason: string }[] }>('PUT', `/${repoKey}/files`, { files });
+    return this.call<{ stored: string[]; rejected: RejectedFile[] }>('PUT', `/${repoKey}/files`, { files });
   }
   commit(repoKey: string) {
     return this.call<RepoStatus>('POST', `/${repoKey}/commit`);
@@ -96,6 +97,14 @@ export class LocalRepoClient {
     return (await res.json()) as T;
   }
 }
+
+export interface RejectedFile {
+  path: string;
+  reason: string;
+}
+
+/** The server's own rules on what it indexes; any other refusal means a file that should be there is not. */
+const NOT_INDEXED = new Set(['ignored', 'too_large']);
 
 export interface ManifestEntry {
   path: string;
@@ -168,29 +177,24 @@ function runGit(git: string, root: string): Promise<string[]> {
   });
 }
 
-/** One .gitignore line as a test on a path relative to the folder holding that .gitignore. Negations are dropped (ignores more, never less). */
-function ignoreRule(line: string): ((rel: string, isDir: boolean) => boolean) | null {
-  let p = line.replace(/\s+$/, '');
-  if (!p || p.startsWith('#') || p.startsWith('!')) return null;
-  const dirOnly = p.endsWith('/');
-  if (dirOnly) p = p.slice(0, -1);
-  const anchored = p.includes('/');
-  if (p.startsWith('/')) p = p.slice(1);
-  const body = p.split('**').map((part) => part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')).join('.*');
-  const re = new RegExp(anchored ? `^${body}$` : `(^|/)${body}$`);
-  return (rel, isDir) => (!dirOnly || isDir) && re.test(rel);
+/** The rules of a folder's .gitignore. One that cannot be read stops the listing: its files would be sent as if none were ignored. */
+async function readIgnoreRules(dir: string): Promise<IgnoreTest[]> {
+  const file = path.join(dir, '.gitignore');
+  let text: string;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch (e) {
+    if (['ENOENT', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return [];
+    throw new LocalRepoApiError(422, `Could not read ${file}, which says what to leave out (${(e as NodeJS.ErrnoException).code}). Nothing was sent.`);
+  }
+  return text.replace(/^\uFEFF/, '').split('\n').map(ignoreRule).filter((rule): rule is IgnoreTest => rule !== null);
 }
 
 async function walkPlainFolder(root: string): Promise<string[]> {
   const out: string[] = [];
-  const walk = async (dir: string, rules: { base: string; test: (rel: string, isDir: boolean) => boolean }[]): Promise<void> => {
+  const walk = async (dir: string, rules: { base: string; test: IgnoreTest }[]): Promise<void> => {
     const abs = path.join(root, dir);
-    const here = [...rules];
-    const gi = await fs.promises.readFile(path.join(abs, '.gitignore'), 'utf8').catch(() => '');
-    for (const line of gi.split('\n')) {
-      const test = ignoreRule(line);
-      if (test) here.push({ base: dir, test });
-    }
+    const here = [...rules, ...(await readIgnoreRules(abs)).map((test) => ({ base: dir, test }))];
     const ignored = (rel: string, isDir: boolean) =>
       here.some((r) => (r.base === '' || rel.startsWith(`${r.base}/`)) && r.test(r.base ? rel.slice(r.base.length + 1) : rel, isDir));
     for (const entry of await fs.promises.readdir(abs, { withFileTypes: true })) {
@@ -204,6 +208,22 @@ async function walkPlainFolder(root: string): Promise<string[]> {
   return out;
 }
 
+/** Without the tracked files that are gone from the disk: git goes on listing those until the deletion is staged. */
+async function onDisk(root: string, names: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < names.length; i += 256) {
+    const part = names.slice(i, i + 256);
+    const gone = await Promise.all(part.map((rel) => fs.promises.lstat(path.join(root, rel)).then(
+      () => false,
+      (e: NodeJS.ErrnoException) => e.code === 'ENOENT' || e.code === 'ENOTDIR', // anything else: loadFile reports it
+    )));
+    out.push(...part.filter((_, n) => !gone[n]));
+  }
+  // The folder itself went away (an unplugged disk): its files were not deleted one by one.
+  if (out.length < names.length && !insideGitRepo(root)) throw new LocalRepoApiError(409, `${root} is no longer there; nothing was changed. Try again.`);
+  return out;
+}
+
 /**
  * Tracked plus untracked-not-ignored files of a git working copy. Inside a repository, git must answer: if it is missing or
  * fails for any reason, nothing is listed (a walk that ignores .gitignore would send ignored files such as .env). A folder
@@ -214,7 +234,7 @@ export async function listRepoFiles(root: string, opts: ListOptions = {}): Promi
   let names: string[];
   if (insideGitRepo(root)) {
     if (!git) throw new LocalRepoApiError(422, `${root} is a git repository, but git was not found. Install git, then add the folder again. Nothing was sent.`);
-    names = await runGit(git, root);
+    names = await onDisk(root, await runGit(git, root));
   } else {
     names = await walkPlainFolder(root);
   }
@@ -251,7 +271,8 @@ async function loadFile(root: string, realRoot: string, rel: string, maxBytes: n
     if (bytes.subarray(0, 4096).includes(0)) return null;
     let content: string;
     try {
-      content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      // ignoreBOM keeps a leading BOM: the server hashes what it is sent.
+      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
       return null; // not UTF-8: not indexable
     }
@@ -268,6 +289,8 @@ export interface IndexResult {
   scanned: number;
   uploaded: number;
   skipped: number;
+  /** Files the server refused though they are fit to index: it still has their old content, or none. */
+  rejected: RejectedFile[];
 }
 
 export async function indexRepository(
@@ -299,6 +322,7 @@ export async function indexRepository(
     files: loaded.map(({ path: p, sha256, size }) => ({ path: p, sha256, size })),
     complete: true,
   });
+  const rejected = plan.rejected.filter((r) => !NOT_INDEXED.has(r.reason));
   const dropped = new Set(plan.rejected.map((r) => r.path));
   const byPath = new Map(loaded.map((f) => [f.path, f]));
   const toSend = plan.upload.filter((p) => byPath.has(p) && !dropped.has(p)).map((p) => byPath.get(p) as LoadedFile);
@@ -310,6 +334,7 @@ export async function indexRepository(
     if (!batch.length) return;
     const res = await client.upload(repoKey, batch.map(({ path: p, sha256, content }) => ({ path: p, sha256, content })));
     uploaded += res.stored.length;
+    rejected.push(...res.rejected);
     batch = [];
     batchBytes = 0;
   };
@@ -320,5 +345,5 @@ export async function indexRepository(
   }
   await flush();
   const status = await client.commit(repoKey);
-  return { status, scanned: names.length, uploaded, skipped: names.length - loaded.length };
+  return { status, scanned: names.length, uploaded, skipped: names.length - loaded.length, rejected };
 }

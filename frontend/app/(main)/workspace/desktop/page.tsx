@@ -23,12 +23,18 @@ export default function DesktopSettingsPage() {
   const addToast = useToastStore((s) => s.addToast);
   const { state } = useDesktopState();
   const [repos, setRepos] = useState<LocalRepoSummary[]>([]);
+  const [listFailed, setListFailed] = useState(false);
   const [adding, setAdding] = useState(false);
   const repoApi = getLocalRepoApi();
   const running = state?.local.state === 'running';
 
   const reload = useCallback(async () => {
-    setRepos((await getLocalRepoApi()?.list()) ?? []);
+    try {
+      setRepos((await getLocalRepoApi()?.list()) ?? []);
+      setListFailed(false);
+    } catch {
+      setListFailed(true);
+    }
   }, []);
 
   // Indexing progress comes from the server; poll while the page is open.
@@ -47,6 +53,13 @@ export default function DesktopSettingsPage() {
       const result = await repoApi.add(rootPath);
       if (!result.ok) {
         addToast({ variant: 'error', title: t('workspace.desktop.repos.addError'), description: result.error });
+      } else if (result.rejected?.length) {
+        const shown = result.rejected.slice(0, 5).map((file) => `${file.path} (${file.reason})`);
+        addToast({
+          variant: 'error',
+          title: t('workspace.desktop.repos.notSaved', { count: result.rejected.length }),
+          description: [...shown, ...(result.rejected.length > shown.length ? ['…'] : [])].join(', '),
+        });
       }
       await reload();
     } finally {
@@ -134,7 +147,9 @@ export default function DesktopSettingsPage() {
               </Button>
             }
           >
-            {repos.length === 0 ? (
+            {listFailed ? (
+              <Text size="2" color="red">{t('workspace.desktop.repos.listError')}</Text>
+            ) : repos.length === 0 ? (
               <Text size="2" color="gray">{t('workspace.desktop.repos.empty')}</Text>
             ) : (
               repos.map((repo) => (

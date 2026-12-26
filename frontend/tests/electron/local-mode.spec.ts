@@ -149,11 +149,11 @@ test.describe('desktop local mode (stub launcher)', () => {
     await quit(app);
   });
 
-  // Local check of a built app (PIPESHUB_E2E_PACKAGED=<path to the packaged executable>): the
-  // launcher is found under the app's resources, with no test override in the environment.
+  // Local check of an app built with the STUB launcher staged as its bundle: the launcher is found under the app's
+  // resources, with no test override in the environment. An app with the real bundle is real-bundle.spec.ts's.
   test('packaged app starts the launcher bundled in its resources', async () => {
-    const exe = process.env.PIPESHUB_E2E_PACKAGED;
-    test.skip(!exe, 'set PIPESHUB_E2E_PACKAGED to a packaged app executable');
+    const exe = process.env.PIPESHUB_E2E_PACKAGED_STUB;
+    test.skip(!exe, 'set PIPESHUB_E2E_PACKAGED_STUB to a packaged app executable with the stub launcher in it');
     const env = { ...process.env, HOME: path.join(userData, 'home') } as Record<string, string>;
     delete env.PIPESHUB_LAUNCHER;
     const app = await electron.launch({ executablePath: exe, args: [`--user-data-dir=${userData}`], env });

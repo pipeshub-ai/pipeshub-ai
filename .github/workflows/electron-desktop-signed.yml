@@ -52,7 +52,8 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: pipeshub-desktop-mac-arm64-signed
+          # Without a certificate the build above is unsigned: its name says so.
+          name: pipeshub-desktop-mac-arm64-${{ secrets.MAC_CSC_LINK != '' && 'signed' || 'unsigned' }}
           path: frontend/dist-electron/mac/*.dmg
           if-no-files-found: error
           retention-days: 14

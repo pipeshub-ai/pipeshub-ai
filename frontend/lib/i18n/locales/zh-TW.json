@@ -773,6 +773,7 @@
           "checking": "正在檢查是否已有執行中的 PipesHub…"
         },
         "errors": {
+          "stop_failed": "PipesHub 未完全停止，部分元件可能仍在執行。請重試，或重新啟動這部電腦。",
           "launcher_missing": "此版本不包含本機 PipesHub 伺服器。",
           "spawn_failed": "無法啟動本機 PipesHub 伺服器。",
           "port_in_use": "PipesHub 需要的網路連接埠已被其他程式使用。請關閉該程式後再試一次。",
@@ -7288,6 +7289,8 @@
         "files": "檔案：{{count}}",
         "remove": "移除",
         "addError": "無法新增儲存庫",
+        "notSaved": "未儲存到伺服器的檔案：{{count}}",
+        "listError": "無法讀取這部電腦上的儲存庫清單。",
         "removeError": "無法移除儲存庫",
         "states": {
           "empty": "空白",

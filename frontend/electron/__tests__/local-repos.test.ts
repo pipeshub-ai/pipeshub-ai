@@ -227,18 +227,106 @@ test('the total size limit refuses a folder before anything is read past it, and
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('tracked files deleted from the folder but not from git yet do not stop the sync, and are dropped', async (t) => {
+  const srv = await fakeServer();
+  const root = tmp();
+  t.after(() => { srv.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  fs.mkdirSync(path.join(root, 'old'));
+  for (const f of ['kept.ts', 'gone.ts', 'old/gone.ts']) fs.writeFileSync(path.join(root, f), f);
+  execFileSync('git', ['add', '.'], { cwd: root });
+  fs.rmSync(path.join(root, 'gone.ts'));
+  fs.rmSync(path.join(root, 'old'), { recursive: true });
+  const key = 'd'.repeat(16);
+  await indexRepository(new LocalRepoClient(srv.base, () => 'tok'), root, key, 'deleted');
+  assert.deepEqual([...srv.repos.get(key)!.files.keys()], ['kept.ts']);
+});
+
+test('a .gitignore that cannot be read stops the sync: nothing it names is sent', async (t) => {
+  const srv = await fakeServer();
+  const root = tmp();
+  t.after(() => { srv.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(root, '.gitignore'), 'private.txt\n', { mode: 0o000 });
+  fs.writeFileSync(path.join(root, 'private.txt'), 'x');
+  await assert.rejects(() => indexRepository(new LocalRepoClient(srv.base, () => 'tok'), root, 'i'.repeat(16), 'x', { git: null }), /\.gitignore/);
+  assert.equal(srv.calls.filter((c) => c.includes('/manifest')).length, 0);
+});
+
+test('a leading byte order mark is sent as it is, so the content has the hash it was announced with', async (t) => {
+  const srv = await fakeServer(); // asserts the hash of each upload
+  const root = tmp();
+  t.after(() => { srv.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(root, 'bom.txt'), Buffer.from([0xef, 0xbb, 0xbf, 0x68, 0x69]));
+  const key = 'b'.repeat(16);
+  assert.equal((await indexRepository(new LocalRepoClient(srv.base, () => 'tok'), root, key, 'bom', { git: null })).uploaded, 1);
+});
+
+test('files the server refuses are reported; what it leaves out by its own rules is not', async (t) => {
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const f of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) fs.writeFileSync(path.join(root, f), f);
+  const answers: Record<string, unknown> = {
+    manifest: { upload: ['a.txt', 'b.txt'], deleted: [], unchanged: 0, rejected: [{ path: 'c.txt', reason: 'ignored' }, { path: 'd.txt', reason: 'too_many_files' }] },
+    files: { stored: ['a.txt'], rejected: [{ path: 'b.txt', reason: 'insufficient_space' }] },
+    commit: { state: 'syncing' },
+  };
+  const client = new LocalRepoClient('http://127.0.0.1:1', () => 'tok', (async (url: string) =>
+    new Response(JSON.stringify(answers[url.split('/').pop() as string] ?? {}))) as unknown as typeof fetch);
+  const result = await indexRepository(client, root, 'q'.repeat(16), 'full', { git: null });
+  assert.equal(result.uploaded, 1);
+  assert.deepEqual(result.rejected, [{ path: 'd.txt', reason: 'too_many_files' }, { path: 'b.txt', reason: 'insufficient_space' }]);
+});
+
 test('store: a folder keeps its key across restarts, nothing is written into the folder', () => {
   const dir = tmp();
   const root = tmp();
   const file = path.join(dir, 'local-repos.json');
-  const a = new LocalRepoStore(file).ensure(root);
-  const b = new LocalRepoStore(file).ensure(root);
+  const a = new LocalRepoStore(file).ensure('o:u', root);
+  const b = new LocalRepoStore(file).ensure('o:u', root);
   assert.equal(a.repoKey, b.repoKey);
   assert.match(a.repoKey, /^[0-9a-f]{32}$/);
   assert.deepEqual(fs.readdirSync(root), []);
-  const store = new LocalRepoStore(file);
-  store.remove(a.repoKey);
-  assert.deepEqual(new LocalRepoStore(file).list(), []);
+  new LocalRepoStore(file).remove('o:u', a.repoKey);
+  assert.deepEqual(new LocalRepoStore(file).list('o:u'), []);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('store: each account has its own key for a folder, and removes only its own', () => {
+  const dir = tmp();
+  const store = new LocalRepoStore(path.join(dir, 'local-repos.json'));
+  const a = store.ensure('o:a', dir);
+  const b = store.ensure('o:b', dir);
+  assert.notEqual(a.repoKey, b.repoKey);
+  assert.equal(store.findByKey('o:b', a.repoKey), undefined);
+  store.remove('o:b', a.repoKey);
+  store.remove('o:b', b.repoKey);
+  assert.deepEqual(store.list('o:a'), [a]);
+  assert.deepEqual(store.list('o:b'), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('store: a list that cannot be read is an error and is never written over', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'local-repos.json');
+  for (const broken of ['{broken', '{}']) {
+    fs.writeFileSync(file, broken);
+    const store = new LocalRepoStore(file);
+    for (const use of [() => store.list('o:u'), () => store.ensure('o:u', dir), () => store.remove('o:u', 'k')]) assert.throws(use, /could not be read/);
+    assert.equal(fs.readFileSync(file, 'utf8'), broken);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('store: an entry that could not be saved is not reported, and a retry saves it', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'local-repos.json');
+  const store = new LocalRepoStore(file);
+  fs.mkdirSync(`${file}.tmp`); // the write fails
+  assert.throws(() => store.ensure('o:u', dir));
+  assert.deepEqual(store.list('o:u'), []);
+  fs.rmdirSync(`${file}.tmp`);
+  const entry = store.ensure('o:u', dir);
+  assert.deepEqual(new LocalRepoStore(file).list('o:u'), [entry]);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

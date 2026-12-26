@@ -41,6 +41,7 @@ import { classifyWindowOpen, isAppUrl, isExternalWebUrl } from './navigation';
 import { resolveStaticExportPath } from './static-export';
 import { LocalMode } from './local-mode';
 import { SessionVault } from './session-vault';
+import { quitAfter } from './quit';
 import { revealWindow } from './window';
 
 // Directory where `next build` (static export) output lands after electron:copy
@@ -687,9 +688,7 @@ app.on('window-all-closed', () => {
 });
 
 // Drain local-sync watchers (flush pending dispatches, persist state) before exit.
-app.on('before-quit', async (event) => {
-  if (isQuitting || (!localSyncManager && !localMode)) return;
-  event.preventDefault();
+const quitOnceDrained = quitAfter(async () => {
   isQuitting = true;
   try {
     desktopSocket?.disconnect();
@@ -703,7 +702,9 @@ app.on('before-quit', async (event) => {
   } catch (error) {
     console.warn('[local-mode] shutdown error:', error);
   }
-  app.exit(0);
+}, () => app.exit(0));
+app.on('before-quit', (event) => {
+  if (localSyncManager || localMode) quitOnceDrained(event);
 });
 
 // A terminal Ctrl+C or a service manager's TERM must still stop PipesHub.

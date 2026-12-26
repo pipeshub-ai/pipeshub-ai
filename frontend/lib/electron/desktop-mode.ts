@@ -48,7 +48,8 @@ export interface DesktopApi {
 }
 
 export interface LocalRepoApi {
-  add(rootPath: string): Promise<{ ok: boolean; error?: string; repo?: LocalRepoSummary }>;
+  /** `rejected`: files the server did not take; it has their old content, or none. */
+  add(rootPath: string): Promise<{ ok: boolean; error?: string; repo?: LocalRepoSummary; rejected?: { path: string; reason: string }[] }>;
   list(): Promise<LocalRepoSummary[]>;
   remove(repoKey: string): Promise<{ ok: boolean; error?: string }>;
 }

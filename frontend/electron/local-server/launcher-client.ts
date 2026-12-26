@@ -14,8 +14,9 @@ import { EventEmitter } from 'events';
  *         error    {code: already_running|start_failed|not_healthy, message, phase?}
  *         stopping / stopped
  *       Exit: 0 stopped on request, 1 start-up failed, 3 a service died.
- *   pipeshub-native stop   --json --data-dir <dir>   ends that data dir's instance; blocks until gone (usually
- *       5-11 s, up to ~35 s); exit 0 also when none runs.
+ *   pipeshub-native stop   --json --data-dir <dir>   ends that data dir's instance, and what a killed launcher left
+ *       running (each service is its own process group); blocks until gone (usually 5-11 s, at most its own limit of
+ *       some 4 minutes); exit 0 also when none runs, 1 when something is still up.
  *   pipeshub-native status --json --data-dir <dir>   {running, phase: starting|ready|stopping, url?}; exit 3 when not running.
  *   pipeshub-native health --json --data-dir <dir>   exit 0 when healthy.
  *
@@ -25,7 +26,7 @@ import { EventEmitter } from 'events';
  * port conflicts are recognised from output text, not from an error code.
  * `already_running` means another instance owns the data dir (possibly still
  * starting): the app waits for it to become healthy and adopts it.
- * Cold start measured 22-96 s on a loaded host; stop up to ~35 s.
+ * Cold start measured 22-96 s on a loaded host.
  */
 
 export type LocalServerState = 'idle' | 'starting' | 'running' | 'stopping' | 'failed';
@@ -35,6 +36,7 @@ export type LocalServerErrorCode =
   | 'spawn_failed'
   | 'port_in_use'
   | 'crashed'
+  | 'stop_failed'
   | 'timeout'
   | 'bad_url';
 
@@ -68,7 +70,12 @@ export interface LauncherClientOptions {
    * before the services, then 300 s for health), so a slow start ends with its `not_healthy` and a clean stop, not a kill.
    */
   startTimeoutMs?: number;
+  /** The launcher's `stop`, whole. Longer than its own limits: killing it early leaves services running. */
   stopTimeoutMs?: number;
+  /** From a signal to our own launcher process until it must have ended. */
+  killGraceMs?: number;
+  /** How often a server another run of the app started is looked at: it is no child, so its end is not announced. */
+  adoptedCheckMs?: number;
   healthIntervalMs?: number;
   extraEnv?: NodeJS.ProcessEnv;
 }
@@ -130,7 +137,10 @@ export class LauncherClient extends EventEmitter {
   private current: LocalServerStatus = { state: 'idle' };
   private logTail: string[] = [];
   private startPromise: Promise<LocalServerStatus> | null = null;
-  private stopRequested = false;
+  private stopPromise: Promise<void> | null = null;
+  /** Counts stops: a start whose number is no longer the latest was stopped, wherever it was waiting. */
+  private stops = 0;
+  private startedAt = 0;
 
   constructor(options: LauncherClientOptions) {
     super();
@@ -139,7 +149,9 @@ export class LauncherClient extends EventEmitter {
       spawn: nodeSpawn as SpawnFn,
       fetchFn: fetch,
       startTimeoutMs: 450_000,
-      stopTimeoutMs: 45_000,
+      stopTimeoutMs: 270_000,
+      killGraceMs: 10_000,
+      adoptedCheckMs: 5_000,
       healthIntervalMs: 500,
       extraEnv: {},
       ...options,
@@ -150,32 +162,71 @@ export class LauncherClient extends EventEmitter {
     return this.current;
   }
 
+  /** A stop came after the current start: it may not spawn or report anything any more. */
+  private get stopRequested(): boolean {
+    return this.stops !== this.startedAt;
+  }
+
   /** Starts (or re-starts after a failure). Never rejects: the outcome is the returned status. */
   start(): Promise<LocalServerStatus> {
     if (this.startPromise) return this.startPromise;
     if (this.current.state === 'running') return Promise.resolve(this.current);
-    this.startPromise = this.doStart().finally(() => {
+    this.startPromise = (this.stopPromise ? this.startAfter(this.stopPromise) : this.doStart()).finally(() => {
       this.startPromise = null;
     });
     return this.startPromise;
   }
 
-  async stop(): Promise<void> {
+  private async startAfter(stopping: Promise<void>): Promise<LocalServerStatus> {
+    const stops = this.stops;
+    await stopping;
+    return stops === this.stops ? this.doStart() : this.current;
+  }
+
+  /** Never rejects: afterwards the status is `idle`, or `failed` with `stop_failed` when something may still be running. */
+  stop(): Promise<void> {
+    this.stops += 1;
+    this.stopPromise ??= this.doStop().finally(() => {
+      this.stopPromise = null;
+    });
+    return this.stopPromise;
+  }
+
+  private async doStop(): Promise<void> {
+    const code = this.current.error?.code;
     if (this.current.state === 'idle') return;
-    const child = this.child;
-    this.stopRequested = true;
+    if (code === 'launcher_missing' || code === 'spawn_failed') return this.set({ state: 'idle' }); // nothing ever ran
+    const starting = this.startPromise;
     this.set({ state: 'stopping' });
+    const ended = await this.endLauncher(this.child);
+    // A start still under way sees the stop and gives up; it must have, before "stopped" is true.
+    if (starting) await settlesWithin(starting, this.opts.killGraceMs);
+    if (ended) this.set({ state: 'idle' });
+    else this.fail('stop_failed', 'PipesHub did not stop completely; parts of it may still be running.');
+  }
+
+  /**
+   * Ends the launcher and every service it started, and returns whether that is certain. The launcher's own `stop` does it:
+   * a killed launcher leaves its services running, so a kill, when it comes to that, is followed by another `stop`.
+   */
+  private async endLauncher(child: ChildProcess | null): Promise<boolean> {
     const exited = child ? this.waitExit(child) : Promise.resolve();
-    // The launcher's own stop reaches every service even if our child is only a wrapper.
-    await this.runSubcommand('stop', this.opts.stopTimeoutMs).catch(() => undefined);
-    if (!child) await this.waitNotRunning();
-    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    if (!(await settlesWithin(exited, this.opts.stopTimeoutMs)) && child) {
-      child.kill('SIGKILL');
-      await settlesWithin(exited, 2000);
+    let ended = await this.stopServices();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      if (!(await settlesWithin(exited, this.opts.killGraceMs))) {
+        child.kill('SIGKILL');
+        await settlesWithin(exited, 2000);
+        ended = await this.stopServices();
+      }
     }
-    this.child = null;
-    this.set({ state: 'idle' });
+    if (this.child === child) this.child = null;
+    return ended && (await this.notRunning());
+  }
+
+  private async stopServices(): Promise<boolean> {
+    const result = await this.runSubcommand('stop', this.opts.stopTimeoutMs).catch(() => null);
+    return result?.code === 0;
   }
 
   /** Last-resort synchronous kill for process exit paths; does not wait. */
@@ -198,13 +249,14 @@ export class LauncherClient extends EventEmitter {
   }
 
   private async doStart(): Promise<LocalServerStatus> {
-    this.stopRequested = false;
+    this.startedAt = this.stops;
     this.logTail = [];
     this.set({ state: 'starting', phase: 'checking' });
 
     // A launcher left running by a crashed app: reuse it rather than fight it for the data dir.
     const adopted = await this.adopt();
     if (adopted) return adopted;
+    if (this.stopRequested) return { state: 'idle' };
 
     return new Promise<LocalServerStatus>((resolve) => {
       let settled = false;
@@ -219,6 +271,15 @@ export class LauncherClient extends EventEmitter {
         settled = true;
         clearTimeout(timer);
         resolve(status);
+      };
+      /** Gives up on this start: its launcher and services are ended first, so that a retry finds nothing of it. */
+      let givingUp = false;
+      const giveUp = async (code: LocalServerErrorCode, message: string): Promise<void> => {
+        if (settled || givingUp) return;
+        givingUp = true;
+        clearTimeout(timer);
+        await this.endLauncher(child);
+        finish(this.stopRequested ? { state: 'idle' } : this.fail(code, message));
       };
 
       try {
@@ -238,9 +299,7 @@ export class LauncherClient extends EventEmitter {
       this.child = child;
 
       timer = setTimeout(() => {
-        if (settled) return;
-        child.kill('SIGKILL');
-        finish(this.fail('timeout', `PipesHub did not become healthy within ${Math.round(this.opts.startTimeoutMs / 1000)} s.`));
+        void giveUp('timeout', `PipesHub did not become healthy within ${Math.round(this.opts.startTimeoutMs / 1000)} s.`);
       }, this.opts.startTimeoutMs);
 
       const onLine = (line: string): void => {
@@ -254,18 +313,16 @@ export class LauncherClient extends EventEmitter {
           this.set({ state: 'starting', phase: parsed.phase });
         }
         if (parsed.badUrl && !ready) {
-          child.kill('SIGKILL');
-          finish(this.fail('bad_url', 'The launcher reported an address that is not on this computer.'));
+          void giveUp('bad_url', 'The launcher reported an address that is not on this computer.');
         } else if (parsed.url && !ready) {
           ready = true;
-          void this.confirmHealthy(parsed.url, () => settled).then((ok) => {
-            if (settled) return;
+          void this.confirmHealthy(parsed.url, () => settled || givingUp).then((ok) => {
+            if (settled || givingUp || this.stopRequested) return;
             if (ok) {
               this.set({ state: 'running', url: parsed.url });
               finish(this.current);
             } else {
-              child.kill('SIGKILL');
-              finish(this.fail('timeout', 'PipesHub started but did not answer its health check.'));
+              void giveUp('timeout', 'PipesHub started but did not answer its health check.');
             }
           });
         }
@@ -278,6 +335,7 @@ export class LauncherClient extends EventEmitter {
       });
       child.once('exit', (code, signal) => {
         if (this.child === child) this.child = null;
+        if (givingUp) return; // ended on purpose; giveUp reports why
         if (this.stopRequested) {
           finish({ state: 'idle' });
           return;
@@ -285,6 +343,7 @@ export class LauncherClient extends EventEmitter {
         if (!ready && reportedError?.code === 'already_running') {
           // Another instance owns the data dir, maybe still starting: wait for it and use it.
           void this.adoptWhenHealthy().then((adopted) => {
+            if (!adopted && this.stopRequested) return finish({ state: 'idle' });
             finish(adopted ?? this.fail('crashed', 'Another PipesHub on this computer is using the same data folder and did not become healthy.'));
           });
           return;
@@ -308,14 +367,28 @@ export class LauncherClient extends EventEmitter {
   }
 
   private async adopt(): Promise<LocalServerStatus | null> {
-    const out = await this.runSubcommand('status', 5000).catch(() => null);
-    if (!out) return null;
-    const parsed = lastJson(out);
+    const result = await this.runSubcommand('status', 5000).catch(() => null);
+    const parsed = result?.code === 0 ? lastJson(result.out) : null;
     if (!parsed || parsed.running !== true || !isLoopbackHttpUrl(parsed.url)) return null;
     const url = (parsed.url as string).replace(/\/+$/, '');
-    if (!(await this.healthOnce(url))) return null;
+    if (!(await this.healthOnce(url)) || this.stopRequested) return null;
     this.set({ state: 'running', url });
+    this.watchAdopted(url);
     return this.current;
+  }
+
+  /** Reports the end of an adopted server, which has no child process here to announce it. */
+  private watchAdopted(url: string): void {
+    const adopted = this.current;
+    const check = async (): Promise<void> => {
+      if (this.current !== adopted) return;
+      const gone = !(await this.healthOnce(url)) && (await this.notRunning());
+      if (this.current !== adopted) return;
+      if (gone) this.fail('crashed', 'PipesHub stopped unexpectedly.');
+      else next();
+    };
+    const next = (): void => void setTimeout(() => void check(), this.opts.adoptedCheckMs).unref();
+    next();
   }
 
   private async confirmHealthy(url: string, gaveUp: () => boolean): Promise<boolean> {
@@ -336,15 +409,10 @@ export class LauncherClient extends EventEmitter {
     }
   }
 
-  /** Adopted instance: no child to wait on, so ask the launcher until it says it is gone. */
-  private async waitNotRunning(): Promise<void> {
-    const deadline = Date.now() + this.opts.stopTimeoutMs;
-    while (Date.now() < deadline) {
-      const out = await this.runSubcommand('status', 5000).catch(() => null);
-      const parsed = out && lastJson(out);
-      if (!parsed || parsed.running !== true) return;
-      await delay(100);
-    }
+  /** The launcher says no instance runs on this data folder. False also when it could not say. */
+  private async notRunning(): Promise<boolean> {
+    const result = await this.runSubcommand('status', 5000).catch(() => null);
+    return result?.code === 3;
   }
 
   private waitExit(child: ChildProcess): Promise<void> {
@@ -357,8 +425,8 @@ export class LauncherClient extends EventEmitter {
     if (this.logTail.length > LOG_TAIL_LINES) this.logTail.shift();
   }
 
-  /** Runs `<launcher> <sub> --json --data-dir <dir>` to completion and returns stdout. */
-  private runSubcommand(sub: string, timeoutMs: number): Promise<string> {
+  /** Runs `<launcher> <sub> --json --data-dir <dir>` to completion; rejects when it could not run or took too long. */
+  private runSubcommand(sub: string, timeoutMs: number): Promise<{ code: number | null; out: string }> {
     return new Promise((resolve, reject) => {
       let child: ChildProcess;
       try {
@@ -383,8 +451,7 @@ export class LauncherClient extends EventEmitter {
       });
       child.once('exit', (code) => {
         clearTimeout(timer);
-        if (code === 0) resolve(out);
-        else reject(new Error(`${sub} exited ${code}`));
+        resolve({ code, out });
       });
     });
   }

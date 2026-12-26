@@ -8,57 +8,60 @@ export interface LocalRepoEntry {
   rootPath: string;
 }
 
+/** The account the entry belongs to: the server keeps repositories per account, so each has its own key for a folder. */
+interface StoredEntry extends LocalRepoEntry {
+  owner: string;
+}
+
 /**
- * rootPath -> repoKey, kept in the app's user-data folder. The key must be
+ * (account, rootPath) -> repoKey, kept in the app's user-data folder. The key must be
  * stable per working copy (same key = same repo on the server) and is kept out
  * of the user's tree so adding a repository never writes into it.
+ *
+ * The file is read for each call, so what is reported is what a restart will find, also after a write that failed.
  */
 export class LocalRepoStore {
-  private entries: LocalRepoEntry[];
+  constructor(private readonly file: string) {}
 
-  constructor(private readonly file: string) {
-    this.entries = LocalRepoStore.read(file);
+  list(owner: string): LocalRepoEntry[] {
+    return this.read().filter((e) => e.owner === owner).map(({ repoKey, name, rootPath }) => ({ repoKey, name, rootPath }));
   }
 
-  list(): LocalRepoEntry[] {
-    return this.entries.map((e) => ({ ...e }));
+  findByKey(owner: string, repoKey: string): LocalRepoEntry | undefined {
+    return this.list(owner).find((e) => e.repoKey === repoKey);
   }
 
-  findByKey(repoKey: string): LocalRepoEntry | undefined {
-    return this.entries.find((e) => e.repoKey === repoKey);
-  }
-
-  /** Existing entry for the folder, or a new one with a fresh random key. */
-  ensure(rootPath: string): LocalRepoEntry {
+  /** The account's existing entry for the folder, or a new one with a fresh random key. */
+  ensure(owner: string, rootPath: string): LocalRepoEntry {
     const resolved = path.resolve(rootPath);
-    const found = this.entries.find((e) => e.rootPath === resolved);
-    if (found) return { ...found };
+    const found = this.list(owner).find((e) => e.rootPath === resolved);
+    if (found) return found;
     const entry = { repoKey: randomBytes(16).toString('hex'), name: path.basename(resolved) || 'repository', rootPath: resolved };
-    this.entries.push(entry);
-    this.save();
-    return { ...entry };
+    this.save([...this.read(), { ...entry, owner }]);
+    return entry;
   }
 
-  remove(repoKey: string): void {
-    this.entries = this.entries.filter((e) => e.repoKey !== repoKey);
-    this.save();
+  remove(owner: string, repoKey: string): void {
+    this.save(this.read().filter((e) => e.owner !== owner || e.repoKey !== repoKey));
   }
 
-  private save(): void {
+  private save(entries: StoredEntry[]): void {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.entries, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(entries, null, 2));
     fs.renameSync(tmp, this.file);
   }
 
-  private static read(file: string): LocalRepoEntry[] {
+  /** Only a missing file is an empty list: writing over one that could not be read would lose every key in it. */
+  private read(): StoredEntry[] {
+    let raw: unknown;
     try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return Array.isArray(raw)
-        ? raw.filter((e) => typeof e?.repoKey === 'string' && typeof e?.rootPath === 'string' && typeof e?.name === 'string')
-        : [];
-    } catch {
-      return [];
+      raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw new Error(`The list of repositories could not be read (${this.file}).`);
     }
+    if (!Array.isArray(raw)) throw new Error(`The list of repositories could not be read (${this.file}).`);
+    return raw.filter((e) => [e?.repoKey, e?.rootPath, e?.name, e?.owner].every((v) => typeof v === 'string'));
   }
 }

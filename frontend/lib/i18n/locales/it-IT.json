@@ -788,6 +788,7 @@
           "checking": "Ricerca di una copia in esecuzione…"
         },
         "errors": {
+          "stop_failed": "PipesHub non si è arrestato completamente: alcune parti potrebbero essere ancora in esecuzione. Riprova o riavvia questo computer.",
           "launcher_missing": "Questa build non include il server PipesHub locale.",
           "spawn_failed": "Impossibile avviare il server PipesHub locale.",
           "port_in_use": "Una porta di rete necessaria a PipesHub è già usata da un altro programma. Chiudilo e riprova.",
@@ -7430,6 +7431,8 @@
         "files": "File: {{count}}",
         "remove": "Rimuovi",
         "addError": "Impossibile aggiungere il repository",
+        "notSaved": "File non salvati sul server: {{count}}",
+        "listError": "Impossibile leggere l'elenco dei repository su questo computer.",
         "removeError": "Impossibile rimuovere il repository",
         "states": {
           "empty": "Vuoto",

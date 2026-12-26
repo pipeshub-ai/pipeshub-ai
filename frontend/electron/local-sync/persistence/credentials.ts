@@ -43,17 +43,23 @@ export interface SetAccessTokenResult {
   changed: boolean;
 }
 
-/** Read `exp` out of a JWT without verifying it — only used to stop presenting a dead token. */
-function readJwtExpiryMs(token: string): number | null {
-  const parts = String(token || '').split('.');
-  if (parts.length < 2) return null;
+/** The claims of a JWT, not verified: used to stop presenting a dead token and to tell one account's token from another's. */
+function readJwtClaims(token: string): Record<string, unknown> {
   try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-    const exp = Number(payload?.exp);
-    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+    return JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) ?? {};
   } catch {
-    return null;
+    return {};
   }
+}
+
+function expiryMs(claims: Record<string, unknown>): number | null {
+  const exp = Number(claims.exp);
+  return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+}
+
+/** The account a token acts for, or null when it does not say. */
+function accountOf(claims: Record<string, unknown>): string | null {
+  return typeof claims.userId === 'string' && typeof claims.orgId === 'string' ? `${claims.orgId}:${claims.userId}` : null;
 }
 
 /**
@@ -69,6 +75,8 @@ export class DesktopCredentialsStore {
   private accessToken: string | null = null;
   private accessTokenExpiresAt = 0;
   private baseUrl: string | null = null;
+  private accountId: string | null = null;
+  private sessionNumber = 0;
 
   constructor(identity: DeviceIdentity) {
     this.identity = { deviceId: identity.deviceId, deviceName: identity.deviceName };
@@ -84,6 +92,19 @@ export class DesktopCredentialsStore {
 
   get apiBaseUrl(): string | null {
     return this.baseUrl;
+  }
+
+  /** The signed-in account (organisation and user), or null. */
+  get account(): string | null {
+    return this.accountId;
+  }
+
+  /**
+   * Changes at each sign-out, change of account and change of server, and stays across token refreshes. Work of several
+   * requests keeps the number it began with and stops when it changed: the token here is then somebody else's.
+   */
+  get session(): number {
+    return this.sessionNumber;
   }
 
   getAccessToken(): string | null {
@@ -109,7 +130,11 @@ export class DesktopCredentialsStore {
     assertValidApiBaseUrl(baseUrl);
 
     const changed = token !== this.accessToken || baseUrl !== this.baseUrl;
-    const expiresAt = readJwtExpiryMs(token);
+    const claims = readJwtClaims(token);
+    const expiresAt = expiryMs(claims);
+    const account = accountOf(claims);
+    if (changed && (account === null || account !== this.accountId || baseUrl !== this.baseUrl)) this.sessionNumber += 1;
+    this.accountId = account;
     this.accessToken = token;
     this.accessTokenExpiresAt = expiresAt
       ? expiresAt - TOKEN_EXPIRY_SKEW_MS
@@ -120,6 +145,8 @@ export class DesktopCredentialsStore {
   }
 
   clear(): void {
+    this.sessionNumber += 1;
+    this.accountId = null;
     this.accessToken = null;
     this.accessTokenExpiresAt = 0;
     this.baseUrl = null;

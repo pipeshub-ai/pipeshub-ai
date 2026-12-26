@@ -77,7 +77,7 @@ test('stop: asks the launcher to stop and leaves no process behind', async () =>
 });
 
 test('stop escalates to SIGKILL when the launcher ignores SIGTERM', async () => {
-  const t = setup('hang', {}, { stopTimeoutMs: 800 });
+  const t = setup('hang', {}, { killGraceMs: 800 });
   await t.client.start();
   const pid = t.pid();
   await t.client.stop();
@@ -224,6 +224,96 @@ test('stop while starting ends in idle and leaves nothing running', async () => 
   fs.rmSync(t.dataDir, { recursive: true, force: true });
 });
 
+/** A launcher whose subcommands answer as told; each call is recorded. */
+function scripted(answer: (sub: string, call: number) => { code?: number; out?: unknown; delayMs?: number }, over: Record<string, unknown> = {}) {
+  const calls: string[] = [];
+  const t = setup('ok', {}, {
+    spawn: (_command: string, args: string[]) => {
+      const sub = args[args.indexOf('--json') - 1];
+      calls.push(sub);
+      const { code = 0, out, delayMs = 0 } = answer(sub, calls.filter((c) => c === sub).length);
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      return require('child_process').spawn(process.execPath, ['-e',
+        `setTimeout(() => { ${out === undefined ? '' : `console.log(${JSON.stringify(JSON.stringify(out))});`} process.exitCode = ${code}; }, ${delayMs})`]);
+    },
+    fetchFn: async () => new Response('{}'),
+    ...over,
+  });
+  return { ...t, calls };
+}
+const RUNNING = { out: { running: true, url: 'http://127.0.0.1:41000' } };
+
+test('stop during the first check of a start: no launcher is started, and a found server is not reported running', async () => {
+  for (const found of [{ code: 3 }, RUNNING]) {
+    let stopped = false;
+    const t = scripted((sub) => {
+      if (sub === 'stop') { stopped = true; return {}; }
+      return stopped ? { code: 3 } : { ...found, delayMs: 300 };
+    });
+    const starting = t.client.start();
+    await t.client.stop();
+    assert.equal((await starting).state, 'idle');
+    assert.equal(t.client.status.state, 'idle');
+    assert.equal(t.calls.includes('start'), false);
+    assert.equal(t.states.includes('running'), false);
+    fs.rmSync(t.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a stop that failed, or that left the server running, is not reported as stopped', async () => {
+  for (const stop of [{ code: 1 }, { code: 0 }]) {
+    const t = scripted((sub) => (sub === 'stop' ? stop : RUNNING));
+    assert.equal((await t.client.start()).state, 'running');
+    await t.client.stop();
+    assert.equal(t.client.status.state, 'failed');
+    assert.equal(t.client.status.error?.code, 'stop_failed');
+    fs.rmSync(t.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a start asked for while stopping waits for the stop; one more stop cancels it', async () => {
+  const t = setup();
+  const first = await t.client.start();
+  const stopping = t.client.stop();
+  const again = t.client.start();
+  await stopping;
+  assert.equal((await again).state, 'running');
+  assert.notEqual((await again).url, first.url);
+  void t.client.stop();
+  const cancelled = t.client.start();
+  await t.client.stop();
+  await cancelled;
+  assert.equal(t.client.status.state, 'idle');
+  assert.equal((t.log().match(/^start$/gm) ?? []).length, 2);
+  await t.cleanup();
+});
+
+test('a start that was given up keeps its reason after its launcher has ended', async () => {
+  for (const [mode, code] of [['bad_url', 'bad_url'], ['unhealthy', 'timeout']]) {
+    const t = setup(mode, {}, { startTimeoutMs: mode === 'unhealthy' ? 700 : 15_000 });
+    assert.equal((await t.client.start()).error?.code, code);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(t.client.status.error?.code, code);
+    assert.match(t.log(), /^stop$/m, 'ended by the launcher itself, which stops its services');
+    fs.rmSync(t.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('an adopted server that ends is reported, and the next start starts a new one', async () => {
+  const first = setup();
+  await first.client.start();
+  const second = new LauncherClient({
+    command: process.execPath, args: [STUB], dataDir: first.dataDir, healthIntervalMs: 50, adoptedCheckMs: 50, extraEnv: { STUB_MODE: 'ok' },
+  });
+  assert.equal((await second.start()).state, 'running');
+  const ended = new Promise<LocalServerStatus>((resolve) => second.on('status', (s: LocalServerStatus) => s.state === 'failed' && resolve(s)));
+  process.kill(first.pid(), 'SIGKILL');
+  assert.equal((await ended).error?.code, 'crashed');
+  assert.equal((await second.start()).state, 'running');
+  await second.stop();
+  fs.rmSync(first.dataDir, { recursive: true, force: true });
+});
+
 test('parseLauncherLine: protocol lines vs log noise', () => {
   assert.equal(parseLauncherLine('starting postgres...'), null);
   assert.equal(parseLauncherLine('{not json'), null);
@@ -247,6 +337,16 @@ test('resolveLauncher: the bundle\'s Node runs launcher/src/main.ts; dev overrid
   const dev = resolveLauncher({ ...base, isPackaged: false, env: { PIPESHUB_LAUNCHER: 'node', PIPESHUB_LAUNCHER_ARGS: '["stub.js"]' } });
   assert.deepEqual([dev?.command, dev?.args], ['node', ['stub.js']]);
   assert.equal(resolveLauncher({ ...base, platform: 'win32', isPackaged: true, env: {}, exists: () => true }), null);
+});
+
+test('settings: a choice that could not be saved is not reported', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-settings-'));
+  const file = path.join(dir, 'desktop-settings.json');
+  const store = new DesktopSettingsStore(file);
+  fs.mkdirSync(`${file}.tmp`); // the write fails
+  assert.throws(() => store.update({ mode: 'local' }));
+  assert.equal(store.get().mode, null);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('settings: first run is null, choices persist, a corrupt file reads as defaults', () => {

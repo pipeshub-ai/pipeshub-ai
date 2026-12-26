@@ -759,6 +759,7 @@
           "checking": "Checking for a running copy…"
         },
         "errors": {
+          "stop_failed": "PipesHub did not stop completely, so parts of it may still be running. Try again, or restart this computer.",
           "launcher_missing": "This build does not include the local PipesHub server.",
           "spawn_failed": "The local PipesHub server could not be launched.",
           "port_in_use": "A network port PipesHub needs is already in use by another program. Close it and try again.",
@@ -7318,6 +7319,8 @@
         "files": "Files: {{count}}",
         "remove": "Remove",
         "addError": "Could not add the repository",
+        "notSaved": "Files not saved on the server: {{count}}",
+        "listError": "The list of repositories on this computer could not be read.",
         "removeError": "Could not remove the repository",
         "states": {
           "empty": "Empty",

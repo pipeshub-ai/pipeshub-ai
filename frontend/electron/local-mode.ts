@@ -132,6 +132,8 @@ export class LocalMode {
   /** Quit path: stop the server we started. Bounded by the launcher client's own timeouts. */
   async shutdown(): Promise<void> {
     if (this.engaged) await this.launcher?.stop();
+    const left = this.launcher?.status.error;
+    if (left?.code === 'stop_failed') console.warn('[local-mode] quitting:', left.message);
     this.tray?.destroy();
     this.tray = null;
   }
@@ -160,7 +162,8 @@ export class LocalMode {
     this.tray.on('click', () => this.deps.showWindow());
   }
 
-  private localRepoContext(): { client: LocalRepoClient } {
+  /** The local server and the account signed in to it now; the client stops once either has changed. */
+  private localRepoContext(): { client: LocalRepoClient; owner: string } {
     const status = this.launcher?.status;
     const creds = this.deps.getCredentials();
     const origin = (u: string | null | undefined): string | null => {
@@ -171,10 +174,16 @@ export class LocalMode {
       }
     };
     // Never send a repository to some other server because the user is signed in there.
-    if (status?.state !== 'running' || !creds?.hasCredential() || origin(creds.apiBaseUrl) !== origin(status.url)) {
+    const owner = creds?.account;
+    if (status?.state !== 'running' || !creds?.hasCredential() || !owner || origin(creds.apiBaseUrl) !== origin(status.url)) {
       throw new LocalRepoApiError(409, 'LOCAL_MODE_REQUIRED: sign in to PipesHub running on this computer first.');
     }
-    return { client: new LocalRepoClient(status.url as string, () => creds.getAccessToken()) };
+    const session = creds.session;
+    const token = (): string | null => {
+      if (creds.session !== session) throw new LocalRepoApiError(409, 'The sign-in this was started with has ended, so it was stopped.');
+      return creds.getAccessToken();
+    };
+    return { client: new LocalRepoClient(status.url as string, token), owner };
   }
 
   register(): void {
@@ -209,17 +218,19 @@ export class LocalMode {
         const rootPath = payload?.rootPath;
         if (typeof rootPath !== 'string' || !path.isAbsolute(rootPath)) return { ok: false, error: 'An absolute folder path is required.' };
         if (!this.deps.wasPicked(rootPath)) return { ok: false, error: 'Choose the folder in the folder dialog first.' };
-        const { client } = this.localRepoContext();
-        const entry = this.repos.ensure(rootPath);
+        const { client, owner } = this.localRepoContext();
+        const entry = this.repos.ensure(owner, rootPath);
         const result = await indexRepository(client, entry.rootPath, entry.repoKey, entry.name);
-        return { ok: true, repo: { ...entry, state: result.status.state }, uploaded: result.uploaded, skipped: result.skipped };
+        return { ok: true, repo: { ...entry, state: result.status.state }, uploaded: result.uploaded, skipped: result.skipped, rejected: result.rejected };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     });
 
     ipcMain.handle('local-repo/list', async () => {
-      const stored = this.repos.list();
+      const owner = this.deps.getCredentials()?.account;
+      if (!owner) return [];
+      const stored = this.repos.list(owner);
       let remote: RepoStatus[] = [];
       try {
         remote = await this.localRepoContext().client.list();
@@ -233,9 +244,13 @@ export class LocalMode {
     ipcMain.handle('local-repo/remove', async (_e: IpcMainInvokeEvent, payload: { repoKey?: string }) => {
       try {
         const key = payload?.repoKey;
-        if (!key || !this.repos.findByKey(key)) return { ok: false, error: 'Unknown repository.' };
-        await this.localRepoContext().client.remove(key);
-        this.repos.remove(key);
+        const { client, owner } = this.localRepoContext();
+        if (!key || !this.repos.findByKey(owner, key)) return { ok: false, error: 'Unknown repository.' };
+        await client.remove(key).catch((error: unknown) => {
+          // Not on the server (its first registration was refused, say): only the entry here is left to remove.
+          if (!(error instanceof LocalRepoApiError) || error.status !== 404) throw error;
+        });
+        this.repos.remove(owner, key);
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };

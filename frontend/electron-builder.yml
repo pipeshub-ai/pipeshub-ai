@@ -13,6 +13,7 @@ files:
   - electron/compile/local-server/**/*.js
   - electron/compile/local-repos/**/*.js
   - electron/compile/session-vault.js
+  - electron/compile/quit.js
   - electron/compile/window.js
   - electron/package.json
   - electron/compile/local-sync/**/*.js

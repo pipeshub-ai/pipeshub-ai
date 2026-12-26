@@ -759,6 +759,7 @@
           "checking": "Es wird nach einer laufenden Instanz gesucht…"
         },
         "errors": {
+          "stop_failed": "PipesHub wurde nicht vollständig beendet; Teile davon laufen möglicherweise noch. Versuchen Sie es erneut oder starten Sie diesen Computer neu.",
           "launcher_missing": "Dieser Build enthält den lokalen PipesHub-Server nicht.",
           "spawn_failed": "Der lokale PipesHub-Server konnte nicht gestartet werden.",
           "port_in_use": "Ein von PipesHub benötigter Netzwerkport wird bereits von einem anderen Programm verwendet. Schließen Sie es und versuchen Sie es erneut.",
@@ -7318,6 +7319,8 @@
         "files": "Dateien: {{count}}",
         "remove": "Entfernen",
         "addError": "Das Repository konnte nicht hinzugefügt werden",
+        "notSaved": "Nicht auf dem Server gespeicherte Dateien: {{count}}",
+        "listError": "Die Liste der Repositorys auf diesem Computer konnte nicht gelesen werden.",
         "removeError": "Das Repository konnte nicht entfernt werden",
         "states": {
           "empty": "Leer",
