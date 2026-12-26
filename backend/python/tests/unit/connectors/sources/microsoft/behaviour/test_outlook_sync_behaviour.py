@@ -53,6 +53,11 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookSyncConfig
 from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
@@ -1314,8 +1319,10 @@ class TestFolderInventoryAndFullReads:
             return json_response(page([{**folder("a", "A"), "parentFolderId": INBOX}], next_link=f"{GRAPH}{children[5:]}?$skiptoken=2"))
 
         api.on("GET", children, child_pages)
+        bind_run_stats(SyncRunStats())
         await connector.run_sync()
 
+        assert unread_parts() == 1, "folder A, whose mail this test does not serve; a short count alone may be a hidden folder"
         assert "b1" in db.records
         assert db.deleted_record_groups == []
         assert connector.full_sync_coverage().complete is False
@@ -2084,6 +2091,27 @@ class TestOutlookPersonal:
         assert (rejected.value.status_code, signed_out.value.status_code) == (409, 409)
         assert "Reconnect" in rejected.value.detail
         assert "Sign in again" in signed_out.value.detail
+
+    async def test_an_incremental_run_that_skipped_a_folder_ends_partial_and_the_next_one_succeeds(self, personal, personal_api) -> None:
+        personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("old", "Old")]))
+        serve_me_delta(personal_api, {
+            None: page([message("m1", "Plan")], delta_link=me_delta_url("D1")), "D1": page([], delta_link=me_delta_url("D2")),
+            "D2": page([], delta_link=me_delta_url("D3")),
+        })
+        personal_api.on("GET", me_delta_path("old"), graph_error(429, "ApplicationThrottled"))
+
+        async def outcome() -> tuple[str, bool]:
+            graph = AsyncMock()
+            graph.get_document.return_value = {"id": CONNECTOR_ID, "status": AppStatus.SYNCING.value}
+            await run_sync_task(personal, CONNECTOR_ID, graph, logging.getLogger("test.incremental"), start_status=AppStatus.SYNCING.value)
+            (idle,) = [c.args[2] for c in graph.update_node.await_args_list if "lastSyncOutcome" in c.args[2]]
+            return idle["lastSyncOutcome"], bool(idle.get("pendingFullSync") or idle.get("pendingResync"))
+
+        assert await outcome() == ("partial", False), "it says so, and asks for no other sync"
+
+        serve_me_delta(personal_api, {None: page([message("s1", "Sent")], delta_link=me_delta_url("S1", "old"))}, "old")
+        assert await outcome() == ("succeeded", False)
+        assert "s1" in self.db.records
 
     async def test_a_skipped_folder_is_notified_once(self, personal, personal_api) -> None:
         personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("old", "Old")]))

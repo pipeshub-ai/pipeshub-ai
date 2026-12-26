@@ -84,6 +84,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.microsoft.common.apps import OutlookIndividualApp
 from app.connectors.sources.microsoft.common.constants import (
     MicrosoftGraphScopes,
@@ -979,6 +980,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # A shared mailbox folder whose subfolders the user may not list: they are not read, and
             # the ones stored below it are kept as they are (a full sync does not unlink them).
             self.logger.warning(f"Subfolders of '{parent_folder_name}' are not listed for the user; skipped: {e}")
+            note_unread_parts()
             if self._full_sync_running():
                 # Only the stored subfolders are kept, not the whole run left incomplete. Not this folder:
                 # its own mail is read, so mail gone from it is still removed.

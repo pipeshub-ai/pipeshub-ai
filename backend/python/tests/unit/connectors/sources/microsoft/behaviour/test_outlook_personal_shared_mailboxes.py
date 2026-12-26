@@ -20,6 +20,12 @@ from test_outlook_sync_behaviour import (
     serve_me_delta,
 )
 
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
+
 HELP = "helpdesk@contoso.com"
 HELP_INBOX = "help-inbox"
 HELP_FOLDERS = f"/v1.0/users/{HELP}/mailFolders"
@@ -234,8 +240,10 @@ class TestOutlookPersonalSharedMailboxes:
         await personal.run_sync()
         personal_api.on("GET", f"{HELP_FOLDERS}/{HELP_INBOX}/childFolders", graph_error(403, "ErrorAccessDenied"))
 
+        bind_run_stats(SyncRunStats())
         await personal.run_sync()
 
+        assert unread_parts() == 1
         assert {"h1", "v1"} <= set(self.db.records) and "help-vip" in self.db.record_groups
         assert personal._folder_listing_complete is False
 

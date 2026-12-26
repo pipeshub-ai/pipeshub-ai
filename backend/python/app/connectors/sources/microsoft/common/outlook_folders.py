@@ -24,6 +24,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.common.outlook_constants import (
     OutlookDefaults,
@@ -299,6 +300,8 @@ async def notify_sync_outcome(connector: Any, error: BaseException | None, skipp
                 "if it keeps failing, check the connector's configuration and the logs.",
             )
         return
+    # A mail is one item of a folder that was read; everything else counted here holds mail nobody read.
+    note_unread_parts(sum(count for kind, count in skipped.items() if kind != "mails"))
     counts = [f"{kind} {count}" for kind, count in skipped.items() if count]
     if counts:
         await connector.notify(

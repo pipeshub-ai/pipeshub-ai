@@ -29,6 +29,11 @@ from app.config.constants.arangodb import ProgressStatus
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.atlassian.confluence_datacenter_personal.connector import (
     ConfluenceDataCenterPersonalConnector,
 )
@@ -42,6 +47,7 @@ from app.models.entities import (
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "conf-dc-personal-1"
 BASE = "https://confluence.example.com"
@@ -686,6 +692,29 @@ class TestPartialFailures:
         await connector.run_sync()
 
         assert "p1" in records_db.records
+
+    async def test_only_a_run_that_left_something_unread_ends_in_part(
+        self, atlassian_api, records_db, checkpoints, search, caplog
+    ) -> None:
+        """Each incremental run reads from a checkpoint, which alone must not make it partial."""
+        caplog.set_level(logging.INFO)
+        stub_spaces(atlassian_api, space_page([space("ENG", 10)]))
+        search.add("page", "ENG", 0, listing([content("p1")]))
+        connector = await make_connector(atlassian_api, records_db, checkpoints)
+        for _ in range(2):
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+            assert unread_parts() == 0
+        assert len([m for m in caplog.messages if m.endswith("sync completed successfully")]) == 2
+        caplog.clear()
+
+        search.add("page", "ENG", 0, json_response({"message": "boom"}, status=500))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "sync finished in part: parts not read 1")
+        assert not [m for m in caplog.messages if m.endswith("sync completed successfully")]
 
     async def test_a_failed_listing_page_does_not_move_the_checkpoint_past_unfetched_pages(
         self, atlassian_api, records_db, checkpoints, search

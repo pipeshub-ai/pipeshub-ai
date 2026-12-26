@@ -119,6 +119,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
@@ -1223,7 +1224,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # unreconciled (metadata + permissions only; they remain non-indexed stubs).
             await self._sweep_placeholder_records(org_id)
 
-            self.logger.info("✅ Confluence sync completed successfully")
+            log_sync_finished(self.logger, "✅ Confluence", items_to_retry=sum(self._skipped_items.values()))
             self._sync_finished = True
             # A token whose rejections were counted works again: the next rejection starts a new count.
             note_token_accepted(self)
@@ -1239,6 +1240,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.warning(f"⚠️ Confluence sync stopped: {e}")
             self._sync_read_incomplete = True
             self._quota_hit_in_run = True
+            note_unread_parts()
         except Exception as e:
             if isinstance(e, ReconnectRequiredError):
                 # One notice: the reconnect one replaces the list of steps it stopped.
@@ -1270,16 +1272,19 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     # Most lines one notification lists; the rest are counted.
     _MAX_PROBLEMS_SHOWN = 10
 
-    def _note_problem(self, problem: str, *, unread: bool = True, persistent: bool = False) -> None:
+    def _note_problem(self, problem: str, *, unread: bool = True, persistent: bool = False, count: bool = True) -> None:
         """Note a step this sync could not finish; all of them are reported once when the sync ends.
 
         ``unread``: part of the source was not read (or not saved), so a full sync must not
         unlink what it did not see. False for a problem that left nothing unread, such as a
         removal that is retried next sync. ``persistent``: a setting-like condition (no audit
         log access, an access class with no group) reported when it first appears, not every run.
+        ``count``: False when the read that failed already counted itself (``note_unread_parts``).
         """
         if problem not in self._sync_problems:
             self._sync_problems.append(problem)
+            if unread and count:
+                note_unread_parts()
         if persistent:
             self._persistent_problems.add(problem)
         if unread:
@@ -3041,6 +3046,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             found_page = read_page(data, listed_item_id)
             if found_page is None:
                 self._note_problem(problem, unread=False)
+                note_unread_parts()
                 return None
             results = found_page.results
             for item in results:
@@ -3056,6 +3062,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             token = self._extract_cursor_from_next_link(next_url)
             if not results or not token or token in followed:
                 self._note_problem(problem, unread=False)
+                note_unread_parts()
                 return None
             followed.add(token)
 
@@ -3210,7 +3217,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self._note_problem(
                     f"Space {space_key}: couldn't check or remove some deleted items; the next sync tries again",
                     # After a full listing an unsettled check may hide items it missed: no unlink then.
-                    unread=listing.full,
+                    unread=listing.full, count=False,
                 )
 
         try:
@@ -3242,6 +3249,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         parents: dict[str, str] = {}
         existing = await self._list_space_content(space.external_group_id, record_type, parents)
         if existing is None:
+            note_unread_parts()
             return False
         try:
             stored = await self._stored_content(space.external_group_id, record_type)
@@ -3615,10 +3623,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
                 except Exception as e:
                     self.logger.warning(f"Could not search space {space_key} for filtered-out content: {e}")
+                    note_unread_parts()
                     return None
                 found_page = read_page(data, listed_item_id)
                 if found_page is None:
                     self.logger.warning(f"Could not search space {space_key} for filtered-out content; nothing removed")
+                    note_unread_parts()
                     return None
                 results = found_page.results
                 found.update(str(item["id"]) for item in results if isinstance(item, dict) and item.get("id"))
@@ -3628,6 +3638,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 next_token = self._extract_cursor_from_next_link(next_url)
                 if not results or not next_token or next_token in followed:
                     self.logger.warning(f"Can't follow the search of space {space_key}; nothing removed")
+                    note_unread_parts()
                     return None
                 followed.add(next_token)
                 token = next_token
@@ -3672,6 +3683,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if not stored:
             return
         listed = await self._list_folder_ids(space.short_name)
+        if listed is None:
+            note_unread_parts()
         if self.data_entities_processor.full_sync_running(self.connector_id):
             # A failed listing keeps every stored folder. A folder filled in above an in-scope page is
             # not listed when the filters leave it out; unseen, the full sync would unlink it and hide its pages.
