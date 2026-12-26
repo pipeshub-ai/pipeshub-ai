@@ -1834,14 +1834,18 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       onSend.mockReturnValue(refusal.promise);
       await act(async () => pick(pdf()));
       type('With a file');
+      act(() => useRunGatesStore.getState().set('dryRun', true));
       fireEvent.keyDown(composer(), { key: 'Enter' });
+      act(() => useRunGatesStore.getState().clear());
       const other = useChatStore.getState().createSlot('conv-other');
       act(() => useChatStore.setState({ activeSlotId: other }));
       type('For the other chat');
       await act(async () => refusal.resolve(false));
 
       const { slots } = useChatStore.getState();
-      expect(slots[slotId].queue).toMatchObject([{ query: 'With a file', attachments: [ref('rec-new')], failed: expect.any(String) }]);
+      expect(slots[slotId].queue).toMatchObject([
+        { query: 'With a file', attachments: [ref('rec-new')], requestExtras: {}, turn: { gates: { dryRun: true } }, failed: expect.any(String) },
+      ]);
       expect(slots[other].queue ?? []).toEqual([]);
       // Nothing of it stays in the other chat's box.
       expect(composer().value).toBe('For the other chat');

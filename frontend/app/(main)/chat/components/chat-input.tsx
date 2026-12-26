@@ -2181,13 +2181,26 @@ export function ChatInput({
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
       setMessage('');
+      // As chosen in the chat it is sent from, whatever is open when it is refused.
+      const extras = requestExtras();
+      const { gates } = turnGatesField(useRunGatesStore.getState().turn, agentGates);
       const putBack = () => {
         const { activeSlotId: openSlotId, slots } = useChatStore.getState();
         // Another chat is open by now: with files it waits above the box of its own, whose draft holds words only. One
         // sent in a special way (`extra`) never waits there as a plain question.
         if (files && !resolved.extra && boxSlotId && openSlotId !== boxSlotId && slots[boxSlotId]) {
           setUploadedFiles((current) => current.filter((f) => !sentFiles.has(f)));
-          giveBackWithFiles(boxSlotId, { query: question, attachments: files, mentionIds: nodes?.map((node) => node.id) }, t('chat.notSentChatChanged'));
+          giveBackWithFiles(
+            boxSlotId,
+            {
+              query: question,
+              attachments: files,
+              mentionIds: nodes?.map((node) => node.id),
+              requestExtras: extras,
+              ...(gates ? { turn: { gates } } : {}),
+            },
+            t('chat.notSentChatChanged')
+          );
           return;
         }
         const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
