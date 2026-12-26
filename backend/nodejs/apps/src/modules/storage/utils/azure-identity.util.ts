@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { DefaultAzureCredential } from '@azure/identity';
 import { BlobServiceClient, StoragePipelineOptions } from '@azure/storage-blob';
 import type { TokenCredential } from '@azure/core-auth';
+import type { PipelinePolicy } from '@azure/core-rest-pipeline';
 import { isTemporaryStatus } from '../providers/vendor-failure';
 
 /**
@@ -40,11 +42,48 @@ export function isAzureIdentityEndpoint(settings: {
   );
 }
 
+/** What Node calls a certificate it does not accept, as from a private CA it was not told about. */
+const UNTRUSTED_CERTIFICATE =
+  /^(DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT(_LOCALLY)?|CERT_[A-Z_]+|ERR_TLS_CERT_ALTNAME_INVALID)$/;
+
+/** What one caller's own token requests met. */
+export interface SignInNotes {
+  blocked: boolean;
+}
+
+export const signInNotes = new AsyncLocalStorage<SignInNotes>();
+
+/**
+ * The token library reports a certificate it does not trust like a lost connection, and a proxy that wants a password
+ * like a missing identity, so both are noted on the wire. Only https: a managed identity endpoint is plain http.
+ */
+export const noteBlockedSignIn: PipelinePolicy = {
+  name: 'noteBlockedSignIn',
+  async sendRequest(request, next) {
+    const notes = request.url.startsWith('https://')
+      ? signInNotes.getStore()
+      : undefined;
+    try {
+      const response = await next(request);
+      if (notes) notes.blocked = response.status === 407;
+      return response;
+    } catch (error) {
+      if (notes) {
+        const { code } = error as { code?: unknown };
+        notes.blocked = UNTRUSTED_CERTIFICATE.test(String(code));
+      }
+      throw error;
+    }
+  },
+};
+
 let credential: TokenCredential | undefined;
 
 /** One credential per process, so its token cache outlives the per-request adapters. */
 export function azureCredential(): TokenCredential {
-  credential ??= new DefaultAzureCredential();
+  credential ??= new DefaultAzureCredential({
+    additionalPolicies: [{ policy: noteBlockedSignIn, position: 'perRetry' }],
+  });
   return credential;
 }
 

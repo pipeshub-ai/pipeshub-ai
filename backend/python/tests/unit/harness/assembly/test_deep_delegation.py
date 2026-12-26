@@ -334,3 +334,45 @@ async def test_ci1_a_childs_citations_are_renumbered_into_the_parents_answer() -
     assert {(r["url"], r["ref"]) for r in event.data["refs"]} >= {("https://records/a/0", "ref2")}
     assert "rec-a" in context.tool_state["known_record_ids"]
     assert b.events == ()  # nothing new: the parent already held that source
+
+
+async def test_ci1_a_childs_own_number_does_not_stay_as_a_figure_beside_the_parents_ref() -> None:
+    from app.utils.chat_helpers import CitationRefMapper
+
+    delegation: DeepDelegation = (await _runtime()).delegation
+    context = delegation._citations._context  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    mapper = context.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    cases = {
+        "Leave [124](ref124).": "Leave [source]({ref}).",
+        "Leave [124](https://ref124.xyz).": "Leave [source](https://{ref}.xyz).",
+        # Figures of the sentence, and a label that is not the ref's own number.
+        "Leave is 124 days [source](ref124).": "Leave is 124 days [source]({ref}).",
+        "Leave is [365](ref124) days.": "Leave is [365]({ref}) days.",
+        "Leave is [1124](ref124) days.": "Leave is [1124]({ref}) days.",
+        # A ref the parent does not know keeps its link as written.
+        "Leave [125](ref125).": "Leave [125](ref125).",
+    }
+    for i, (said, expected) in enumerate(cases.items()):
+        document = {
+            "output": said,
+            "success": True,
+            CITATIONS_KEY: {"refs": [{"url": "https://records/a/0", "ref": "ref124"}]},
+        }
+        joined = await delegation.outcome(_call(f"programmatic_spawn_{i}_00000000"), document)
+        assert joined.content == expected.format(ref=mapper.url_to_ref["https://records/a/0"]), said
+
+
+async def test_ci1_a_ref_the_parent_numbers_alike_keeps_its_label() -> None:
+    from app.utils.chat_helpers import CitationRefMapper
+
+    delegation: DeepDelegation = (await _runtime()).delegation
+    context = delegation._citations._context  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    context.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    same = context.tool_state["citation_ref_mapper"].get_or_create_ref("https://records/a/0")
+    document = {
+        "output": f"Leave [1]({same}).",
+        "success": True,
+        CITATIONS_KEY: {"refs": [{"url": "https://records/a/0", "ref": same}]},
+    }
+    joined = await delegation.outcome(_call("programmatic_spawn_a_00000000"), document)
+    assert joined.content == f"Leave [1]({same})."
