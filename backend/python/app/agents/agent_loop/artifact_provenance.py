@@ -162,7 +162,7 @@ def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Itera
 
     Version 0 is an in-memory ref: this request's own tool result, accounted for by the tool list, or
     one the store read back from the registry and noted itself (`RegistryBackedStore.get`)."""
-    cast("dict[str, Any]", _state_of(holder)).setdefault(_PINS_KEY, set()).update(_pinned(resolved))
+    cast("dict[str, Any]", state_of(holder)).setdefault(_PINS_KEY, set()).update(_pinned(resolved))
 
 
 def _pinned(resolved: Iterable[dict[str, Any]]) -> set[tuple[str, int]]:
@@ -189,7 +189,7 @@ async def note_artifact_inputs(
     nothing for the next one, which looks itself."""
     resolved = list(resolved)
     note_staged_inputs(holder, resolved)
-    state = cast("dict[str, Any]", _state_of(holder))
+    state = cast("dict[str, Any]", state_of(holder))
     named = {str(entry["record_id"]) for entry in resolved if entry.get("record_id")}
     # At use: a worker that waits for a run doesn't load the skills stack.
     from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
@@ -263,7 +263,7 @@ def note_unlabelled_workspace(context: AgentContext) -> None:
     context.tool_state[_UNLABELLED_KEY] = True
 
 
-def _state_of(holder: AgentContext | Mapping[str, Any]) -> Mapping[str, Any]:
+def state_of(holder: AgentContext | Mapping[str, Any]) -> Mapping[str, Any]:
     """The request's tool state: an `AgentContext`'s, or the chat state an action toolset holds (the same dict)."""
     return holder if isinstance(holder, Mapping) else holder.tool_state
 
@@ -277,7 +277,7 @@ class _StateView:
 
 def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] | None:
     """The records this request showed the model; `None` when something it saw names no record."""
-    state = _state_of(holder)
+    state = state_of(holder)
     earlier = None if state.get(_UNLABELLED_KEY) else _earlier_turns(state)
     # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
     # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
@@ -448,7 +448,7 @@ def request_provenance(
 
     Taken when the tool is called, not when a background upload lands, so a later
     call of the same request neither widens nor narrows it."""
-    state = _state_of(holder)
+    state = state_of(holder)
     sources = request_sources(state)
     logger.info(
         "artifacts.request_provenance taskId=%s sources=%s",

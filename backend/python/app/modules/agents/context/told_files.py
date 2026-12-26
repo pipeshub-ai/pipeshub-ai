@@ -38,12 +38,14 @@ class ToldFiles:
 
     ``every_member_only``: only those every member of the chat may open, and the ``picked`` ones. Unset, every file the
     asker may open. ``read_as``: the service agent the run reads as, which must be able to open what the file was made
-    from as well; None when it reads as its asker.
+    from as well; None when it reads as its asker. ``run_ids``: what such a run's own files name it by (their
+    ``run_id``).
     """
 
     every_member_only: bool = False
     picked: frozenset[str] = field(default_factory=frozenset)
     read_as: Actor | None = None
+    run_ids: frozenset[str] = field(default_factory=frozenset)
 
 
 def picked_file_ids(requested: object) -> list[str] | None:
@@ -67,13 +69,16 @@ def told_files_for(context: AgentContext) -> ToldFiles:
 
     state = context.tool_state
     read_as = Actor(org_id=context.org_id, user_id=knowledge_user_id_of(state)) if read_as_agent(state) else None
+    own = (state.get("harness_run_id"), context.durable_run_id, context.run_id, context.conversation_id)
+    run_ids = frozenset(str(run_id) for run_id in own if run_id) if read_as is not None else frozenset[str]()
     if not context.read_by_others:
-        return ToldFiles(read_as=read_as)
+        return ToldFiles(read_as=read_as, run_ids=run_ids)
     picked = context.tool_state.get(PICKED_FILES_KEY)
     return ToldFiles(
         every_member_only=True,
         picked=frozenset(p for p in (picked or []) if isinstance(p, str)),
         read_as=read_as,
+        run_ids=run_ids,
     )
 
 

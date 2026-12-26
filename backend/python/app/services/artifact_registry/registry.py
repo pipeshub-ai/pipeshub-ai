@@ -639,6 +639,7 @@ class ArtifactRegistryService:
 
     async def resolve(
         self, *, actor: Actor, ref: str, conversation_id: str | None = None, writing: bool = False,
+        told: ToldFiles | None = None,
     ) -> ArtifactMetadata:
         """Resolve `ref` (an `artifact_id`, or a logical name scoped to
         `conversation_id`) to its current metadata, authorizing as it
@@ -651,7 +652,10 @@ class ArtifactRegistryService:
 
         `writing`: the caller is about to write to it, so it is found at its
         current version even when that one is closed to `actor` for what it was
-        made from: a new version is judged by its own sources."""
+        made from: a new version is judged by its own sources.
+
+        `told`: which files the run's model may be told about (`told_files`), for a caller that gives the model what is
+        in the file: one it is not told of is answered as one that is not there."""
         withheld = frozenset() if writing else None
         try:
             record, served = await self._access.authorize_version(actor, ref, withheld=withheld)
@@ -659,10 +663,10 @@ class ArtifactRegistryService:
             if conversation_id is None:
                 raise
             found = await self.resolve_by_logical_name(
-                actor, ref, conversation_id=conversation_id, writing=writing,
+                actor, ref, conversation_id=conversation_id, writing=writing, told=told,
             )
             if found is None:
-                found = await self._resolve_by_logical_name_fuzzy(actor, ref, conversation_id=conversation_id)
+                found = await self._resolve_by_logical_name_fuzzy(actor, ref, conversation_id=conversation_id, told=told)
             if found is None:
                 from .access import ArtifactNotFoundError
                 raise ArtifactNotFoundError(f"No artifact named {ref!r} in this conversation") from None
@@ -671,11 +675,14 @@ class ArtifactRegistryService:
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {ref}")
+        if await self.is_untold(told, artifact_doc, served):
+            from .access import ArtifactNotFoundError
+            raise ArtifactNotFoundError(f"Artifact not found: {ref}")
         _note_read(ref, artifact_doc, served, record)
         return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
 
     async def resolve_by_logical_name(
-        self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False,
+        self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False, told: ToldFiles | None = None,
     ) -> ArtifactMetadata | None:
         """Backend-agnostic equality lookup via `get_documents_paginated`
         (no raw AQL/Cypher — works unchanged on ArangoDB and Neo4j).
@@ -688,7 +695,7 @@ class ArtifactRegistryService:
         `_reconcile_create_race`) would otherwise nondeterministically
         resolve to the deleted loser instead of the live winner. This is a
         bounded mitigation, not a uniqueness guarantee: an unbounded number
-        of racers could still exceed the window. `writing` as in `resolve`."""
+        of racers could still exceed the window. `writing` and `told` as in `resolve`."""
         candidates = await self._graph_provider.get_documents_paginated(
             CollectionNames.ARTIFACTS.value, skip=0, limit=5,
             filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
@@ -705,13 +712,13 @@ class ArtifactRegistryService:
                 )
             except _NOT_THEIRS:
                 continue
-            if record.get("isDeleted"):
+            if record.get("isDeleted") or await self.is_untold(told, artifact_doc, served):
                 continue
             return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
         return None
 
     async def _resolve_by_logical_name_fuzzy(
-        self, actor: Actor, ref: str, *, conversation_id: str,
+        self, actor: Actor, ref: str, *, conversation_id: str, told: ToldFiles | None = None,
     ) -> ArtifactMetadata | None:
         """Extension-tolerant fallback for `resolve()`, tried only after an
         EXACT logical-name match already failed. Two cases, in order:
@@ -738,7 +745,7 @@ class ArtifactRegistryService:
         else:
             candidates = []
         for candidate in candidates:
-            found = await self.resolve_by_logical_name(actor, candidate, conversation_id=conversation_id)
+            found = await self.resolve_by_logical_name(actor, candidate, conversation_id=conversation_id, told=told)
             if found is not None:
                 logger.info(
                     "resolve(): fuzzy-matched ref=%r -> logicalName=%r (artifact_id=%s)",
@@ -880,6 +887,25 @@ class ArtifactRegistryService:
         if told is None or told.read_as is None:
             return {}
         return await withheld_versions(self._graph_provider, told.read_as, artifacts, owned=())
+
+    async def is_untold(self, told: ToldFiles | None, artifact: str | Mapping[str, Any], version: int) -> bool:
+        """Whether the run may not be given what is in `version` of the file (`untold_versions`), its name being the first
+        version's. What this run made itself of sources it can't all name holds nothing it was not given."""
+        if told is None or told.read_as is None:
+            return False
+        artifact_doc: Mapping[str, Any] = (
+            await self._graph_provider.get_document(artifact, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
+            if isinstance(artifact, str) else artifact
+        )
+        artifact_id = str(artifact_doc.get("_key") or artifact_doc.get("id") or "")
+        hidden = (await self.untold_versions(told, [artifact_doc])).get(artifact_id, ())
+        made = {entry.version: entry for entry in parse_provenance(artifact_id, artifact_doc.get("provenance"))}
+
+        def is_own_unnamed(number: int) -> bool:
+            entry = made.get(number)
+            return entry is not None and entry.source_record_ids is None and entry.run_id in told.run_ids
+
+        return any(number in hidden and not is_own_unnamed(number) for number in {1, version})
 
     async def _authorized_record(
         self, actor: Actor, artifact_doc: dict, told: ToldFiles | None = None,

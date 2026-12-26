@@ -602,7 +602,7 @@ class ArtifactManager:
             # first having to look up the code artifact's generated name.
             metadata = await registry.resolve(
                 actor=actor, ref=artifact_id,
-                conversation_id=self.chat_state.get("conversation_id"),
+                conversation_id=self.chat_state.get("conversation_id"), told=told_files_in(self.chat_state),
             )
             # Size is known from metadata, so an oversized artifact is
             # rejected before the blob is read rather than after. A 0/absent
