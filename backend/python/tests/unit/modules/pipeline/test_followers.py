@@ -327,7 +327,7 @@ async def test_a_failed_visit_whose_copies_cannot_be_deferred_ends_nothing(caplo
 async def test_a_store_outage_gives_no_copy_up_however_long_it_has_owed() -> None:
     world, _ = _failing_world(["old"], bad="none")
     now = world.clock.now_ms
-    _row(world, "copy-0")["owedSince"] = now - 2 * OWED_GIVE_UP_MS
+    world.graph.rows["copy-0"]["owedSince"] = now - 2 * OWED_GIVE_UP_MS
 
     async def down(_key: str) -> None:
         raise ConnectionError("store down")

@@ -5310,11 +5310,19 @@ export class PgConversationRepository
   async listOwnedForHandover(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<OwnedForHandover[]> {
     const user = oidOf(userId);
     if (!oidOf(orgId) || !user) return [];
-    return inUnit(undefined, { write: false }, async (k) => {
+    return inUnit(tx, { write: tx !== undefined }, async (k) => {
       assertOrg(k, orgId);
+      // Held in a statement of its own: a share being written is waited for, and the read below then sees its rows.
+      if (tx !== undefined)
+        await k.query(
+          `/* pipeshub:conversation.lock_owned */ SELECT 1 FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id FOR UPDATE`,
+          [k.orgId, user],
+        );
       const { rows } = await k.query<{
         id: string;
         shared: boolean;
@@ -5339,10 +5347,11 @@ export class PgConversationRepository
     orgId: string,
     userId: string,
     projectIds: readonly string[],
+    tx?: Tx,
   ): Promise<number> {
     const [user, projects] = [oidOf(userId), oidsOf([...projectIds])];
     if (!oidOf(orgId) || !user || projects.length === 0) return 0;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
         `/* pipeshub:conversation.close_to_projects */ UPDATE conversation.chat_sessions s SET project_visibility = 'private', updated_at = $4

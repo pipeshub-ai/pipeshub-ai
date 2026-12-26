@@ -18,7 +18,7 @@ import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { composedWorker, drain, expectErasedByCensus, Rig, seeded } from './support/erasure-census-rig';
 import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
-import { expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
+import { expectChatsFollowTheirProject, expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, removeWithPlan, type HandOverWorld } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
 import { forEnumeratedOrg } from '../../../src/libs/context/orgContext';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
@@ -161,8 +161,8 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     await ChatSession.updateOne({ _id: privateOne.sessionId }, { $set: { isShared: false, sharedWith: [] } });
     const messagesBefore = await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sharedOne.sessionId) });
 
-    const handed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
-    expect(handed).to.deep.equal({ erased: 1, transferred: 1 });
+    const removed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId, { onlyLive: true });
+    expect(removed).to.include({ _id: o.memberId, isDeleted: true });
     // The move and the cut commit together: the moved conversation's workspace is retired for the admin; the
     // erased private one is not touched.
     const retired = await workspaces.head(o.orgId, sessionWorkspaceId(sharedOne.sessionId));
@@ -225,8 +225,9 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     const w = projectWorld();
     await expectProjectChatsPassOn({
       ...w,
+      projectsLast: true,
       remove: async (org, userId, by) => {
-        const handed = await w.inOrg(org, () => new PrincipalDeletionService().handOverUser(org, userId, by));
+        const handed = await removeWithPlan(w, new PrincipalDeletionService(), org, userId, by);
         const erased = await ChatSession.find({ orgId: new Types.ObjectId(org), isDeleted: true }).lean();
         for (const chat of erased) expect(await drain(rig, composedWorker(rig), { sessionId: String(chat._id), orgId: org } as Seeded)).to.equal('completed');
         await runner().tick(Date.now());
@@ -234,6 +235,10 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
         return handed;
       },
     });
+  });
+
+  it('a conversation in a shared project of a removed person goes where the project goes, when its first heir is an admin no longer', async () => {
+    await expectChatsFollowTheirProject(projectWorld(), new PrincipalDeletionService());
   });
 
   it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {
@@ -314,7 +319,7 @@ describe('CLEANUP-G2c: a deleted user\'s control-plane data on a MongoDB replica
     await grants.put({ orgId: o.orgId, actor: 'system' }, member, 0, [entry]);
     await grants.put({ orgId: o.orgId, actor: 'system' }, admin, 0, [entry]);
 
-    await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
+    await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId, { onlyLive: true });
     await new PrincipalErasureRunner<Tx>({
       jobs: new MongoPrincipalErasureJobs(),
       orgSteps: null,

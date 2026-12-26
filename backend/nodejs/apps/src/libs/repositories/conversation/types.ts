@@ -203,6 +203,7 @@ export interface MessageDto {
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
+  sourcesGiven?: IMessage['sourcesGiven'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;
@@ -2086,16 +2087,18 @@ export interface ConversationRepository {
   ): Promise<Map<string, string>>;
 
   // ---- an org's or a person's deletion (ORGDEL, CLEANUP-G1, G2)
-  /** The person's own sessions that are not deleted, by id. */
+  /** The person's own sessions that are not deleted, by id. In `tx`, they are held until it ends. */
   listOwnedForHandover(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<OwnedForHandover[]>;
   /** The person's own sessions open to one of these projects are private from now on (deleted ones too); how many. Their named shares stay. */
   closeToProjects(
     orgId: string,
     userId: string,
     projectIds: readonly string[],
+    tx?: Tx,
   ): Promise<number>;
   /**
    * Takes the sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`) out of the

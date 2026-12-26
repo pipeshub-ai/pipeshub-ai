@@ -27,8 +27,9 @@ export const orgDeletionData = (): OrgDeletionData =>
 export const earliestActiveAdmin = (
   orgId: string,
   except: string,
+  tx?: StoreSession,
 ): Promise<string | null> =>
-  orgDeletionData().earliestActiveAdmin(orgId, except);
+  orgDeletionData().earliestActiveAdmin(orgId, except, tx);
 export const setAccountDisabled = (
   orgId: string,
   userId: string,
@@ -38,8 +39,9 @@ export const setAccountDisabled = (
 export const ownedConversations = (
   orgId: string,
   userId: string,
+  tx?: StoreSession,
 ): Promise<OwnedForHandover[]> =>
-  orgDeletionData().ownedConversations(orgId, userId);
+  orgDeletionData().ownedConversations(orgId, userId, tx);
 export const transferConversations = (
   orgId: string,
   fromUserId: string,

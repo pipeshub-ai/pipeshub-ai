@@ -4728,6 +4728,7 @@ export class MongoConversationRepository implements ConversationRepository {
   async listOwnedForHandover(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<OwnedForHandover[]> {
     if (!validIds(orgId, userId)) return [];
     const owned = await ChatSession.find(
@@ -4739,6 +4740,7 @@ export class MongoConversationRepository implements ConversationRepository {
         projectId: 1,
         projectVisibility: 1,
       },
+      opts(tx),
     )
       .sort({ _id: 1 })
       // The whole list is read, so one reply rather than the driver's default first batch of 101 and a getMore.
@@ -4767,12 +4769,13 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     userId: string,
     projectIds: readonly string[],
+    tx?: Tx,
   ): Promise<number> {
     const projects = projectIds.filter((id) =>
       mongoose.Types.ObjectId.isValid(id),
     );
     if (projects.length === 0 || !validIds(orgId, userId)) return 0;
-    return inChangeUnit(undefined, async (unit) => {
+    return inChangeUnit(tx, async (unit) => {
       const open = {
         orgId: oid(orgId),
         userId: oid(userId),

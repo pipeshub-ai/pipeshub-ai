@@ -21,11 +21,11 @@ from reportlab.pdfgen import canvas
 TEXT_LINE = "The quarterly report describes revenue, costs and the outlook for the coming year in detail."
 RASTER_PHRASE = "Schedule of grants by region"
 
-# What a page can be. "light" and "dense" are text drawn as outlines (about 450 and 3,000 curves);
-# "raster" is a picture of text that covers the page.
-TEXT, LIGHT, DENSE, RASTER, BLANK = "text", "light", "dense", "raster", "blank"
+# What a page can be. "faint", "light" and "dense" are text drawn as outlines (240, 480 and 3,000 curves; the first is
+# just over what counts as drawn text); "raster" is a picture of text that covers the page.
+TEXT, FAINT, LIGHT, DENSE, RASTER, BLANK = "text", "faint", "light", "dense", "raster", "blank"
 _CURVES_PER_GLYPH = 30
-_GLYPHS = {LIGHT: 16, DENSE: 100}
+_GLYPHS = {FAINT: 8, LIGHT: 16, DENSE: 100}
 _GLYPHS_PER_ROW = 40
 
 
@@ -54,7 +54,7 @@ def _raster_picture(page_number: int) -> Image.Image:
 
 
 def build(kinds: list[str]) -> bytes:
-    """A PDF with one page per entry of *kinds*: ``text``, ``light``, ``dense``, ``raster`` or ``blank``."""
+    """A PDF with one page per entry of *kinds*: ``text``, ``faint``, ``light``, ``dense``, ``raster`` or ``blank``."""
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(612, 792), invariant=1)
     for number, kind in enumerate(kinds, start=1):
@@ -78,9 +78,10 @@ def _plan_outlined_40() -> list[str]:
 
 
 def _plan_small_12() -> list[str]:
+    # Few curves: many tests parse this file whole, and every parse reads each curve several times.
     kinds = [TEXT] * 12
-    kinds[2] = kinds[4] = LIGHT  # pages 3 and 5
-    kinds[7] = kinds[9] = DENSE  # pages 8 and 10
+    kinds[2] = kinds[4] = FAINT  # pages 3 and 5
+    kinds[7] = kinds[9] = LIGHT  # pages 8 and 10
     return kinds
 
 

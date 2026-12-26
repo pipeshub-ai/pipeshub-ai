@@ -120,6 +120,24 @@ async def test_only_the_persons_own_access_to_projects_that_are_not_theirs_goes(
     told["notify_principals_changed"].assert_awaited_once_with(ORG, user_ids=["u1"])
 
 
+@pytest.mark.parametrize(("only", "gone"), [
+    ([], set()),
+    (["open"], {"open"}),
+    # Not a project's, another organization's, unknown, or one to keep: named or not, it stays.
+    (["open", "shared", "drive", "foreign", "nowhere", "owned"], {"open"}),
+])
+async def test_with_only_nothing_else_goes_and_an_empty_one_is_nothing(only: list[str], gone: set[str]) -> None:
+    g = _world()
+    before = dict(g.edges)
+    taken = await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False, only=only)
+    assert {t["id"] for t in taken} == gone
+    assert {to for (*_, to) in before.keys() - g.edges.keys()} == gone
+
+    other = dict(g.edges)
+    assert await end_project_file_access(g, FakeKv({}), "org-2", "u1", keep=[], restore=False, only=["private"]) == []
+    assert g.edges == other
+
+
 async def test_a_second_run_finds_nothing_and_still_tells_the_caches(told: dict[str, AsyncMock]) -> None:
     g = _world()
     await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[], restore=False)
@@ -281,13 +299,13 @@ async def test_a_record_that_is_deleted_while_items_are_given_back_is_not_writte
     g, kv = _with_heir(), FakeKv({})
     await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
     await _hand_over(g, kv)
-    update_node = g.update_node
+    update_node_fields_if_match = g.update_node_fields_if_match
 
     async def deleted_meanwhile(*a: Any, **k: Any) -> Any:  # noqa: ANN401
         kv.keys.pop(handover_key(ORG, "u1"), None)
-        return await update_node(*a, **k)
+        return await update_node_fields_if_match(*a, **k)
 
-    g.update_node = deleted_meanwhile
+    g.update_node_fields_if_match = deleted_meanwhile
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 2
     assert handover_key(ORG, "u1") not in kv.keys
 
@@ -301,16 +319,16 @@ async def test_what_a_removal_records_while_items_are_given_back_comes_back_with
         {"c": "apps", "id": "owned", "at": 5, "name": "owned", "set": {"createdBy": "u1"}, "heirRole": "READER"},
     ]}
     g.docs["apps"]["owned"]["createdBy"] = g.docs["apps"]["shared"]["createdBy"] = "heir"
-    update_node = g.update_node
+    update_node_fields_if_match = g.update_node_fields_if_match
 
     async def removed_meanwhile(*a: Any, **k: Any) -> Any:  # noqa: ANN401
-        g.update_node = update_node
+        g.update_node_fields_if_match = update_node_fields_if_match
         await record_handover(g, kv, ORG, "u1", heir_user_id="heir", heir_key="hk", items=[
             {"c": "apps", "id": "shared", "at": 5, "name": "shared", "set": {"createdBy": "u1"}},
         ])
-        return await update_node(*a, **k)
+        return await update_node_fields_if_match(*a, **k)
 
-    g.update_node = removed_meanwhile
+    g.update_node_fields_if_match = removed_meanwhile
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 1
     assert [i["id"] for i in kv.keys[key]["items"]] == ["shared"]
     assert g.docs["apps"]["shared"]["createdBy"] == "heir"
@@ -367,6 +385,11 @@ class TestTheRoute:
         assert g.edge("permission", "users", "uk", "apps", "open") is None
         assert (await entity.give_back_project_access_route(self._request(g), back)).body == b'{"given":3}'
         assert g.edge("permission", "users", "uk", "apps", "open")["role"] == "READER"
+
+    @pytest.mark.parametrize(("only", "closed"), [([], 0), (["private"], 1), (None, 3)])
+    async def test_only_is_passed_on_also_when_it_is_empty(self, only: list[str] | None, closed: int) -> None:
+        body = entity.ProjectAccessEndRequest(userId="u1", keep=["owned"], restore=False, only=only)
+        assert json.loads((await entity.end_project_access_route(self._request(_world()), body)).body)["closed"] == closed
 
     @pytest.mark.parametrize("org", [None, ""])
     async def test_a_token_without_an_org_is_refused_and_nothing_is_taken(self, org: str | None) -> None:

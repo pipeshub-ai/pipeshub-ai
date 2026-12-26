@@ -318,6 +318,27 @@ describe('sending invites', () => {
     expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
   });
 
+  it('keeps the addresses that could not be brought back listed, and names them', async () => {
+    usersApi.inviteUsers.mockResolvedValue({
+      queued: true,
+      invited: 1,
+      reinvited: 0,
+      restored: 0,
+      alreadyActive: 0,
+      refused: [],
+      notRestored: ['b@x.com'],
+    });
+    openPanel(tags(['a@x.com', true], ['B@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(2));
+    const warning = toasts().find((toast) => toast.title === 'Not everyone was invited');
+    expect(warning?.description).toBe('These people could not be brought back just now: b@x.com. Send again in a moment.');
+    expect(screen.getAllByTestId('tag').map((tag) => tag.textContent)).toEqual(['B@x.com']);
+    expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
   it('will not send while an invalid address is listed', () => {
     openPanel(tags(['a@x.com', true], ['"user@example.com")', false]));
 

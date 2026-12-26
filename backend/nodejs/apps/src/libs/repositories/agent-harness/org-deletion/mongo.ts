@@ -1,6 +1,10 @@
 import { Types } from 'mongoose';
 import { Users } from '../../../../modules/user_management/schema/users.schema';
-import { asMongoTx, type StoreSession } from '../durable-transaction/mongo';
+import {
+  asMongoSession,
+  asMongoTx,
+  type StoreSession,
+} from '../durable-transaction/mongo';
 import { getConversationRepository } from '../../conversation';
 import type { OwnedForHandover } from '../../conversation/types';
 
@@ -13,15 +17,20 @@ import type { OwnedForHandover } from '../../conversation/types';
 export async function earliestActiveAdmin(
   orgId: string,
   except: string,
+  tx?: StoreSession,
 ): Promise<string | null> {
-  const admin = await Users.findOne({
-    orgId: new Types.ObjectId(orgId),
-    _id: { $ne: new Types.ObjectId(except) },
-    role: 'admin',
-    isDeleted: false,
-    isDisabled: { $ne: true },
-    kind: { $ne: 'service' },
-  })
+  const admin = await Users.findOne(
+    {
+      orgId: new Types.ObjectId(orgId),
+      _id: { $ne: new Types.ObjectId(except) },
+      role: 'admin',
+      isDeleted: false,
+      isDisabled: { $ne: true },
+      kind: { $ne: 'service' },
+    },
+    null,
+    { session: asMongoSession(tx) },
+  )
     .sort({ createdAt: 1, _id: 1 })
     .select('_id')
     .read('primary')
@@ -41,12 +50,20 @@ export async function setAccountDisabled(
   );
 }
 
-/** A user's own live conversations. */
+/**
+ * A user's own live conversations. In `tx`, a share that commits after this read conflicts with the transaction's write
+ * to the same conversation, and the transaction runs again.
+ */
 export const ownedConversations = (
   orgId: string,
   userId: string,
+  tx?: StoreSession,
 ): Promise<OwnedForHandover[]> =>
-  getConversationRepository().listOwnedForHandover(orgId, userId);
+  getConversationRepository().listOwnedForHandover(
+    orgId,
+    userId,
+    tx === undefined ? undefined : asMongoTx(tx),
+  );
 
 /** Ids per write: one statement's filter stays well inside a command's size, whatever the person owns. */
 const WRITE_CHUNK = 1_000;
