@@ -1,5 +1,6 @@
 {
  "_source": "median of 8 pull_request unit-test runs of 2026-12-09 (the first four include the files that took agents past the bound): 48352358143, 48352521494, 48351929478, 48349903970, 48347143014, 48345771710, 48344662011, 48343064934",
+ "_note": "The three entries under tests/unit/connectors/core/links/ are local measurements (coverage on, one run each, the larger of two runs), not part of the median above. Replace them with CI medians at the next refresh.",
  "_units": "Minutes of test time per file, summed over xdist workers; a shard's wall clock is about its total / 4 plus setup and collection.",
  "files": {
   "tests/unit/agent_loop_lib/agent/test_agent_resume_and_records.py": 0.008,
@@ -1101,6 +1102,9 @@
   "tests/unit/connectors/core/content_cache/test_sweeper.py": 0.01,
   "tests/unit/connectors/core/content_cache/test_types_layout.py": 0.003,
   "tests/unit/connectors/core/interfaces/connector/test_apps.py": 0.003,
+  "tests/unit/connectors/core/links/test_link_backfill_plan.py": 0.035,
+  "tests/unit/connectors/core/links/test_link_interleavings.py": 4.538,
+  "tests/unit/connectors/core/links/test_link_saves_and_lanes.py": 0.012,
   "tests/unit/connectors/core/registry/test_allowed_deltas.py": 0.013,
   "tests/unit/connectors/core/registry/test_connector_access_scoping.py": 0.013,
   "tests/unit/connectors/core/registry/test_connector_definitions.py": 0.005,

@@ -80,7 +80,9 @@ async def _world(provider: Any, records: int = RECORDS) -> AsyncIterator[dict[st
         await q(
             "MATCH (g:RecordGroup {id: $g}) UNWIND range($a, $b) AS i "
             "CREATE (r:Record {id: $p + toString(i), orgId: $o, connectorId: $c, origin: 'CONNECTOR', isDeleted: false, "
-            "indexingStatus: 'COMPLETED', virtualRecordId: $p + toString(i) + '-vr', itRun: $r})-[:INHERIT_PERMISSIONS]->(g)",
+            "indexingStatus: 'COMPLETED', virtualRecordId: $p + toString(i) + '-vr', itRun: $r})-[:INHERIT_PERMISSIONS]->(g) "
+            # the walk goes down to a child only beside a hierarchy edge, as check_access climbs back up (_CYPHER_WALK_CHILDREN)
+            "CREATE (g)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(r)",
             parameters={"g": w["group"], "a": start, "b": min(start + BATCH, records) - 1, "p": f"{run}-r", "o": ORG, "c": w["app"], "r": run},
         )
     yield w
