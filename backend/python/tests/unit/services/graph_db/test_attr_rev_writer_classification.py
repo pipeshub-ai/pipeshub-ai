@@ -73,6 +73,8 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "upsert_authenticated_as": "user relationships",
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
+    "mark_people_merged": "Person nodes",
+    "move_merged_person_relations": "entity relationships of Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
     "_cypher_log_deletion": "deletion log nodes",
     "log_scope_deletion": "deletion log nodes",

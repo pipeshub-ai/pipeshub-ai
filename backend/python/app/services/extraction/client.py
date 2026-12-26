@@ -295,6 +295,9 @@ class ExtractionClient(BaseServiceClient):
         response = await self._post_for_job(
             "/api/v1/extract/entities", payload, operation="extract_entities", org_id=org_id
         )
+        if response.status_code == HTTP_TOO_LARGE:
+            # Refused before it was read, and the same content would be refused again.
+            return NamedEntityExtraction(status="FAILED", termination_reason="too_large")
         body = response.json()
         _note_remote_usage(body)
         if not body.get("success"):
@@ -310,6 +313,7 @@ class ExtractionClient(BaseServiceClient):
 
 
 HTTP_CONFLICT = 409
+HTTP_TOO_LARGE = 413
 HTTP_SERVER_ERROR = 500
 
 

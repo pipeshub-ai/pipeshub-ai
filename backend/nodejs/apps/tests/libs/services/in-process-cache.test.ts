@@ -66,6 +66,8 @@ describe('InProcessCacheService', () => {
     expect(await c.increment('plain')).to.equal(1)
     clock.tick(365 * 24 * 3600 * 1000)
     expect(await c.increment('plain')).to.equal(2)
+    expect(await c.increment('plain', { by: 998 })).to.equal(1000)
+    expect(await c.increment('many', { by: 1000, ttl: 10 })).to.equal(1000)
   })
 
   it('a counter created without a ttl takes the first ttl it is given, and then keeps that expiry', async () => {

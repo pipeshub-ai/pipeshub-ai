@@ -163,11 +163,13 @@ class TestStartStop:
     async def test_start_creates_periodic_and_cleanup_tasks(self):
         svc = _make_service()
         svc._refresh_all_tokens = AsyncMock()
-        created_tasks = []
-        with patch("app.connectors.core.base.token_service.toolset_token_refresh_service.spawn_detached", side_effect=lambda c: created_tasks.append(c)):
-            await svc.start()
-        # Should have created 2 tasks: periodic_refresh_check and cleanup_old_locks
-        assert len(created_tasks) == 2
+        svc._periodic_refresh_check = AsyncMock()
+        svc._cleanup_old_locks = AsyncMock()
+        await svc.start()
+        assert len(svc._background_tasks) == 2  # the first scan start() waited for is no longer tracked
+        await asyncio.gather(*svc._background_tasks)
+        svc._periodic_refresh_check.assert_awaited_once()
+        svc._cleanup_old_locks.assert_awaited_once()
 
     async def test_stop(self):
         svc = _make_service()

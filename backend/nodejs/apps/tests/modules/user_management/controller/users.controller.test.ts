@@ -37,7 +37,7 @@ import type { ActivityRepository } from '../../../../src/libs/repositories/activ
 import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { InMemorySessionFamilies } from '../../../support/auth/in-memory-session-families';
-import { setProjectRepository } from '../../../../src/libs/repositories/project';
+import { getProjectRepository, setProjectRepository } from '../../../../src/libs/repositories/project';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
@@ -151,7 +151,10 @@ describe('UserController', () => {
     setOAuthTokenRepository(tokenRepo as unknown as OAuthTokenRepository);
     setDelegationRepository({ revokeAllForSubject: sinon.stub().resolves(0) } as never);
     setSessionFamilyRepository(new InMemorySessionFamilies());
-    setProjectRepository({ transferOwner: sinon.stub().resolves([]), list: sinon.stub().resolves({ rows: [], total: 0 }) } as never);
+    setProjectRepository({
+      transferOwner: sinon.stub().resolves([]),
+      list: sinon.stub().resolves({ total: 0, rows: [] }),
+    } as never);
     mockConfig = {
       frontendUrl: 'http://localhost:3000',
       scopedJwtSecret: 'test-secret',
@@ -1123,6 +1126,8 @@ describe('UserController', () => {
       await controller.reactivateUser(req, res, next);
 
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      // Files that waited for their owner are checked again.
+      expect((getProjectRepository().list as sinon.SinonStub).firstCall.args.slice(0, 2)).to.deep.equal(['507f1f77bcf86cd799439012', memberId]);
       expect(published()).to.have.length(1);
       expect(published()[0].payload).to.include({ userId: memberId, isDisabled: false });
     });
@@ -2162,16 +2167,12 @@ describe('UserController', () => {
       expect(mockUser.save.calledOnce).to.be.true;
       expect(res.json.calledOnce).to.be.true;
       expect(activityInsert.calledOnce).to.be.true;
-      // every live account at the address is signed out, whichever organisation it is in
+      // only this organisation's account is signed out: an admin here has no say over a session elsewhere
       const written = activityInsert.firstCall.args[0];
-      expect(written).to.have.length(2);
-      expect(written.map((row: { userId: string }) => String(row.userId))).to.deep.equal([
-        targetId,
-        otherUserId,
-      ]);
+      expect(written.map((row: { userId: string }) => String(row.userId))).to.deep.equal([targetId]);
       expect(written[0].activityType).to.equal(userActivitiesType.ROLE_CHANGED);
       expect(emitForceLogout.calledWith(targetId, 'role_changed')).to.be.true;
-      expect(emitForceLogout.calledWith(otherUserId, 'role_changed')).to.be.true;
+      expect(emitForceLogout.calledOnce).to.be.true;
     });
 
     // A token is refused admin at the route; taking it away shows only here, once the
@@ -4318,6 +4319,8 @@ describe('UserController', () => {
       const [docs] = record.firstCall.args as any[];
       expect(docs).to.have.lengthOf(1);
       expect(docs[0]).to.include({ userId: 'du1', activityType: 'ACCOUNT RESTORED' });
+      // Files of their projects that waited for them are checked again.
+      expect((getProjectRepository().list as sinon.SinonStub).firstCall.args[1]).to.equal('du1');
     });
 
     it('tells the connectors service which collections came back with the projects, for that person only', async () => {
@@ -4788,6 +4791,7 @@ describe('UserController', () => {
     });
 
     it('should not promote users to admin when inviteRole is member', async () => {
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
       // A re-invite records the restore before bringing the account back.
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const deletedId = new mongoose.Types.ObjectId();

@@ -146,6 +146,7 @@
       "quarantined": "This run kept failing and was stopped. Send your message again to try once more.",
       "capabilityLost": "A tool or connection this agent needs is no longer available. Try again; if it keeps happening, ask your admin.",
       "modelNoLongerConfigured": "The AI model this conversation was using is no longer set up. Send your message again to continue on a current model, or ask your admin to check AI Models.",
+      "historyChanged": "An earlier answer in this chat is no longer available to you, so this task stopped. Send your message again to run it without that answer.",
       "engineUnavailable": "This agent's coding engine can't run on this deployment right now. Nothing was done. Ask your admin.",
       "mcpUnavailable": "MCP servers can't be reached right now. Try again in a minute; if it keeps happening, ask your admin.",
       "mcpToolWithdrawn_one": "{{servers}} no longer offers a tool this task was using, so the task stopped. Send your message again to continue without it, or ask your admin to review the app's tools.",
@@ -6410,7 +6411,8 @@
         "turnedOff": "Email turned off",
         "turnedOn": "Email turned on",
         "deleted": "SMTP settings deleted",
-        "actionFailed": "Couldn't update the SMTP settings. Try again."
+        "actionFailed": "Couldn't update the SMTP settings. Try again.",
+        "needsOtherSignIn": "Add another way to sign in first"
       },
       "fields": {
         "host": "SMTP host *",
@@ -12123,6 +12125,8 @@
     "unsupportedMediaType": "This type of file or content is not supported.",
     "notImplemented": "The server does not support this yet.",
     "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "appSessionRenewed": "Your session was renewed, so this was not sent. Please try again.",
+    "appSessionSignInAgain": "This could not be done with your current session. Sign out, sign in again, then try again.",
     "stream": {
       "sessionExpired": "Your session has expired. Sign in again to continue.",
       "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",

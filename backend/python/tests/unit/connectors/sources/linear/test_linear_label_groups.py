@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.linear import listing_checkpoint
 from app.connectors.sources.linear.api_gateway import (
     LinearAuthError,
     LinearRateLimited,
 )
+from app.connectors.sources.linear.connector import LABEL_GROUPS_UNRETIRED
 from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_VERSION, VALUES_AS_OF
@@ -302,9 +304,10 @@ async def test_values_an_outage_outlasted_are_read_once_it_ends(outage: str) -> 
 
 
 @pytest.mark.usefixtures("claims_on")
-async def test_a_run_cut_short_does_not_resume_past_issues_without_values() -> None:
-    linear = _Linear(_workspace(), a=["s1"])
-    linear.failing = True
+@pytest.mark.parametrize("unknown", ["labels_unread", "label_not_listed"])
+async def test_a_run_cut_short_does_not_resume_past_issues_without_values(unknown: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"] if unknown == "labels_unread" else ["late-1"])
+    linear.failing = unknown == "labels_unread"
     connector, _ = _world(linear)
     await connector._load_label_groups(["team-1"])
     checkpoint = connector._team_issue_checkpoint("team-1")
@@ -638,6 +641,96 @@ async def test_a_resumed_run_does_not_pay_what_was_owed_after_it_started() -> No
     assert (await checkpoint.begin(reads=reads)).is_full
 
 
+@pytest.mark.parametrize("between", ["finish", "ask"])
+async def test_a_reindex_that_asks_while_the_request_is_being_written_is_not_lost(between: str) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    await _sync(connector)
+    checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
+    await checkpoint.ask_reread(UPDATED)
+    run = await checkpoint.begin()
+    point = connector.issues_sync_point
+    write, interleaved = point.update_sync_point_if.side_effect, []
+
+    async def slow(key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        if not interleaved:
+            interleaved.append(key)
+            await other.ask_reread(UPDATED - 50)
+        return await write(key, expected, data)
+
+    point.update_sync_point_if.side_effect = slow
+    await (checkpoint.finish(run) if between == "finish" else checkpoint.ask_reread(UPDATED))
+    assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
+
+
+async def test_two_first_requests_for_a_reindex_are_both_kept() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    connector._now.return_value = LATER
+    await _sync(connector)
+    checkpoint, other = connector._team_issue_checkpoint("team-1"), connector._team_issue_checkpoint("team-1")
+    point = connector.issues_sync_point
+    read, interleaved = point.read_sync_point.side_effect, []
+
+    async def slow(key: str) -> dict[str, Any]:
+        found = await read(key)
+        if key == checkpoint._reread_key and not interleaved:
+            interleaved.append(key)
+            await other.ask_reread(UPDATED - 50)
+        return found
+
+    point.read_sync_point.side_effect = slow
+    await checkpoint.ask_reread(UPDATED)
+    assert interleaved and (await checkpoint.begin()).since == UPDATED - 51
+
+
+async def test_a_continued_listing_does_not_take_a_changed_list_of_labels_as_read_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
+    connector, _ = _world(_Linear(_workspace()))
+    connector._now.return_value = LATER
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    waiting = await checkpoint.begin(reads="g", listed=["s1"])
+    await checkpoint.finish(waiting, awaits=["late-1", "late-2"])
+    cut_short = await checkpoint.begin(reads="g", listed=["s1"])
+    assert cut_short.since is not None
+    await checkpoint.advance(cut_short, "cursor")
+    continued = await checkpoint.begin(reads="g", listed=["s1", "late-1"])
+    assert continued.resumed
+    await checkpoint.finish(continued)
+    assert (await checkpoint.begin(reads="g", listed=["s1", "late-1"])).is_full
+
+
+async def test_labels_first_waited_for_by_a_continued_listing_are_read_for_once_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
+    connector, _ = _world(_Linear(_workspace()))
+    checkpoint = connector._team_issue_checkpoint("team-1")
+    await checkpoint.advance(await checkpoint.begin(reads="g", listed=["s1"]), "cursor")
+    await checkpoint.finish(await checkpoint.begin(reads="g", listed=["s1", "late-1"]), awaits=["late-1", "late-2"])
+    again = await checkpoint.begin(reads="g", listed=["s1", "late-1"])
+    assert again.is_full
+    await checkpoint.finish(again, awaits=["late-2", "late-3"])
+    assert not (await checkpoint.begin(reads="g", listed=["s1", "late-1"])).is_full
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_label_past_those_remembered_by_id_is_still_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(listing_checkpoint, "MAX_AWAITED", 1)
+    linear = _Linear(_workspace(), a=["late-1"], b=["late-2"])
+    connector, store = _world(linear)
+    connector._now.return_value = LATER  # past the issues' last change, so only the wait lists them again
+    for _ in range(5):
+        await _sync(connector)
+    assert await _checkpoint(connector) == LATER and linear.since[-1] is not None
+    linear.labels = [*_workspace(), _label("late-2", "Late 2")]  # in no group: no group changed either
+    await _sync(connector)
+    assert store.values("b") == {} and store.values("a") is None
+    for _ in range(4):  # the team is held for its other issue first
+        await _sync(connector)
+    assert linear.since[-1] is not None, "read again only when Linear lists other labels"
+    linear.labels.append(_label("late-1", "Late 1"))
+    await _sync(connector)
+    assert store.values("a") == {} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
 # ---------------------------------------------------------------- the switch, and an unreachable Linear
 
 @pytest.mark.usefixtures("claims_on")
@@ -659,6 +752,83 @@ async def test_the_switch_turned_off_is_noticed_though_the_labels_cannot_be_read
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_that_could_not_be_closed_with_the_switch_off_are_closed_before_values_are_written_again(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    restore = _coverage_down(connector)
+    linear.held = {"a": ["s2"]}
+    await _sync(connector)
+    assert (await _coverage(connector))[SEVERITY] == INDEXED, "it could not be stored"
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    restore()
+    await connector._load_label_groups(["team-1"])
+    assert INDEXED not in (await _coverage(connector)).values()
+    await _sync(connector)
+    assert linear.since[-1] is None
+    assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_that_could_not_be_closed_are_closed_after_a_full_sync_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    restore = _coverage_down(connector)
+    await _sync(connector)
+    restore()
+    points = connector.issues_sync_point.store
+    for key in [k for k, v in points.items() if not v.get("keepOnFullSync")]:  # what asking for a full sync deletes
+        del points[key]
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    await connector._load_label_groups(["team-1"])
+    assert INDEXED not in (await _coverage(connector)).values()
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_group_made_restricted_is_closed_while_the_groups_still_cannot_be(monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    _coverage_down(connector)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    linear.labels = [*_workspace(), _label("s9", "Secret", parent="g-sev", team="team-1")]
+    await _sync(connector)
+    severity = (await _definitions(connector))[SEVERITY]
+    assert severity.visibility is Visibility.RESTRICTED and "s9" not in dict(severity.enum_values)
+    assert connector._group_of_label is None, "no value is written beside those left from before"
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("writes", [True, False])
+async def test_issues_sync_though_the_state_of_closing_the_groups_cannot_be_read_or_stored(
+        writes: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    connector._now.return_value = LATER
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", writes)
+    _coverage_down(connector)
+    point, listings = connector.issues_sync_point, len(linear.since)
+    for name in ("read_sync_point", "update_sync_point"):
+        call = getattr(point, name)
+        real = call.side_effect
+
+        async def refuse(key: str, *args: Any, _real: Any = real) -> Any:  # noqa: ANN401
+            if key == LABEL_GROUPS_UNRETIRED:
+                raise ConnectionError("down")
+            return await _real(key, *args)
+
+        call.side_effect = refuse
+    await _sync(connector)
+    assert len(linear.since) > listings and connector._group_of_label is None
 
 
 async def test_a_restricted_group_is_closed_though_the_coverage_cannot_be_read_and_values_are_not_written() -> None:

@@ -143,6 +143,8 @@ class _Ended:
     output: ToolOutput | None = None
     duration_ms: int | None = None
     deny_reason: str | None = None
+    # The failed result's ``ToolErrorCode``; None for a call that did not fail, was blocked or raised.
+    error_code: str | None = None
 
 
 def resolved_tool_name(registry: ToolRegistry, name: str) -> str:
@@ -218,12 +220,13 @@ UNREGISTERED_TOOL = "unregistered"
 
 def _tell_observer(observer: bindings.ToolCallObserver, tool: "Tool | None", ended: _Ended, started: float) -> None:
     """One call ended: the registered tool's own name (a name the model made up is ``unregistered``), its kind, how
-    it ended and how long it took. A failing observer never fails the call."""
+    it ended, a failure's code and how long it took. A failing observer never fails the call."""
     try:
         observer.ended(
             tool=tool.name if tool is not None else UNREGISTERED_TOOL,
             kind=tool.log_kind if tool is not None else None,
             outcome=ended.outcome,
+            error_code=ended.error_code,
             duration_seconds=time.perf_counter() - started,
         )
     except Exception:
@@ -335,7 +338,7 @@ class ToolExecutor:
             # The converter could not parse the model's arguments (CH-11): corrected before any hook, as legacy's tool
             # loop does, so neither loop runs the tool or counts it as the tool's own failure.
             log_tool_call_end(
-                outcome="failure", reason="malformed_args", error_class="bad_request",
+                outcome="failure", reason="malformed_args", error_class="bad_request", error_code="invalid_call",
                 tool=call.name, tool_call_id=call.id,
             )
             return CoreToolResult(
@@ -379,12 +382,10 @@ class ToolExecutor:
     def _log_end(ended: _Ended, tool: "Tool | None", *, raised: BaseException | None = None) -> None:
         output = None if raised is not None else ended.output
         fields = {key: output.end_fields.get(key) for key in _END_FIELD_KEYS} if output is not None else {}
-        if output is not None and ended.outcome == "failure":
-            # The code only (invalid_call, not_found, ...): it tells a refused call from a broken tool, never its args.
-            fields["error_code"] = known_code(output.error_code)
         cause = raised or (output.cause if output is not None and ended.outcome == "failure" else None)
         log_tool_call_end(
             outcome=ended.outcome, reason=ended.reason, cause=cause, deny_reason=ended.deny_reason,
+            error_code=ended.error_code,
             level=output.end_fields.get("level") if output is not None else None,
             kind=tool.log_kind if tool is not None else None, duration_ms=ended.duration_ms, **fields,
         )
@@ -555,6 +556,9 @@ class ToolExecutor:
                     result=final_result.model_dump(mode="json"),
                     success=not final_result.is_error,
                 )
+            # The code only (invalid_call, not_found, ...): it tells a refused call from a broken tool, never its args.
+            # Set once the outcome is journalled: a call that raises there has no code.
+            ended.error_code = known_code(final_result.error_code)
             return final_result
         except BaseException:
             if invocation is not None:

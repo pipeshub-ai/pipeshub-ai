@@ -216,11 +216,13 @@ Put the AUTH token in the `redis-password` key of the app Secret (`pipeshub-ai-s
 
 The sandbox broker never gets the Redis password. It logs in as its own Redis user, which the app creates with `ACL SETUSER` on every start and every five minutes. ElastiCache refuses that command, so create the user yourself, once, with role-based access control (a user group on the replication group):
 
-1. In the app container, run `node dist/scripts/component-acl.js --password`. For each component it prints the `ACL SETUSER` line, the user name and its password. The rules after `on` and the password hash are the access string.
+1. In the app container, run `node dist/scripts/component-acl.js --password`. For each component it prints the `ACL SETUSER` line, the user name and its password. The rules after `on` and the password hash are the access string. Some rules are printed inside double quotes, which are for the shell: leave those quotes out of the access string.
 2. Create that user in ElastiCache (`aws elasticache create-user` with the name, the password and the access string) and add it to the replication group's user group.
 3. Nothing needs a restart. Until the user exists the app logs `agent_harness.component_publish_failed` with `errorType: ComponentLoginMissing` and the step to take, and the broker cannot read its configuration. Once the user exists, the next publish finds the broker's login working and the warning stops.
 
 The password comes from `SANDBOX_BROKER_COMPONENT_KEY`: rotate that key and you create the user again.
+
+A user you created keeps its rules when you upgrade. The broker no longer needs `+scan`, so if your user has it, wait until the new version of the app is running, run step 1 again in its container (the old version prints the old rules), and set the access string with `aws elasticache modify-user --user-id <id> --access-string '<rules>'`. Put the rules in single quotes, without the double quotes inside.
 
 ```bash
 PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
