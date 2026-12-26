@@ -257,6 +257,11 @@ def _expand_multi_ref_links(text: str) -> str:
     return _MULTI_REF_IN_LINK_RE.sub(_replacer, text)
 
 
+def split_ref_groups(text: str) -> str:
+    """A link to several refs ("[x](ref1, ref2)", "[x]([ref1, ref2])") as one link for each."""
+    return _expand_multi_ref_links(_unwrap_ref_link_targets(text))
+
+
 def _parse_target_close(text: str, i: int, closers: str) -> int | None:
     j = _TARGET_GAP_RE.match(text, i).end()
     if j < len(text) and text[j] in closers:
@@ -331,7 +336,8 @@ def _unwrap_ref_link_targets(text: str) -> str:
             outer -= 1
             end += 1
         label = _label_of_split_group(label, refs)
-        links = ' '.join(f'[{label}]({ref})' for ref in refs)
+        # The label is the sentence's once (``_expand_multi_ref_links``).
+        links = ' '.join(f'[{label if i == 0 else "source"}]({ref})' for i, ref in enumerate(refs))
         out.append(text[pos:m.start()] + '[' * outer + links)
         pos = end
     out.append(text[pos:])

@@ -31,6 +31,7 @@ from app.utils.citations import (
     extract_tiny_ref,
     is_citation_label,
     ref_number,
+    split_ref_groups,
 )
 
 if TYPE_CHECKING:
@@ -308,7 +309,7 @@ def accepted_turn_citations(
 
     # Kept links are set aside while the rest is searched, so nothing outside them can pass as one. A loosely
     # written id (`REF1`, `ref 1`) is read as the id the answer will show, as the presenter reads it.
-    text = _LINK_RE.sub(link, canonicalize_loose_ref_links(text.replace(_SLOT, "")))
+    text = _LINK_RE.sub(link, split_ref_groups(canonicalize_loose_ref_links(text.replace(_SLOT, ""))))
     text = _BRACKET_REF_RE.sub(bracket, text)
     text = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, text))
     text = re.sub(f"{_SLOT}(\\d+){_SLOT}", lambda m: kept_links[int(m.group(1))], text)
@@ -369,17 +370,13 @@ def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
-def _ref_numbers(target: str) -> tuple[str, ...]:
-    """The numbers of the citation ids a link points at, one or a group ("ref1,ref2"); none for any other target."""
-    numbers = tuple(ref_number(source) for source in re.split(r"[,;]", target))
-    return numbers if all(numbers) else ()
-
-
 def _only_cites(words: str, target: str, badges: Collection[str] = ()) -> bool:
     """Whether a link's words only name its source: a label, a number, or several short numbers ("1 2") on a citation's
     link. On any other link such a list is the answer's own ("open 24 7")."""
     words = words.strip(_AROUND_A_NUMBER)
-    if is_citation_label(words, (*_ref_numbers(target), *badges)):
+    # Of a group of sources, the number of any of them.
+    numbers = [ref_number(source) for source in re.split(r"[,;]", target)]
+    if is_citation_label(words, (*(numbers if all(numbers) else ()), *badges)):
         return True
     # The whole target first: a record's address may hold a comma of its own.
     return _NUMBER_LIST_RE.fullmatch(words) is not None and (
@@ -410,7 +407,7 @@ def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset(
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
         label = _only_cites(words, target, badges)
-        if bang or not (label or _RECORD_LINK_RE.search(target) or _ref_numbers(target)):
+        if bang or not (label or all(_RECORD_LINK_RE.search(source.strip()) for source in re.split(r"[,;]", target))):
             continue
         found.append((m.start(2), m.end(), "" if label else words))
     links = [(m.start(), m.end()) for m in _LINK_RE.finditer(prose)]
@@ -454,9 +451,9 @@ def replayable_answer(text: str) -> str:
     # A loosely written id (`REF1`, `#ref1`) is read as this turn's answer filter reads it, or it would cite this turn's.
     parts, pos = [], 0
     for start, end in sorted(_code_spans(text)):
-        parts += [canonicalize_loose_ref_links(text[pos:start]), text[start:end]]
+        parts += [split_ref_groups(canonicalize_loose_ref_links(text[pos:start])), text[start:end]]
         pos = end
-    text = "".join([*parts, canonicalize_loose_ref_links(text[pos:])])
+    text = "".join([*parts, split_ref_groups(canonicalize_loose_ref_links(text[pos:]))])
     edits: list[tuple[int, int, str]] = []
     badges = _badge_numbers(text)
     pos = 0
