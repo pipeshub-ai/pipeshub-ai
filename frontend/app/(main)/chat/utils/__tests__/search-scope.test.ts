@@ -18,12 +18,22 @@ function state(overrides: Partial<SearchScopeState> = {}): SearchScopeState {
     slots: {},
     projectScope: PROJECT,
     projectKnowledgeScope: null,
+    projectKnowledgeScopeRestoredFor: null,
     activeProjectId: null,
     ...overrides,
   };
 }
 
 describe('searchScopeOf', () => {
+  it("outside a project leaves out a picked source the person can't open", () => {
+    const closed = { name: '', nodeType: 'app', connector: 'KB', unavailable: true };
+    const out = searchScopeOf(
+      state({ projectScope: null, settings: { filters: { apps: ['lost', 'open'], kb: [] } }, collectionMetaCache: { lost: closed } }),
+      null
+    );
+    expect(out).toEqual({ filters: { apps: ['open'], kb: [] } });
+  });
+
   it('inside a project with nothing narrowed sends its id and no source, which the server expands to the whole project', () => {
     expect(searchScopeOf(state(), null)).toEqual({ projectId: 'p-alpha', filters: { apps: [], kb: [] } });
   });
@@ -65,6 +75,23 @@ describe('searchScopeOf', () => {
     expect(out).toEqual({ projectId: 'p-slot', filters: { apps: [], kb: [] } });
   });
 
+  it('uses what was picked for a project before its details load, and only for that project', () => {
+    const search = (projectId: string, picked: { apps: string[]; kb: string[] }) =>
+      searchScopeOf(
+        state({
+          projectScope: null,
+          activeSlotId: 's1',
+          slots: { s1: { projectId } },
+          projectKnowledgeScope: picked,
+          projectKnowledgeScopeRestoredFor: 'p-slot',
+        }),
+        null,
+      );
+    expect(search('p-slot', { apps: ['app-1'], kb: [] })).toEqual({ projectId: 'p-slot', filters: { apps: ['app-1'], kb: [] } });
+    expect(search('p-slot', { apps: [], kb: [] })).toMatchObject({ noSources: true });
+    expect(search('p-other', { apps: ['app-1'], kb: [] })).toEqual({ projectId: 'p-other', filters: { apps: [], kb: [] } });
+  });
+
   it("a new chat on a project's page whose details have not loaded, or failed to, still searches only that project", () => {
     const out = searchScopeOf(state({ projectScope: null, activeProjectId: 'p-url' }), null);
     expect(out).toEqual({ projectId: 'p-url', filters: { apps: [], kb: [] } });
@@ -74,6 +101,19 @@ describe('searchScopeOf', () => {
     const out = searchScopeOf(state({ projectKnowledgeScope: { apps: [], kb: [] } }), null);
     expect(out).toEqual({ projectId: 'p-alpha', filters: { apps: [], kb: [] }, noSources: true });
     expect(searchScopeOf(state(), null)).not.toHaveProperty('noSources');
+  });
+
+  it("never sends the stand-in of a source the person can't open, and says so when only that is left on", () => {
+    const hidden = 'hidden-0123456789abcdef';
+    expect(searchScopeOf(state({ projectKnowledgeScope: { apps: ['app-1'], kb: [], records: [hidden] } }), null)).toEqual({
+      projectId: 'p-alpha',
+      filters: { apps: ['app-1'], kb: [] },
+    });
+    expect(searchScopeOf(state({ projectKnowledgeScope: { apps: [], kb: [], records: [hidden] } }), null)).toEqual({
+      projectId: 'p-alpha',
+      filters: { apps: [], kb: [] },
+      noSources: true,
+    });
   });
 
   it('with an agent sends no project, as a chat with an agent does', () => {

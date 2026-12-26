@@ -121,6 +121,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
     excluded:
       'the parts registry is derived from the conversation store; a restore asks the part reconciler to rebuild it',
   },
+  agentMemoryIndexFeed: {
+    excluded:
+      "the memory projector's change sequences are derived from the parts registry; the projector reconciles after a restore",
+  },
   agentMemoryTombstones: {
     excluded:
       'what a person deleted from their memories (ADR-MEM-03 D4) is principal data, as their memories are',

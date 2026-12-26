@@ -584,6 +584,7 @@ class KnowledgeHubService:
             prev_cursor=prev_cursor,
             total_capped=total_capped,
             scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not rows and resume else None,
+            cursor_after=lambda count: issue(rows[count - 1], "next", seen_before + count),
         )
 
     async def root_gate(
@@ -896,7 +897,7 @@ class KnowledgeHubService:
         """
         if secret is not None:
             return page
-        return replace(page, next_cursor=None, prev_cursor=None)
+        return replace(page, next_cursor=None, prev_cursor=None, cursor_after=None)
 
     def _to_current_node(self, crumb: dict[str, Any] | None) -> CurrentNode | None:
         if not crumb or not crumb.get('id'):
@@ -913,7 +914,7 @@ class KnowledgeHubService:
         drop the answers: the database plans a statement the first time it sees
         it (seconds for the listing and the access check) and again when its
         statistics move, and this takes that cost off a person's click. The grants
-        read of a flat listing and the check of opening a record, which no browse
+        reads of a flat listing and the check of opening a record, which no browse
         makes, are run beside them (``kh_warm_flat_reads``,
         ``check_record_access_with_details``). Returns how many browses were made."""
         sample, user_id, org_id = None, "", ""
@@ -946,9 +947,17 @@ class KnowledgeHubService:
                 error_class.log_failure(self.logger, "kh_plan_keeper.record_open_failed", exc, level=logging.WARNING, include_error_text=False)
         full = ["counts", "permissions", "breadcrumbs", "availableFilters"]
         main = {"limit": 50, "sort_by": "updatedAt", "sort_order": "desc", "include": full}
+        # Each set of filters, with or without counts, is a statement of its own to plan. The filters' values are parameters:
+        # one origin plans for the other.
+        root = {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc"}
+        collections = {"node_types": [NodeType.APP.value], "origins": [OriginType.COLLECTION.value], "flattened": False}
         requests: list[dict[str, Any]] = [
             main,
-            {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
+            {**root, "include": ["counts"]},
+            root,  # the chat's mention menu
+            {**root, **collections},  # the chat's collections and connectors tabs
+            {**root, **collections, "include": ["counts"]},  # the collections page
+            {**root, "origins": [OriginType.CONNECTOR.value], "flattened": False},  # the agent builder
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
             if sample.get(key) is None:  # a collection's sample has no record group
@@ -1263,6 +1272,8 @@ class KnowledgeHubService:
                 ),
                 filters=filters_info,
             )
+
+            response.offer_cursors(page_result.cursor_after)
 
             # Fetch typed records if requested (for LLM context enrichment)
             if page_result.not_ready:

@@ -86,16 +86,18 @@ def test_limits_bound_what_one_call_returns() -> None:
 # -- three-valued conditions
 
 
-def test_a_record_without_the_field_is_unknown_not_a_miss() -> None:
+def test_a_synced_record_without_the_field_is_a_miss_named_as_lacking_and_one_not_written_yet_is_unknown() -> None:
     query = q(where=[{"field": "status", "in": ["OPEN"]}])
-    found = tally(query, [_ticket("a"), _ticket("b", status="RESOLVED"), _ticket("c", status=None)])
+    unwritten = {**_ticket("d"), "ticket": None}
+    found = tally(query, [_ticket("a"), _ticket("b", status="RESOLVED"), _ticket("c", status=None), unwritten])
     assert [r["_key"] for r in found.matched] == ["a"]
-    assert found.unknown == {"status": 1}
+    assert (found.unknown, found.lacking) == ({"status": 1}, {"status": 1})
 
 
-def test_not_keeps_unknown_unknown() -> None:
-    row = _ticket("c", status=None)
-    assert evaluate_all(q(where=[{"not": {"field": "status", "in": ["OPEN"]}}]).where, row).value is None
+def test_not_keeps_unknown_unknown_and_turns_a_missing_value_into_a_match() -> None:
+    negated = q(where=[{"not": {"field": "status", "in": ["OPEN"]}}]).where
+    assert evaluate_all(negated, {**_ticket("c"), "ticket": None}).value is None
+    assert evaluate_all(negated, _ticket("c", status=None)).value is True
 
 
 def test_any_of_is_true_when_one_part_is_even_if_another_is_unknown() -> None:
@@ -153,17 +155,20 @@ def test_groups_rank_by_count_and_a_row_counts_for_each_person() -> None:
     assert [(g.key, g.count) for g in by_month] == [("2026-03", 3)]
 
 
-def test_people_group_as_one_person_per_email_and_once_per_row() -> None:
+def test_people_group_as_one_person_per_email_and_once_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HIDE_EMAIL", raising=False)
+    member = {"role": "ASSIGNED_TO", "collection": "users"}
     rows = [
-        _ticket("a", people=[{"role": "ASSIGNED_TO", "id": "ravi", "name": "Ravi", "email": "ravi@x.io"},
-                             {"role": "ASSIGNED_TO", "id": "ravi-2", "name": "", "email": "Ravi@X.io"}]),
-        _ticket("b", people=[{"role": "ASSIGNED_TO", "id": "ravi-2", "name": None, "email": "ravi@x.io"}]),
-        _ticket("c", people=[{"role": "ASSIGNED_TO", "id": "nomail", "name": "Nomail", "email": None},
-                             {"role": "ASSIGNED_TO", "id": "nomail-2", "name": "Nomail", "email": None}]),
+        _ticket("a", people=[{**member, "id": "ravi", "name": "Ravi", "email": "ravi@x.io"},
+                             {**member, "id": "ravi-2", "name": "", "email": "Ravi@X.io"}]),
+        _ticket("b", people=[{**member, "id": "ravi-2", "name": None, "email": "ravi@x.io"}]),
+        _ticket("c", people=[{**member, "id": "nomail", "name": "Nomail", "email": None},
+                             {**member, "id": "nomail-2", "name": "Nomail", "email": None}]),
     ]
     out = groups(q(group_by={"person_role": "assignee"}), rows)
+    # Two people of one name are told apart by their id (docs/record-query.md, "Person labels").
     assert [(g.key, g.label, g.count) for g in out] == [
-        ("ravi", "Ravi (ravi@x.io)", 2), ("nomail", "Nomail", 1), ("nomail-2", "Nomail", 1),
+        ("ravi", "Ravi (ravi@x.io)", 2), ("nomail", "Nomail (id nomail)", 1), ("nomail-2", "Nomail (id nomail-2)", 1),
     ]
 
 
@@ -340,3 +345,61 @@ class TestRoleCarriers:
 
     def test_without_carriers_it_is_unknown(self) -> None:
         assert self._verdict(self._row("MAIL", None)) is None
+
+
+def _due_ticket(key: str, due: int | None, priority: str = "HIGH") -> dict:
+    return {"_key": key, "recordType": "TICKET", "connectorName": "JIRA", "people": [], "organizations": [],
+            "links": [], "ticket": {"status": "OPEN", "priority": priority, "dueAt": due}}
+
+
+def test_a_ticket_with_no_due_date_is_a_miss_for_a_due_range_and_a_match_for_no_due_date() -> None:
+    rows = [_due_ticket("past", 1_765_000_000_000), _due_ticket("none_a", None), _due_ticket("none_b", None),
+            _due_ticket("low", None, priority="LOW")]
+    past = RecordQuery.model_validate({"where": [{"field": "priority", "in": ["HIGH"]},
+                                                 {"field": "due", "to": "2026-12-19"}]})
+    found = tally(past, rows)
+    assert [r["_key"] for r in found.matched] == ["past"]
+    # A miss, never unknown; still said: the two high tickets lack a due date.
+    assert found.unknown == {} and found.lacking == {"due": 2}
+    no_due = RecordQuery.model_validate({"where": [{"field": "due", "missing": True}]})
+    assert [r["_key"] for r in tally(no_due, rows).matched] == ["none_a", "none_b", "low"]
+    not_past = RecordQuery.model_validate({"where": [{"not": {"field": "due", "to": "2026-12-19"}}]})
+    assert [r["_key"] for r in tally(not_past, rows).matched] == ["none_a", "none_b", "low"]
+    assert evaluate_all(past.where, {**rows[1], "ticket": None}).value is None
+
+
+@pytest.mark.parametrize(("cond", "row"), [
+    ({"field": "resolution_days", "from": 1}, {**_ticket("t"), "ticket": None}),
+    ({"field": "deal_outcome", "in": ["WON"]}, {**_deal("d", 10.0), "deal": None}),
+])
+def test_a_derived_field_is_unknown_until_the_node_it_is_computed_from_is_written(cond: dict, row: dict) -> None:
+    assert evaluate_all(q(where=[cond]).where, row).value is None
+    assert evaluate_all(q(where=[{"not": cond}]).where, row).value is None
+
+
+@pytest.mark.parametrize(("cond", "row"), [
+    ({"field": "resolution_days", "from": 1}, _ticket("open")),
+    ({"field": "deal_outcome", "in": ["WON"]}, _deal("d", 10.0, closed=None)),
+])
+def test_a_derived_field_whose_inputs_are_written_but_empty_is_a_miss(cond: dict, row: dict) -> None:
+    verdict = evaluate_all(q(where=[cond]).where, row)
+    assert (verdict.value, verdict.absent) == (False, frozenset({cond["field"]}))
+
+
+def test_every_derived_field_names_the_node_it_is_computed_from() -> None:
+    from app.modules.retrieval.record_fields import FIELDS, Store
+    from app.modules.retrieval.record_query.evaluate import DERIVED_INPUT_NODE
+
+    assert {f.name for f in FIELDS.values() if f.store is Store.DERIVED} == set(DERIVED_INPUT_NODE)
+
+
+def test_a_negated_condition_says_how_many_it_matched_only_for_having_no_value() -> None:
+    rows = [_due_ticket("past", 1_765_000_000_000), _due_ticket("later", 1_900_000_000_000),
+            _due_ticket("none_a", None), _due_ticket("none_b", None)]
+    not_past = q(where=[{"not": {"field": "due", "to": "2026-12-19"}}])
+    found = tally(not_past, rows)
+    assert [r["_key"] for r in found.matched] == ["later", "none_a", "none_b"]
+    assert found.included == {"due": 2}
+    either = q(where=[{"any_of": [{"not": {"field": "due", "to": "2026-12-19"}}, {"field": "priority", "in": ["HIGH"]}]}])
+    # Matched on priority too: not counted as included for its missing due date.
+    assert tally(either, rows).included == {}

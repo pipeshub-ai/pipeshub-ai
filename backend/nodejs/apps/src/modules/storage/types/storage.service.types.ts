@@ -4,6 +4,7 @@
 export enum StorageVendor {
   S3 = 's3',
   AzureBlob = 'azureBlob',
+  Gcs = 'gcs',
   Local = 'local',
 }
 
@@ -169,6 +170,11 @@ export interface Document {
   azureBlob?: StorageInfo;
 
   /**
+   * Information about the document stored in Google Cloud Storage.
+   */
+  gcs?: StorageInfo;
+
+  /**
    * Information about the document stored in Local Storage.
    */
   local?: StorageInfo;
@@ -286,6 +292,7 @@ export interface DocumentVersion {
   userAssignedVersionLabel?: string;
   s3?: StorageInfo;
   azureBlob?: StorageInfo;
+  gcs?: StorageInfo;
   local?: StorageInfo;
   note?: string;
   extension?: string;

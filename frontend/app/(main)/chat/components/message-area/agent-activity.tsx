@@ -29,10 +29,12 @@ import { LoaderMark } from '@/app/components/ui/loader-mark';
 import { markdownUrlTransform } from '@/lib/utils/image-url-policy';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type SSEPlanStep, type StatusMessage } from '../../types';
 import { stripAnswerMarkers } from '../../utils/parse-download-markers';
-import type { CitationMaps, CitationCallbacks } from './response-tabs/citations';
+import { buildCitationMapsFromStreaming, type CitationMaps, type CitationCallbacks } from './response-tabs/citations';
 import { createMarkdownComponents } from './answer-content';
 import { McpUnavailableNotices, mcpHeldTools, mcpUnusedGroups } from './mcp-unavailable-notices';
 import { jobClock } from '@/lib/harness-jobs/jobs';
+import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
+import { earlierReplies, isRowless } from '../../utils/earlier-replies';
 import { processMarkdownContent } from '../../utils/process-markdown-content';
 import {
   extractToolsetLabel,
@@ -170,6 +172,31 @@ export function holdsLiveText(parts: MessagePart[] | undefined, isStreaming: boo
   return false;
 }
 
+export { earlierReplies };
+
+/** An earlier answer's own words, without what the server adds for itself. */
+function earlierReplyText(part: MessagePart): string {
+  return stripAnswerMarkers(part.content ?? '').replace(CONFIDENCE_TRAILER_RE, '');
+}
+
+/**
+ * The answers among `earlierReplies`, by their place in it, with the chips the last answer gets. A saved answer's
+ * numbers are the message's (`maps`); a live one brings the sources it was numbered with, as each answer of a run is
+ * numbered on its own while it streams. A page two answers link without a stored citation is one source.
+ */
+export function citedEarlierReplies(replies: MessagePart[], maps: CitationMaps): Map<number, CitedAnswer> {
+  const cited = new Map<number, CitedAnswer>();
+  let shared = maps;
+  replies.forEach((part, index) => {
+    if (part.type !== 'text') return;
+    const own = part.citations ? buildCitationMapsFromStreaming(part.citations) : null;
+    const reply = citedAnswer(earlierReplyText(part), own ?? shared);
+    if (!own) shared = reply.citationMaps;
+    cited.set(index, reply);
+  });
+  return cited;
+}
+
 /**
  * Root-level text filtering:
  * - The one part marked `isFinal` (the actual answer, mirrors Python's
@@ -179,16 +206,20 @@ export function holdsLiveText(parts: MessagePart[] | undefined, isStreaming: boo
  *   (`agui-event-handler.ts`'s `LivePartsBuilder.settleLastRootText()`,
  *   called the moment a tool call, reasoning block, or new text turn
  *   proves the text wasn't the final answer).
+ * - An answer the run gave before it took a message sent to it is no step:
+ *   `ChatResponse` draws it and the message (`earlierReplies`).
  * - Text still being written is never shown here. It waits
  *   (`holdsLiveText`), before the run's first step as after one, until it
  *   is known to be narration, and joins the trail, or the answer, and
  *   streams into `AnswerContent`.
  */
 function filterRootParts(parts: MessagePart[], isStreaming: boolean): MessagePart[] {
+  const earlier = new Set(earlierReplies(parts));
   return withEngineSteps(parts, !isStreaming).filter((part) => {
+    if (earlier.has(part)) return false;
     // Parts that paint no row must not count as activity, or the caller draws a header over an empty list.
     // The answer shows its notices above its steps, never folded away with them (`RunNotices`).
-    if (part.type === 'plan' || part.type === 'notice' || part.type === 'context_compacted') return false;
+    if (isRowless(part)) return false;
     if (part.type === 'reasoning') return !!part.content?.trim();
     // The reply's sign-in card, drawn under the answer (`McpSignInCard`).
     if (part.type === 'mcp_sign_in') return false;

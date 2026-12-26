@@ -139,6 +139,23 @@ class TestCitationsInAnAnswer:
         text, kept, removed = accept_turn_citations(f"Every 14 days [{label}](ref9).", mapper)
         assert (text, kept, removed) == ("Every 14 days.", 0, 1)
 
+    @pytest.mark.parametrize("target", ["ref9", "https://ref9.xyz", "ref8,ref9", "ref8,https://ref9.xyz/", "/record/rec-x/preview?tag=a,b#blockIndex=2"])
+    def test_a_removed_link_on_several_short_numbers_goes_with_them(self, target: str) -> None:
+        mapper, _ = self._mapper()
+        assert accept_turn_citations(f"Fact [1 2]({target}).", mapper)[0] == "Fact."
+
+    @pytest.mark.parametrize("target", ["ref124,ref125", "ref125, ref124", "https://ref125.xyz;ref124"])
+    def test_the_number_of_any_source_of_a_removed_group_goes(self, target: str) -> None:
+        mapper, _ = self._mapper()
+        assert accept_turn_citations(f"Fact [124]({target}).", mapper)[0] == "Fact."
+        assert accept_turn_citations(f"They closed [527]({target}).", mapper)[0] == "They closed 527."
+
+    @pytest.mark.parametrize("figure", ["527", "1,250", "4.5"])
+    def test_a_removed_link_leaves_the_figure_it_was_written_on(self, figure: str) -> None:
+        mapper, _ = self._mapper()
+        text, kept, removed = accept_turn_citations(f"They closed [{figure}](ref9) of them.", mapper)
+        assert (text, kept, removed) == (f"They closed {figure} of them.", 0, 1)
+
     def test_bare_ids_and_urls_outside_the_set_are_removed(self) -> None:
         mapper, ref = self._mapper()
         text, _, _ = accept_turn_citations(
@@ -157,7 +174,8 @@ class TestCitationsInAnAnswer:
     def test_every_id_of_a_grouped_link_counts(self) -> None:
         mapper, _ = self._mapper()
         text, _, removed, removed_refs = accepted_turn_citations("A [source](ref8,ref9).", mapper)
-        assert (removed, removed_refs) == (1, 2)
+        assert text == "A."
+        assert (removed, removed_refs) == (2, 2)  # one link for each source of the group
 
     @pytest.mark.parametrize(("written", "ids"), [
         ("Fact [source]([ref8]).", 1),            # a wrapped id

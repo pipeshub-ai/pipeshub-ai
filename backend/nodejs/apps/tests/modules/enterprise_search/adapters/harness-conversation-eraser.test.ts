@@ -8,6 +8,7 @@ import { Conversation } from '../../../../src/modules/enterprise_search/schema/c
 import { AgentConversation } from '../../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
 import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema';
+import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { HarnessConversationEraser } from '../../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
 import { FakeChatAttachments } from '../../agent-harness/support/chat-attachments';
 
@@ -31,6 +32,7 @@ describe('HarnessConversationEraser', () => {
       .stub(Citation, 'deleteMany')
       .callsFake(((filter: { _id: { $in: unknown[] } }) =>
         Promise.resolve({ deletedCount: filter._id.$in.length })) as never);
+    sinon.stub(CitationVerificationModel, 'deleteMany').resolves({ deletedCount: 0 } as never);
     const removeMessages = sinon
       .stub(ChatSessionMessage, 'deleteMany')
       .resolves({ deletedCount: messages.length } as never);

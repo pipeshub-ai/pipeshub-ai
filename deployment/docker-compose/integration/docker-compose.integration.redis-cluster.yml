@@ -1,5 +1,5 @@
 # 3-master, 0-replica Redis Cluster for the "redis-cluster" CI job and local
-# testing of the `IRedisConnectionProvider` cluster path (Phase 0/6, R17).
+# testing of the `IRedisConnectionProvider` cluster path (Phase 0/6).
 #
 #   docker compose -f deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml up -d
 #   cd backend/python && REDIS_MODE=cluster \

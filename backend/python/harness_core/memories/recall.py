@@ -46,6 +46,7 @@ from harness_core.memories.unavailable import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from datetime import tzinfo
 
     from pydantic import JsonValue
 
@@ -130,9 +131,17 @@ class MemoryRecallStep:
 
     key = MEMORY_STEP
 
-    def __init__(self, source: MemorySource, *, limits: MemoryRenderLimits | None = None, log: HarnessLog) -> None:
+    def __init__(
+        self,
+        source: MemorySource,
+        *,
+        limits: MemoryRenderLimits | None = None,
+        zone: tzinfo | None = None,
+        log: HarnessLog,
+    ) -> None:
         self._source = source
         self._limits = limits
+        self._zone = zone
         self._log = log
 
     @staticmethod
@@ -152,7 +161,7 @@ class MemoryRecallStep:
             if isinstance(exc, MemoryUncheckedAtAdmission):
                 slot["atAdmission"] = True
             return slot
-        rendered = render_memories(recalled, self._limits)
+        rendered = render_memories(recalled, self._limits, zone=self._zone)
         self._log.info(
             "memory.recalled",
             pinned=len(recalled),
@@ -169,8 +178,9 @@ class MemoryNoteResolver:
     it no longer gives is left out, so the kernel renders a marker. Raises ``MemoryUnavailable`` when the source cannot
     answer: the request then reads the note as unavailable, never as withdrawn."""
 
-    def __init__(self, source: MemorySource, *, log: HarnessLog) -> None:
+    def __init__(self, source: MemorySource, *, zone: tzinfo | None = None, log: HarnessLog) -> None:
         self._source = source
+        self._zone = zone
         self._log = log
         self.asked = 0
 
@@ -184,7 +194,7 @@ class MemoryNoteResolver:
             for memory in await self._source.recall():
                 ref = memory_ref(memory.memory_id)
                 if ref in wanted:
-                    texts[ref] = render_entry(memory)
+                    texts[ref] = render_entry(memory, self._zone)
         return texts
 
 

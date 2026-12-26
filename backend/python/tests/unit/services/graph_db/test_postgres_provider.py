@@ -93,7 +93,7 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
 # refuses, and ``serves`` tells the knowledge-graph policy, which then never offers find_records here.
 RECORD_QUERY_CALLS = {
     "get_record_query_candidates": (("org-1",), {"connector_ids": [], "pushdown": None}),
-    "get_record_query_rows": (("org-1",), {"record_ids": [], "pushdown": None}),
+    "get_record_query_rows": (("org-1",), {"admitted": None, "pushdown": None}),
     "get_role_carriers": (("org-1", ["app-1"]), {}),
     "backfill_role_carriers": (("org-1", "app-1"), {}),
 }

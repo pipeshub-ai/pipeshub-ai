@@ -28,6 +28,8 @@ export interface LicenseStatusView {
   hadPurchasedKey: boolean;
   /** Null until the first check; `endsAt` null for an install that needs no grace. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
+  /** People holding a seat of the key in force; null when nothing caps seats. */
+  seatLimit: { used: number } | null;
 }
 
 export interface InstallResult {

@@ -627,30 +627,173 @@ def test_a_volatile_backup_read_rule_is_refused(conns, tmp_path):
         backup_body(admin, "SELECT true")
 
 
-def test_an_org_with_graph_capture_intents_round_trips_and_no_later_intent_reuses_a_position(conns, tmp_path):
-    """The restore role may only insert: it holds no privilege on the capture sequence, so the load keeps the exported positions and
-    the `sequences` step moves the sequence past them. The load's own transaction is stamped, so the copy reads the rows as new."""
+ARMED = "UPDATE migration.capture_control SET state = 'armed', epoch = 1"      # intents are recorded only while capture is armed at their epoch
+CAPTURE_OFF = "UPDATE migration.capture_control SET state = 'off', epoch = 0"
+
+
+def test_an_org_export_leaves_the_graph_move_bookkeeping_out_and_sequences_still_pass_its_rows(conns, tmp_path):
+    """Capture intents and rollback-log rows name keys to re-read from this install's source store: they are install state, not org data.
+    The export lists no migration table and the emptiness check of `open` ignores them. The restore login can write none of them, and
+    `sequences` still moves their sequences past every row present: no later intent or log row reuses a position."""
     org_db, admin, migrate, backup = conns
-    intent = "INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s) RETURNING seq"
+    seqs = ("migration.capture_seq", admin.execute("SELECT pg_get_serial_sequence('migration.graph_rollback_log', 'seq')").fetchone()[0])
+    saved = [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs]
     try:
-        seqs = [admin.execute(intent, (NEW_ORG, k)).fetchone()[0] for k in ("r1", "r2")]
+        migrate.execute(ARMED)
+        admin.execute("INSERT INTO kt.docs (org_id, id, title) VALUES (%s, 'g1', 't')", (NEW_ORG,))
+        for key in ("r1", "r2"):                                          # two of each, so a sequence at 1 is behind them
+            admin.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s)", (NEW_ORG, key))
+            admin.execute("INSERT INTO migration.graph_rollback_log (org_id, txid, epoch, kind, coll, keys, at) "
+                          "VALUES (%s, txid_current(), 1, 'N', 'records', jsonb_build_array(%s::text), now())", (NEW_ORG, key))
         order = restore_window.export_org(migrate, backup, NEW_ORG, tmp_path)
-        assert "migration.graph_capture" in order
-        exported_txids = {r[0] for r in admin.execute("SELECT txid FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))}
-        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
-        admin.execute("SELECT setval('migration.capture_seq', 1)")                         # a restore into an install that handed out fewer
+        assert order == ["kt.docs"] and not list(tmp_path.glob("migration.*"))
+        assert "migration." not in (tmp_path / "order.txt").read_text()
+        admin.execute("DELETE FROM kt.docs WHERE org_id = %s", (NEW_ORG,))
+        for s in seqs:                                                    # behind the rows, as in an install that handed out fewer
+            admin.execute("SELECT setval(%s::regclass, 1)", (s,))
         restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
-        with as_restore(org_db) as r:
-            assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, set(order))["migration.graph_capture"] == 2
-        rows = admin.execute("SELECT seq, txid FROM migration.graph_capture WHERE org_id = %s ORDER BY seq", (NEW_ORG,)).fetchall()
-        assert [s for s, _ in rows] == seqs
-        assert len({t for _, t in rows}) == 1 and not {t for _, t in rows} & exported_txids
-        assert "migration.capture_seq" in restore_window.restore_sequences(migrate, backup)
+        tops = [admin.execute(f"SELECT max(seq) FROM {t}").fetchone()[0] for t in ("migration.graph_capture", "migration.graph_rollback_log")]
+        assert set(seqs) <= set(restore_window.restore_sequences(migrate, backup))
+        assert [admin.execute(f"SELECT last_value FROM {s}").fetchone()[0] for s in seqs] == tops
         restore_window.close_window(admin, migrate)
-        with admin.transaction():
+        with admin.transaction():                                         # the next intent takes a position no row holds
             admin.execute("SET LOCAL ROLE pipeshub_connectors")
             admin.execute("SELECT set_config('app.org_id', %s, true)", (NEW_ORG,))
-            assert admin.execute(intent, (NEW_ORG, "r3")).fetchone()[0] > max(seqs)
+            assert admin.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r10') "
+                                 "RETURNING seq", (NEW_ORG,)).fetchone()[0] > tops[0]
     finally:
+        migrate.execute(CAPTURE_OFF)                                      # first: a failed close must not leave capture armed
         restore_window.close_window(admin, migrate, abandon=True)
         admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
+        admin.execute("DELETE FROM migration.graph_rollback_log WHERE org_id = %s", (NEW_ORG,))
+        for s, (last, called) in zip(seqs, saved, strict=True):
+            admin.execute("SELECT setval(%s::regclass, %s, %s)", (s, last, called))
+
+
+def test_the_restore_login_cannot_write_capture_or_rollback_log_rows(conns):
+    """A restored position would come from the restore input, and the next writer would be handed positions after it: a seq near the
+    top leaves none. So the restore login writes no intent, marker or log row, even inside its window and while capture is armed, and
+    the database refuses it by rule, not by a grant that could be added later. Neither sequence moves, with or without a seq given."""
+    org_db, admin, migrate, backup = conns
+    seqs = ("migration.capture_seq", admin.execute("SELECT pg_get_serial_sequence('migration.graph_rollback_log', 'seq')").fetchone()[0])
+    before = [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs]
+    top = 2**63 - 2
+    try:
+        migrate.execute(ARMED)
+        restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+        for stmt, args, refusal in (
+            ("INSERT INTO migration.graph_capture (org_id, seq, epoch, pod, op, coll, key) VALUES (%s, %s, 1, 'p1', 'N', 'records', 'r9')",
+             (NEW_ORG, top), "a restore writes none of its rows"),
+            ("INSERT INTO migration.graph_rollback_log (org_id, seq, txid, epoch, kind, coll, keys, at) OVERRIDING SYSTEM VALUE "
+             "VALUES (%s, %s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG, top), "a restore writes none of its rows"),
+            ("INSERT INTO migration.capture_marker (seq, epoch, pod, coll, reason) VALUES (%s, 1, 'p1', 'records', 'ddl')", (top,), "permission denied"),
+            # no seq: a column default or identity is taken before a row trigger runs, so the refusal must come before any row is formed
+            ("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r9')",
+             (NEW_ORG,), "a restore writes none of its rows"),
+            ("INSERT INTO migration.graph_rollback_log (org_id, txid, epoch, kind, coll, keys, at) "
+             "VALUES (%s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG,), "a restore writes none of its rows"),
+        ):
+            with as_restore(org_db) as r, pytest.raises(psycopg.errors.InsufficientPrivilege, match=refusal):
+                r.execute(stmt, args)
+        assert [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs] == before
+        assert admin.execute("SELECT (SELECT count(*) FROM migration.graph_capture WHERE org_id = %s) "
+                             "+ (SELECT count(*) FROM migration.graph_rollback_log WHERE org_id = %s)", (NEW_ORG, NEW_ORG)).fetchone()[0] == 0
+    finally:
+        migrate.execute(CAPTURE_OFF)                                      # first: a failed close must not leave capture armed
+        restore_window.close_window(admin, migrate, abandon=True)
+        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
+        admin.execute("DELETE FROM migration.graph_rollback_log WHERE org_id = %s", (NEW_ORG,))
+        for s, (last, called) in zip(seqs, before, strict=True):
+            admin.execute("SELECT setval(%s::regclass, %s, %s)", (s, last, called))
+
+
+def test_an_export_lists_only_the_tables_that_hold_the_orgs_rows(conns, tmp_path):
+    """A destination may lack a table the source has: an export that names only the tables holding the org's rows still loads there."""
+    org_db, admin, migrate, backup = conns
+    admin.execute("INSERT INTO kt.docs (org_id, id, title) VALUES (%s, 'o1', 't')", (NEW_ORG,))
+    assert restore_window.export_org(migrate, backup, NEW_ORG, tmp_path) == ["kt.docs"]
+    assert (tmp_path / "order.txt").read_text() == "kt.docs\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kt.docs.csv", "order.txt"]
+    # into a used directory, a file the new export does not list (a table now empty, an earlier org) would sit beside it: refused
+    (tmp_path / "kt.cfg.csv").write_text(f"org_id,k,v\n{ORG_A},old,x\n")
+    with pytest.raises(restore_window.Refused, match="not an empty directory"):
+        restore_window.export_org(migrate, backup, NEW_ORG, tmp_path)
+    assert (tmp_path / "kt.cfg.csv").read_text() == f"org_id,k,v\n{ORG_A},old,x\n"          # nothing it did not write is touched
+    (tmp_path / "file").write_text("")
+    with pytest.raises(restore_window.Refused, match="not an empty directory"):
+        restore_window.export_org(migrate, backup, NEW_ORG, tmp_path / "file")
+    assert restore_window.export_org(migrate, backup, NEW_ORG, tmp_path / "new" / "dir") == ["kt.docs"]
+
+
+def test_a_destination_without_a_table_the_export_left_empty_loads_it_and_one_that_has_rows_is_refused(conns, tmp_path):
+    """Exports from older builds list every org table, empty or not. A table this destination does not have is skipped while its file is
+    empty and refused once it holds rows (migrate the destination first). A name the registry did not vouch for opens a file only when
+    it is a plain schema.table name, and a listed file that is missing is refused, not a crash."""
+    org_db, admin, migrate, backup = conns
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},u1,t\n")
+    (tmp_path / "kt.gone.csv").write_text("org_id,id\n")
+    (tmp_path / "kt.Gone.csv").write_text("org_id,id\n")
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    try:
+        with as_restore(org_db) as r:
+            for listed, refused in (("kt.Gone", "not a registered table"), ("kt.missing", "is missing")):
+                (tmp_path / "order.txt").write_text(f"kt.docs\n{listed}\n")
+                with pytest.raises(restore_window.Refused, match=refused):
+                    restore_window.load_org(r, migrate, NEW_ORG, tmp_path, {"kt.docs"})
+            (tmp_path / "order.txt").write_text("kt.docs\nkt.gone\n")
+            (tmp_path / "kt.gone.csv").write_text(f"org_id,id\n{NEW_ORG},x\n")
+            with pytest.raises(restore_window.Refused, match="not a registered table"):
+                restore_window.load_org(r, migrate, NEW_ORG, tmp_path, {"kt.docs"})
+            assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0
+            (tmp_path / "kt.gone.csv").write_text("org_id,id\n")
+            assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, {"kt.docs"}) == {"kt.docs": 1}
+    finally:
+        restore_window.close_window(admin, migrate, abandon=True)
+
+
+def test_a_load_skips_the_graph_move_bookkeeping_an_older_export_holds(conns, tmp_path, capsys):
+    """Older exports hold capture intents: keys in the exporting install's source store, which a copy here would re-read and find
+    missing. No migration of this database makes them org data, so the load skips them, says so, and loads the rest."""
+    org_db, admin, migrate, backup = conns
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},u1,t\n")
+    (tmp_path / "migration.graph_capture.csv").write_text(f"org_id,seq,op,coll,key\n{NEW_ORG},7,N,records,r1\n")
+    (tmp_path / "order.txt").write_text("migration.graph_capture\nmigration.graph_rollback_log\nkt.docs\n")      # its log file is gone too
+    assert restore_window.org_in_files(tmp_path) == NEW_ORG
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    try:
+        with as_restore(org_db) as r:
+            assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, {r[0] for r in restore_window._org_tables(migrate)}) == {"kt.docs": 1}
+        assert admin.execute("SELECT count(*) FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 0
+        assert "skipped migration.graph_capture, migration.graph_rollback_log" in capsys.readouterr().err
+    finally:
+        restore_window.close_window(admin, migrate, abandon=True)
+
+
+def test_a_load_without_org_refuses_a_missing_or_headless_file(tmp_path):
+    """The org comes from the files before any connection opens: a missing order.txt or listed file, or one without a header naming
+    org_id, is a refusal (exit 4), not a traceback. Quoted registered names stay valid there."""
+    env = {"PYTHONPATH": str(BACKEND), "PATH": "/usr/bin:/bin"}                        # no database credentials at all
+
+    def load():
+        return subprocess.run([sys.executable, "-m", "db.restore_window", "load", "--dir", str(tmp_path)], env=env, capture_output=True, text=True)
+    for order, files, refused in ((None, {}, "order.txt is missing"),
+                                  ('kt.docs\nkt."se""rials"\n', {"kt.docs.csv": f"org_id,id\n{NEW_ORG},x\n"}, 'se""rials".csv is missing'),
+                                  ("kt.docs\n", {"kt.docs.csv": ""}, "no header naming org_id"),
+                                  ("kt.docs\n", {"kt.docs.csv": "id\nx\n"}, "no header naming org_id")):
+        for p in tmp_path.iterdir():
+            p.unlink()
+        if order is not None:
+            (tmp_path / "order.txt").write_text(order)
+        for name, text in files.items():
+            (tmp_path / name).write_text(text)
+        r = load()
+        assert r.returncode == restore_window.EXIT_REFUSED and refused in r.stderr, (refused, r.stderr)
+    (tmp_path / 'kt."se""rials".csv').write_text(f"org_id,n\n{NEW_ORG},1\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id\n{NEW_ORG},x\n")
+    (tmp_path / "order.txt").write_text('kt.docs\nkt."se""rials"\n')
+    assert restore_window.org_in_files(tmp_path) == NEW_ORG
+    for name, text, refused in (("kt.docs.csv", "", "no header naming org_id"), ("order.txt", "kt.docs\nkt.gone\n", "kt.gone.csv is missing")):
+        (tmp_path / name).write_text(text)
+        with pytest.raises(restore_window.Refused, match=refused):                     # the same checks when --org is given
+            restore_window.load_org(None, None, NEW_ORG, tmp_path, {"kt.docs", 'kt."se""rials"'})
+        (tmp_path / "kt.docs.csv").write_text(f"org_id,id\n{NEW_ORG},x\n")

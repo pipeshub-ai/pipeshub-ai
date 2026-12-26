@@ -421,7 +421,7 @@ describe('createPgPool TLS note', () => {
   it('checks the migrate pool of the document-store move', async () => {
     await createMigratePool(url('db.example.com/migrate-pool')).end();
     expect(tlsWarnings().map((c) => String(c.args[0]))).to.have.length(1);
-    expect(String(tlsWarnings()[0].args[0])).to.include('PG_MIGRATE_URL');
+    expect(String(tlsWarnings()[0]!.args[0])).to.include('PG_MIGRATE_URL');
   });
 
   it('PG_ALLOW_PLAINTEXT=1 turns every warning into one info line', async () => {

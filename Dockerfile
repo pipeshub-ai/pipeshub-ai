@@ -56,13 +56,17 @@ RUN --mount=type=secret,id=HF_TOKEN,required=false \
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
 # npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
 # unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
+# The pack and install at the end prove that npm still packs and unpacks archives with it.
 RUN cd /tmp && npm pack --silent tar@7.5.24 && \
     test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
         = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
     dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
     tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
     test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
-    npm --version && rm -rf /root/.npm
+    mkdir -p /tmp/npm-check/use && cd /tmp/npm-check && printf '{"name":"npm-check","version":"1.0.0"}' > package.json && \
+    npm pack --silent && cd use && printf '{"name":"use","version":"1.0.0","dependencies":{"npm-check":"file:../npm-check-1.0.0.tgz"}}' > package.json && \
+    npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund --silent && npm ci --ignore-scripts --offline --no-audit --no-fund --silent && \
+    test -f node_modules/npm-check/package.json && cd / && rm -rf /tmp/npm-check /root/.npm
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 
@@ -281,9 +285,10 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
 # the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
 # shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
-# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed).
+# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed),
+# and TLS to a Qdrant or Neo4j with a private CA (QDRANT_TLS_*, NEO4J_TLS_*).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

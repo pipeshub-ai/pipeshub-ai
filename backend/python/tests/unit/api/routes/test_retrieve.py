@@ -121,7 +121,7 @@ class TestRetrieveStorage:
     async def test_another_incomplete_reason_does_not_hide_the_storage_one(self) -> None:
         other = "Part of this search could not run in full, so this search may have missed documents."
         _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(
-            _hit("r1", 4, "Roll back."), searchIncomplete=other, message=STORAGE_INCOMPLETE_MESSAGE,
+            _hit("r1", 4, "Roll back."), searchIncomplete=other, message=STORAGE_INCOMPLETE_MESSAGE, storageIncomplete=True,
         ))
         assert body["incomplete"] is True
         assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} {other}"
@@ -131,6 +131,7 @@ class TestRetrieveStorage:
         nothing = {
             "searchResults": [], "records": [], "status": Status.ACCESSIBLE_RECORDS_NOT_FOUND.value, "status_code": 404,
             "message": f"{STORAGE_INCOMPLETE_MESSAGE} none", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE,
+            "storageIncomplete": True,
         }
         status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback", filters={"apps": ["wiki"]}), nothing)
         assert status == 200 and body["incomplete"] is True
@@ -466,6 +467,56 @@ class TestHeadingOnlyPassages:
         _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
         # The other section's policy is never put under this heading.
         assert [c["text"] for c in body["chunks"]] == [own.lstrip("# ")]
+
+    @pytest.mark.asyncio
+    async def test_a_heading_with_a_stored_level_reads_its_sub_headings(self) -> None:
+        """Parsers store a heading's level on the block (``heading_level``), not as a "#" in its text."""
+        heading = _hit("r1", 0, "Monitor allowance", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "sub_type": "heading", "data": "Monitor allowance", "heading_level": 1},
+            {"index": 1, "type": "text", "sub_type": "heading", "data": "Engineers", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Two monitors, 900 USD."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
+
+    @pytest.mark.asyncio
+    async def test_a_docling_heading_reads_its_sub_heading_and_the_value_under_it(self) -> None:
+        """Headings known by their stored ``heading_level`` alone: no sub-type and no "#" in their text."""
+        heading = _hit("r1", 0, "Pump manual", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "data": "Pump manual", "heading_level": 1},
+            {"index": 1, "type": "text", "data": "Key parameters", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Flow rate 40 l/min."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Pump manual\n\nKey parameters\n\nFlow rate 40 l/min."]
+
+    @pytest.mark.asyncio
+    async def test_a_docling_peer_heading_ends_the_section(self) -> None:
+        heading = _hit("r1", 0, "Contractors", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "data": "Contractors", "heading_level": 1},
+            {"index": 1, "type": "text", "data": "Employees", "heading_level": 1},
+            {"index": 2, "type": "text", "data": "Employees get 24 days of holiday."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Contractors"]
+
+    @pytest.mark.asyncio
+    async def test_the_stored_level_wins_over_a_contrary_heading_mark(self) -> None:
+        heading = _hit("r1", 0, "Monitor allowance", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "sub_type": "heading", "data": "### Monitor allowance", "heading_level": 1},
+            {"index": 1, "type": "text", "sub_type": "heading", "data": "Engineers", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Two monitors, 900 USD."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
 
     @pytest.mark.asyncio
     async def test_rows_then_text_stop_at_the_rows(self) -> None:

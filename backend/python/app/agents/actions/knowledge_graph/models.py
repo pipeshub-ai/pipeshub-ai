@@ -7,7 +7,9 @@ No I/O — pure Pydantic models.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from collections.abc import Callable  # noqa: TC003 - pydantic reads it at runtime
+
+from pydantic import BaseModel, Field
 
 
 class NodeRef(BaseModel):
@@ -18,6 +20,8 @@ class NodeRef(BaseModel):
     node_type: str          # app | recordGroup | folder | record
     sub_type: str | None    # e.g. TICKET, CONFLUENCE_PAGE, PROJECT, COLLECTION
     is_record: bool         # True when node_type is record or folder
+    # A stand-in for a parent that was never synced: it can be browsed through, but nobody can open it.
+    is_placeholder: bool = Field(default=False, exclude=True)
 
     @property
     def display_id_label(self) -> str:
@@ -84,6 +88,10 @@ class NavigationView(BaseModel):
     # The rows were narrowed after the page was read (the turn's people): the page's totals and positions are not
     # theirs, so they are not shown.
     rows_filtered: bool = False
+    # How many levels the listing covers: its next call has to ask for as many.
+    depth: int = 1
+    # Row id -> the cursor that goes on after that row (``KnowledgeHubNodesResponse.cursor_after``).
+    cursor_after: Callable[[str], str | None] | None = Field(default=None, exclude=True, repr=False)
 
 
 class LookupMatch(BaseModel):

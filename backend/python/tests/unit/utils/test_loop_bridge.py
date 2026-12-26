@@ -14,6 +14,10 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
+    # run_on_loop refuses a loop that is not running, and thread.start() alone does not mean run_forever has begun.
+    started = threading.Event()
+    loop.call_soon_threadsafe(started.set)
+    assert started.wait(5), "the owner loop never started"
     yield loop
 
     def _cancel_and_stop() -> None:

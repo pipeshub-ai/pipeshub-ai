@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.agents.agent_loop.agent_call_events import principal_key
 from app.agents.agent_loop.factory import PipesHubAgentFactory
 from tests.unit.agents.adapter.conftest import FakeChatModel, make_context
 
@@ -47,3 +48,24 @@ class TestUsageLedgerWiring:
             assert isinstance(runtime.transport_registry.resolve(provider), UsageReportingTransport)
         assert [s for s, _ in context.usage_ledger.entries] == ["single_shot:intent.parse_intent_and_route"]
         assert context.tool_state["usage_ledger"] is context.usage_ledger
+
+
+class TestCacheMetricIds:
+    """The request's transports carry what the prompt-cache metrics need: without them the chat path's gaps and its
+    shared-prefix count go silently dead."""
+
+    @pytest.mark.parametrize("history", [[], [{"role": "user_query", "content": "earlier"}]])
+    async def test_the_request_transports_carry_the_conversation_and_the_person(self, history: list) -> None:
+        context = make_context(llm=FakeChatModel(), conversation_id="conv-7", previous_conversations=history)
+        _agent, runtime, _goal, _clarifying = await PipesHubAgentFactory().create(
+            context, context.llm, "react", query="hello",
+        )
+        requests = set()
+        for provider in runtime.transport_registry.providers():
+            request = runtime.transport_registry.resolve(provider)._calls
+            assert (request.conversation_id, request.principal_key, request.opening) == (
+                "conv-7", principal_key("org-1", context.cache_principal_id or "user:user-1"), not history,
+            )
+            requests.add(id(request))
+        # Both registrations (LangChain and the provider's SDK): a request whose main calls use both has one first call.
+        assert len(requests) == 1

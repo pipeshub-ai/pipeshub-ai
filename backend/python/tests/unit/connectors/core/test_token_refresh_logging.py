@@ -548,8 +548,8 @@ class TestDeauthentication:
 
     @pytest.mark.parametrize(("send", "sent", "failure_level"), [
         (AsyncMock(), "sent", None),
-        (AsyncMock(side_effect=ConnectionError("broker down")), "direct_write", logging.WARNING),
-        (AsyncMock(side_effect=TypeError("bad message")), "direct_write", logging.ERROR),
+        (AsyncMock(side_effect=ConnectionError("broker down")), "not_sent", logging.WARNING),
+        (AsyncMock(side_effect=TypeError("bad message")), "not_sent", logging.ERROR),
     ])
     async def test_app_disabled_event_outcome_is_on_the_deauthenticated_line(
         self, service: trs.TokenRefreshService, graph: MagicMock, caplog: pytest.LogCaptureFixture,

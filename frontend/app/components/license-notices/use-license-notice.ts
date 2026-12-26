@@ -47,9 +47,9 @@ export interface SeatLimitNotice {
   used: number;
   /** How many `used` is above `seats`; 0 when within. */
   over: number;
-  /** When new users start being refused; null when within. */
+  /** When the paid features stop; null when within. */
   refuseFrom: string | null;
-  /** New users are refused now. */
+  /** The paid features are off now. New users are refused whenever no seat is free. */
   refusing: boolean;
 }
 

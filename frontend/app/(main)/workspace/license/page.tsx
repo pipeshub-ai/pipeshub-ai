@@ -13,11 +13,10 @@ import { SettingsSection } from '@/app/(main)/workspace/components/settings-sect
 import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
-import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+import { installErrorMessage, SALES_EMAIL, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
 /** Where an admin asks for more time on a key: sales can issue one for any term. */
-const SALES_EMAIL = 'sales@pipeshub.com';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -49,7 +48,11 @@ function LicenseDetails({ view, license, pending = false }: { view: LicenseStatu
       </Detail>
       <Detail label={t('workspace.license.fields.licensee')}>{license.licensee}</Detail>
       <Detail label={t('workspace.license.fields.seats')}>
-        {license.seats === 'unlimited' ? t('workspace.license.unlimitedSeats') : license.seats}
+        {license.seats === 'unlimited'
+          ? t('workspace.license.unlimitedSeats')
+          : !pending && view.seatLimit
+            ? t('workspace.license.seatsInUse', { used: view.seatLimit.used, seats: license.seats })
+            : license.seats}
       </Detail>
       <Detail label={t('workspace.license.fields.endDate')}>{date(license.endDate)}</Detail>
       {(view.status === 'grace' || view.status === 'expiring') && (
@@ -284,6 +287,7 @@ export default function LicensePage() {
           {purchased && (
             <SubscriptionPanel
               key={view?.license?.licenseId}
+              seatsUsed={view?.seatLimit?.used}
               onInstalled={installed}
               onKeyUpdated={renewed}
               onEnded={(ended) => setEndedLicenseId(ended ? (view?.license?.licenseId ?? null) : null)}

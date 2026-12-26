@@ -8,7 +8,7 @@ import { SettingsSection } from '@/app/(main)/workspace/components/settings-sect
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
 import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer, SubscriptionView } from './types';
-import { installErrorMessage, procurementErrorMessage } from './license-text';
+import { installErrorMessage, procurementErrorMessage, SALES_EMAIL } from './license-text';
 
 type Installed = (result: InstallResult, toast: string) => void;
 
@@ -261,6 +261,22 @@ async function fetchPlans(): Promise<PlansView> {
   return ended ? { ...answer, launchOffer: null } : answer;
 }
 
+/** The seats a subscription goes on with: the lower count waiting for its renewal, unless it is cancelled and has none. */
+const seatsComing = ({ cancelAtPeriodEnd, renewalSeats, seats }: SubscriptionView): number =>
+  cancelAtPeriodEnd ? seats : (renewalSeats ?? seats);
+
+function TooManySeats({ count }: { count: number }) {
+  const { t, i18n } = useTranslation();
+  return count > MAX_SEATS ? (
+    <Text size="2" role="status">
+      {t('workspace.license.procurement.seatsTooMany', {
+        max: MAX_SEATS.toLocaleString(i18n.language),
+        email: SALES_EMAIL,
+      })}
+    </Text>
+  ) : null;
+}
+
 export function BuyFlow() {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -313,6 +329,7 @@ export function BuyFlow() {
             onChange={(e) => setSeats(e.target.value)}
             disabled={submitting}
           />
+          <TooManySeats count={count} />
           {price && validSeats && (
             <Text size="2" weight="medium" aria-live="polite">
               {t(yearly ? 'workspace.license.procurement.totalYearly' : 'workspace.license.procurement.totalMonthly', {
@@ -492,10 +509,13 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
  * a newer key the billing service has (a renewal), and `onKeyUpdated` then reloads the licence shown.
  */
 export function SubscriptionPanel({
+  seatsUsed,
   onInstalled,
   onKeyUpdated,
   onEnded,
 }: {
+  /** People holding a seat now, when seats are capped. */
+  seatsUsed?: number;
   onInstalled: Installed;
   onKeyUpdated: () => void;
   /** Called once the subscription is read: true when it has ended (cancelled, revoked or none), so buying again is the way back. */
@@ -516,7 +536,7 @@ export function SubscriptionPanel({
         if (!live) return;
         setAnswer(read);
         onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
-        if (read.subscription) setSeats(String(read.subscription.renewalSeats ?? read.subscription.seats));
+        if (read.subscription) setSeats(String(seatsComing(read.subscription)));
         if (read.keyUpdated) onKeyUpdated();
       })
       .catch(() => {
@@ -531,7 +551,9 @@ export function SubscriptionPanel({
   const count = Number(seats);
   const seatsChanged =
     !!subscription && Number.isInteger(count) && count >= 1 && count <= MAX_SEATS &&
-    count !== (subscription.renewalSeats ?? subscription.seats);
+    count !== seatsComing(subscription) &&
+    // A cancelled subscription has no renewal for the lower count to start at.
+    !(subscription.cancelAtPeriodEnd && count < subscription.seats);
 
   const seatsGoDown = ({ renewalSeats, currentPeriodEnd }: SubscriptionView): string | null =>
     renewalSeats !== null && currentPeriodEnd
@@ -612,10 +634,26 @@ export function SubscriptionPanel({
                     })}
               </Text>
             )}
-            {/* A cancelled subscription has no renewal for the lower count to start at. */}
             {!subscription.cancelAtPeriodEnd && seatsGoDown(subscription) && (
               <Text size="2">{seatsGoDown(subscription)}</Text>
             )}
+            {/* Not while already over the seats held now: the banner then gives the date. */}
+            {!subscription.cancelAtPeriodEnd &&
+              subscription.renewalSeats !== null &&
+              subscription.currentPeriodEnd &&
+              seatsUsed !== undefined &&
+              seatsUsed <= subscription.seats &&
+              seatsUsed > subscription.renewalSeats && (
+                <Callout.Root color="amber" role="status">
+                  <Callout.Text>
+                    {t('workspace.license.procurement.seatsRenewalShort', {
+                      used: seatsUsed,
+                      seats: subscription.renewalSeats,
+                      date: formatDate(subscription.currentPeriodEnd, i18n.language),
+                    })}
+                  </Callout.Text>
+                </Callout.Root>
+              )}
             <Flex gap="2" align="end" wrap="wrap">
               <TextField.Root
                 type="number"
@@ -634,8 +672,13 @@ export function SubscriptionPanel({
               </Button>
             </Flex>
             <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.license.procurement.seatsHint')}
+              {subscription.cancelAtPeriodEnd && subscription.currentPeriodEnd
+                ? t('workspace.license.procurement.seatsHintCancelled', {
+                    date: formatDate(subscription.currentPeriodEnd, i18n.language),
+                  })
+                : t('workspace.license.procurement.seatsHint')}
             </Text>
+            <TooManySeats count={count} />
             <Flex>
               <Button variant="soft" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
                 {t('workspace.license.procurement.manageSubscription')}

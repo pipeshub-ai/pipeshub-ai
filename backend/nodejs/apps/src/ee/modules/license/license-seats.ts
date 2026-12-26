@@ -32,11 +32,11 @@ export interface SeatLimit {
   over: number;
   /** When it first went over; null when within. */
   overSince: string | null;
-  /** When new users start being refused and the paid features stop: `overSince` plus SEAT_WARNING_DAYS. */
+  /** When the paid features stop: `overSince` plus SEAT_WARNING_DAYS. */
   refuseFrom: string | null;
-  /** Whole days, rounded up, until `refuseFrom`; 0 once refusing, null when within. */
+  /** Whole days, rounded up, until `refuseFrom`; 0 once they stopped, null when within. */
   daysLeft: number | null;
-  /** New users are refused and the paid features are off now; those already here keep working. */
+  /** The paid features are off now; those already here keep working. New users are refused whenever no seat is free. */
   refusing: boolean;
 }
 
@@ -97,9 +97,12 @@ export async function checkSeats(
   return state;
 }
 
-/** How many more people may be added now: any number unless new users are refused, then the seats left. */
+/**
+ * How many more people may be added now: the free seats, so more are paid for before they are used. An install still
+ * gets over its seats when a renewal or another key brings fewer; the warning is for that.
+ */
 export const seatRoom = (limit: SeatLimit | null): number =>
-  limit?.refusing ? Math.max(0, limit.seats - limit.used) : Infinity;
+  limit ? Math.max(0, limit.seats - limit.used) : Infinity;
 
 /** What an admin adding users is told once the seats are full. */
 export const seatRefusal = (seats: number): string =>

@@ -7,6 +7,7 @@ import {
   resolveOptionalUserRole,
   toDisplayUserRole,
   getActiveUserOrgRole,
+  getActiveUserOrgStanding,
   isUserOrgAdmin,
   findOrgAdminUserIds,
   assertCanDemoteAdmin,
@@ -254,6 +255,14 @@ describe('user-admin.service', () => {
       const { select } = stubServiceAccountFindOne('member');
       expect(await getActiveUserOrgRole(userId, orgId)).to.equal('member');
       expectProjectionCarriesKind(select);
+    });
+
+    it('names the kind of account beside the role', async () => {
+      stubServiceAccountFindOne('admin');
+      expect(await getActiveUserOrgStanding(userId, orgId)).to.deep.equal({ role: 'member', kind: 'service' });
+      sinon.restore();
+      stubUsersFindOne('admin');
+      expect(await getActiveUserOrgStanding(userId, orgId)).to.deep.equal({ role: 'admin', kind: 'person' });
     });
 
     it('returns null for invalid ObjectIds without querying', async () => {

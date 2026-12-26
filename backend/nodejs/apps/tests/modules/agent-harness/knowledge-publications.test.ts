@@ -24,6 +24,11 @@ import {
   createPublicationRouter,
   PUBLICATIONS_PREFIX,
 } from '../../../src/modules/agent-harness/transport/publication-routes';
+import {
+  AGENT_HARNESS_API_PREFIX,
+  harnessNamespaceWhileOff,
+  whenHarnessSwitchedOn,
+} from '../../../src/modules/agent-harness/transport/harness-switch';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 
 const VIEW: PublicationView = {
@@ -75,8 +80,10 @@ describe('P2.13 knowledge publication routes (RT-4)', () => {
   let base: string;
   let enabled: boolean;
   let authority: RecordingAuthority;
+  let harnessOn: string;
 
   beforeEach(async () => {
+    harnessOn = 'true';
     enabled = true;
     authority = new RecordingAuthority();
     const container = new Container();
@@ -91,7 +98,12 @@ describe('P2.13 knowledge publication routes (RT-4)', () => {
     );
     const app = express();
     app.use(express.json());
-    app.use(PUBLICATIONS_PREFIX, createPublicationRouter(container));
+    // As app.ts mounts them; the switch is read per request here.
+    app.use(PUBLICATIONS_PREFIX, createPublicationRouter(container, { existingOnly: true }));
+    const org = async () => harnessOn === 'true';
+    app.use(AGENT_HARNESS_API_PREFIX, (req, res, next) => harnessNamespaceWhileOff({ AGENT_HARNESS_WORKER_ENABLED: harnessOn }, org)(req, res, next));
+    const all = createPublicationRouter(container);
+    app.use(PUBLICATIONS_PREFIX, (req, res, next) => whenHarnessSwitchedOn(all, { AGENT_HARNESS_WORKER_ENABLED: harnessOn }, org)(req, res, next));
     app.use(ErrorMiddleware.handleError());
     server = app.listen(0);
     await new Promise((resolve) => server.once('listening', resolve));
@@ -162,6 +174,21 @@ describe('P2.13 knowledge publication routes (RT-4)', () => {
 
   it('without a bearer the route is 401', async () => {
     expect((await call('POST', PUBLICATIONS_PREFIX, BODY, null)).status).to.equal(401);
+  });
+
+  it('with the harness off, publications are listed and revoked, and none is made', async () => {
+    harnessOn = 'false';
+    expect((await call('POST', PUBLICATIONS_PREFIX, BODY)).status).to.equal(404);
+    expect(authority.calls).to.deep.equal([]);
+    expect((await call('GET', `${PUBLICATIONS_PREFIX}?containerKind=kb&containerId=kb-hr`)).status).to.equal(200);
+    expect((await call('DELETE', `${PUBLICATIONS_PREFIX}/pub-1`)).status).to.equal(200);
+    expect(authority.calls.map((c) => [c.action, c.authorization])).to.deep.equal([
+      ['list', 'Bearer owner-token'],
+      ['revoke', 'Bearer owner-token'],
+    ]);
+    expect((await call('DELETE', `${PUBLICATIONS_PREFIX}/pub-1`, undefined, null)).status).to.equal(401);
+    enabled = false;
+    expect((await call('DELETE', `${PUBLICATIONS_PREFIX}/pub-1`)).json.error.code).to.equal('HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED');
   });
 });
 

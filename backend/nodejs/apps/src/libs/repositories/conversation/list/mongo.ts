@@ -19,6 +19,8 @@ import { asQueryFilter } from '../../../utils/mongo-filter';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
+import { withoutHandOvers } from '../chat-files';
+import { handedOverChats, notAnEarlierOwners } from '../hand-overs/mongo';
 import {
   PROJECT_LIST_ORDER,
   type ListIndex,
@@ -391,7 +393,7 @@ export async function listConversations(
     totalRead = counted(filter, indexes.count);
   }
   const [rows, total] = await Promise.all([rowsRead, totalRead]);
-  return { rows: toPlain<ChatSessionDto[]>(rows), total };
+  return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
 }
 
 export async function findContentCandidates(
@@ -429,12 +431,13 @@ export async function findContentCandidates(
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
-    // A row with no author is the owner's: only the owner added turns before authorship was stored.
+    // A row with no author is the owner's of its time (`notAnEarlierOwners`).
     authorUserId: { $in: [owner, null] },
     requestedBy: { $in: [owner, null] },
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
     content: { $regex: escapedSearch, $options: 'i' },
+    ...notAnEarlierOwners(owner, await handedOverChats(own, q.orgId)),
     ...NOT_REMOVED,
   };
   // The caller's own words match as they are; their own answers only while the reader check shows them.
@@ -545,7 +548,12 @@ export async function listConversationUnion(q: {
     ]),
     ...filters.map((f) => ChatSession.countDocuments(f)),
   ]);
-  return { rows: toPlain(rows), counts: counts };
+  return {
+    rows: toPlain<Array<ChatSessionDto & { source: 'agent' | 'assistant' }>>(
+      rows,
+    ).map(withoutHandOvers),
+    counts: counts,
+  };
 }
 
 /** The caller's own archived agent chats grouped by agent, newest group first. */
@@ -616,7 +624,10 @@ export async function archivedAgentGroups(q: {
     ]),
   ]);
   return {
-    groups: toPlain<AgentArchiveGroup[]>(rawGroups),
+    groups: toPlain<AgentArchiveGroup[]>(rawGroups).map((group) => ({
+      ...group,
+      conversations: group.conversations.map(withoutHandOvers),
+    })),
     totalAgents: countRows[0]?.totalAgentCount ?? 0,
   };
 }

@@ -2907,6 +2907,7 @@ class TestDeleteAgent:
 # ===========================================================================
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestCreateAgent:
     @pytest.mark.asyncio
     async def test_empty_models_allowed_falls_back_to_org_default(self) -> None:
@@ -3319,6 +3320,7 @@ class TestAgentChat:
 # ===========================================================================
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestCreateAgentWithToolsetsAndKnowledge:
     @pytest.mark.asyncio
     async def test_with_toolsets_and_knowledge(self) -> None:
@@ -3379,6 +3381,7 @@ class TestCreateAgentWithToolsetsAndKnowledge:
             services["graph_provider"].rollback_transaction.assert_awaited()
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestCreateAgentTransactionOutcome:
     """Every way the create's transaction can end: commit, rollback on an
     ordinary failure, rollback on cancellation, and a begin that never opened."""
@@ -3479,6 +3482,18 @@ class TestCreateAgentTransactionOutcome:
         graph.commit_transaction.assert_awaited_once_with("txn-1")
         # ArangoDB leaves the transaction open after a failed commit.
         graph.rollback_transaction.assert_awaited_once_with("txn-1")
+
+
+async def test_a_create_with_no_organization_bound_is_a_failure_not_an_outage_to_retry() -> None:
+    from app.utils.user_messages import action_failed
+
+    graph = TestCreateAgentTransactionOutcome._graph()
+
+    with pytest.raises(HTTPException) as exc:
+        await TestCreateAgentTransactionOutcome._create(graph)
+
+    assert (exc.value.status_code, exc.value.detail) == (500, action_failed("create this agent"))
+    graph.begin_transaction.assert_not_awaited()
 
 
 # ===========================================================================
@@ -4341,6 +4356,7 @@ class TestCreateKnowledgeEdgesFullCoverage:
 
 @pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestServiceAccountAgentRoutes:
+    @pytest.mark.usefixtures("_caller_org_bound")
     @pytest.mark.asyncio
     async def test_create_agent_service_account_forces_org_permission(self) -> None:
         from app.api.routes.agent import create_agent

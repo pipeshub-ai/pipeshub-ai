@@ -6,7 +6,14 @@ from __future__ import annotations
 import pytest
 
 from app.modules.attributes import keys
-from app.modules.attributes.keys import InvalidKey, make_key, parse_key
+from app.modules.attributes.definition import InvalidAttribute, attribute_key
+from app.modules.attributes.keys import (
+    InvalidKey,
+    decode_part,
+    encode_part,
+    make_key,
+    parse_key,
+)
 
 #: (scope, parts, version, pre_encoded) -> the key. One row per rule of the grammar.
 GOLDEN = [
@@ -78,3 +85,21 @@ def test_make_key_writes_no_version_parse_key_cannot_read() -> None:
     assert parse_key(make_key("c", "field", version=keys.MAX_VERSION)).version == keys.MAX_VERSION
     with pytest.raises(InvalidKey):
         make_key("c", "field", version=keys.MAX_VERSION + 1)
+
+
+def test_a_part_keeps_its_plain_characters_and_encodes_every_other() -> None:
+    plain = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+    for code in range(128):
+        char = chr(code)
+        assert encode_part(char) == (char if char in plain else f"%{code:02X}")
+        assert decode_part(encode_part(char)) == char
+    assert encode_part("a~é日") == "a%7E%C3%A9%E6%97%A5"
+    assert encode_part("%zz%%41%c3%A9%", pre_encoded=True) == "%25zz%25A%C3%A9%25"      # a stray % stays, either case is read
+
+
+def test_a_key_with_any_kind_of_space_in_it_is_refused() -> None:
+    assert attribute_key("j-1", "status") == "j-1/status"
+    for space in (" ", "\t", "\n", "\x1f", "\x85", "\u00a0", "\u2003", "\u3000"):
+        for field_id in (f"{space}status", f"sta{space}tus", f"status{space}"):
+            with pytest.raises(InvalidAttribute, match="not an attribute key"):
+                attribute_key("j-1", field_id)

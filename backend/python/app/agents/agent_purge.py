@@ -126,7 +126,7 @@ class _Users(Protocol):
 
 
 def stores_agent_org_id(env: Mapping[str, str] | None = None) -> bool:
-    """Whether agent nodes and their children are written with ``orgId``. Not on ArangoDB yet (``arango_graph_store``):
+    """Whether agents' child nodes are written with ``orgId`` and older agents get theirs. Not on ArangoDB yet (``arango_graph_store``):
     after a rollback those agents could not be edited. There the org is the creator's."""
     return not arango_graph_store(env)
 

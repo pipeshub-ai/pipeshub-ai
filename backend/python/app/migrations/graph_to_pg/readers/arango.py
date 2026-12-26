@@ -18,11 +18,19 @@ from app.migrations.graph_to_pg.model import (
     edge_row,
     node_row,
 )
-from app.migrations.graph_to_pg.ports import Page, Problem, Stream, UnknownShape
+from app.migrations.graph_to_pg.ports import (
+    Page,
+    Problem,
+    Stream,
+    UnknownShape,
+    refuse_rows_not_copied,
+)
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
 )
+from app.services.graph_db.attr_rev import RECORD_VALUES
+from app.services.graph_db.deletion_log import DELETION_LOG
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 
 if TYPE_CHECKING:
@@ -31,6 +39,7 @@ if TYPE_CHECKING:
 # every node collection ensure_schema creates: memory's own are graph data too (PostgreSQL keeps them in graph.nodes)
 _NODES = frozenset([*(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
 _EDGES = frozenset(n for n, _ in EDGE_COLLECTIONS)
+_NOT_COPIED = frozenset({DELETION_LOG, RECORD_VALUES})      # created on every install, empty until their release switch is on
 _PAGE = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @k RETURN d"
 _PAIRS = "FOR e IN @@c COLLECT f = e._from, t = e._to WITH COUNT INTO n FILTER n > 1 RETURN [f, t]"
 _OF_PAIRS = "FOR p IN @pairs FOR e IN @@c FILTER e._from == p[0] AND e._to == p[1] RETURN e"
@@ -52,10 +61,11 @@ class ArangoReader:
 
     async def streams(self) -> list[Stream]:
         names = await self._aql("FOR c IN COLLECTIONS() FILTER !STARTS_WITH(c.name, '_') RETURN c.name", {})
-        unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES)
+        unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES and n not in _NOT_COPIED)
         if unknown:
             raise UnknownShape(f"collections with no mapping to the PostgreSQL graph: {unknown}")
-        return [Stream(NODE if n in _NODES else EDGE, n) for n in sorted(names)]
+        refuse_rows_not_copied({n: (await self._aql("RETURN LENGTH(@@c)", {"@c": n}))[0] for n in sorted(_NOT_COPIED.intersection(names))})
+        return [Stream(NODE if n in _NODES else EDGE, n) for n in sorted(names) if n not in _NOT_COPIED]
 
     async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
         docs = await self._aql(_PAGE, {"@c": stream.coll, "after": after or "", "k": limit}, batch=limit)

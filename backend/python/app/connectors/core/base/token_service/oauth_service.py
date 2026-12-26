@@ -437,7 +437,7 @@ class OAuthProvider:
                 max_field_size=32 * 1024,
                 **guarded_session_kwargs(
                     allow_private=not private_addresses_blocked(), public_https_only=self.config.public_only,
-                    https_only=True,
+                    https_only=True, operator_proxy=not self.config.public_only,
                 ),
             )
         return self._session

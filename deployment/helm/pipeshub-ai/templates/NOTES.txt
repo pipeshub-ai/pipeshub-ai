@@ -5,6 +5,58 @@ Your release is named {{ .Release.Name }}.
 To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
+{{- if include "pipeshub-ai.createSecrets" . }}
+
+KEEP THE ENCRYPTION KEY. Secret {{ include "pipeshub-ai.fullname" . }}-secrets holds secretKey, which encrypts the stored
+credentials; without it they cannot be read. After an uninstall or reinstall that Secret is the only copy of the key.
+Save a copy outside the cluster (the file holds your keys, so keep it private):
+
+  (umask 077; kubectl get secret {{ include "pipeshub-ai.fullname" . }}-secrets --namespace {{ .Release.Namespace }} -o yaml > {{ include "pipeshub-ai.fullname" . }}-secrets-backup.yaml)
+{{- end }}
+
+{{- if and .Values.secretManagement.allowSeparateStoreSecrets (not (include "pipeshub-ai.createSecrets" .)) }}
+
+secretManagement.allowSeparateStoreSecrets=true: where the chart could not read the Secrets, it did not check that the
+bundled MongoDB and Redis get the passwords the app reads.
+{{- end }}
+
+`helm uninstall` keeps:
+{{- if include "pipeshub-ai.createSecrets" . }}
+  - Secret {{ include "pipeshub-ai.fullname" . }}-secrets (secretKey and the store passwords)
+{{- else }}
+  - the Secrets you created
+{{- end }}
+{{- if .Values.persistence.enabled }}
+  - PersistentVolumeClaim {{ include "pipeshub-ai.fullname" . }} (uploaded files)
+{{- end }}
+{{- if and .Values.arango.enabled .Values.arango.persistence.enabled }}
+  - PersistentVolumeClaim {{ include "pipeshub-ai.fullname" . }}-arango (graph data)
+{{- end }}
+{{- if and .Values.etcd.enabled .Values.etcd.persistence.enabled }}
+  - PersistentVolumeClaim {{ include "pipeshub-ai.fullname" . }}-etcd (stored configuration)
+{{- end }}
+  - the PersistentVolumeClaims of the StatefulSets (the data stores)
+It deletes the rest of the release: the workloads, Services, Ingress, and the other Secrets it created (the stores' own,
+such as the MongoDB keyfile or replica set key, Kafka login and etcd certificates)
+{{- if .Values.secretManagement.externalSecrets.enabled }}, and the Secret External Secrets
+created from your store{{ end }}.
+{{- if and .Values.mongodb.enabled (eq .Values.mongodb.architecture "standalone") (not .Values.mongodb.useStatefulSet) (ne (.Values.mongodb.persistence.resourcePolicy | default "") "keep") }}
+It also DELETES the standalone MongoDB's volume. Keep it with --set mongodb.persistence.resourcePolicy=keep.
+{{- end }}
+Installing again under the same release name and namespace adopts what was kept. To discard the data, delete it yourself.
+{{- $movingTag := .Values.image.tag | default "" | toString }}
+{{- if and (has $movingTag (list "latest" "latest-slim" "slim")) (not .Values.image.digest) }}
+
+WARNING: image.tag={{ $movingTag }} moves. A restarted or added pod can pull another release than the one running, and
+a rollback cannot return to it. Set image.tag to a release (for example {{ .Chart.AppVersion }}-slim) or pin image.digest.
+{{- end }}
+
+{{- $listedCaps := splitList "," (.Values.image.capabilities | default "" | toString | replace " " "" | lower) }}
+{{- if and .Values.image.digest .Values.secretKeyAsFile (has "auto" $listedCaps) (not (has "secret-key-file" $listedCaps)) }}
+
+image.digest is set, so "auto" does not assume that the image reads SECRET_KEY_FILE: it gets the SECRET_KEY variable.
+If its ai.pipeshub.capabilities label lists secret-key-file, add secret-key-file to image.capabilities.
+{{- end }}
 
 {{- if .Values.allowRename }}
 
@@ -90,6 +142,20 @@ and GitOps renderers leave spec.replicas unset, so a sync does not reset it eith
 kubectl apply that set it, delete replicas from its last-applied configuration first). (Those renderers read nothing from
 the cluster, so they cannot see an existing HorizontalPodAutoscaler.)
 {{- end }}
+{{- end }}
+
+== FIRST ACCOUNT ==
+{{- $appName := include "pipeshub-ai.fullname" . }}
+
+A release after 1.3.0 asks for a one-time setup token when the first account is created. Releases up to 1.3.0 do not:
+until an account exists, anyone who reaches the app can create it, so create it right away.
+{{- if include "pipeshub-ai.createSecrets" . }} Read it with:
+
+  kubectl get secret {{ $appName }}-secrets --namespace {{ .Release.Namespace }} -o jsonpath='{.data.setup-token}' | base64 -d
+{{- else }} It is the setup-token key of the
+Secret {{ include "pipeshub-ai.secretName" . }}. Without that key, the app generates one and logs it at every start until the first account exists:
+
+  kubectl logs --namespace {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=main -c pipeshub-ai --prefix --tail=-1 | grep "Setup token"
 {{- end }}
 
 == IMPORTANT SECURITY NOTE ==
@@ -178,31 +244,50 @@ policies are inert.
 
 {{- if not .Values.secretManagement.existingSecrets.enabled }}
 {{- if not .Values.secretManagement.externalSecrets.enabled }}
+{{- $mongoListed := not (include "pipeshub-ai.external.mongodb" .) }}
+{{- $redisListed := not ((.Values.redis).external).enabled }}
+{{- if or $mongoListed $redisListed .Values.neo4j.enabled .Values.arango.enabled (not (include "pipeshub-ai.external.qdrant" .)) }}
 
 ⚠️  Default passwords are in use! Please set secure passwords:
 
+  {{- if $mongoListed }}
   MongoDB: --set mongodb.auth.rootPassword=<secure-password>
+  {{- end }}
+  {{- if $redisListed }}
   Redis: --set redis.auth.password=<secure-password>
+  {{- end }}
   {{- if .Values.neo4j.enabled }}
   Neo4j: --set neo4j.auth.password=<secure-password>
   {{- end }}
   {{- if .Values.arango.enabled }}
   ArangoDB: --set arango.auth.rootPassword=<secure-password>
   {{- end }}
+{{- else }}
+
+⚠️  Set a secret key of your own:
+{{- end }}
+  {{- if not (include "pipeshub-ai.external.qdrant" .) }}
   Qdrant: --set qdrant.apiKey=$(openssl rand -hex 32)
+  {{- end }}
   App Secret: --set secretKey=$(openssl rand -hex 32)
 
 {{- end }}
 {{- end }}
 
+{{- if or (not (include "pipeshub-ai.external.mongodb" .)) (not (include "pipeshub-ai.external.redisSecret" .)) .Values.neo4j.enabled }}
 == DEFAULT CREDENTIALS ==
+
+{{- if not (include "pipeshub-ai.external.mongodb" .) }}
 
 MongoDB:
   Username: {{ .Values.mongodb.auth.rootUser | default "root" }}
   Password: *** (set via --set mongodb.auth.rootPassword)
+{{- end }}
+{{- if not (include "pipeshub-ai.external.redisSecret" .) }}
 
 Redis:
   Password: *** (set via --set redis.auth.password)
+{{- end }}
 
 {{- if .Values.neo4j.enabled }}
 
@@ -213,6 +298,7 @@ Neo4j:
             ({{ dig "limits" "memory" "unset" (.Values.neo4j.resources | default dict) }}) when the pod starts. The limit is required and must be
             at least 3977Mi; a smaller one stops the pod with the reason, and a release with no limit is refused.
 
+{{- end }}
 {{- end }}
 
 == NEXT STEPS ==
@@ -430,3 +516,79 @@ answer window as it is now, so it is given only when that value is readable. */}
 {{- end }}
 
 For more information, visit: https://pipeshub.com
+{{- $moved := list }}
+{{- range $store := list "mongodb" "redis" "neo4j" "qdrant" "kafka" }}
+{{- if ((index $.Values $store).external | default dict).enabled }}{{ $moved = append $moved $store }}{{ end }}
+{{- end }}
+{{- with $moved }}
+
+External stores: {{ join ", " . }}. A render without cluster access (helm template, Argo CD) cannot check that the data
+was moved or that their Secrets exist: check both yourself before you switch a running release, in either direction.
+{{- end }}
+{{- $clear := "crosses the network unencrypted" }}
+{{- if and ((.Values.redis).external).enabled .Values.redis.auth.enabled (not (.Values.redis.clientTls).enabled) }}
+
+WARNING: External Redis: its password {{ $clear }}. Set redis.clientTls.enabled=true if the server offers TLS.
+{{- end }}
+{{- if and (include "pipeshub-ai.external.qdrant" .) (not (include "pipeshub-ai.external.qdrantTls" .)) }}
+{{- $set := dict }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "QDRANT_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
+{{- if include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "QDRANT_TLS_ENABLED") }}
+
+External Qdrant: whether TLS is used comes from QDRANT_TLS_ENABLED in extraEnv or extraEnvFrom, which the chart cannot read.
+Without it, the secret {{ $clear }}.
+{{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
+
+WARNING: External Qdrant: its API key {{ $clear }} (qdrant.external.tls.enabled=false).
+{{- end }}
+{{- end }}
+{{- if and (include "pipeshub-ai.external.neo4j" .) (not (include "pipeshub-ai.external.neo4jTls" .)) (not (regexMatch "^(neo4j|bolt)\\+s" (toString .Values.neo4j.external.uri))) }}
+{{- $set := dict }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "NEO4J_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
+{{- if include "pipeshub-ai.external.envUnknown" (dict "root" . "name" "NEO4J_TLS_ENABLED") }}
+
+External Neo4j: whether TLS is used comes from NEO4J_TLS_ENABLED in extraEnv or extraEnvFrom, which the chart cannot read.
+Without it, the secret {{ $clear }}.
+{{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
+
+WARNING: External Neo4j: its password {{ $clear }} (neo4j.external.tls.enabled=false).
+{{- end }}
+{{- end }}
+{{- if include "pipeshub-ai.external.mongodb" . }}
+{{- /* The URI is in the operator's Secret; it is read only to look at its TLS setting and never printed. */ -}}
+{{- $m := .Values.mongodb.external }}
+{{- $data := (include "pipeshub-ai.live.secret" (dict "root" . "name" $m.existingSecret) | fromJson).data | default dict }}
+{{- $uri := index $data ($m.uriKey | default "mongodb-uri") | default "" | b64dec | trim }}
+{{- if not $uri }}
+
+External MongoDB: the chart cannot read its URI here. Unless it sets tls=true, or starts with mongodb+srv:// without
+tls=false or ssl=false, its password {{ $clear }}.
+{{- else if not (or (regexMatch "(?i)[?&](tls|ssl)=true(&|$)" $uri) (and (hasPrefix "mongodb+srv://" $uri) (not (regexMatch "(?i)[?&](tls|ssl)=false(&|$)" $uri)))) }}
+
+WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if the server offers TLS.
+{{- end }}
+{{- end }}
+{{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
+{{- $said := list }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{ $said = append $said (toString .name) }}{{ end }}
+{{- $unsaid := list }}
+{{- range $name := list "REDIS_DB" "REDIS_KV_PREFIX" }}
+{{- if and (not (has $name $said)) (gt (len (include "pipeshub-ai.brokerRedisSources" (dict "root" $ "name" $name) | fromJson).sources) 1) }}
+{{- $unsaid = append $unsaid $name }}
+{{- end }}
+{{- end }}
+{{- if $unsaid }}
+
+Sandbox broker: several extraEnvFrom sources could hold {{ join " and " $unsaid }}, and it takes them from none. If one
+does, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
+{{- end }}
+{{- end }}
+{{- if include "pipeshub-ai.external.kafka" . }}
+
+External Kafka: the app reads brokers, TLS and login from these values at every start. Pointing at another cluster
+leaves the events still queued in the old one behind.
+{{- end }}
+{{- if and (include "pipeshub-ai.external.kafka" .) (eq (toString .Values.kafka.external.ssl) "false") (eq (toString .Values.kafka.external.saslMechanism) "plain") }}
+
+WARNING: External Kafka: its password crosses the network unencrypted (kafka.external.ssl=false with SASL plain).
+{{- end }}

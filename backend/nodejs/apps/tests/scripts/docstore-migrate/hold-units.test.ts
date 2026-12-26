@@ -6,6 +6,20 @@ import { PassThrough } from 'node:stream'
 import { ForcedStop, Stop, forcedEscape, readWord, takeDocsHold, trapSignals, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
 
+/**
+ * Runs `emits` with no other handler of these signals. The tests emit them in their own process: another file of the same
+ * worker may have loaded the app, whose handler shuts the process down.
+ */
+function withoutOtherSignalHandlers(emits: () => void): void {
+  const others = (['SIGTERM', 'SIGINT'] as const).map((signal) => ({ signal, handlers: process.rawListeners(signal) as NodeJS.SignalsListener[] }))
+  for (const { signal } of others) process.removeAllListeners(signal)
+  try {
+    emits()
+  } finally {
+    for (const { signal, handlers } of others) for (const handler of handlers) process.on(signal, handler)
+  }
+}
+
 describe('docstore-migrate: the words of a held cut-over', () => {
   it('only an exact `flip <run job> <generation>` is a flip', () => {
     expect(readWord('flip 12 3')).to.deep.equal({ kind: 'flip', runJob: '12', gen: '3' })
@@ -73,7 +87,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(await w, 'a long line within the cap is read').to.deep.equal({ kind: 'flip', runJob: '4', gen: '2' })
   })
 
-  it('the third signal calls the trap\'s escape once; the first two only trip the stop', () => {
+  it('the third signal calls the trap\'s escape once; the first two only trip the stop', () => withoutOtherSignalHandlers(() => {
     const stop = new Stop()
     let forced = 0
     const off = trapSignals(stop, () => void (forced += 1))
@@ -88,7 +102,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     } finally {
       off()
     }
-  })
+  }))
 
   it('the way out tries the unfreeze, then by default fails the cut-over with ForcedStop instead of ending the process', async () => {
     for (const unfreezeFails of [false, true]) {
@@ -117,7 +131,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(settled).to.equal('pending')
   })
 
-  it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => {
+  it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => withoutOtherSignalHandlers(() => {
     const termBefore = process.listenerCount('SIGTERM')
     const intBefore = process.listenerCount('SIGINT')
     const stop = new Stop()
@@ -129,7 +143,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(process.listenerCount('SIGTERM'), 'still trapped after the first signal').to.equal(termBefore + 1)
     off()
     expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal([termBefore, intBefore])
-  })
+  }))
 
   it('the hold connection gives up on a server that never answers instead of waiting for the OS', async function () {
     this.timeout(30_000)
