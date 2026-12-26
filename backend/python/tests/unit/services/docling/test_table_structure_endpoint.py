@@ -21,6 +21,8 @@ from tests.support.table_shadow import CountingGate, FakeGovernor, FakeSuperviso
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
+    from app.services.resource_governor.gate import Permit
+
 PNG = cv2.imencode(".png", np.zeros((8, 6, 3), np.uint8))[1].tobytes()
 
 
@@ -41,6 +43,14 @@ def accepts_tokens() -> Iterator[None]:
 
 async def auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {await parse_token()}"}
+
+
+@pytest.fixture(autouse=True)
+def authorized() -> Iterator[None]:
+    """The service token is checked by the route's dependencies (test_docling_auth.py); these tests are about the work."""
+    mod.app.dependency_overrides = {mod.authMiddleware: lambda: None, mod.require_parse_token: lambda: {}}
+    yield
+    mod.app.dependency_overrides = {}
 
 
 @pytest.fixture
@@ -80,7 +90,7 @@ async def test_one_permit_of_cost_one_and_one_reservation_per_table(wired) -> No
     assert [t["status"] for t in r.json()["tables"]] == ["ok", "ok", "ok"]
     assert gate.acquires == [1, 1, 1] and gate.in_use == 0
     assert reservations == ["reserve", "release"] * 3
-    assert r.json()["model"]["config_sha256"] == sup.model_info.config_sha256 and set(r.json()["model"]) == {"docling_ibm_models", "mode", "weights_sha256", "model_revision", "token_definition", "config_sha256"}
+    assert r.json()["model"]["config_sha256"] == sup.model_info.config_sha256 and set(r.json()["model"]) == {"docling_ibm_models", "mode", "weights_sha256", "model_revision", "token_definition", "model_config_sha256", "config_sha256"}
 
 
 async def test_the_response_carries_no_text(wired) -> None:
@@ -100,6 +110,7 @@ async def test_the_wait_for_a_permit_is_bounded_by_the_callers_deadline(wired) -
     await gate.acquire(1)
     t0 = time.monotonic()
     r = await post(1, headers={"X-Table-Deadline-Ms": "300"})
+    # wall-clock-ok: the deadline is 0.3 s and the regression is a wait for a permit that is never given back
     assert r.status_code == 429 and time.monotonic() - t0 < 2.0
 
 
@@ -115,9 +126,9 @@ async def test_later_tables_that_cannot_get_a_permit_are_service_busy_and_earlie
     real_acquire = gate.acquire
     state = {"n": 0}
 
-    async def flaky(cost=1, timeout=None, **kw) -> bool:
+    async def flaky(cost=1, timeout=None, **kw) -> Permit | None:
         state["n"] += 1
-        return False if state["n"] == 2 else await real_acquire(cost=cost, timeout=timeout, **kw)
+        return None if state["n"] == 2 else await real_acquire(cost=cost, timeout=timeout, **kw)
 
     gate.acquire = flaky  # type: ignore[method-assign]
     r = await post(3)
@@ -161,7 +172,10 @@ async def test_negative_control_a_permit_held_for_the_whole_request_starves_the_
 
     async def competitor() -> bool:
         await asyncio.sleep(0.05)
-        return await gate.acquire(1, timeout=0.5) is not None
+        permit = await gate.acquire(1, timeout=0.5)
+        if permit is not None:
+            gate.release(1, permit=permit)
+        return permit is not None
 
     _, ok = await asyncio.gather(whole_batch(), competitor())
     assert ok is False
@@ -276,7 +290,7 @@ async def test_concurrent_tables_never_run_more_threads_than_the_gate_holds(limi
     state = {"in_use": 0, "peak": 0, "asked": []}
 
     class Recording(FakeSupervisor):
-        async def run_unlocked(self, spec: dict, png: bytes) -> dict:
+        async def run_unlocked(self, spec: dict, png: bytes, **_kw: object) -> dict:
             state["asked"].append(spec["threads"])
             state["in_use"] += spec["threads"]
             state["peak"] = max(state["peak"], state["in_use"])
@@ -300,3 +314,64 @@ async def test_concurrent_tables_never_run_more_threads_than_the_gate_holds(limi
     assert all(refused is None and [t.status for t in results] == ["ok"] * 3 for results, refused in outs)
     assert state["peak"] <= limit and set(state["asked"]) == {limit}  # each table runs with what its permits cover
     assert gate.in_use == 0 and set(gate.acquires) == {limit}
+
+
+async def test_a_body_over_the_limit_is_refused_before_it_is_read_in_full(wired) -> None:
+    """An unreferenced part is spooled by the multipart parser before the route sees it: the body is bounded as it
+    arrives, with no Content-Length to trust."""
+    _gate, sup, _ = wired
+    boundary = "tbl0boundary"
+    meta = json.dumps({"v": 1, "tables": [table(0)]})
+    head = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="meta"\r\n\r\n{meta}\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="c0"; filename="c0.png"\r\nContent-Type: image/png\r\n\r\n'
+    ).encode() + PNG + (
+        f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="junk"; filename="junk.bin"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    chunk = b"x" * (1 << 20)
+    sent = 0
+
+    async def stream() -> AsyncIterator[bytes]:
+        nonlocal sent
+        yield head
+        for _ in range(64):
+            sent += len(chunk)
+            yield chunk
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    transport = httpx.ASGITransport(app=mod.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        r = await c.post(
+            "/table-structure", content=stream(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+    assert r.status_code == 422 and r.json()["errorCode"] == "invalid_request" and sup.calls == []
+    assert sent <= mod._TABLE_BODY_LIMIT + len(chunk)
+
+
+async def test_a_declared_length_over_the_limit_is_refused_unread(wired) -> None:
+    _gate, sup, _ = wired
+    r = await post(1, headers={"Content-Length": str(mod._TABLE_BODY_LIMIT + 1)})
+    assert r.status_code == 422 and sup.calls == []
+
+
+async def test_the_uploaded_parts_are_closed_before_the_tables_run(wired) -> None:
+    from starlette.datastructures import UploadFile
+
+    closed: list[str] = []
+    original_close = UploadFile.close
+
+    async def recording_close(self: UploadFile) -> None:
+        closed.append(self.filename or "")
+        await original_close(self)
+
+    original_run = ts.run_tables
+    seen_closed: list[list[str]] = []
+
+    async def run_tables(*args, **kwargs):  # noqa: ANN202
+        seen_closed.append(sorted(closed))
+        return await original_run(*args, **kwargs)
+
+    with patch.object(UploadFile, "close", recording_close), patch.object(mod.table_model, "run_tables", run_tables):
+        r = await post(2)
+    assert r.status_code == 200 and seen_closed == [["c0.png", "c1.png"]]

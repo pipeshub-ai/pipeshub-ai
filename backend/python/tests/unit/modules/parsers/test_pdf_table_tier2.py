@@ -148,8 +148,10 @@ def test_a_group_label_over_two_columns_stays_whole_in_its_first_column(monkeypa
         assert len(ts) == 1
         g = ts[0].table_grid
         assert [len(r) for r in g] == [4] * len(g)
-        head = " ".join(g[0]) if len(g) == 4 else " ".join(g[0] + g[1])
-        assert "Group label over the two" in head
+        header = g[:-3]  # the label wraps onto one or two header rows above the three body rows
+        assert 1 <= len(header) <= 2
+        assert "Group label over the two" in " ".join(r[1] or "" for r in header), header
+        assert not any("Group" in (r[2] or "") or "label" in (r[2] or "") for r in header), header
     finally:
         pdf.close()
 
@@ -241,3 +243,50 @@ def test_a_line_centred_near_a_row_rule_is_in_one_row_only() -> None:
     assert cand is not None, why
     flat = [c for row in cand.grid for c in row if c]
     assert sum(c.count("Beta") for c in flat) == 1
+
+
+def test_a_cut_outside_the_extent_is_replaced_or_the_tier_is_refused() -> None:
+    from app.modules.parsers.pdf import table_tiers
+    from app.modules.parsers.pdf.table_rows import band_lines
+
+    def w(text: str, x0: float, x1: float) -> dict:
+        return {"text": text, "x0": x0, "x1": x1, "top": 0.0, "bottom": 10.0}
+
+    body = band_lines([w("left", 0.0, 10.0), w("mid", 30.0, 40.0), w("right", 60.0, 70.0)])
+    # a partial lattice's rule at 101 lies past the extent's right edge (100): no column ends there
+    out = table_tiers.repair_cuts([20.0, 101.0], body, 0.0, 100.0)
+    assert out is not None and len(out) == 2 and out[0] == 20.0 and 40.0 < out[1] < 60.0  # the channel between mid and right
+    assert all(0.0 < c < 100.0 for c in out)
+    narrow = band_lines([w("left", 0.0, 10.0), w("right", 30.0, 40.0)])
+    assert table_tiers.repair_cuts([20.0, 101.0], narrow, 0.0, 100.0) is None
+    assert table_tiers.repair_cuts([20.0, 101.0], [], 0.0, 100.0) == [20.0]
+
+
+def test_a_line_centred_on_a_cell_rule_starts_the_band_below_it() -> None:
+    from app.modules.parsers.pdf import table_tiers
+    from app.modules.parsers.pdf.table_rows import band_lines
+
+    def w(text: str, x0: float, x1: float, top: float) -> dict:
+        return {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 8.0}
+
+    # key cells ruled apart at y=150 beside one shared description; the middle line is centred on the rule
+    band = band_lines([w("K1", 2, 20, 126), w("first", 100, 130, 126),
+                       w("K2", 2, 20, 146), w("second", 100, 135, 146),
+                       w("K3", 2, 20, 166), w("third", 100, 130, 166)])
+    bounds = [(0.0, 60.0), (60.0, 200.0)]
+    parts = table_tiers.cell_rule_split(band, 120.0, 180.0, [(150.0, 0.0, 22.0)], bounds)
+    assert [[ln["cy"] for ln in p] for p in parts] == [[130.0], [150.0, 170.0]]
+
+
+def test_a_key_centred_on_a_cell_rule_with_no_key_below_it_still_splits_the_band() -> None:
+    from app.modules.parsers.pdf import table_tiers
+    from app.modules.parsers.pdf.table_rows import band_lines
+
+    def w(text: str, x0: float, x1: float, top: float) -> dict:
+        return {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 8.0}
+
+    # the second key is centred on the rule at y=150 and no key lies strictly below it
+    band = band_lines([w("K1", 2, 20, 126), w("first", 100, 130, 126), w("K2", 2, 20, 146)])
+    bounds = [(0.0, 60.0), (60.0, 200.0)]
+    parts = table_tiers.cell_rule_split(band, 120.0, 180.0, [(150.0, 0.0, 22.0)], bounds)
+    assert [[ln["cy"] for ln in p] for p in parts] == [[130.0], [150.0]]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import re
 import time
 import uuid
@@ -43,7 +44,7 @@ from app.services.paid_calls.accessors import indexing_table_model
 from app.services.paid_calls.interface import PaidCallsError
 from app.services.paid_calls.tripwire import PaidCallOutsideCore
 from app.services.resource_governor.kinds import ParseKind
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_failure
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.jwt import SERVICE_TOKEN_TTL
@@ -59,7 +60,6 @@ from app.utils.table_enrichment import (
 from app.utils.table_row_memory import with_row_digest
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Callable, Sequence
 
     from app.config.configuration_service import ConfigurationService
@@ -308,27 +308,6 @@ class PDFPlumberOpenCVProcessor:
         self._log_table_hybrid(pages_data)
         return pages_data
 
-    async def parse_document_with_page_ocr(
-        self,
-        doc_name: str,
-        content: bytes | BytesIO | SpoolHandle,
-        *,
-        private_ocr_done: bool = False,
-        table_model: bool = False,
-        record_id: str | None = None,
-    ) -> PdfPagesParsed:
-        """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
-
-        Looking for those pages comes first, and the AI settings are read only when there are some, so a text PDF
-        pays almost nothing and an unreadable settings store stops the record before the layout parse.
-        """
-        if isinstance(content, BytesIO):
-            content.seek(0)
-            content = content.read()
-        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
-        pages = await self.parse_document(doc_name, content, table_model=table_model, record_id=record_id)
-        return await plan.apply(content, pages)
-
     async def _hybrid_cfg(self, record_id: str | None, request_id: str | None, *, table_model: bool):  # noqa: ANN202
         """The worker's configuration for ``PDF_TABLE_EXTRACTION=hybrid``, or ``None``: the mode is off, the caller is not a
         record-indexing one, the service is known to be unavailable, or no parse service token could be minted (the
@@ -376,8 +355,9 @@ class PDFPlumberOpenCVProcessor:
             request_id = None if request_id in ("", "-") else request_id  # unknown is null, not a dash
             coordinator = get_coordinator()
             return coordinator, coordinator.admit(record_id, request_id), request_id
-        except Exception:
-            self.logger.warning("table hybrid shadow: not started", exc_info=True)
+        except Exception as e:
+            # an admission error can name the spool or the document's path
+            log_failure(self.logger, "table_hybrid.not_started", e, level=logging.WARNING, include_error_text=False)
             return None, None, None
 
     def _log_table_hybrid(self, pages_data: list[ParsedPageData]) -> None:
@@ -393,6 +373,23 @@ class PDFPlumberOpenCVProcessor:
             "table hybrid shadow: tables=%d would_route=%d q_unknown=%d reasons=%s",
             len(reports), sum(1 for r in reports if r.get("would_route")), sum(1 for r in reports if r.get("q") is None), dict(sorted(reasons.items())),
         )
+
+    async def parse_document_with_page_ocr(
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle, *, private_ocr_done: bool = False,
+        table_model: bool = False, record_id: str | None = None,
+    ) -> PdfPagesParsed:
+        """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
+
+        Looking for those pages comes first, and the AI settings are read only when there are some, so a text PDF
+        pays almost nothing and an unreadable settings store stops the record before the layout parse.
+        ``table_model`` and ``record_id`` are passed to ``parse_document``.
+        """
+        if isinstance(content, BytesIO):
+            content.seek(0)
+            content = content.read()
+        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
+        pages = await self.parse_document(doc_name, content, table_model=table_model, record_id=record_id)
+        return await plan.apply(content, pages)
 
     async def create_blocks(
         self,

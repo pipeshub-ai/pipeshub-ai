@@ -5,8 +5,8 @@ index pools. The reason is recorded for every table, and the document line carri
 """
 from __future__ import annotations
 
-import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING, Never
 from unittest.mock import patch
 
@@ -25,6 +25,8 @@ from app.services.resource_governor import (
     set_default_downstream_feedback,
 )
 from app.services.resource_governor.feedback import DownstreamFeedback
+from tests.support.eventually import until
+from tests.support.log_capture import assert_not_logged
 from tests.support.parse_token import TEST_ORG, SecretsConfig, docling_accepts_tokens
 from tests.support.table_shadow import (
     CountingGate,
@@ -48,10 +50,20 @@ def env(tmp_path, monkeypatch, caplog) -> Iterator[None]:
     caplog.set_level(logging.INFO, logger="app.modules.parsers.pdf.table_hybrid_flow")
     fb = DownstreamFeedback()
     set_default_downstream_feedback(fb)
-    with docling_accepts_tokens():  # the route admits only the parse service token; every run here sends one
-        yield
-    assert get_default_downstream_feedback().drain().is_empty  # no downstream event after any failure case
-    set_default_downstream_feedback(None)
+    try:
+        with docling_accepts_tokens():  # the route admits only the parse service token; every run here sends one
+            yield
+        assert get_default_downstream_feedback().drain().is_empty  # no downstream event after any failure case
+    finally:
+        set_default_downstream_feedback(None)
+
+
+@pytest.fixture(autouse=True)
+def authorized() -> Iterator[None]:
+    """The route's token check is covered in test_docling_auth.py and, end to end, in test_table_structure_weights.py."""
+    mod.app.dependency_overrides = {mod.authMiddleware: lambda: None, mod.require_parse_token: lambda: {}}
+    yield
+    mod.app.dependency_overrides = {}
 
 
 class Service:
@@ -215,7 +227,10 @@ async def test_the_detached_run_does_not_carry_the_callers_context(caplog) -> No
 
 async def test_f8_a_version_mismatch_names_the_part_that_moved(caplog) -> None:
     good = measured_model_info()
-    moved = ModelInfo(docling_ibm_models="9.9.9", mode=good.mode, weights_sha256=good.weights_sha256, config_sha256="0" * 64)
+    moved = ModelInfo(
+        docling_ibm_models="9.9.9", mode=good.mode, weights_sha256=good.weights_sha256, model_revision=good.model_revision,
+        token_definition=good.token_definition, model_config_sha256=good.model_config_sha256, config_sha256="0" * 64,
+    )
     svc = Service(model_info=moved)
     await run_doc(svc, 3)
     tables, _ = parse_logs(caplog)
@@ -228,12 +243,34 @@ async def test_f8b_a_changed_weights_hash_alone_is_a_mismatch(caplog) -> None:
     from app.services.docling.table_structure_schema import config_hash
 
     good = measured_model_info()
-    moved = ModelInfo(docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256="f" * 64, config_sha256=config_hash(good.docling_ibm_models, good.mode, "f" * 64))
+    moved = ModelInfo(
+        docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256="f" * 64, model_revision=good.model_revision,
+        token_definition=good.token_definition, model_config_sha256=good.model_config_sha256,
+        config_sha256=config_hash(good.docling_ibm_models, good.mode, "f" * 64),
+    )
     svc = Service(model_info=moved)
     await run_doc(svc, 2)
     tables, _ = parse_logs(caplog)
     assert set(reasons(tables)) == {"version_mismatch"}
     assert "weights" in next(r.getMessage() for r in caplog.records if "identity differs" in r.getMessage())
+
+
+async def test_f8d_a_changed_model_configuration_alone_is_a_mismatch(caplog) -> None:
+    """The measured weights with an edited tm_config.json (another normalisation, say) give grids of another model."""
+    from app.services.docling.table_structure_schema import config_hash
+
+    good = measured_model_info()
+    edited = "e" * 64
+    moved = ModelInfo(
+        docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256=good.weights_sha256, model_revision=good.model_revision,
+        token_definition=good.token_definition, model_config_sha256=edited,
+        config_sha256=config_hash(good.docling_ibm_models, good.mode, good.weights_sha256, good.model_revision, good.token_definition, edited),
+    )
+    await run_doc(Service(model_info=moved), 2)
+    tables, _ = parse_logs(caplog)
+    assert set(reasons(tables)) == {"version_mismatch"}
+    warned = next(r.getMessage() for r in caplog.records if "identity differs" in r.getMessage())
+    assert "model_config" in warned and "weights" not in warned and "library" not in warned
 
 
 async def test_f9_fast_mode_is_recorded_and_latched(monkeypatch, caplog) -> None:
@@ -257,8 +294,7 @@ async def test_every_table_leaves_phase_two_with_a_route_and_a_reason_and_no_lin
     await run_doc(svc, 4)
     tables, docs = parse_logs(caplog)
     assert len(tables) == 4 and all(t["route"] and t["reason"] and t["would_route"] and t["would_reason"] for t in tables)
-    logged = " ".join(r.getMessage() for r in caplog.records)
-    assert "w00" not in logged and "w12" not in logged  # the grid words of the fixture boxes never reach a log line
+    assert_not_logged(caplog.records, "w00", "w12")  # the grid words of the fixture boxes never reach a log line
 
 
 async def test_a_second_document_while_one_runs_is_shadow_busy_and_still_writes_its_line(caplog) -> None:
@@ -295,7 +331,8 @@ async def test_f8c_a_different_token_definition_is_a_mismatch_and_the_document_l
     good = measured_model_info()
     moved = ModelInfo(
         docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256=good.weights_sha256, model_revision=good.model_revision,
-        token_definition="text-layer-v1", config_sha256=config_hash(good.docling_ibm_models, good.mode, good.weights_sha256, good.model_revision, "text-layer-v1"),
+        token_definition="text-layer-v1", model_config_sha256=good.model_config_sha256,
+        config_sha256=config_hash(good.docling_ibm_models, good.mode, good.weights_sha256, good.model_revision, "text-layer-v1"),
     )
     await run_doc(Service(model_info=moved), 2)
     tables, docs = parse_logs(caplog)
@@ -387,17 +424,33 @@ async def test_a_deadline_shortfall_is_reported_as_deadline_not_service_busy(cap
     assert set(reasons(tables)) == {"deadline"} and docs[0]["deadline_hit"] is True
 
 
+class _StoppedClock:
+    """``time`` with ``monotonic`` moved only by the test."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(time, name)
+
+
 async def test_a_deadline_that_runs_out_after_the_first_table_is_deadline_too(caplog, monkeypatch) -> None:
     svc = Service()
     original = svc.sup.run_table
+    clock = _StoppedClock()
+    monkeypatch.setattr(ts, "time", clock)
+    monkeypatch.setattr(mod, "time", clock)
 
     async def slow_first(spec: dict, png: bytes) -> dict:
-        await asyncio.sleep(0.4)
+        clock.now += 0.4
         return await original(spec, png)
 
     svc.sup.run_table = slow_first  # type: ignore[method-assign]
     monkeypatch.setattr(ts, "START_ESTIMATE_PER_STEP_S", 0.02)  # a 56-step table needs 1.12 s: the first fits in 1.2 s, the second (0.8 s left) does not
-    await run_doc(svc, 2, doc_s=1.2)
+    await run_doc(svc, 2, doc_s=1.2, clock=clock.monotonic)
     tables, _ = parse_logs(caplog)
     by = {t["key"]: t["reason"] for t in tables}
     assert by["p1:b0"] == "none" and by["p1:b1"] == "deadline"
@@ -456,3 +509,38 @@ async def test_a_refused_token_stops_the_document_with_no_loop(caplog) -> None:
     assert len(requests) == 1  # 40 tables are several batches; only the first is sent
     assert set(reasons(tables)) == {"unauthorized"} and len(tables) == 40
     assert docs[0]["sent"] < 40  # the rest are marked without being uploaded
+
+
+async def test_the_slot_is_held_until_the_spool_is_removed(monkeypatch, caplog) -> None:
+    """A document admitted while the previous spool is still being removed would put a second spool on disk."""
+    import threading
+
+    svc = Service()
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    removing, release = threading.Event(), threading.Event()
+    real_remove = flow.remove_spool
+
+    def slow_remove(path: str) -> None:
+        removing.set()
+        release.wait(10)
+        real_remove(path)
+
+    async def no_phase2(*_a) -> None:
+        return None
+
+    monkeypatch.setattr(flow, "remove_spool", slow_remove)
+    monkeypatch.setattr(coord, "_phase2", no_phase2)
+    first = coord.admit("rec-1", "req-1")
+    assert first is not None
+    task = coord.start(first, "rec-1", "req-1")
+    try:
+        assert await until(removing.is_set)
+        assert coord.admit("rec-2", "req-2") is None
+        _, docs = parse_logs(caplog)
+        assert docs[-1]["record_id"] == "rec-2" and docs[-1]["outcome"] == "shadow_busy:queue_full"
+    finally:
+        release.set()
+        await task
+    nxt = coord.admit("rec-3", "req-3")
+    assert nxt is not None
+    coord.abandon(nxt)

@@ -46,6 +46,7 @@ from app.services.docling.table_structure_schema import (
     model_timeout_s as _shared_model_timeout_s,
 )
 from app.utils.env_config import env_choice, env_positive_int, env_seconds
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -69,6 +70,9 @@ MAX_REQUEST_IMAGE_BYTES = 7 * 1024 * 1024  # under the endpoint's 8 MiB
 MAX_META_BYTES = 900_000  # under the form parser's 1 MB field limit
 MAX_WORD_CHARS = 256  # a longer word (a dot leader the text layer joined into one word) is cut
 SPOOL_MAX_BYTES = 128 * 1024 * 1024  # per document; past it the boxes are ``spool_full``
+# Pixels of a page rendered at RENDER_SCALE: an A1 sheet fits (16 Mpx). The render, its RGB copy and the resize take about
+# eleven bytes a pixel, so a 5,000-point square page would take over a gigabyte; its boxes are ``page_too_large``.
+RENDER_MAX_PIXELS = 24 * 1024 * 1024
 DEADLINE_MARGIN_S = 5.0
 TOKEN_SKEW_S = 60.0  # the run's token outlives its last request by this much, for clock skew between the two services
 QUEUE_WAIT_CAP_S = 120.0  # the service's longest wait for a permit; the request timeout covers it
@@ -155,6 +159,8 @@ def resize_page(img: np.ndarray, height: int = RESIZE_HEIGHT) -> tuple[np.ndarra
 
     h, w = img.shape[:2]
     r = height / float(h)
+    if int(w * r) * height > RENDER_MAX_PIXELS:
+        raise ValueError("resized page too large")
     return cv2.resize(img, (int(w * r), height), interpolation=cv2.INTER_AREA), r
 
 
@@ -343,11 +349,12 @@ class TableJobCollector:
             with contextlib.suppress(Exception):
                 close()
 
-    def _warn_once(self, what: str) -> None:
+    def _warn_once(self, exc: BaseException) -> None:
         self.errors += 1
         if not self._warned:
             self._warned = True
-            logger.warning("table hybrid shadow: job collection failed (%s); the parse goes on", what)
+            # a render or spool error can quote the page's text or the document's path; the parse goes on
+            log_failure(logger, "table_hybrid.collect_failed", exc, level=logging.WARNING, include_error_text=False)
 
     def _render(self, page_index: int) -> tuple[Any, ...]:
         if self._page_cache is not None and self._page_cache[0] == page_index:
@@ -381,7 +388,7 @@ class TableJobCollector:
         try:
             self._collect_page(page_index, page_w, page_h, decisions, legacy, evidence, all_words, page)
         except Exception as exc:
-            self._warn_once(type(exc).__name__)
+            self._warn_once(exc)
 
     def _collect_page(
         self, page_index: int, page_w: float, page_h: float, decisions: list[Any], legacy: list[Any],
@@ -405,12 +412,12 @@ class TableJobCollector:
                 rec["synthetic"] = [[round(w["x0"], 1), round(w["top"], 1), round(w["x1"], 1), round(w["bottom"], 1)] for w in synthetic if _in_box(w, box)]
                 rec["rules"] = strokes_touching(strokes, box)
             except Exception as exc:
-                self._warn_once(type(exc).__name__)
+                self._warn_once(exc)
                 rec.update(reason="collect_error", png=None)
             try:
                 self._append(rec)
             except Exception as exc:
-                self._warn_once(type(exc).__name__)
+                self._warn_once(exc)
 
     def _one_box(
         self, rec: dict[str, Any], page_index: int, page_w: float, page_h: float, box: tuple[float, ...], legacy: list[Any],
@@ -439,6 +446,12 @@ class TableJobCollector:
             return
         if self.bytes >= self._byte_cap:
             rec["reason"] = "spool_full"
+            return
+        # The model's input is the page at scale 2: rendered smaller, the grids are not the measured ones. The text
+        # layer's page is the media box, which holds the rendered crop box, so this bounds the render before it runs.
+        # A long, short page passes that bound and is then resized up to RESIZE_HEIGHT: bound that copy too.
+        if page_w * page_h * RENDER_SCALE * RENDER_SCALE > RENDER_MAX_PIXELS or RESIZE_HEIGHT * RESIZE_HEIGHT * page_w / max(page_h, 1.0) > RENDER_MAX_PIXELS:
+            rec["reason"] = "page_too_large"
             return
         img, w, h, dx, dy, pw, ph = self._render(page_index)
         if abs(pw - page_w) > 1.0 or abs(ph - page_h) > 1.0:
@@ -698,9 +711,12 @@ class ShadowCoordinator:
             stats.outcome = f"error:{type(exc).__name__}"
         finally:
             stats.phase2_wall_s = round(self._clock() - t0, 3)
-            self._busy = False
             self._log_document(stats, admission.spool_dir)
-            await asyncio.shield(asyncio.to_thread(remove_spool, admission.spool_dir))
+            # the slot is held until the spool is gone: one spool on disk at a time
+            try:
+                await asyncio.shield(asyncio.to_thread(remove_spool, admission.spool_dir))
+            finally:
+                self._busy = False
 
     async def _token(self, config_service: ConfigurationService | None, org_id: str | None) -> str | None:
         """The run's bearer, valid for the whole run: every request is sent before the document deadline (``doc_s``)
@@ -834,8 +850,11 @@ class ShadowCoordinator:
             moved.append("revision")
         if model.token_definition != th.TOKEN_DEFINITION:
             moved.append("token_definition")
+        if model.model_config_sha256 != th.MODEL_CONFIG_SHA256:
+            moved.append("model_config")
         if model.config_sha256 != config_hash(
-            th.MODEL_LIBRARY_VERSION, th.MODEL_MODE, th.MODEL_WEIGHTS_SHA256, th.MODEL_REVISION, th.TOKEN_DEFINITION
+            th.MODEL_LIBRARY_VERSION, th.MODEL_MODE, th.MODEL_WEIGHTS_SHA256, th.MODEL_REVISION, th.TOKEN_DEFINITION,
+            th.MODEL_CONFIG_SHA256,
         ):
             moved.append("config")
         return moved

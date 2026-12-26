@@ -634,7 +634,7 @@ class Processor:
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
             # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
             parsed = await processor.parse_document_with_page_ocr(
-                record_name, source, private_ocr_done=True, table_model=True, record_id=recordId
+                record_name, source, private_ocr_done=True, table_model=True, record_id=recordId,
             )
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None

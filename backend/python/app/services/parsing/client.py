@@ -275,8 +275,8 @@ class ParsingClient(BaseServiceClient):
         skip_table_enrichment: bool,
         file_path: str | None,
         extra_fields: dict[str, str],
-        earlier_delivered: bool = False,
         record_id: str | None = None,
+        earlier_delivered: bool = False,
     ) -> ParseResult:
         """One request to the Parsing Service.
 

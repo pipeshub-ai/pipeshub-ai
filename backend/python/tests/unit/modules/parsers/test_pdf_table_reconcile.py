@@ -19,6 +19,7 @@ from reportlab.pdfgen import canvas
 import app.modules.parsers.pdf.opencv_layout_analyzer as ola
 from app.modules.parsers.pdf import table_reconcile as tr
 from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegionType
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -99,6 +100,12 @@ def true_box(extra_top: float = 0.0, extra_bottom: float = 0.0) -> tuple[float, 
     return (60, 300 - extra_top, 420, 300 + 20 * len(ROWS) + extra_bottom)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_warning_history(monkeypatch) -> None:
+    """Each test starts with no unknown mode warned yet, and the module's history is restored after it."""
+    monkeypatch.setattr(tr, "_warned", set())
+
+
 # --- the switch -----------------------------------------------------------------------------
 
 
@@ -108,12 +115,21 @@ def test_mode_defaults_to_legacy(value, monkeypatch, caplog) -> None:
         monkeypatch.delenv(tr.ENV_MODE, raising=False)
     else:
         monkeypatch.setenv(tr.ENV_MODE, value)
-    tr._warned.clear()
     with caplog.at_level(logging.WARNING):
         assert tr.table_extraction_mode() == "legacy"
         assert tr.table_extraction_mode() == "legacy"
     warned = [r for r in caplog.records if tr.ENV_MODE in r.getMessage()]
     assert len(warned) == (1 if value == "bogus" else 0)
+
+
+@pytest.mark.parametrize("run", [1, 2])
+def test_an_unknown_mode_warns_once_in_every_test(run, monkeypatch, caplog) -> None:
+    """The second run would miss its warning if the first one's value stayed in the module's history."""
+    monkeypatch.setenv(tr.ENV_MODE, "bogus")
+    with caplog.at_level(logging.WARNING):
+        tr.table_extraction_mode()
+        tr.table_extraction_mode()
+    assert len([r for r in caplog.records if tr.ENV_MODE in r.getMessage()]) == 1
 
 
 @pytest.mark.parametrize("value", ["shadow", "evidence", "Evidence"])
@@ -138,17 +154,29 @@ def test_shadow_output_is_byte_identical_to_legacy(monkeypatch) -> None:
     try:
         box = [mbox(true_box(extra_top=14))]
         legacy = [(r.type, r.bbox, r.text, r.table_grid) for r in regions(page, box, "legacy", monkeypatch)]
-        shadow = [(r.type, r.bbox, r.text, r.table_grid) for r in regions(page, box, "shadow", monkeypatch)]
+        with patch.object(tr, "reconcile", wraps=tr.reconcile) as reconciled:
+            shadow = [(r.type, r.bbox, r.text, r.table_grid) for r in regions(page, box, "shadow", monkeypatch)]
         assert legacy == shadow
+        assert reconciled.call_count == 1, "shadow reads the evidence; it only does not apply it"
     finally:
         pdf.close()
 
 
-def test_shadow_does_not_call_apply(monkeypatch) -> None:
+def test_shadow_computes_the_decisions_and_does_not_call_apply(monkeypatch) -> None:
     pdf, page = page_of(simple)
     try:
-        with patch.object(tr, "apply", side_effect=AssertionError("shadow must not apply")):
+        # a mock records the call: an error raised inside apply could be caught by the evidence fallback
+        decided: list = []
+        real = tr.reconcile
+
+        def spy(*a: object, **kw: object) -> list:
+            decided.append(real(*a, **kw))
+            return decided[-1]
+
+        with patch.object(tr, "apply") as applied, patch.object(tr, "reconcile", side_effect=spy):
             regions(page, [mbox(true_box())], "shadow", monkeypatch)
+        assert [[d.kind for d in ds] for ds in decided] == [["ruled"]]
+        applied.assert_not_called()
     finally:
         pdf.close()
 
@@ -240,15 +268,16 @@ def test_a_last_row_that_starts_with_a_digit_and_has_two_cells_is_kept(monkeypat
 def test_group_box_gives_one_table_per_ruled_table(layout, monkeypatch) -> None:
     def draw(c) -> None:
         if layout == "side":
-            grid_table(c, 40, 300, [40, 100, 180], ROWS[:4])
-            grid_table(c, 260, 300, [260, 320, 420], ROWS[:4])
+            # every column ruled: an unruled column beside a lattice makes it a partial lattice
+            grid_table(c, 20, 300, [20, 70, 100, 190], ROWS[:4])
+            grid_table(c, 210, 300, [210, 260, 290, 380], ROWS[:4])
         else:
             grid_table(c, 60, 300, XS, ROWS[:4])
             grid_table(c, 60, 400, XS, ROWS[:4])
 
     pdf, page = page_of(draw)
     try:
-        box = (40, 300, 420, 380) if layout == "side" else (60, 300, 420, 480)
+        box = (20, 300, 380, 380) if layout == "side" else (60, 300, 420, 480)
         ts = tables(regions(page, [mbox(box)], "evidence", monkeypatch))
         assert len(ts) == 2
         assert all(len(t.table_grid) == 4 for t in ts)
@@ -439,6 +468,40 @@ def test_words_of_a_not_table_box_are_kept_from_the_aligned_table_fallback(monke
             regions(page, [mbox((60, 288, 400, 366))], "evidence", monkeypatch)
         assert any(r.bbox == (60.0, 288.0, 400.0, 366.0) or tuple(round(v) for v in r.bbox) == (60, 288, 400, 366)
                    for r in seen[0])
+    finally:
+        pdf.close()
+
+
+def _notes_inside_an_unruled_table(c) -> None:
+    """Ten aligned rows, two short bullet notes in small type, ten more rows: the notes are too few
+    words for the lossy-table check to see them if an aligned table encloses them."""
+    y = 300.0
+    c.setFont("Helvetica", 8)
+    for row in [("Region", "2021", "2022")] + [(f"Area{i}", f"{i}.4", f"{i}.1") for i in range(9)]:
+        for x, cell in zip((72, 250, 400), row):
+            c.drawString(x, top(y), cell)
+        y += 12
+    c.setFont("Helvetica", 6)
+    for i in range(2):
+        c.drawString(260, top(y), f"- Note {i}")
+        y += 7
+    c.setFont("Helvetica", 8)
+    y += 2
+    for row in [(f"Zone{i}", f"{i}.0", f"{i}.5") for i in range(10)]:
+        for x, cell in zip((72, 250, 400), row):
+            c.drawString(x, top(y), cell)
+        y += 12
+
+
+def test_the_words_of_a_not_table_box_inside_an_aligned_table_stay_text(monkeypatch) -> None:
+    pdf, page = page_of(_notes_inside_an_unruled_table)
+    try:
+        notes = [w for w in page.extract_words() if w["text"] == "Note"]
+        box = (255.0, min(w["top"] for w in notes) - 2, 370.0, max(w["bottom"] for w in notes) + 2)
+        rs = regions(page, [mbox(box)], "evidence", monkeypatch)
+        assert [r.text for r in rs if r.type != LayoutRegionType.TABLE and "Note 0" in (r.text or "")]
+        assert not any(ola._word_center_in_bbox(w, t.bbox) for w in notes for t in tables(rs))
+        assert [t.table_grid[1] for t in tables(rs)] == [["Area0", "0.4", "0.1"], ["Zone1", "1.0", "1.5"]]
     finally:
         pdf.close()
 
@@ -675,7 +738,11 @@ def test_a_bridging_rule_joins_every_span_it_touches() -> None:
     assert tr._merge([[100.0, 300.0, 340.0], [100.0, 360.0, 400.0]]) == [[100.0, 300.0, 340.0], [100.0, 360.0, 400.0]]
 
 
-@pytest.mark.parametrize(("other", "rows"), [((500.0, 390.0, 580.0, 430.0), 5), ((60.0, 395.0, 420.0, 430.0), 6)])
+@pytest.mark.parametrize(("other", "rows"), [
+    ((500.0, 390.0, 580.0, 430.0), 5), ((60.0, 395.0, 420.0, 430.0), 6),
+    ((60.0, 404.0, 420.0, 420.0), 6),  # starts inside the row and holds most of it
+    ((60.0, 380.0, 420.0, 403.0), 5),  # reaches only 3 pt into the row
+], ids=["beside", "over", "inside_the_row", "past_the_rule"])
 def test_only_a_box_over_the_trailing_row_keeps_it_in_the_table(other, rows) -> None:
     # the model box ends above the last row; a box beside it does not keep the row, one over it does
     pdf, page = page_of(lambda c: grid_table(c, 60, 300, XS, ROWS))
@@ -715,3 +782,400 @@ def test_a_not_table_box_drops_only_the_legacy_tables_it_mostly_covers() -> None
     d = tr.Decision((40, 0, 80, 100), "not_table", not_table="list")
     out, suppressed = tr.apply([beside, inside], [d])
     assert beside in out and inside not in out and suppressed == [(40, 0, 80, 100)]
+
+
+@pytest.mark.parametrize("ruled_first", [True, False])
+def test_a_not_table_box_never_removes_a_ruled_replacement_whatever_the_order(ruled_first: bool) -> None:
+    from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
+
+    old = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(60, 300, 420, 400), table_grid=[["old"]])
+    # the ruled table's own bounds reach past its box; a list box below covers 60 % of it and none of the legacy table
+    ruled = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(60, 300, 420, 500), table_grid=[["a", "b"], ["c", "d"]])
+    ruled_d = tr.Decision((60, 300, 420, 380), "ruled", [ruled])
+    list_d = tr.Decision((60, 380, 420, 560), "not_table", not_table="list")
+    decisions = [ruled_d, list_d] if ruled_first else [list_d, ruled_d]
+    out, suppressed = tr.apply([old], decisions)
+    assert out == [ruled] and suppressed == [list_d.box]
+
+
+def test_a_not_table_box_never_drops_a_table_another_box_accepted() -> None:
+    from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
+
+    # a ruled table reaching past its model box, and a list box over most of it (85 % of the table is in the box)
+    legacy = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 130, 100), table_grid=[["a", "b"], ["c", "d"]])
+    table = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 130, 100), table_grid=[["a", "b"], ["c", "d"]],
+                         from_evidence=True)
+    ruled = tr.Decision((0, 0, 100, 100), "ruled", [table])
+    a_list = tr.Decision((20, 0, 150, 100), "not_table", not_table="list")
+    for decisions in ([ruled, a_list], [a_list, ruled]):
+        out, suppressed = tr.apply([legacy], decisions)
+        assert out == [table], [d.kind for d in decisions]
+        assert suppressed == [(20, 0, 150, 100)]
+
+
+def test_overlapping_evidence_tables_keep_the_stronger_evidence_whatever_the_order() -> None:
+    from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
+
+    old = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 100, 100), table_grid=[["a", "b"], ["c", "d"]])
+    elsewhere = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 250, 100, 330), table_grid=[["e", "f"], ["g", "h"]])
+    lattice = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 100, 100), table_grid=[["a", "b"], ["c", "d"]],
+                           from_evidence=True)
+    # 60 % of the lattice lies in the text tier's table: the same page area (``_boxes_overlap``)
+    text = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 40, 100, 350), table_grid=[["x", "y"], ["z", "w"]],
+                        from_evidence=True, table_q=0.9)
+    ruled = tr.Decision((0, 0, 100, 100), "ruled", [lattice])
+    tier = tr.Decision((0, 40, 100, 350), "text_tier", [text])
+    for decisions in ([ruled, tier], [tier, ruled]):
+        out, _ = tr.apply([old, elsewhere], decisions)
+        # the text tier's table loses to the lattice, so it replaces nothing: the legacy table it alone overlaps stays
+        assert lattice in out and text not in out and elsewhere in out and old not in out
+
+
+def test_the_score_of_a_ruled_table_describes_the_published_grid() -> None:
+    from app.modules.parsers.pdf import table_quality
+
+    # one band split into three records, and a last row below the model box that is cut
+    rows = [["Reg", "Field", "Description"],
+            ["ALPHA\nBRAVO\nCHARLIE", "A\nB\nC", "First one\nSecond one\nThird one"],
+            ["DELTA", "D", "Fourth one"],
+            ["ECHO", "E", "A callout below the box"]]
+    pdf, page = page_of(lambda c: grid_table(c, 60, 300, XS, rows, rows_h=[20, 60, 20, 20]))
+    try:
+        t = max(page.find_tables(), key=lambda t: t.bbox[3] - t.bbox[1])
+        h, v = tr.page_rules(page)
+        box = (60.0, 300.0, 420.0, 400.0)
+        scored: list = []
+        real = table_quality.features
+
+        def spy(c: table_quality.Cand, words: list, *a: object, **kw: object) -> dict:
+            scored.append((c, words))
+            return real(c, words, *a, **kw)
+
+        with patch.object(table_quality, "features", side_effect=spy):
+            region, _, why = tr.ruled_table(t, page.extract_words(), v, box, [box], h)
+        assert region is not None, why
+        assert [r[0] for r in region.table_grid] == ["Reg", "ALPHA", "BRAVO", "CHARLIE", "DELTA"]
+        assert region.table_q is not None
+        cand, words = scored[-1]
+        assert cand.bbox == region.bbox, "scored over the published extent, not the drawn table with the cut row"
+        assert not any("ECHO" in str(w["text"]) for w in words)
+        assert len(cand.rows) == len(cand.cells) == 3  # the drawn rows kept: header, the split band, DELTA
+        assert cand.cells[1][0][2] == "ALPHA\nBRAVO\nCHARLIE"  # a drawn row holds the text of its records
+    finally:
+        pdf.close()
+
+
+@pytest.mark.parametrize("gap", [1.5, -3.0], ids=["near", "overlapping"])
+def test_a_table_read_by_the_order_of_evidence_is_never_merged_with_a_neighbouring_table(gap: float) -> None:
+    accepted = ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=(60.0, 300.0, 200.0, 400.0), text="a b",
+                                table_grid=[["a", "b"], ["c", "d"]], from_evidence=True, table_q=0.9)
+    other = ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=(200.0 + gap, 300.0, 330.0, 400.0), text="e f",
+                             table_grid=[["e", "f"], ["g", "h"]])
+    for order in ([accepted, other], [other, accepted]):
+        out = ola._resolve_overlaps(list(order))
+        assert len(out) == 2
+        kept = next(r for r in out if r.from_evidence)
+        assert kept.table_grid == [["a", "b"], ["c", "d"]] and kept.table_q == 0.9 and kept.bbox == accepted.bbox
+    # two legacy tables that close still merge, as before
+    legacy = ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=accepted.bbox, text="a b", table_grid=[["a", "b"], ["c", "d"]])
+    assert len(ola._resolve_overlaps([legacy, other])) == 1
+
+
+def test_a_background_fill_draws_no_rules_but_an_outline_and_a_thin_bar_do() -> None:
+    """pdfplumber gives every rectangle four edges; two stacked fills would read as three row rules."""
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFillGray(0.9)
+    c.rect(50, 600, 400, 40, stroke=0, fill=1)  # two stacked full-width fills (top 152-192, 192-232)
+    c.rect(50, 560, 400, 40, stroke=0, fill=1)
+    c.rect(50, 300, 400, 100, stroke=1, fill=0)  # an outline (top 392-492)
+    c.rect(50, 200, 400, 1.5, stroke=0, fill=1)  # a thin filled bar (top ~591)
+    c.showPage()
+    c.save()
+    pdf = pdfplumber.open(BytesIO(buf.getvalue()))
+    try:
+        hs, vs = tr.page_rules(pdf.pages[0])
+        ys = sorted(round(y) for y, _a, _b in hs)
+        assert ys == [392, 492, 591]
+        assert sorted(round(x) for x, _a, _b in vs) == [50, 450]  # the outline's sides only
+    finally:
+        pdf.close()
+
+
+def test_the_score_of_a_ruled_table_leaves_out_the_rows_and_columns_the_trim_drops() -> None:
+    from app.modules.parsers.pdf import table_quality
+
+    xs = [60.0, 160.0, 240.0, 330.0, 420.0]
+    rows = [["Name", "Value", "", "Meaning"], ["Item1", "10", "", "First"], ["", "", "", ""],
+            ["Item2", "20", "", "Second"], ["Item3", "30", "", "Third"]]
+    pdf, page = page_of(lambda c: grid_table(c, 60, 300, xs, rows))
+    try:
+        t = max(page.find_tables(), key=lambda t: t.bbox[3] - t.bbox[1])
+        h, v = tr.page_rules(page)
+        box = (60.0, 300.0, 420.0, 400.0)
+        scored: list = []
+        real = table_quality.features
+
+        def spy(c: table_quality.Cand, words: list, *a: object, **kw: object) -> dict:
+            scored.append(c)
+            return real(c, words, *a, **kw)
+
+        with patch.object(table_quality, "features", side_effect=spy):
+            region, _, why = tr.ruled_table(t, page.extract_words(), v, box, [box], h)
+        assert region is not None, why
+        assert [len(r) for r in region.table_grid] == [3] * 4
+        cand = scored[-1]
+        assert cand.grid == region.table_grid
+        assert cand.ncols == 3 and len(cand.rows) == 4
+        assert all(len(r) == 3 for r in cand.cells), "the empty drawn column is not scored"
+        assert cand.f is not None and cand.f["empty"] == 0
+    finally:
+        pdf.close()
+
+
+def test_rules_beside_the_box_do_not_widen_its_extent() -> None:
+    hrules = [(y, 110.0, 380.0) for y in (100.0, 120.0, 140.0, 160.0)] + [(y, 0.0, 50.0) for y in (100.0, 120.0, 140.0, 160.0)]
+    extent, ys = tr.extent_by_rules((60.0, 90.0, 420.0, 170.0), [], hrules)
+    assert len(ys) == 4
+    assert extent[0] == pytest.approx(109.0) and extent[2] == pytest.approx(381.0)
+
+
+def test_a_group_box_over_two_partial_lattices_makes_no_decision() -> None:
+    def partial(c, y0: float) -> None:
+        grid_table(c, 60, y0, [60, 160, 240], [["Name", "Value"]] + [[f"Item{i}", f"{i}0"] for i in range(1, 7)], row_h=18)
+        c.setFont("Helvetica", 8)
+        for i in range(7):
+            c.drawString(262, top(y0 + 11 + 18 * i), "Meaning" if i == 0 else f"Meaning of item {i}")
+
+    pdf, page = page_of(lambda c: (partial(c, 300), partial(c, 450)))
+    try:
+        ds = tr.reconcile(page, page.extract_words(), [(60, 300, 400, 576)])
+        assert ds[0].kind == "none" and ds[0].reason == "partial lattice in a group"
+        assert not ds[0].tables
+    finally:
+        pdf.close()
+
+
+def _legacy_table(bbox: tuple[float, float, float, float], name: str) -> ola.LayoutRegion:
+    return ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=bbox, text=name, table_grid=[[name, "b"], ["c", "d"]])
+
+
+def _decide_with(monkeypatch, *, ruled_rows: bool, legacy: list, kept: dict) -> tr.Decision:
+    """``decide_box`` over a stubbed page: the new candidate scores 0.9; ``kept`` maps a legacy region's text to the
+    candidate re-read from it (None: it cannot be re-read), named ``strong`` when it shows a strong defect."""
+    from app.modules.parsers.pdf import table_quality, table_tiers
+
+    box = (0.0, 0.0, 300.0, 100.0)
+    words = [{"text": t, "x0": x, "x1": x + 20.0, "top": y, "bottom": y + 8.0}
+             for y in (10.0, 30.0, 50.0, 70.0) for t, x in (("key", 10.0), ("val", 150.0))]
+    hrules = [(y, 0.0, 300.0) for y in (5.0, 25.0, 45.0, 65.0, 85.0)] if ruled_rows else []
+
+    def cand(name: str) -> table_quality.Cand:
+        return table_quality.Cand(name, 2, [(0.0, 50.0), (50.0, 100.0)], [[(0.0, 300.0, "x")]] * 2, 2,
+                                  [["x", "y"], ["z", "w"]], box)
+
+    qs = {"new": 0.9, "strong": 0.5, "clean": 0.5, "better": 0.95}
+    monkeypatch.setattr(table_quality, "features", lambda c, *a, **kw: {"name": c.name})
+    monkeypatch.setattr(table_quality, "quality", lambda f: qs[f["name"]])
+    monkeypatch.setattr(table_quality, "defects", lambda c, *a, **kw: {"strong": c.name == "strong"})
+    monkeypatch.setattr(table_tiers, "ruled_rows", lambda *a, **kw: (cand("new"), ""))
+    monkeypatch.setattr(table_tiers, "text_alignment", lambda *a, **kw: [] if ruled_rows else [cand("new")])
+    monkeypatch.setattr(tr, "legacy_candidate", lambda page, r, w, h: cand(kept[r.text]) if kept[r.text] else None)
+    return tr.decide_box(None, 600.0, 800.0, box, words, [], hrules, [], [box], set(), legacy)
+
+
+@pytest.mark.parametrize("ruled_rows", [True, False], ids=["tier2", "text_tier"])
+def test_every_legacy_table_a_decision_would_replace_is_compared(ruled_rows, monkeypatch) -> None:
+    # the closest legacy table could be replaced; a second one under the same extent could not: under tier 2 it
+    # scores higher than the new grid, under the text tier it shows no strong defect
+    closest = _legacy_table((0.0, 0.0, 300.0, 60.0), "A")
+    second = _legacy_table((0.0, 50.0, 300.0, 100.0), "B")
+    kept: dict = {"A": "strong", "B": "strong"}
+    d = _decide_with(monkeypatch, ruled_rows=ruled_rows, legacy=[closest, second], kept=kept)
+    assert d.kind == ("ruled_rows" if ruled_rows else "text_tier"), "both can be replaced"
+    kept["B"] = "better" if ruled_rows else "clean"
+    d = _decide_with(monkeypatch, ruled_rows=ruled_rows, legacy=[closest, second], kept=kept)
+    assert d.kind == "none" and not d.tables, d.reason
+
+
+def test_tier_2_replaces_a_legacy_grid_that_cannot_be_re_read_and_the_text_tier_keeps_it(monkeypatch) -> None:
+    legacy = [_legacy_table((0.0, 0.0, 300.0, 100.0), "A")]
+    assert _decide_with(monkeypatch, ruled_rows=True, legacy=legacy, kept={"A": None}).kind == "ruled_rows"
+    d = _decide_with(monkeypatch, ruled_rows=False, legacy=legacy, kept={"A": None})
+    assert d.kind == "none" and not d.tables
+
+
+def test_a_page_evidence_failure_is_logged_without_its_text(monkeypatch, caplog) -> None:
+    pdf, page = page_of(simple)
+    try:
+        with caplog.at_level(logging.WARNING), patch.object(tr, "page_rules", side_effect=RuntimeError("Item1 secret cell text")):
+            ds = tr.reconcile(page, page.extract_words(), [true_box()])
+        assert [d.reason for d in ds] == ["page evidence failed"]
+        failure_line(caplog.records, "table_evidence.page_failed", "internal", logging.WARNING,
+                     "secret cell text", handler="reconcile")
+    finally:
+        pdf.close()
+
+
+def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog) -> None:
+    pdf, page = page_of(simple)
+    try:
+        box = [mbox(true_box())]
+        legacy = [(r.type, r.bbox, r.text) for r in regions(page, box, "legacy", monkeypatch)]
+        with caplog.at_level(logging.WARNING), patch.object(tr, "reconcile", side_effect=RuntimeError("Item1 secret cell text")):
+            got = [(r.type, r.bbox, r.text) for r in regions(page, box, "evidence", monkeypatch)]
+        assert got == legacy
+        failure_line(caplog.records, "table_evidence.failed", "internal", logging.WARNING,
+                     "secret cell text", handler="_apply_table_evidence")
+    finally:
+        pdf.close()
+
+
+def test_the_shadow_log_has_one_entry_per_box_evidence_decides(monkeypatch, caplog) -> None:
+    """A lower-scoring box over the same table is set aside before any decision, in both modes (docs/indexing-service.md)."""
+    pdf, page = page_of(simple)
+    try:
+        b = true_box()
+        boxes = [mbox(b), ((b[0] / W, (b[1] + 4) / H, b[2] / W, (b[3] + 4) / H), 0.6)]
+        with caplog.at_level(logging.INFO, logger=ola.logger.name):
+            regions(page, boxes, "shadow", monkeypatch)
+        logged = [r.args[0] for r in caplog.records if r.getMessage().startswith("table evidence (shadow)")]
+        assert len(logged) == 1 and len(logged[0]) == 1
+    finally:
+        pdf.close()
+
+
+def _outline(c: canvas.Canvas, x: float, y: float, w: float, h: float, *, stroke: int, fill: int) -> None:
+    """A rectangle drawn as a path with an extra vertex on its lower side: pdfplumber reads it as a curve, not a
+    rect."""
+    p = c.beginPath()
+    p.moveTo(x, y)
+    p.lineTo(x + w / 2, y)
+    p.lineTo(x + w, y)
+    p.lineTo(x + w, y + h)
+    p.lineTo(x, y + h)
+    p.close()
+    c.drawPath(p, stroke=stroke, fill=fill)
+
+
+def _tiles(c: canvas.Canvas, as_curves: bool = False) -> None:
+    """Four touching background fills, 150 x 100 pt, no stroke, one word in each: no rule anywhere."""
+    for i, (x, y) in enumerate([(100, 500), (250, 500), (100, 400), (250, 400)]):
+        c.setFillGray(0.85)
+        if as_curves:
+            _outline(c, x, y, 150, 100, stroke=0, fill=1)
+        else:
+            c.rect(x, y, 150, 100, stroke=0, fill=1)
+        c.setFillGray(0)
+        c.setFont("Helvetica", 10)
+        c.drawString(x + 60, y + 45, f"Tile{i}")
+
+
+@pytest.mark.parametrize("as_curves", [False, True], ids=["rects", "curves"])
+def test_touching_background_fills_are_no_ruled_table(as_curves) -> None:
+    pdf, page = page_of(lambda c: _tiles(c, as_curves))
+    try:
+        assert len(page.curves if as_curves else page.rects) == 4
+        (lattice,) = page.find_tables()  # the default finder reads the fills' outlines as a 2 x 2 lattice
+        assert len(lattice.rows) == 2
+        assert tr.drawn_lattices(page, *tr.page_rules(page)) == []
+        (d,) = tr.reconcile(page, page.extract_words(), [(100.0, top(600), 400.0, top(400))])
+        assert d.kind != "ruled" and not d.tables
+    finally:
+        pdf.close()
+
+
+def test_a_grid_of_strokes_or_of_thin_filled_bars_is_a_drawn_lattice() -> None:
+    def bars(c: canvas.Canvas) -> None:
+        c.setFillGray(0)
+        for y in (300, 320, 340, 360):
+            c.rect(60, top(y) - 0.5, 360, 1.0, stroke=0, fill=1)
+        for x in XS:
+            c.rect(x - 0.5, top(360), 1.0, 60, stroke=0, fill=1)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(3):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    def curve_strokes(c: canvas.Canvas) -> None:
+        for r in range(3):
+            for k in range(len(XS) - 1):
+                _outline(c, XS[k], top(300 + 20 * (r + 1)), XS[k + 1] - XS[k], 20, stroke=1, fill=0)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(len(XS) - 1):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    def curve_bars(c: canvas.Canvas) -> None:
+        c.setFillGray(0)
+        for y in (300, 320, 340, 360):
+            _outline(c, 60, top(y) - 0.5, 360, 1.0, stroke=0, fill=1)
+        for x in XS:
+            _outline(c, x - 0.5, top(360), 1.0, 60, stroke=0, fill=1)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(3):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    for draw, n_rows in ((simple, len(ROWS)), (bars, 3), (curve_strokes, 3), (curve_bars, 3)):
+        pdf, page = page_of(draw)
+        try:
+            (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
+            assert len(lattice.rows) == n_rows and len(lattice.rows[0].cells) == len(XS) - 1
+            assert lattice.bbox == pytest.approx(page.find_tables()[0].bbox, abs=1.0)
+        finally:
+            pdf.close()
+
+
+def test_a_fill_beside_a_ruled_grid_does_not_join_its_lattice(monkeypatch) -> None:
+    def fill_beside(c: canvas.Canvas) -> None:
+        grid_table(c, 60, 300, XS, ROWS)
+        c.setFillGray(0.85)
+        c.rect(420, top(340), 80, 40, stroke=0, fill=1)
+
+    pdf, page = page_of(fill_beside)
+    try:
+        assert page.find_tables()[0].bbox[2] == pytest.approx(500.0)  # the default finder joins the fill to the grid
+        (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
+        assert lattice.bbox == pytest.approx((60.0, 300.0, 420.0, 300.0 + 20 * len(ROWS)), abs=1.0)
+        (t,) = tables(regions(page, [mbox(true_box())], "evidence", monkeypatch))
+        assert t.from_evidence and t.table_grid == ROWS
+    finally:
+        pdf.close()
+
+
+@pytest.mark.parametrize("scores", [(0.9, 0.8, 0.7), (0.7, 0.9, 0.8)])
+def test_near_duplicate_model_boxes_keep_one_box_for_the_evidence_path(scores, monkeypatch) -> None:
+    """heron has no NMS: one table reported three times, each copy at least 0.9 inside the other two."""
+    monkeypatch.setenv(tr.ENV_MODE, "evidence")
+    copies = [(100.0, 100.0, 400.0, 300.0), (101.0, 100.0, 400.0, 301.0), (100.0, 101.0, 401.0, 300.0)]
+    pdf, page = page_of(lambda c: c.drawString(60, top(60), "page"))
+    try:
+        seen: list[list] = []
+        with patch.object(tr, "reconcile", side_effect=lambda _p, _w, kept, _l: seen.append(kept) or []):
+            ola._apply_table_evidence(page, W, H, [], [], [(mbox(b)[0], s) for b, s in zip(copies, scores)])
+        (kept,) = seen
+        assert len(kept) == 1
+        best = copies[scores.index(max(scores))]
+        assert kept[0] == pytest.approx(best)
+    finally:
+        pdf.close()
+
+
+def test_a_group_box_is_dropped_and_its_tables_and_copies_stay() -> None:
+    group = (60.0, 100.0, 500.0, 400.0)
+    a, b = (60.0, 100.0, 500.0, 240.0), (60.0, 260.0, 500.0, 400.0)
+    copy = (61.0, 100.0, 500.0, 241.0)
+    assert ola._without_group_boxes([group, a, b], lambda x: x) == [a, b]
+    assert ola._without_group_boxes([group, (60.0, 100.0, 501.0, 401.0), a, b], lambda x: x) == [a, b]
+    assert ola._without_group_boxes([a, copy], lambda x: x) == [a, copy]  # deduplicated later, by score
+
+
+def test_a_group_box_is_dropped_when_one_of_its_tables_fills_most_of_it() -> None:
+    """The upper table covers 91.7% of the group, so the group lies 0.9 inside it too; the lower table, apart from the
+    upper one, still makes the box a group of two tables."""
+    group = (60.0, 100.0, 500.0, 700.0)
+    upper, lower = (60.0, 100.0, 500.0, 650.0), (60.0, 665.0, 500.0, 700.0)
+    assert ola._without_group_boxes([group, upper, lower], lambda x: x) == [upper, lower]
+    upper_copy = (61.0, 100.0, 500.0, 651.0)
+    assert ola._without_group_boxes([group, upper, upper_copy, lower], lambda x: x) == [upper, upper_copy, lower]

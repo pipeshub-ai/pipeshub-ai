@@ -83,9 +83,10 @@ def snap_hints(chans: list[tuple[float, float, float]], hints: Sequence[float]) 
 
 def repair_cuts(cuts: Sequence[float], body: list[Line], lo: float, hi: float) -> list[float] | None:
     """A cut through a word, or through a gap narrower than ``CUT_GAP_NARROW`` line heights, in any body line moves
-    to the nearest whitespace channel free in every body line between its neighbours; None when there is none."""
+    to the nearest whitespace channel free in every body line between its neighbours; None when there is none. A cut
+    outside ``(lo, hi)`` is no column edge and is replaced the same way (without body lines it is dropped)."""
     if not body:
-        return list(cuts)
+        return [c for c in cuts if lo < c < hi]
     chans = proj_cuts(body, channels=True, strict=True)
 
     def clean(c: float) -> bool:
@@ -101,13 +102,15 @@ def repair_cuts(cuts: Sequence[float], body: list[Line], lo: float, hi: float) -
 
     out: list[float] = []
     for i, c in enumerate(cuts):
-        if clean(c):
+        # a cut on or past the extent's edge (a partial lattice's rule beyond the text) is clean of words but
+        # makes an empty or reversed column: it is replaced like a cut through a word
+        if lo < c < hi and clean(c):
             out.append(c)
             continue
         a = out[-1] if out else lo
         b = cuts[i + 1] if i + 1 < len(cuts) else hi
         # a replacement passes the same check as the cut it replaces
-        opts = [m for m, _, _ in chans if a < m < b and clean(m)]
+        opts = [m for m, _, _ in chans if a + CUT_MERGE < m < b - CUT_MERGE and lo < m < hi and clean(m)]
         if not opts:
             return None
         out.append(min(opts, key=lambda m: abs(m - c)))
@@ -116,7 +119,7 @@ def repair_cuts(cuts: Sequence[float], body: list[Line], lo: float, hi: float) -
 
 def cell_rule_split(band: list[Line], a: float, b: float, hrules: Sequence[Rule], bounds: Sequence[tuple[float, float]]) -> list[list[Line]]:
     """A rule inside a band that spans one column's text from its left to its right end, with text of that column above
-    and below it, closes a cell of that column (separately ruled key cells beside one shared description): the band
+    it and on or below it (a line centred on a rule is in the band below), closes a cell of that column (separately ruled key cells beside one shared description): the band
     is cut there before the record rule runs."""
     cuts_y: list[float] = []
     for p, s0, s1 in hrules:
@@ -128,7 +131,7 @@ def cell_rule_split(band: list[Line], a: float, b: float, hrules: Sequence[Rule]
                 continue
             tx0 = min(float(w["x0"]) for w in cw)
             tx1 = max(float(w["x1"]) for w in cw)
-            if s0 <= tx0 + CELL_RULE_EDGE and s1 >= tx1 - CELL_RULE_EDGE and any(cy(w) < p for w in cw) and any(cy(w) > p for w in cw):
+            if s0 <= tx0 + CELL_RULE_EDGE and s1 >= tx1 - CELL_RULE_EDGE and any(cy(w) < p for w in cw) and any(cy(w) >= p for w in cw):
                 cuts_y.append(p)
                 break
     if not cuts_y:
@@ -137,7 +140,8 @@ def cell_rule_split(band: list[Line], a: float, b: float, hrules: Sequence[Rule]
     cur: list[Line] = []
     ys = sorted(cuts_y)
     for ln in band:
-        if cur and any(cur[-1]["cy"] < y < ln["cy"] for y in ys):
+        # a line centred on the rule starts the band below it, as in ``ruled_rows``
+        if cur and any(cur[-1]["cy"] < y <= ln["cy"] for y in ys):
             out.append(cur)
             cur = []
         cur.append(ln)

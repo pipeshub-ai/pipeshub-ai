@@ -8,12 +8,13 @@ import time
 from typing import TYPE_CHECKING
 
 import httpx
+import jwt
 import pytest
 
 from app.core.org_context import for_org
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
-from tests.support.parse_token import TEST_ORG, SecretsConfig
+from tests.support.parse_token import SCOPED_SECRET, TEST_ORG, SecretsConfig
 from tests.support.table_shadow import spool_tables
 
 if TYPE_CHECKING:
@@ -141,3 +142,21 @@ def test_the_parent_removes_a_directory_a_worker_left_behind(spool_root) -> None
     assert col.sent == 2 and os.listdir(path)
     flow.remove_spool(path)
     assert not os.path.exists(path)
+
+
+async def test_the_detached_run_mints_its_token_for_the_org_of_the_parse_that_started_it(spool_root) -> None:
+    orgs: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        orgs.append(jwt.decode(token, SCOPED_SECRET, algorithms=["HS256"]).get("orgId"))
+        return httpx.Response(500, json={})
+
+    c = coordinator(handler)
+    adm = c.admit("rec", "req")
+    spool_tables(adm.spool_dir, 1)
+    with for_org("org-7", job="test"):
+        task = c.start(adm, "rec", "req", config_service=SecretsConfig())
+    await task
+    assert orgs == ["org-7"]
+

@@ -69,6 +69,7 @@ class TableStructureClient:
         self._base_url = (base_url or service_url()).rstrip("/")
         self._transport = transport
 
+
     async def post_batch(
         self, meta: dict[str, Any], files: dict[str, bytes], *, deadline_ms: int, timeout_s: float, token: str | None = None
     ) -> BatchOutcome:

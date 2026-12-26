@@ -5,15 +5,19 @@ import contextlib
 from typing import TYPE_CHECKING, Never
 
 import httpx
+import jwt
 import pytest
 
-from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
+from app.config.constants.service import TokenScopes
+from app.core.org_context import for_org
+from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient, table_structure_token
 from app.services.docling.table_structure_schema import ModelInfo, config_hash
 from app.services.resource_governor import (
     get_default_downstream_feedback,
     set_default_downstream_feedback,
 )
 from app.services.resource_governor.feedback import DownstreamFeedback
+from tests.support.parse_token import SCOPED_SECRET, SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -80,6 +84,7 @@ async def test_a_429_is_not_retried_or_waited_on() -> None:
 
     t0 = time.monotonic()
     out = await send(c)
+    # wall-clock-ok: honouring the 30 s Retry-After would wait 15 times this bound
     assert out.kind == "service_busy" and len(seen) == 1 and time.monotonic() - t0 < 2
 
 
@@ -130,3 +135,34 @@ async def test_negative_control_a_base_service_client_on_the_same_failures_does_
     plain = TableStructureClient("http://127.0.0.1:9")
     await plain.post_batch({"v": 1, "tables": []}, {}, deadline_ms=1000, timeout_s=0.5)
     assert get_default_downstream_feedback().drain().is_empty
+
+
+def _claims(request: httpx.Request) -> dict:
+    scheme, _, token = request.headers["Authorization"].partition(" ")
+    assert scheme == "Bearer"
+    return jwt.decode(token, SCOPED_SECRET, algorithms=["HS256"])
+
+
+async def test_the_batch_carries_the_document_parse_token_minted_for_the_bound_org() -> None:
+    c, seen = client(lambda r: httpx.Response(200, json=OK_BODY))
+    with for_org("org-7", job="test"):
+        token = await table_structure_token(SecretsConfig())
+    await c.post_batch(META, {"c0": b"png"}, deadline_ms=5000, timeout_s=5.0, token=token)
+    claims = _claims(seen[0])
+    assert claims["scopes"] == [TokenScopes.DOCUMENT_PARSE.value]
+    assert claims["orgId"] == "org-7"
+
+
+class _NoSecrets:
+    async def get_config(self, key, **kwargs) -> None:
+        return None
+
+
+async def test_no_token_is_minted_without_an_org() -> None:
+    with pytest.raises(LookupError):
+        await table_structure_token(SecretsConfig())
+
+
+async def test_no_token_is_minted_without_the_secrets() -> None:
+    with for_org("org-7", job="test"), pytest.raises(ValueError):
+        await table_structure_token(_NoSecrets())
