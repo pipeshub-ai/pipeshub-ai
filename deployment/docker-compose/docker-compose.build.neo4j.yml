@@ -85,6 +85,8 @@ services:
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       - SUPPORT_EMAIL=${SUPPORT_EMAIL:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
 
       # Public endpoints
@@ -104,6 +106,9 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
 
       # Graph Database config
       - DATA_STORE=neo4j
@@ -160,6 +165,8 @@ services:
 
       # Set to true to replace secrets in config API responses with **** markers
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
