@@ -281,6 +281,8 @@ export const ownAnswerCheck =
         (row) => (row as { sourceRemoved?: unknown }).sourceRemoved !== true,
       );
     const known = newReadable();
+    // One for all the chats: they are read one after another.
+    known.deadline = Date.now() + HISTORY_CHECK_MS;
     const viewer = viewerOf(userId, orgId);
     const shown = new Set<string>();
     for (const sessionId of new Set(rows.map((row) => row.sessionId))) {

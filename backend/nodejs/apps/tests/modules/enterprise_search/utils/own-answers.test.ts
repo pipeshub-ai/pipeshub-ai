@@ -83,6 +83,8 @@ describe("the harness's checks of a person's own answers", () => {
   /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
   let trashed: string[]
   let accessStatus: number
+  /** Called with the records of every access check, before it answers. */
+  let onCheck: (recordIds: string[]) => void
   /** What the agent `agent-1` can open as itself. */
   let agentOpens: string[]
   /** The chat's own fields beside its owner. */
@@ -97,24 +99,28 @@ describe("the harness's checks of a person's own answers", () => {
     removed = []
     trashed = []
     accessStatus = 200
+    onCheck = () => undefined
     agentOpens = ['rec-agent']
     accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
     const backend = new FakeAIBackend()
     backend.install()
-    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
-      status: accessStatus,
-      body: {
-        ...(body.agentKey !== undefined && { agentKey: body.agentKey }),
-        accessible: (body.recordIds as string[]).filter((id) =>
-          (body.agentKey === undefined ? readable : body.agentKey === 'agent-1' ? agentOpens : []).includes(id),
-        ),
-        deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
-        published: (body.recordIds as string[]).filter((id) => published.includes(id)),
-        accessibleUrls: [],
-        unmatchedUrls: [],
-      },
-    }))
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => {
+      onCheck(body.recordIds as string[])
+      return {
+        status: accessStatus,
+        body: {
+          ...(body.agentKey !== undefined && { agentKey: body.agentKey }),
+          accessible: (body.recordIds as string[]).filter((id) =>
+            (body.agentKey === undefined ? readable : body.agentKey === 'agent-1' ? agentOpens : []).includes(id),
+          ),
+          deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
+          published: (body.recordIds as string[]).filter((id) => published.includes(id)),
+          accessibleUrls: [],
+          unmatchedUrls: [],
+        },
+      }
+    })
     setConversationRepository({
       findHarnessSession: async (id: string, orgId: string) =>
         id === chatId && orgId === ORG ? { session: { userId: DANA, ...chat }, sessionType: 'chat', nextSeq: 99 } : null,
@@ -881,6 +887,40 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1']
       rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
       expect(await shown(['run-2'])).to.deep.equal([])
+    })
+
+    it('the chats of one list share one time limit: past it no other chat is checked, and its answer does not show', async () => {
+      const CHAT_2 = 'bbbbbbbbbbbbbbbbbbbbbbbc'
+      readable = ['rec-1', 'rec-2']
+      rows = [
+        answer(2, FACT, { citations: [cite('rec-1')] }),
+        answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')], sessionId: CHAT_2 }),
+      ]
+      setConversationRepository({
+        findHarnessSession: async () => ({ session: { userId: DANA }, sessionType: 'chat', nextSeq: 99 }),
+        listMessages: async (id: string, q: { maxSeq?: number }) =>
+          rows.filter((r) => r.sessionId === id && r.seq <= (q.maxSeq ?? Infinity)).map((dto) => ({ dto: structuredClone(dto) })),
+        listMessagesOfRuns: async (_orgId: string, _sessions: string[], runIds: string[]) => rows.filter((r) => runIds.includes(String(r.runId))),
+        listRedactedRecordIds: async () => [],
+      } as never)
+      const answers = [
+        { sessionId: CHAT, runId: 'run-2' },
+        { sessionId: CHAT_2, runId: 'run-4' },
+      ]
+      const checked: string[] = []
+      onCheck = (ids) => void checked.push(...ids)
+      expect(await shown([], { answers })).to.deep.equal(['run-2', 'run-4'])
+      expect(checked).to.deep.equal(['rec-1', 'rec-2'])
+
+      checked.length = 0
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      onCheck = (ids) => {
+        checked.push(...ids)
+        // The first check takes all the time there is.
+        clock.tick(5_000)
+      }
+      expect(await shown([], { answers })).to.not.include('run-4')
+      expect(checked).to.deep.equal(['rec-1'])
     })
   })
 
