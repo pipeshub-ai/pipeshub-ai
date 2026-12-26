@@ -1614,6 +1614,56 @@ async def test_the_first_version_stays_itself_after_a_bump_the_graph_never_heard
     assert [await world.content(report, version=v) for v in (1, 2)] == [b"v1", b"v2"]
 
 
+@pytest.mark.parametrize("cut", ["wrong bytes", "read-back fails"])
+async def test_a_first_version_storage_did_not_keep_gets_no_index(world: World, cut: str) -> None:
+    report = await world.make(["other"])
+    document = world.blob.documents[world.graph.nodes[RECORDS][report]["externalRecordId"]]
+    down = AsyncMock(side_effect=ConnectionError("storage down"))
+    with patch.object(world.blob, "read_stored_version", down if cut == "read-back fails" else world.blob.read_stored_version):
+        if cut == "wrong bytes":
+            # Cut short inside storage: the next bump keeps these bytes as the first version.
+            document["content"] = b"lost"
+        assert await world.make(["other"], content=b"v2") == report
+    first = json.loads(world.graph.nodes[ARTIFACTS][report]["versions"])[0]
+    assert (first["registryVersion"], first["storageVersion"], bool(first["contentHash"])) == (1, None, True)
+    assert await world.content(report, version=2) == b"v2"
+    # The index is compared again when it is read: a first version storage does hold still opens.
+    assert await world.opens(report, version=1) is (cut == "read-back fails")
+    # Later bumps leave it as it is, and read nothing back.
+    with patch.object(world.blob, "read_stored_version", down):
+        asked = down.await_count
+        assert await world.make(["other"], content=b"v3") == report
+    assert down.await_count == asked
+    stored = json.loads(world.graph.nodes[ARTIFACTS][report]["versions"])
+    assert [(e["registryVersion"], e["storageVersion"]) for e in stored] == [(1, None), (2, 1), (3, 2)]
+    assert await world.opens(report, version=1) is (cut == "read-back fails")
+
+
+async def test_a_repair_keeps_a_first_version_without_an_index_as_it_is(world: World) -> None:
+    """Neither the repair of a lost bump nor the recovery of a missing entry gives it the index it was refused."""
+    from app.services.artifact_registry.versioning import (
+        PENDING_RECONCILE_REASON,
+        complete_pending_version,
+        rebuild_version_bookkeeping,
+    )
+
+    report = await world.make(["other"])
+    stored = world.graph.nodes[RECORDS][report]
+    world.blob.documents[stored["externalRecordId"]]["content"] = b"lost"
+    assert await world.make(["other"], content=b"v2") == report
+    # Two bumps storage has: the graph never heard of the third version, and the fourth left its marker.
+    for content in (b"v3", b"v4"):
+        _ = await _overwritten(world, report, content)
+    stored |= {"version": 4, "reason": PENDING_RECONCILE_REASON}
+    assert await complete_pending_version(graph_provider=world.graph, blob_store=world.blob, org_id=ORG, record=dict(stored))
+    entries = json.loads(world.graph.nodes[ARTIFACTS][report]["versions"])
+    mapped = [(1, None), (2, 1), (3, 2), (4, 3)]
+    assert sorted((e["registryVersion"], e["storageVersion"]) for e in entries if e["registryVersion"] > 1) == mapped[1:]
+    assert [e["storageVersion"] for e in entries if e["registryVersion"] == 1] == [None]
+    assert not await world.opens(report, version=1)
+    assert [(e["registryVersion"], e["storageVersion"]) for e in rebuild_version_bookkeeping(4, entries)] == mapped
+
+
 async def test_a_first_version_storage_has_an_index_for_is_read_by_it(world: World) -> None:
     """As local storage keeps it: at index 0 from the start."""
     save = world.blob.save_versioned_artifact_to_storage

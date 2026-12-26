@@ -380,6 +380,9 @@ class FakeBlobStore:
             return doc["content"]
         return doc["version_history"][version]
 
+    async def read_stored_version(self, org_id: str, document_id: str, version: int) -> bytes:
+        return await self.get_buffer(org_id, document_id, version)
+
     async def get_direct_upload_url(self, org_id: str, document_id: str) -> str:
         return f"https://blob.example/upload/{document_id}"
 

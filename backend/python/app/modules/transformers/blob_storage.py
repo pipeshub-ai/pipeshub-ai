@@ -4510,6 +4510,14 @@ class BlobStorage(Transformer):
                 )
             return int((await response.json()).get("purged", 0))
 
+    async def read_stored_version(self, org_id: str, document_id: str, version: int) -> bytes:
+        """The raw bytes `versionHistory[version]` of an artifact's document holds."""
+        from app.agents.actions.util.blob_staging import fetch_blob_bytes
+
+        return await fetch_blob_bytes(
+            org_id=org_id, config_service=self.config_service, storage_document_id=document_id, version=version,
+        )
+
     async def get_document_version_history(self, org_id: str, document_id: str) -> list[dict]:
         """Fetch the authoritative ``versionHistory`` array for `document_id`
         straight from the storage document (``GET /internal/{documentId}``).
