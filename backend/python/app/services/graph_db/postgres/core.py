@@ -57,6 +57,7 @@ _HOT_SQL = {
     "code_files_by_repo": "/* pipeshub:graph.code_files_by_repo */ SELECT node_id, doc FROM graph.code_files_by_repo($1, $2, $3, $4::text[], $5::jsonb[], $6, $7, $8)",
     "record_groups_by_repo_key": "/* pipeshub:graph.record_groups_by_repo_key */ SELECT node_id, doc FROM graph.record_groups_by_repo_key($1, $2::text[], $3::jsonb[], $4, $5, $6)",
     "record_groups_by_parent": "/* pipeshub:graph.record_groups_by_parent */ SELECT node_id, doc FROM graph.record_groups_by_parent($1, $2, $3::text[], $4::jsonb[], $5, $6, $7)",
+    "mails_by_thread": "/* pipeshub:graph.mails_by_thread */ SELECT node_id, doc FROM graph.mails_by_thread($1, $2::text[], $3::jsonb[], $4, $5, $6)",
 }
 _HOT_PAGE = 1000
 

@@ -82,7 +82,7 @@ async def _remove_org_data(provider: Any, org: str) -> None:  # noqa: ANN401
         )
     for docs in (
         CollectionNames.RECORDS.value, CollectionNames.DEALS.value, CollectionNames.TICKETS.value,
-        CollectionNames.USERS.value, GROUPS, ORGS,
+        CollectionNames.USERS.value, CollectionNames.MAILS.value, GROUPS, ORGS,
     ):
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
 

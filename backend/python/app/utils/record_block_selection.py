@@ -422,6 +422,8 @@ class ReadHints:
     # How to read the Slack thread a record's messages started (`slack_replies`).
     # No tool is named: the assistant has its thread tool only with Slack knowledge.
     thread: str = "fetch the whole Slack thread for this record"
+    # How to reach the mails before and after a mail (`record_header_metadata`).
+    mail_thread: str = "call knowledgegraph__navigate with this Record ID as node_id"
 
     def again_from(self, start: int) -> str:
         return self.again.format(start=start)
@@ -446,6 +448,7 @@ API_READ_HINTS = ReadHints(
     named="request record {label} again with startBlock={start}",
     in_order="startBlock=0",
     thread="request this record again with mode=thread",
+    mail_thread="request this record again with mode=thread",
 )
 
 

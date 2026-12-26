@@ -12237,7 +12237,9 @@ components:
           type: array
           description: >-
             Cross-referenced records (non-containment edges), e.g. the
-            Confluence page linked from a Jira ticket. Page 1 only.
+            Confluence page linked from a Jira ticket. For a mail, first the
+            mails before and after it in its email thread, oldest first (up to
+            5 each way). Page 1 only.
           items:
             $ref: '#/components/schemas/KnowledgeGraphNodeRowSchema'
         pagination:
@@ -74041,7 +74043,7 @@ paths:
         full content when the search snippet or citation excerpt isn't
         enough to answer the question.
 
-        **Reading part of a long record, or a whole Slack thread:**
+        **Reading part of a long record, or a whole Slack or email thread:**
 
         With no query parameters the record is returned up to 140,000
         characters (a longer one is cut and marked `truncated`), which for a
@@ -74055,7 +74057,9 @@ paths:
         see them. A Slack record in no single thread (several channel
         messages in one record, or a message without replies) returns itself,
         then the replies of each thread its messages started; the first page
-        opens with a bracketed note saying which.
+        opens with a bracketed note saying which. For an email, `mode=thread`
+        returns the emails of its thread that the caller may open, oldest
+        first.
 
         **Permission scoping:**
 
@@ -74141,10 +74145,11 @@ paths:
           required: false
           description: >-
             `record` (default) reads this record. `thread` reads every record
-            of the Slack thread this message belongs to, oldest first. A Slack
-            record in no single thread reads as itself, then the threads its
-            messages started (at most 10). A record that is not from Slack
-            answers `422`.
+            of the Slack or email thread this record belongs to, oldest first.
+            A Slack record in no single thread reads as itself, then the
+            threads its messages started (at most 10). A record that is
+            neither from Slack nor an email, and an email in a thread of more
+            than 500, answer `422`.
           schema:
             type: string
             enum: [record, thread]
@@ -74206,7 +74211,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
-            `mode=thread` was asked of a record that is not from Slack. Every
+            `mode=thread` was asked of a record that is neither from Slack nor
+            an email, or of an email in a thread of more than 500. Every
             Slack message record can be read in thread mode. Also returned for
             `extract=true` without a `query`, with `startBlock`, or with
             `mode=thread`: an extract reads one record for a question.

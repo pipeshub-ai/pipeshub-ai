@@ -668,7 +668,7 @@ const getConnectorProgressSchema = z.object({
 /**
  * Schema for getting a record's parsed content. With no query parameters the
  * whole record is returned, as it always was; any of them asks for a budgeted
- * read (part of the record, or its Slack thread). Bounds match the query
+ * read (part of the record, or its Slack or email thread). Bounds match the query
  * service's `/records/{record_id}/read`.
  */
 const getRecordContentSchema = z.object({

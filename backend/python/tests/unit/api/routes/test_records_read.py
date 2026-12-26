@@ -15,12 +15,15 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import records as route
+from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.blocks import BlockType
 from app.modules.authz import chat_content_access
 from app.modules.demo_data import access as demo_access
+from app.utils import mail_thread as mail_thread_module
 from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
 from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support import mail_threads
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -68,7 +71,9 @@ async def _read(request: SimpleNamespace, record_id: str = "r-1", **params: obje
     defaults = {
         "mode": "record", "query": None, "start_block": None, "start_record": 0, "max_chars": 40_000, "extract": False,
     }
-    return await route.read_record_content(record_id, request, **{**defaults, **params})
+    user = request.state.user
+    with bind(OrgContext(user["orgId"], user["userId"], "user", "jwt", "req-1")):  # as the auth middleware does
+        return await route.read_record_content(record_id, request, **{**defaults, **params})
 
 
 class _no_scope:
@@ -421,15 +426,16 @@ class TestThreadMode:
         assert err.value.status_code == 500
         assert resolve.await_args.kwargs["raise_on_error"] is True
 
-    async def test_a_record_not_from_slack_is_a_422_that_says_why(self) -> None:
-        request, _, _ = _request()
+    async def test_a_record_in_no_thread_is_a_422_that_says_why(self) -> None:
+        request, graph, _ = _request()
+        graph.get_document = AsyncMock(return_value=None)  # not a mail either
         with patch.object(route, "_resolve_thread_record_group", AsyncMock(return_value=None)), \
                 patch.object(route, "_resolve_slack_channel_record", AsyncMock(return_value=None)), \
                 pytest.raises(HTTPException) as err:
             await _read(request, mode="thread")
         assert err.value.status_code == 422
-        assert "not part of a Slack thread" in err.value.detail
-        assert "Slack records only" in err.value.detail
+        assert "not part of a Slack or email thread" in err.value.detail
+        assert "without thread mode" in err.value.detail
 
     async def test_a_failed_channel_lookup_is_a_500(self) -> None:
         request, _, _ = _request()
@@ -492,6 +498,96 @@ class TestThreadMode:
         assert body["content"].startswith("[No replies")
         assert body["threadRecordCount"] == 1 and body["complete"] is True
         assert body["threads"] == [] and body["threadsNotRead"] == 0
+
+
+class TestMailThreadMode:
+    """`mode=thread` on a mail: the mails of its thread that the caller may open, oldest first, a page at a time."""
+
+    @pytest.fixture(autouse=True)
+    def _not_from_slack(self) -> Iterator[None]:
+        with patch.object(route, "_resolve_thread_record_group", AsyncMock(return_value=None)), \
+                patch.object(route, "_resolve_slack_channel_record", AsyncMock(return_value=None)):
+            yield
+
+    @staticmethod
+    def _thread(mails: int) -> mail_threads.MailGraph:
+        graph = mail_threads.MailGraph()
+        for i in range(mails):
+            graph.add(f"m{i}", 100 + i, index=mail_threads.ROOT + "B" * i)
+        return graph
+
+    @staticmethod
+    async def _read_mail(
+        graph: mail_threads.MailGraph, record_id: str, *, unreadable: tuple[str, ...] = (), **params: object,
+    ) -> tuple[dict, list[str]]:
+        """The response, and the ids whose content was loaded for it."""
+        request, _, _ = _request()
+        request.app.container.graph_provider = AsyncMock(return_value=graph)
+        request.state.user = {"userId": mail_threads.USER, "orgId": mail_threads.ORG}
+
+        async def load(record_ids: list[str], accessible: set[str], **_: object) -> dict:
+            assert accessible == set(record_ids), "the thread's own access check is not made twice"
+            records = [_record(i, f"text of {i}") for i in record_ids if i not in unreadable]
+            return {"ok": bool(records), "records": records}
+
+        fetch = AsyncMock(side_effect=load)
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request, record_id=record_id, mode="thread", **params)
+        return body, fetch.await_args.kwargs["record_ids"]
+
+    async def test_the_whole_thread_comes_back_in_the_order_it_was_sent(self) -> None:
+        graph = self._thread(3)
+        graph.add("private", 101, readable=False)
+        body, _ = await self._read_mail(graph, "m1")
+        assert [r["recordId"] for r in body["records"]] == ["m0", "m1", "m2"]
+        assert body["threadRecordCount"] == 3 and body["complete"] is True and body["nextStartRecord"] is None
+        assert "private" not in str(body)
+        assert "Email thread:" not in body["content"], "a thread read does not point at itself"
+
+    async def test_a_long_thread_is_loaded_a_page_at_a_time_and_each_mail_is_read_once(self) -> None:
+        graph = self._thread(5)
+        read: list[str] = []
+        cursor = {"start_record": 0, "start_block": None}
+        with patch.object(route, "_MAIL_THREAD_PAGE", 2):
+            for _ in range(5):
+                body, loaded = await self._read_mail(graph, "m3", **cursor)
+                assert len(loaded) <= 2 and body["threadRecordCount"] == 5
+                read += [r["recordId"] for r in body["records"]]
+                if body["complete"]:
+                    break
+                cursor = {"start_record": body["nextStartRecord"], "start_block": body["nextStartBlock"]}
+        assert read == ["m0", "m1", "m2", "m3", "m4"] and body["complete"] is True
+
+    async def test_mails_that_cannot_be_loaded_are_named_and_the_read_goes_on(self) -> None:
+        graph = self._thread(4)
+        with patch.object(route, "_MAIL_THREAD_PAGE", 2):
+            body, _ = await self._read_mail(graph, "m0", unreadable=("m0", "m1"))
+            assert body["records"] == [] and body["unreadableRecordIds"] == ["m0", "m1"]
+            assert body["complete"] is False and body["nextStartRecord"] == 2, "the next page, not the same one again"
+            body, _ = await self._read_mail(graph, "m0", unreadable=("m3",), start_record=2)
+        assert [r["recordId"] for r in body["records"]] == ["m2"] and body["unreadableRecordIds"] == ["m3"]
+        assert body["complete"] is True
+
+    async def test_a_cursor_past_the_end_says_so(self) -> None:
+        body, loaded = await self._read_mail(self._thread(2), "m0", start_record=9)
+        assert loaded == [] and "this thread has 2" in body["content"] and body["complete"] is True
+
+    async def test_mails_outside_a_connected_apps_limit_are_left_out(self) -> None:
+        with patch.object(route, "ids_outside_connection", AsyncMock(return_value={"m1"})):
+            body, loaded = await self._read_mail(self._thread(3), "m0")
+        assert loaded == ["m0", "m2"] and body["threadRecordCount"] == 2
+
+    async def test_a_thread_past_the_limit_is_a_422(self) -> None:
+        with patch.object(mail_thread_module, "MAX_THREAD_MAILS", 2), pytest.raises(HTTPException) as err:
+            await self._read_mail(self._thread(3), "m0")
+        assert err.value.status_code == 422
+
+    async def test_a_thread_that_cannot_be_read_is_a_500_not_a_claim_about_the_mail(self) -> None:
+        graph = self._thread(2)
+        graph.get_documents_paginated = AsyncMock(side_effect=RuntimeError("graph down"))  # type: ignore[method-assign]
+        with pytest.raises(HTTPException) as err:
+            await self._read_mail(graph, "m0")
+        assert err.value.status_code == 500
 
 
 class TestOverHttp:

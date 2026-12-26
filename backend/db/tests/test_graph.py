@@ -247,6 +247,7 @@ HOT = {
     "blocks_by_record": ("blocks", "n.doc->>'recordId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "blocks_by_name": ("blocks", "n.doc->>'connectorId' = %s AND n.doc->>'nameFolded' = %s", "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "code_files_by_path": ("codeFiles", "n.doc->>'filePath' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
+    "mails_by_thread": ("mails", "n.doc->>'threadId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
 }
 
 
@@ -258,11 +259,12 @@ def _seed_small(c):
     as_role(c, "pipeshub_connectors", A)
     rows = [_block(1, A), _block(2, A), _block(3, A, rec="r2"), _block(4, A, conn="c2"), _block(5, A, deprecated=None), _block(6, A, deprecated=False),
             (A, "blocks", "b7", json.dumps({"orgId": A, "recordId": "r1", "connectorId": "c1"})),                    # no nameFolded, qualifiedName
-            (A, "codeFiles", "f1", json.dumps({"orgId": A, "filePath": "src/a.py"})), (A, "codeFiles", "f2", json.dumps({"orgId": A, "filePath": "src/b.py"}))]
+            (A, "codeFiles", "f1", json.dumps({"orgId": A, "filePath": "src/a.py"})), (A, "codeFiles", "f2", json.dumps({"orgId": A, "filePath": "src/b.py"})),
+            *((A, "mails", f"m{i}", json.dumps({"threadId": "t1" if i < 3 else "t2", "conversationIndex": f"i{i}"})) for i in range(1, 4))]
     for r in rows:
         c.execute(NODE, r)
     as_role(c, "pipeshub_connectors", B)                                           # another org with the same ids and keys
-    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"}))]:
+    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"})), (B, "mails", "m1", json.dumps({"threadId": "t1"}))]:
         c.execute(NODE, r)
 
 
@@ -282,6 +284,9 @@ CASES = [
     ("code_files_by_path", ("src/a.py",), {"orgId": A, "filePath": "src/a.py"}),
     ("code_files_by_path", ("src/a.py",), {"filePath": "src/a.py", "orgId": B}),
     ("code_files_by_path", ("src/zz.py",), {"filePath": "src/zz.py"}),
+    ("mails_by_thread", ("t1",), {"threadId": "t1"}),                                                       # a mail's document carries no org of its own
+    ("mails_by_thread", ("t1",), {"threadId": "t1", "conversationIndex": "i2"}),
+    ("mails_by_thread", ("none",), {"threadId": "none"}),
 ]
 
 
@@ -347,12 +352,19 @@ def _uses(plan, index):
     return re.search(rf"Index (?:Only )?Scan(?: Backward)? using \S*{index}\b|Bitmap Index Scan on \S*{index}\b", plan) is not None
 
 
-@pytest.mark.parametrize(("fn", "params", "index"), [
-    ("graph.blocks_by_record(%s, %s::text[], %s::jsonb[], true)", ("rec7", ["recordId", "qualifiedName"], ['"rec7"', '"q777"']), "nodes_block_record_seek"),
-    ("graph.blocks_by_name(%s, %s, %s::text[], %s::jsonb[], true)", ("c1", "n7", ["connectorId"], ['"c1"']), "nodes_block_name_seek"),
-    ("graph.code_files_by_path(%s, %s::text[], %s::jsonb[], true)", ("src/p7/f7.py", ["orgId"], ['"' + "a" * 24 + '"']), "nodes_codefile_path_seek"),
-], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path"])
-def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, params, index):
+def _seeks(plan, key):
+    return re.search(rf"Index Cond: .*'{key}'", plan) is not None
+
+
+@pytest.mark.parametrize(("fn", "params", "index", "plain"), [
+    ("graph.blocks_by_record(%s, %s::text[], %s::jsonb[], true)", ("rec7", ["recordId", "qualifiedName"], ['"rec7"', '"q777"']), "nodes_block_record_seek",
+     ("blocks", "recordId", "rec7")),
+    ("graph.blocks_by_name(%s, %s, %s::text[], %s::jsonb[], true)", ("c1", "n7", ["connectorId"], ['"c1"']), "nodes_block_name_seek", ("blocks", "nameFolded", "n7")),
+    ("graph.code_files_by_path(%s, %s::text[], %s::jsonb[], true)", ("src/p7/f7.py", ["orgId"], ['"' + "a" * 24 + '"']), "nodes_codefile_path_seek",
+     ("codeFiles", "filePath", "src/p7/f7.py")),
+    ("graph.mails_by_thread(%s, %s::text[], %s::jsonb[], true)", ("t7", ["threadId"], ['"t7"']), "nodes_mail_thread_seek", ("mails", "threadId", "t7")),
+], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path", "mails_by_thread"])
+def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, params, index, plain):
     """Row-level security keeps the planner from the expression index of a plain statement (the `->>` operator is not leakproof); the vetted function
     applies the org itself. Seven calls: the plpgsql plan cache goes generic after five."""
     cluster, name = rdb
@@ -362,16 +374,18 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
                   " 'nameFolded', 'n' || (i %% 500), 'qualifiedName', 'q' || i) FROM generate_series(1, 6000) i", (A, A))
         c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py')"
                   " FROM generate_series(1, 3000) i", (A, A))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'mails', 'm' || i, jsonb_build_object('threadId', 't' || (i %% 1000)) FROM generate_series(1, 3000) i", (A,))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
         plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, f"SELECT node_id FROM {fn}", params)
-        assert all(_uses(p, index) for p in plans[:1] + plans[-1:]), plans[0] + "\n" + plans[-1]
+        coll, key, value = plain
+        assert all(_uses(p, index) and _seeks(p, key) for p in plans[:1] + plans[-1:]), plans[0] + "\n" + plans[-1]
         assert all("Seq Scan on" not in p for p in plans), "a sequential scan of graph.nodes"
-        # the same read as a plain statement, which is what the provider sent before: no key index
-        coll, hot = ("codeFiles", "n.doc->>'filePath' = %s") if index == "nodes_codefile_path_seek" else ("blocks", "n.doc->>'recordId' = %s")
-        plain = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = %s AND " + hot,
-                                                  (coll, "src/p7/f7.py" if coll == "codeFiles" else "rec7"))
-        assert not any(_uses(p, index) for p in plain), "the plain statement used the index: the function is not needed on this server"
+        # The same read as a plain statement, which is what the provider sent before. It may walk the whole collection through the partial index
+        # (the planner's estimate decides), but it never seeks by the key.
+        plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = %s"
+                                                  f" AND n.doc->>'{key}' = %s", (coll, value))
+        assert not any(_seeks(p, key) for p in plans), "the plain statement used the index: the function is not needed on this server"
 
 
 # ---- the lookups of graph_0004 -----------------------------------------------------------------------------------------------------------

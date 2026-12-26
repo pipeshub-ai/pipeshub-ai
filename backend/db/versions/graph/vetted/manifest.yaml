@@ -1339,3 +1339,34 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'indexingStatus' = ANY(p_statuses)
           AND jsonb_typeof(n.doc->'lastIndexTimestamp') = 'number' AND n.doc->'lastIndexTimestamp' > to_jsonb(p_since)
         LIMIT 1;
+
+
+# ---- the mails of one thread (graph_0052) -----------------------------------------------------------------------------------------------
+# A mail's thread is the threadId on its document, whatever connector wrote it: the reads that list a thread, and the lookup of the mail a reply
+# answers, name it (index nodes_mail_thread_seek). Row-level security keeps a plain statement from that index, so it read every mail of the org.
+  - name: graph.mails_by_thread
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_thread_id, type: text, length: [1, 1000]}
+      - {name: p_keys, type: "text[]", max_items: 32, item_not_null: true, item_length: [1, 200]}
+      - {name: p_vals, type: "jsonb[]", max_items: 32, item_not_null: true}
+      - {name: p_null_absent, type: boolean}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true        # a generic plan walks the primary key in id order to meet the LIMIT instead of using the key's index
+    body: |
+      IF cardinality(p_keys) <> cardinality(p_vals) THEN RAISE EXCEPTION 'p_keys and p_vals differ in length' USING ERRCODE = '22023'; END IF;
+      -- as code_files_by_path: the page's ids by the key's hash and id from the cursor on (graph_0024), the key rechecked, the docs fetched by key
+      RETURN QUERY WITH m AS MATERIALIZED (SELECT n.id FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'mails' AND hashtext(n.doc->>'threadId') = hashtext(p_thread_id)
+          AND n.doc->>'threadId' IS NOT DISTINCT FROM p_thread_id
+          AND NOT EXISTS (SELECT 1 FROM unnest(p_keys, p_vals) f(k, v)
+            WHERE CASE WHEN p_null_absent AND f.v = 'null' THEN coalesce(n.doc->f.k, f.v) <> f.v
+                       ELSE n.doc->f.k IS DISTINCT FROM f.v END)
+          AND n.id > p_after ORDER BY hashtext(n.doc->>'threadId'), n.id LIMIT p_limit)
+        SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'mails' AND n.id = m.id ORDER BY n.id;
