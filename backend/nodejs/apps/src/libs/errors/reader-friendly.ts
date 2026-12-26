@@ -72,6 +72,10 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // a search query (a rejected key, an unknown model, input it does not take).
   "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
   // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_UNAVAILABLE_MESSAGE) — the 503 when nothing is sent to the
+  // embedding provider for now.
+  "Search can't run because the embedding model's provider is not available right now, so no results are shown. Please try again later.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
   // (EMBEDDER_LABEL_MISSING_MESSAGE) — the 503 when the search index's
   // manifest entry names no embedding model and search is refused until an
   // admin restores it (or switches back, or reindexes).

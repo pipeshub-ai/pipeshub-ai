@@ -656,6 +656,11 @@ EMBEDDING_RATE_LIMITED_MESSAGE = (
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
     "Please try again in a minute."
 )
+# Nothing is sent to the embedding provider for now: it is down, or paused for this install.
+EMBEDDING_UNAVAILABLE_MESSAGE = (
+    "Search can't run because the embedding model's provider is not available right now, so no results are shown. "
+    "Please try again later."
+)
 # The embedding provider refused the query: a rejected key, an unknown model, or input it does not take (a query over
 # the model's length limit is one). Allowlisted by the Node gateway like the messages above.
 EMBEDDING_REFUSED_MESSAGE = (
@@ -2894,6 +2899,9 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except LLMUnavailableError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_UNAVAILABLE_MESSAGE, Status.EMBEDDING_REFUSED)
         except ExactSearchRefused as e:
             # A caller that asked for an exact search falls back to its own answer: a refusal, not a server fault.
             self.logger.info("search.exact_refused", extra={"org_id": org_id, "reason": e.reason})
