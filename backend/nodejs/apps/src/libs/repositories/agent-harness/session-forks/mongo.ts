@@ -41,6 +41,7 @@ import {
   ForkSource,
   SessionForkStore,
 } from '../../../../modules/agent-harness/ports/session-forks';
+import { withMemoryWord } from '../../../../modules/enterprise_search/utils/viewer-redaction';
 
 type Json = Record<string, unknown>;
 
@@ -153,6 +154,13 @@ export function sourceMessage(message: Json): ForkSourceMessage {
   };
 }
 
+/** The messages of a chat as a copy reads them, from either store. */
+export const sourceMessages = async (
+  orgId: string,
+  rows: readonly object[],
+): Promise<ForkSourceMessage[]> =>
+  (await withMemoryWord(orgId, rows)).map((row) => sourceMessage(row as Json));
+
 const citationIdAt = (
   created: ReadonlyArray<{ _id: unknown }>,
   index: number,
@@ -260,8 +268,9 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: (await withTheirOwners(messages, scope.orgId)).map(
-        sourceMessage,
+      messages: await sourceMessages(
+        scope.orgId,
+        await withTheirOwners(messages, scope.orgId),
       ),
     };
   }

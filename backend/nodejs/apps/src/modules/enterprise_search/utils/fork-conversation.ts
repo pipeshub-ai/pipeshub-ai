@@ -43,6 +43,7 @@ import {
   referenceIdsOf,
   sourceIdsOf,
   turnLabelMayLack,
+  withMemoryWord,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -889,7 +890,10 @@ export async function copySessionUpToMessage(
         break;
       }
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
-      const batch = await withLabelFields(page, orgId, repo);
+      const batch = await withMemoryWord(
+        orgId,
+        await withLabelFields(page, orgId, repo),
+      );
       const kept = answered.take(
         await forkerMaySee(source, forkId, batch, userId, orgId, identity),
       );

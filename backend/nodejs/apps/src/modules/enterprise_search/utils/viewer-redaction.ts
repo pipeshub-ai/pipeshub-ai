@@ -3257,6 +3257,40 @@ const memoryGivers = async (
 };
 
 /**
+ * `rows` as a copy takes them, before it leaves their runs behind: an ordinary chat's answer from before lists said so
+ * says that no memory reached it, which nothing on its copy could tell later. As in its own chat, that is one with no
+ * label whose run, if it names one, is no harness run a memory reached. Any other goes as it is: its copy is judged by
+ * what it says itself.
+ */
+export const withMemoryWord = <R extends object>(
+  orgId: string,
+  rows: readonly R[],
+): Promise<R[]> =>
+  mapWithConcurrency(rows, RUN_JOURNAL_READS, async (row) => {
+    const { copied, label, runId, sourcesRead } = row as {
+      copied?: unknown;
+      label?: unknown;
+      runId?: string | null;
+      sourcesRead?: unknown;
+    };
+    const read = parseSourcesRead(sourcesRead);
+    if (
+      read === undefined ||
+      read.memories !== undefined ||
+      copied === true ||
+      label != null
+    )
+      return row;
+    const reached =
+      runId == null
+        ? false
+        : await memoryReached?.(orgId, runId).catch(() => undefined);
+    return reached === false
+      ? { ...row, sourcesRead: { ...(sourcesRead as object), memories: false } }
+      : row;
+  });
+
+/**
  * What the answers among `given` used, for the answer their history is given to (`SourcesGiven`): what the check above
  * judges each by. `given` is what the model gets of `stored`, the same rows as they are stored; one a check withheld, or
  * one a deleted record emptied, gave nothing. What an earlier run read without citing it, or as a service agent, is told

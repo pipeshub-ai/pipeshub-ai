@@ -149,7 +149,8 @@ describe('copySessionUpToMessage', () => {
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
     const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
-    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it.
+    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven })
   })
 
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
@@ -995,7 +996,7 @@ describe('copySessionUpToMessage', () => {
       expect(more).to.deep.equal([])
       expect(theirs?.parts).to.deep.equal([{ type: 'text', content: FAILED, isFinal: true }])
       expect(own?.parts).to.deep.equal(keptParts)
-      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+      expect(own?.sourcesRead).to.deep.equal({ ...sourcesRead, memories: false })
     })
 
     it("a Compare branch: the owner's own row the same, another person's is a placeholder", async () => {
@@ -1738,7 +1739,7 @@ describe('who a copied row is by', () => {
     expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
     expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
     expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
-    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal(sourcesRead)
-    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true })
+    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal({ ...sourcesRead, memories: false })
+    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true, memories: false })
   })
 })

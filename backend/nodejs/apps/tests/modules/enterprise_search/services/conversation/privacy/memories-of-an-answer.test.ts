@@ -17,7 +17,10 @@ import {
   redactMessagesFor,
   sourcesGivenBy,
   viewerOf,
+  withMemoryWord,
 } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { sourceMessages } from '../../../../../../src/libs/repositories/agent-harness/session-forks/mongo';
+import { detachCopiedRuns } from '../../../../../../src/modules/enterprise_search/utils/copied-runs';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { ExecutionService } from '../../../../../../src/modules/agent-harness/application/execution-service';
 import { MemoryHolderFixture } from '../../../../agent-harness/support/memory-holders';
@@ -311,6 +314,46 @@ describe("another person's answer whose label names memories", () => {
         expect(await toldNext(), JSON.stringify([label, over])).to.equal(shown === 'open' ? undefined : true);
       }
       expect(asked).to.deep.equal([]);
+    });
+
+    describe('when its chat is copied, and the copy is shared', () => {
+      const incomplete = { complete: false, sources: [] };
+      /** The last answer as the copy of its chat keeps it, read there by another person. */
+      const inCopy = async (label: unknown, over: Fields): Promise<string> => {
+        rows = [];
+        turn(label, { sourcesRead: none, ...over });
+        rows = (await withMemoryWord(ORG, rows)).map((row) => detachCopiedRuns(row as never) as typeof row);
+        expect(reasons(await read(DANA)), 'its owner').to.deep.equal(['open']);
+        return last();
+      };
+
+      it("an ordinary chat's answer is still read by the others, whether or not it names a run", async () => {
+        for (const over of [{ runId: undefined }, { runId: 'ordinary' }, { runId: undefined, sourcesGiven: undefined }])
+          expect(await inCopy(undefined, over), JSON.stringify(over)).to.equal('open');
+      });
+
+      it("a harness run's answer stays hidden, and so does one nothing tells of", async () => {
+        given.add('remembered');
+        for (const [label, over] of [
+          [incomplete, {}],
+          [undefined, { runId: 'remembered' }],
+          [undefined, { runId: undefined, copied: true }],
+          [undefined, { runId: undefined, sourcesGiven: { ...none, memories: true } }],
+        ] as const)
+          expect(await inCopy(label, over), JSON.stringify([label, over])).to.equal('no_access');
+        const old = { messageType: 'bot_response', runId: 'ordinary', sourcesRead: none };
+        isDown = true;
+        expect(await withMemoryWord(ORG, [old]), 'the run cannot be asked').to.deep.equal([old]);
+      });
+
+      it('"continue privately" keeps the same word, from either store', async () => {
+        const [ordinary, harness] = await sourceMessages(ORG, [
+          { messageType: 'bot_response', sourcesRead: none },
+          { messageType: 'bot_response', sourcesRead: none, runId: 'run-1', label: incomplete },
+        ]);
+        expect(ordinary?.fields).to.deep.include({ sourcesRead: { ...none, memories: false } });
+        expect(harness?.fields).to.deep.include({ sourcesRead: none });
+      });
     });
 
     it('a copy that kept its lists is judged by its label, and shown where that names no memory', async () => {
