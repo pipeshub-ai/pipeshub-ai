@@ -349,7 +349,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   describe('a question asked again with an edit is saved with its new answer, or neither is', () => {
     const FILE = { recordId: OWN, recordName: 'f.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
     const [OLD, NEW, OTHER] = ['the last answered', 'the new answer', "the other run's answer"];
-    const answer = (words: string) => ({ runId: 'r', result: { answer: words, citations: [], confidence: 'High' } });
+    /** As the AI service sends it: with all its run read, here nothing. Without that, others are not shown a new answer. */
+    const answer = (words: string) => ({ runId: 'r', result: { answer: words, citations: [], confidence: 'High', sourcesRead: { recordIds: [], complete: true } } });
 
     /** What a turn that went through a question card stores between its question and its answer. */
     const CARD = [
