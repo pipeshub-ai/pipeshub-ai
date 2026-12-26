@@ -10,6 +10,7 @@ import secrets
 import asyncpg
 import pytest
 
+from app.connectors.sources.localKB.handlers.kh_search import SearchPage, search_page
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_listing
 from app.services.graph_db.postgres import permissions as permissions_module
@@ -1567,3 +1568,25 @@ async def test_a_unit_that_reads_at_each_statement_asks_every_time_and_a_snapsho
             first, second = await drainer.serving_apps(tx, org, ["app1"]), await drainer.serving_apps(tx, org, ["app1"])
     assert first == second == {"app1"}
     assert len(asked) == (2 if isolation == "read_committed" else 1), asked
+
+
+@pytest.mark.parametrize("skip", [0, 7])
+async def test_the_cursor_after_a_row_of_a_page_reached_by_number_goes_on_from_that_row(pg_db, skip) -> None:
+    """A page asked for by number is read with the rows before it (``kh_skip_rows``). A caller that shows only its
+    first rows asks for the cursor after them, which counts from the page, not from the rows passed over."""
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 30)
+
+    async def page(**kw) -> SearchPage:
+        with ctx(org):
+            return await search_page(p, user_key="u1", user_id="mu1", org_id=org, secret="test-secret", **kw)
+
+    whole = [r["id"] for r in (await page(limit=200)).rows]
+    placed = await page(limit=10, skip=skip)
+    assert len(whole) >= 30 and [r["id"] for r in placed.rows] == whole[skip:skip + 10]
+
+    for count in (1, 3, len(placed.rows)):
+        following = await page(limit=5, cursor_token=placed.cursor_after(count))
+
+        assert [r["id"] for r in following.rows] == whole[skip + count:skip + count + 5], count
+        assert following.start_index == skip + count + 1

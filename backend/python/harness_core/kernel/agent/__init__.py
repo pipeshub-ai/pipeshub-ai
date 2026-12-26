@@ -6,6 +6,7 @@ import datetime
 import logging
 from typing import TYPE_CHECKING, Any
 
+from harness_core.context.results import result_batch
 from harness_core.contracts.canonical_json import canonical_digest
 from harness_core.kernel.agent import hook_dispatch as hooks
 from harness_core.kernel.agent import observability as obs
@@ -20,6 +21,7 @@ from harness_core.kernel.agent.tool_loop import (
     execute_tool_call,
     tool_schemas_for_turn,
 )
+from harness_core.kernel.budget.pricing import get_context_window
 from harness_core.kernel.context.base import ContextBudget
 from harness_core.kernel.context.errors import ContextError
 from harness_core.kernel.core.context import RunContext
@@ -46,7 +48,11 @@ from harness_core.kernel.core.streaming import (
     ThinkingDeltaEvent,
     ToolCallDeltaEvent,
 )
-from harness_core.kernel.core.tokens import count_schema_tokens, count_text_tokens
+from harness_core.kernel.core.tokens import (
+    count_message_tokens,
+    count_schema_tokens,
+    count_text_tokens,
+)
 from harness_core.kernel.core.tool_content import content_to_json, tool_message_content
 from harness_core.kernel.core.turn_limit import (
     CutShort,
@@ -1135,9 +1141,11 @@ class Agent:
             # own (interleavable) coroutine.
             duplicate_flags = compute_duplicate_flags(parallel_calls, seen_tool_calls, runtime.tool_registry)  # pyright: ignore[reportArgumentType]
             if parallel_calls:
-                results = await asyncio.gather(
-                    *(_run_one_tool_call(c, is_duplicate=duplicate_flags[c.id]) for c in parallel_calls)
-                )
+                window = spec.model.context_window or get_context_window(spec.model.model)
+                with result_batch(len(tool_calls), window, call_tokens=count_message_tokens(response_msg)):
+                    results = await asyncio.gather(
+                        *(_run_one_tool_call(c, is_duplicate=duplicate_flags[c.id]) for c in parallel_calls)
+                    )
                 outcomes_by_id.update(zip((c.id for c in parallel_calls), results))
             for c in tool_calls:
                 if TAG_SPAWN_BATCH in runtime.tool_registry.tags_for_name(c.name):  # pyright: ignore[reportOptionalMemberAccess]

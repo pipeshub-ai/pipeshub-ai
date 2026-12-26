@@ -538,6 +538,8 @@ class GraphNavigator:
                 logger.error("get_linked_records failed for %s: %s", node_id, error_text(e), exc_info=True)
 
         return NavigationView(
+            cursor_after=response.cursor_after,
+            depth=depth,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

@@ -76,7 +76,8 @@ async def cite_listed_records(
 
     A listing that may shorten what it shows passes *shown*: it is called with
     the Citation IDs, once they are known, and returns the facts as the listing
-    then printed them, which the citations quote instead.
+    then printed them, which the citations quote instead. A record it does not
+    return was left out of the listing and is not cited.
 
     Only ever called with records the listing already checked the user may
     open. Returns nothing when the records cannot be loaded; the listing is
@@ -117,10 +118,6 @@ async def cite_listed_records(
     listed = {rid: doc for rid, doc in listed.items() if urls[rid]}
     if not listed:
         return {}
-    from app.modules.agents.privacy.ledger import note_shown
-
-    # A citation quotes the listing's facts about each of these records.
-    note_shown(records=list(listed))
     await attach_connector_instance_names(graph_provider, listed.values(), connection_sources_of(state.get("filters")))
     await learn_app_types(graph_provider, [doc.get("connectorId") for doc in listed.values()])
 
@@ -132,8 +129,12 @@ async def cite_listed_records(
     # one matched, the entity another connected it to).
     refs = {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}
     if shown is not None:
-        for rid, text in shown(refs).items():
-            if rid in listed:
-                listed[rid][LISTED_FACTS_KEY] = text
+        printed = shown(refs)
+        listed = {rid: {**doc, LISTED_FACTS_KEY: printed[rid]} for rid, doc in listed.items() if rid in printed}
+        refs = {rid: ref for rid, ref in refs.items() if rid in listed}
+    from app.modules.agents.privacy.ledger import note_shown
+
+    # A citation quotes the listing's facts about each of these records.
+    note_shown(records=list(listed))
     state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(listed.values()))
     return refs
