@@ -10764,6 +10764,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -10781,13 +10807,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -10950,6 +10969,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -11089,6 +11109,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -11116,13 +11162,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -11313,8 +11352,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -11442,6 +11480,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -11459,13 +11523,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -11590,8 +11647,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -11929,6 +11985,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -11956,13 +12038,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -12210,6 +12285,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -16351,6 +16427,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -16368,13 +16470,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -16550,6 +16645,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -16683,6 +16779,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -16709,13 +16831,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -16903,8 +17018,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -17032,6 +17146,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -17049,13 +17189,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -17188,8 +17321,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -17328,6 +17460,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -17367,13 +17525,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -17699,6 +17850,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {

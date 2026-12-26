@@ -697,8 +697,9 @@ def test_a_rollback_brings_a_folder_back_only_for_an_editor_who_can_open_it(
         assert _put(client, "alice", agent)[0] == 200
     else:
         _store_limit(graph, agent, "drive-team", {"recordGroups": ["other"]})
-        if user == "bob":  # the connector is on the agent, so only the folder counts, and then what is wider
-            status = 403 if "hr" in opens else 400
+        # For bob the connector is on the agent, so only the folder counts, and then what is wider. For the others version 1
+        # is still the live one: the draft goes back to it and no new version is published.
+        status = (403 if "hr" in opens else 400) if user == "bob" else 200
     before = _knowledge(graph, agent)
     graph.let_open("bob", *opens)
 
@@ -710,7 +711,7 @@ def test_a_rollback_brings_a_folder_back_only_for_an_editor_who_can_open_it(
     assert response.status_code == status
     if status == 400:
         assert response.json()["detail"] == NOT_BACK[1]
-    assert _knowledge(graph, agent) == ({"drive-team": {"recordGroups": ["hr"]}} if status == 201 else before)
+    assert _knowledge(graph, agent) == ({"drive-team": {"recordGroups": ["hr"]}} if status in (200, 201) else before)
 
 
 @pytest.mark.usefixtures("a_member_saves")
@@ -726,6 +727,7 @@ def test_a_rollback_does_not_widen_a_team_connector_for_an_editor(client: TestCl
 
 @pytest.mark.usefixtures("an_admin_saves")
 def test_a_conversion_is_checked_against_the_tools_the_agent_has_now(client: TestClient, graph: InMemoryGraph) -> None:
+    graph.add_node(USERS_COLL, {"_key": "k-svc", "userId": "u-svc", "orgId": "org-1", "kind": "service", "isActive": True})
     agent = _agent(graph, "plain", "drive-team", {})
     _meanwhile(graph, lambda: _with_tools(graph, agent))
     body = {"isServiceAccount": True, "serviceAccountUserId": "u-svc"}
