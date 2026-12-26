@@ -17,6 +17,7 @@ from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
     DRIVE_ID,
     PAGES,
     RECORD_GROUPS,
+    RECORDS,
     SITE_ID,
     api,
     connector,
@@ -62,7 +63,7 @@ def folder_item(etag: str = "fe1") -> dict:
 
 
 def serve(api, kind: str = "", *, changed: bool = False) -> None:  # noqa: F811
-    """The tenant with the folder in it; ``kind``'s item has a new eTag when ``changed``."""
+    """The sites with a folder in the library; ``kind``'s item has a new eTag when ``changed``."""
     file = file_item("i1", "plan.pdf", etag="e2" if changed and kind == "file" else "e1")
     folder = folder_item("fe2" if changed and kind == "folder" else "fe1")
     pages = [site_page("pg1", "Home", etag="pe-new") if changed and kind == "page" else site_page("pg1", "Home"),
@@ -75,7 +76,7 @@ def serve(api, kind: str = "", *, changed: bool = False) -> None:  # noqa: F811
 
 
 @pytest.fixture
-async def synced(connector, api, db) -> SharePointConnector:  # noqa: F811
+async def synced(connector, api, db, monkeypatch: pytest.MonkeyPatch) -> SharePointConnector:  # noqa: F811
     serve_eng_and_ops(api)
     serve(api)
     await connector.run_sync()
@@ -88,6 +89,17 @@ async def synced(connector, api, db) -> SharePointConnector:  # noqa: F811
     )
     db.inherit_edges["li1"] = True
     assert all(db.inherit_edges[external_id] is True for external_id in IDS.values())
+
+    group_edges = db.edge_store.get_edges_from_node
+
+    async def edges(node: str, collection: str, **kwargs: object) -> list:
+        """The inherit edge a record was last written with, which the connector reads back to keep it."""
+        for external_id, record in db.records.items():
+            if node == f"{RECORDS}/{record.id}" and collection == "inheritPermissions":
+                return [{"_from": node}] if db.inherit_edges[external_id] else []
+        return await group_edges(node, collection, **kwargs)
+
+    monkeypatch.setattr(db.edge_store, "get_edges_from_node", edges)
     return connector
 
 

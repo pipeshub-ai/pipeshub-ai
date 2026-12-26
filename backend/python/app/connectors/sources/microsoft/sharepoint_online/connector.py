@@ -872,7 +872,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._unread_page_sites: set[str] = set()
         self._read_libraries: set[str] = set()
         self._read_pages: set[str] = set()
-        # Records whose permissions the reindex under way read.
+        # The record a reindex is at, once it has read its permissions.
         self._reindex_access_read: set[str] = set()
         # Stored records a complete listing left out and Graph could not read this run: kept, not confirmed.
         self._unconfirmed_records = 0
@@ -5436,7 +5436,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         Past the freshness bound a record whose permissions this did not read loses its access, whatever stopped the
         read (an item not reached, not placed, not mapped, an error). Decided here, once for every kind of record, so
         no early return below keeps grants nothing confirmed."""
-        self._reindex_access_read.discard(record.id)
+        self._reindex_access_read.clear()
         found = await self._fetch_updated_record(record, users, within=within, read=read)
         if not self._permissions_stale or record.id in self._reindex_access_read or not record.external_record_id:
             return found
