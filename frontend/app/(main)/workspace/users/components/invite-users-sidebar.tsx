@@ -390,7 +390,8 @@ export function InviteUsersSidebar({
             variant: 'warning',
             title: t('workspace.users.invite.noSeatsTitle'),
             description: [
-              refused.length > 0 && t('workspace.users.invite.noSeatsDescription'),
+              refused.length > 0 &&
+                (result.refusedReason ?? t('workspace.users.invite.noSeatsDescription')),
               notRestored.length > 0 &&
                 t('workspace.users.invite.notRestoredDescription', { emails: notRestored.join(', ') }),
             ]

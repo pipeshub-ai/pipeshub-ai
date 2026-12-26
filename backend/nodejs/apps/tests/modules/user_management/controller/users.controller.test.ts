@@ -2176,16 +2176,12 @@ describe('UserController', () => {
       expect(mockUser.save.calledOnce).to.be.true;
       expect(res.json.calledOnce).to.be.true;
       expect(activityInsert.calledOnce).to.be.true;
-      // every live account at the address is signed out, whichever organisation it is in
+      // only this organisation's account is signed out: an admin here has no say over a session elsewhere
       const written = activityInsert.firstCall.args[0];
-      expect(written).to.have.length(2);
-      expect(written.map((row: { userId: string }) => String(row.userId))).to.deep.equal([
-        targetId,
-        otherUserId,
-      ]);
+      expect(written.map((row: { userId: string }) => String(row.userId))).to.deep.equal([targetId]);
       expect(written[0].activityType).to.equal(userActivitiesType.ROLE_CHANGED);
       expect(emitForceLogout.calledWith(targetId, 'role_changed')).to.be.true;
-      expect(emitForceLogout.calledWith(otherUserId, 'role_changed')).to.be.true;
+      expect(emitForceLogout.calledOnce).to.be.true;
     });
 
     // A token is refused admin at the route; taking it away shows only here, once the
@@ -5548,6 +5544,7 @@ describe('UserController', () => {
     });
 
     it('should not promote users to admin when inviteRole is member', async () => {
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
       // A re-invite records the restore before bringing the account back.
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const deletedId = new mongoose.Types.ObjectId();
@@ -8549,8 +8546,34 @@ describe('UserController', () => {
       expect(next.called).to.be.false;
     });
 
+    for (const [way, invite] of [
+      ['a list', () => { req.body = { emails: ['old@test.com', 'new@test.com'] }; return controller.addManyUsers(req, res, next); }],
+      ['an upload', () => { req.body = { fileBuffer: { buffer: Buffer.from('Email\nold@test.com\nnew@test.com\n') } }; return controller.addManyUsersFromFile(req, res, next); }],
+    ] as const) it(`a member's invite (${way}) leaves a removed person out before anything of theirs ends`, async () => {
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+      const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
+      sinon.stub(Users, 'find').resolves([old] as any);
+      sinon.stub(Users, 'create').resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
+      sinon.stub(UserGroups, 'updateMany').resolves();
+      sinon.stub(UserGroups, 'updateOne').resolves();
+      const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
+      const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
+      const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
+      mockMailService.sendMail.resolves({ statusCode: 200 });
+
+      await invite();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      expect(mockMailService.sendMail.args.map(([mail]: any[]) => mail.usersMails[0])).to.deep.equal(['new@test.com']);
+      const answer = way === 'a list' ? res.json.firstCall.args[0] : mockNotificationProducer.publishEvent.lastCall.args[0].payload.payload;
+      expect(answer).to.deep.include({ refused: ['old@test.com'], notRestored: [] });
+      expect([ProjectFileAccessService.endForRestore, leave, tokenRepo.revokeAllForUser, clear, restore].map((stub) => (stub as sinon.SinonStub).called)).to.deep.equal([false, false, false, false, false]);
+    });
+
     it('names who could not be brought back, and invites the others', async () => {
       req.body = { fileBuffer: { buffer: Buffer.from('Email\nold@test.com\nnew@test.com\n') } };
+      stubActorAsOrgAdmin();
       const old = { _id: 'du1', orgId: req.user.orgId, email: 'old@test.com', isDeleted: true, role: 'member', deletedBy: 'admin-1' };
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
       sinon.stub(Users, 'find').resolves([old] as any);
