@@ -106,6 +106,12 @@ def _tool(rows: list[dict], **state_values: object) -> tuple[KnowledgeGraph, Asy
     return KnowledgeGraph(state=state), graph
 
 
+def _leave_cursors_unsigned(tool: KnowledgeGraph) -> None:
+    """The listing service hands out no cursors when it is given no settings to sign them with. Settings that hold no
+    signing secret are a server fault instead, and the listing fails."""
+    tool.state["config_service"] = None
+
+
 def _cap(text: str, limit: int) -> str:
     """``text`` as the loop's cap leaves a navigate result."""
     return cap_result(ToolMessage(content=text, tool_call_id="c"), limit, NAVIGATE_TOOL_NAME).content
@@ -853,6 +859,10 @@ async def test_a_page_leaves_room_for_a_cursor_that_carries_a_long_filter(cap: i
 
 async def test_a_related_item_there_was_no_room_for_is_neither_cited_nor_named() -> None:
     tool, graph = _tool([_stored_row(0, 1)])
+    # A record is cited by its page's address, so without the installation's own address no row carries a Citation ID.
+    tool.state["config_service"].get_config = AsyncMock(
+        return_value={"scopedJwtSecret": "test-secret", "frontend": {"publicEndpoint": "https://app.example"}},
+    )
     view = _view([_node_row(0)], 0, 50, 1, related=[_node_row(900 + i, name="n" * 80, url=300) for i in range(10)])
     view.cursor_after = lambda _row_id: "c" * 200
     asked = {row.id for row in (*view.rows, *view.related)}
@@ -915,7 +925,7 @@ async def test_a_listing_fitted_to_the_wrap_up_turn_advises_no_call() -> None:
 
 async def test_a_listing_without_cursors_is_said_to_need_a_smaller_limit() -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
-    tool.state["config_service"].get_config = AsyncMock(return_value={})
+    _leave_cursors_unsigned(tool)
     _, text = await tool.navigate(node_id="space-1", limit=200)
     assert not _CURSOR.search(text) and NO_CURSOR_NOTE in text
 
@@ -926,7 +936,7 @@ async def test_a_listing_without_cursors_is_said_to_need_a_smaller_limit() -> No
 
 async def test_the_shortest_page_without_cursors_is_not_told_to_take_a_smaller_limit() -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
-    tool.state["config_service"].get_config = AsyncMock(return_value={})
+    _leave_cursors_unsigned(tool)
     _, text = await tool.navigate(node_id="space-1", limit=10)
     assert len(_ROW_ID.findall(text)) == 50 and NO_SHORTER_PAGE_NOTE in text and "smaller limit" not in text
 
@@ -941,7 +951,7 @@ async def test_the_shortest_page_without_cursors_is_not_told_to_take_a_smaller_l
 async def test_no_room_left_is_not_taken_for_room_unknown(room: int, signed: bool) -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
     if not signed:
-        tool.state["config_service"].get_config = AsyncMock(return_value={})
+        _leave_cursors_unsigned(tool)
     with result_batch(1, 32_000, call_tokens=100):
         assert running_result_cap(None) == batch_result_cap(1, 32_000)
         note_result_room(room)

@@ -5,7 +5,7 @@ name: permission-conformance
 #
 #   oracle     scenarios, round-trip, deltas and coverage matrix; no services, every pull request.
 #   graph      the oracle against the real graph check, and the Knowledge Hub listing and its counts, on Neo4j and ArangoDB (corpus + 50 generated worlds), plus
-#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7 and 10-13 run Neo4j on
+#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7, 10-13 and 15 run Neo4j on
 #              the default browse (split); shards 8, 9 and 14 run the Knowledge Hub conformance again with Neo4j on the legacy browse
 #              (KH_BROWSE_MODE=legacy, the opt-out).
 #   kh-browse-cost  what a Knowledge Hub browse costs on Neo4j, as Compose ships it: statements, batch-check ids and db hits per request
@@ -137,7 +137,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -190,6 +190,7 @@ jobs:
               --ignore=tests/permissions/test_conformance_graph.py
               --ignore=tests/permissions/test_explain.py
               --ignore=tests/permissions/test_pinned_scope.py
+              --ignore=tests/permissions/test_pinned_scope_walk_plans.py
             pytest_args: -p no:logging --timeout=3000
             allow: test_generation_paths::test_an_edge_another_transaction_removed_and_this_write_put_back_moves_the_generation[arango]
           # The Knowledge Hub conformance again with Neo4j browsing by the legacy browse (KH_BROWSE_MODE=legacy, the opt-out from the default
@@ -240,6 +241,12 @@ jobs:
             tests: >-
               tests/permissions/test_explain.py
               tests/permissions/test_pinned_scope.py
+            pytest_args: -p no:logging --timeout=3000
+          # the pinned read on the Neo4j walk's other plans (5 corpus passes on Neo4j, about 12 minutes): in shard 13 it took that shard past
+          # half of its limit
+          - shard: 15
+            suite: tests.permissions
+            tests: tests/permissions/test_pinned_scope_walk_plans.py
             pytest_args: -p no:logging --timeout=3000
     services:
       neo4j:

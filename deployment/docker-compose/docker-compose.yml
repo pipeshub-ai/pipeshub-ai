@@ -547,8 +547,8 @@ services:
       - PDF_RECORD_PROCESSING_TIMEOUT=${PDF_RECORD_PROCESSING_TIMEOUT:-}
       # Hand-backs per record revision of a parse cut by the parsing service stopping. Empty keeps the default (3).
       - PARSE_DRAIN_REQUEUE_LIMIT=${PARSE_DRAIN_REQUEUE_LIMIT:-}
-      # The paid-result cache: stores nothing unless PAID_CACHE_WRITE is true (off by default for the release that
-      # ships it); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
+      # The paid-result cache: PAID_CACHE_WRITE=off keeps it from storing results (set it while services of 1.3.0
+      # or earlier still run); the delayed re-purge hops are published only when PAID_RESULT_REPURGE_CHAIN is true. Empty keeps defaults.
       - PAID_CACHE=${PAID_CACHE:-}
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
