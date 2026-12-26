@@ -1,5 +1,6 @@
 import { Etcd3 } from 'etcd3';
 import { etcdCredentials, type EtcdTlsFiles } from '../etcd-tls';
+import { withCause } from '../../errors/base.error';
 import { Logger } from '../../services/logger.service';
 import { getRedisProvider } from '../../services/redis/connectionProviderFactory';
 import { redisConnectionConfigFromHostPort } from '../../services/redis/connectionConfig';
@@ -100,9 +101,11 @@ export class KVStoreMigrationService {
       return value === 'true';
     } catch (error) {
       this.logger.error('Failed to check migration flag', { error });
-      throw new Error(
-        `Could not read the etcd copy flag in Redis, so nothing was copied: ${(error as Error).message}`,
-        { cause: error },
+      throw withCause(
+        new Error(
+          `Could not read the etcd copy flag in Redis, so nothing was copied: ${(error as Error).message}`,
+        ),
+        error,
       );
     } finally {
       // a client that failed to read may fail to close too, and that error must not replace the first
