@@ -569,6 +569,17 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _field_line(line: str) -> str:
+    return " ".join(line.splitlines())
+
+
+def _context_block(base: str, *added: str) -> str:
+    """`base`, a block already built, then each of `added` kept on one line. A `to_llm_context()` block is read
+    line by line (by the model, the listing and the MCP server), so a value's own line breaks must not start a
+    header line, a row or a heading."""
+    return "\n".join([base, *map(_field_line, added)])
+
+
 class Record(StampedOnce):
     # Core record properties
     id: str = Field(description="Unique identifier for the record", default_factory=new_time_ordered_id)
@@ -853,6 +864,7 @@ class Record(StampedOnce):
             elif self.semantic_metadata.summary:
                 lines.append(f"Summary: {self.semantic_metadata.summary}")
 
+        lines = [_field_line(line) for line in lines]
         return "\n".join(lines)
 
     def to_llm_linked_context(self, frontend_url: str | None = None) -> str:
@@ -1134,7 +1146,7 @@ class FileRecord(Record):
             lines.append("File Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1299,7 +1311,7 @@ class MessageRecord(Record):
         if specific_lines:
             lines.append("Message Details:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict[str, Any]:
         return {
@@ -1430,7 +1442,7 @@ class MailRecord(Record):
             lines.append("Email Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1618,7 +1630,7 @@ class LinkRecord(Record):
             lines.append("Link Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1721,7 +1733,7 @@ class CommentRecord(Record):
             lines.append("Comment Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1938,7 +1950,7 @@ class TicketRecord(Record):
             lines.append("Ticket Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def _source_status_suffix(self, status_val: str) -> str:
         """`` (Jira: Backlog)`` when the source's own status name says more.
@@ -2215,7 +2227,7 @@ class ProjectRecord(Record):
             lines.append(f"{_PROJECT_KIND_LABELS.get(self.record_type, 'Project')} Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -2430,7 +2442,7 @@ class ProductRecord(Record):
         if specific_lines:
             lines.append("Product Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
 
 class DealRecord(Record):
@@ -2458,34 +2470,41 @@ class DealRecord(Record):
         )
 
     @staticmethod
-    async def fetch_sold_in_edges_with_products_to_deal(graph_provider: Any, record_id: str) -> list[dict[str, Any]]:
-        """Load soldIn edges to this deal and resolve each edge's _from product document."""
+    async def fetch_sold_in_edges_with_products_to_deal(
+        graph_provider: Any,  # noqa: ANN401
+        record_id: str,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]],
+    ) -> list[dict[str, Any]]:
+        """Load the soldIn edges to this deal whose product ``readable_ids`` keeps, each with its product document.
+
+        All products are asked for at once, before any of their documents is read."""
         node_id = f"{CollectionNames.RECORDS.value}/{record_id}"
         sold_in_edges = await graph_provider.get_edges_to_node(
             node_id=node_id,
             edge_collection=CollectionNames.SOLD_IN.value,
         )
 
-        relations: list[dict[str, Any]] = []
+        products: list[tuple[dict[str, Any], str]] = []
         for edge in sold_in_edges:
-            from_ref = edge.get("_from")
-            if not from_ref:
-                from_collection = edge.get("from_collection")
-                from_id = edge.get("from_id")
-                if from_collection and from_id:
-                    from_ref = f"{from_collection}/{from_id}"
+            from_ref = edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id') or ''}"
+            from_collection, _, from_key = from_ref.partition("/")
+            if from_collection == CollectionNames.RECORDS.value and from_key:
+                products.append((edge, from_key))
+        if not products:
+            return []
+        readable = await readable_ids({key for _, key in products})
 
-            product_doc = None
-            if from_ref and "/" in from_ref:
-                from_collection, from_key = from_ref.split("/", 1)
-                if from_collection == CollectionNames.RECORDS.value and from_key:
-                    try:
-                        product_doc = await graph_provider.get_document(
-                            document_key=from_key,
-                            collection=CollectionNames.RECORDS.value,
-                        )
-                    except (ValueError, TypeError, AttributeError):
-                        product_doc = None
+        relations: list[dict[str, Any]] = []
+        for edge, from_key in products:
+            if from_key not in readable:
+                continue
+            try:
+                product_doc = await graph_provider.get_document(
+                    document_key=from_key,
+                    collection=CollectionNames.RECORDS.value,
+                )
+            except (ValueError, TypeError, AttributeError):
+                product_doc = None
             relations.append({"edge": edge, "product": product_doc})
 
         return relations
@@ -2519,11 +2538,9 @@ class DealRecord(Record):
 
     def _sold_in_edges_products_to_llm_lines(self, relations: list[dict[str, Any]]) -> list[str]:
         """Format soldIn edge + product data for LLM context.
-        Each individual line item is emitted as its own numbered instance."""
-        lines: list[str] = ["Products in this deal:"]
-        if not relations:
-            lines.append("* No products in this deal.")
-            return lines
+        Each individual line item is emitted as its own numbered instance.
+        Without a line item there is no section, whatever the reason."""
+        lines: list[str] = []
 
         counter = 1
         for relation in relations:
@@ -2571,7 +2588,7 @@ class DealRecord(Record):
                 lines.append(f"* [{counter}] " + ("; ".join(parts) if parts else "(no attributes)"))
                 counter += 1
 
-        return lines
+        return ["Products in this deal:", *lines] if lines else []
 
     def to_llm_context(
         self,
@@ -2611,18 +2628,23 @@ class DealRecord(Record):
             lines.append("Deal Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     async def to_llm_context_with_graph(
         self,
         frontend_url: str | None = None,
         graph_provider: Any = None,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]] | None = None,
     ) -> str:
         """
         Returns full deal LLM context including graph-edge data (sales deal
         relationships and sold-in product links).  Callers that have a
         graph_provider should use this method; callers without one can fall
         back to the synchronous to_llm_context().
+
+        ``readable_ids`` gives, of a set of record ids, those the reader can
+        open: only these products are listed. Without it, or when it fails,
+        no product is.
         """
         base_context = self.to_llm_context(frontend_url=frontend_url)
         if not graph_provider:
@@ -2637,14 +2659,16 @@ class DealRecord(Record):
         except (ValueError, TypeError, AttributeError):
             pass
 
-        try:
-            sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(graph_provider, self.id)
-            if sold_in_relations is not None:
+        if readable_ids is not None:
+            try:
+                sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(
+                    graph_provider, self.id, readable_ids,
+                )
                 lines.extend(self._sold_in_edges_products_to_llm_lines(sold_in_relations))
-        except (ValueError, TypeError, AttributeError):
-            pass
+            except Exception as exc:  # the deal is still read, without its products
+                _logger.warning("Products of deal %s left out: %s", self.id, type(exc).__name__)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -3311,7 +3335,7 @@ class PullRequestRecord(Record):
             lines.append("Pull Request Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -3805,7 +3829,7 @@ class CodeFileRecord(Record):
         )
         if not self.file_path:
             return base
-        return f"{base}\nPath: {one_line(self.file_path)}"
+        return _context_block(base, f"Path: {one_line(self.file_path)}")
 
     def to_kafka_record(self) -> dict:
         return {
@@ -4421,7 +4445,7 @@ class MeetingRecord(Record):
         if specific_lines:
             lines.append("Meeting Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {

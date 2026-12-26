@@ -1109,25 +1109,31 @@ class SourceAccountGraph:
         # not added to _known here: the transaction may still roll back, and principal() then has to read the store again
         await self.relink(tx_store, sorted(addresses))
 
-    async def relink(self, tx_store: "TransactionStore", addresses: list[str]) -> None:
+    async def relink(self, tx_store: "TransactionStore", addresses: list[str], user_key: str | None = None) -> None:
         """Link each address's PipesHub user to the one live account of this connector with that address, and to nothing
         when there is none or several, or when the user is deactivated; every other directory link of that user in this connector
-        goes. The store makes the choice under locks (``set_directory_link``), so a sync and a user event cannot race it."""
+        goes. The store makes the choice under locks (``set_directory_link``), so a sync and a user event cannot race it. ``user_key``:
+        the user of the one address given, when the caller knows it. Looked up by address, a new account could be taken for the removed
+        one that still holds the address until its own event arrives."""
         if not addresses:
             return
         accounts = [a for a in await tx_store.get_nodes_by_field_in(ACCOUNTS, "email", addresses, raise_on_error=True)
                     # the id is derived from (org, connector, source id), so a match is this connector's account in this org
                     if (a.get("_key") or a.get("id")) == self.node_id(a.get("sourceUserId")) and a.get("state") != "withdrawn"]
-        users = await tx_store.get_users_by_emails(addresses, raise_on_error=True, org_id=self.org_id)
+        if user_key:
+            [address] = addresses
+            keys = {address: user_key}
+        else:
+            users = await tx_store.get_users_by_emails(addresses, raise_on_error=True, org_id=self.org_id)
+            keys = {address: user.id for address, user in users.items() if user is not None}
         for address in addresses:
-            user = users.get(address)
-            if user is None:
+            if address not in keys:
                 continue
             if sum(a.get("email") == address for a in accounts) > 1:
                 self.logger.warning(
                     "Connector %s lists several accounts with one address; their PipesHub user is linked to none of them", self.connector_id,
                 )
-            await tx_store.set_directory_link(user.id, self.connector_id, address, self.org_id)
+            await tx_store.set_directory_link(keys[address], self.connector_id, address, self.org_id)
 
     async def withdraw(self, tx_store: "TransactionStore", users: list["AppUser"]) -> None:
         """Mark the stored accounts of ``users`` withdrawn (kept: they hold the grants, and the addresses they had), then

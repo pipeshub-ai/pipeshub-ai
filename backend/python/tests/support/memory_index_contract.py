@@ -68,6 +68,21 @@ class StubEmbedder:
         return out
 
 
+class StubSparse:
+    """BM25's shape without its model: one dimension per lower-cased word, weight 1, the same for a part and a query."""
+
+    @staticmethod
+    def _vector(text: str) -> SparseVector:
+        words = sorted({int.from_bytes(hashlib.sha256(w.encode()).digest()[:3], "big") for w in text.lower().split()})
+        return SparseVector(indices=words, values=[1.0] * len(words))
+
+    async def embed_documents(self, texts: list[str]) -> list[SparseVector]:
+        return [self._vector(t) for t in texts]
+
+    async def embed_query(self, text: str) -> SparseVector:
+        return self._vector(text)
+
+
 class _Prefixed(SingleCollectionStrategy):
     """The default strategy under names of this run's own."""
 
@@ -139,11 +154,13 @@ class World:
         self.index = MemoryIndex(service, self.registry, self.epochs, self.watermarks)
         self.authority = InMemoryMemoryAuthority()
         self.embedder = StubEmbedder()
+        # A store that ranks the lexical leg by sparse vectors gets them written, as the worker's host writes BM25's.
+        self.sparse = StubSparse() if self.index.keeps_sparse else None
         self.clock = [1_000_000.0]
 
     def projector(self, cls: type[MemoryProjector] = MemoryProjector, period: float = 3600.0) -> MemoryProjector:
         return cls(self.index, self.authority, self.embedder, self.watermarks, logger,
-                   period_seconds=period, clock=lambda: self.clock[0])
+                   period_seconds=period, clock=lambda: self.clock[0], sparse=self.sparse)
 
     def item(self, partition: PartitionKey, n: int, version: str = "v1", **kw: object) -> MemoryItem:
         line = str(kw.pop("canonical_line", f"line {n} {version}"))
@@ -1156,7 +1173,8 @@ class MemorySearchContract:
     async def _search(self, world: World, query: str, *, partition: PartitionKey = PERSON, seq: int | None = None, **kw: object):  # noqa: ANN202
         head = world.authority.head(world.org, partition) if seq is None else seq
         with for_org(world.org, job="test"):
-            return await MemorySearch(world.index, world.embedder, logger).search(world.org, partition, query, authority_seq=head, **kw)  # type: ignore[arg-type]
+            return await MemorySearch(world.index, world.embedder, logger, world.sparse).search(  # type: ignore[arg-type]
+                world.org, partition, query, authority_seq=head, **kw)  # type: ignore[arg-type]
 
     async def test_v14_the_range_filter_is_closed_open_on_the_said_time(self, world: World) -> None:
         await self._days(world, 0, 1, 2, 3)
@@ -1180,6 +1198,48 @@ class MemorySearchContract:
         assert ids[0] == "item-2" and sorted(ids) == ["item-1", "item-2", "item-3"]
         first = answer.items[0].hit
         assert (first.span, first.text, first.said_at_ms) == ((5, 21), "2 about topic 14", SAID_AT_MS + 1 * DAY_MS)
+
+    async def test_b1_a_word_only_one_part_holds_ranks_it_first_by_the_lexical_leg(self, world: World) -> None:
+        """BM25 over the stored words (sparse vectors on Qdrant and pgvector, the text on OpenSearch and Redis): the stub
+        embedder's dense order knows nothing of words, so only the lexical leg can put the part that says it first."""
+        await self._days(world, 0, 1, 2)
+        world.authority.put(world.org, world.item(PERSON, 4, canonical_line="the zebra crossing near the office",
+                                                  said_at_ms=SAID_AT_MS + 3 * DAY_MS, spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        answer = await self._search(world, "zebra", limit=4)
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ()
+        assert answer.items[0].hit.part_id == "item-4"
+
+    async def test_b1_a_search_for_the_person_s_own_words_never_returns_an_answer(self, world: World) -> None:
+        """The packet searches for the person's words only: answers, however near, never take its places."""
+        world.authority.put(world.org, world.item(PERSON, 1, canonical_line="the zebra crossing near the office",
+                                                  speaker="assistant", spans=()))
+        world.authority.put(world.org, world.item(PERSON, 2, canonical_line="a zebra in my notes", speaker="user", spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        both = await self._search(world, "the zebra crossing near the office", limit=4)
+        assert sorted(f.hit.part_id for f in both.items) == ["item-1", "item-2"]
+        mine = await self._search(world, "the zebra crossing near the office", limit=4, speakers=("user",))
+        assert mine.outcome is SearchOutcome.RESULTS and [f.hit.part_id for f in mine.items] == ["item-2"]
+
+    async def test_b1_a_query_that_cannot_be_embedded_is_answered_by_the_lexical_leg_and_says_so(self, world: World) -> None:
+        await self._days(world, 0)
+        world.authority.put(world.org, world.item(PERSON, 2, canonical_line="the zebra crossing near the office",
+                                                  said_at_ms=SAID_AT_MS + DAY_MS, spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+
+        async def down() -> None:
+            raise _Crash("embedder down")
+
+        world.embedder.before_embed = down
+        answer = await self._search(world, "zebra", limit=4)
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ("dense_unavailable",)
+        assert [f.hit.part_id for f in answer.items] == ["item-2"]
 
     async def test_v14_a_time_filter_puts_its_period_first_and_never_empties_a_result(self, world: World) -> None:
         await self._days(world, 0, 10, 20, 30)
