@@ -63,6 +63,24 @@ async def test_an_event_without_a_licence_is_not_checked_and_not_fenced(service)
     assert stub.spawn.await_count == 1
 
 
+async def test_a_finished_runs_follow_up_is_fenced_by_the_row_with_no_licence_to_redeem(service) -> None:
+    """``rowFence``: a run alive on the row, which this process's coordinator cannot see, keeps the request; nothing is spawned beside it."""
+    now = rc.coordination_now_ms()
+    live = {"_key": "c1", "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 60_000, "updatedAtTimestamp": now - 5_000}
+    for doc, spawned in ((live, 0), ({"_key": "c1", "status": "IDLE"}, 1)):
+        service.graph_provider.get_document = AsyncMock(return_value=doc)
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+        redeem = AsyncMock()
+        with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", redeem), \
+                patch.object(service, "_ensure_connector", AsyncMock(return_value=MagicMock())):
+            stub.spawn.side_effect = lambda lease, coro: (coro.close(), setattr(lease, "task", MagicMock()))[1]
+            assert await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "rowFence": "tok"}) is True
+        redeem.assert_not_called()
+        assert stub.spawn.await_count == spawned
+        [write] = service.graph_provider.update_node_fields_if_match.await_args_list[:1]
+        assert ("pendingResync" in write.args[2]) is (spawned == 0) and (write.args[2].get("bootResumeToken") == "tok") is (spawned == 1)
+
+
 async def _licensed(service, doc, payload_extra=None, *, update=None):
     calls: list[str] = []
     service.graph_provider.get_document = AsyncMock(return_value=doc)

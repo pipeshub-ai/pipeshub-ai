@@ -585,3 +585,14 @@ async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_
         assert await begin_licence(PROVIDER, KEY, "tok-2", "SYNCING") is True
     finally:
         await PROVIDER.delete_nodes_and_edges([KEY], APPS)
+
+
+async def test_who_owns_pending_resync(graph) -> None:
+    from tests.support.pending_resync_contract import check_pending_resync_ownership
+
+    provider, run = graph
+    key = f"{run}-pending-resync"
+    try:
+        await check_pending_resync_ownership(provider, key, _app_doc(key))
+    finally:
+        await provider.delete_nodes_and_edges([key], APPS)

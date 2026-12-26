@@ -345,13 +345,28 @@ _FENCED_START: dict[str, tuple[str, int]] = {}
 async def owe_catch_up_on_live_run(graph_provider: Any, connector_id: str, doc: dict[str, Any]) -> bool:  # noqa: ANN401
     """Record, on the row, the catch-up a live run owes: ``pendingResync``, as a compare-and-set on the run the row shows (its status and
     its start), so the flag can never land on a row whose run ended or was replaced in the meantime. The run's finish hands the flag back
-    (``sync_runner._reissue_pending_resync``); a run that dies leaves it for the stale repair and the next boot. True when written."""
+    (``sync_runner._reissue_pending_resync``); a run that dies leaves it for the stale repair and the next boot.
+
+    A run a person asked to stop owes nothing: the flag would start again what they just stopped. The stop mark is part of the
+    compare-and-set, so a stop that lands after ``doc`` was read refuses the write (``sync_runner.record_stop``).
+
+    True when nothing is left to record (written, or stopped); False when the row moved: read it again."""
     from app.config.constants.arangodb import CollectionNames
     from app.connectors.core.constants import ConnectorStateKeys
+    from app.connectors.core.sync.sync_runner import (
+        SYNC_STOP_REQUESTED_FOR,
+        stop_was_requested,
+    )
 
+    if stop_was_requested(doc):
+        return True
     return bool(await graph_provider.update_node_fields_if_match(
         connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
-        {"status": doc.get("status"), ConnectorStateKeys.LAST_SYNC_STARTED_AT: doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)},
+        {
+            "status": doc.get("status"),
+            ConnectorStateKeys.LAST_SYNC_STARTED_AT: doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT),
+            SYNC_STOP_REQUESTED_FOR: doc.get(SYNC_STOP_REQUESTED_FOR),
+        },
     ))
 
 
@@ -369,13 +384,15 @@ async def begin_licence(
     be read or written: redeliver. No pod clock is compared.
 
     The redeem is idempotent for the current token, so a redelivery always reaches this check; the row, not the store's marker,
-    says whether the licence was used."""
+    says whether the licence was used.
+
+    A follow-up a finished run re-issues comes here too, with a token of its own (``SyncSpec.row_fence``) that no claim store knows:
+    another run may have started where the consumer's process cannot see it, and the same row fence keeps the two apart."""
     from app.config.constants.arangodb import CollectionNames
     from app.connectors.core.base.data_processor.link_catchup import carried_stamp
     from app.connectors.core.constants import ConnectorStateKeys
     from app.connectors.core.sync.sync_runner import sync_progress_is_stale
 
-    start_key = ConnectorStateKeys.LAST_SYNC_STARTED_AT
     try:
         for _ in range(_BEGIN_ATTEMPTS):
             doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
@@ -385,8 +402,9 @@ async def begin_licence(
             if current == token:
                 return False
             now = coordination_now_ms()
+            clock = heartbeat_fields()[HB_CLOCK]  # a follow-up's fence can run before (or without) a claim store
             if doc.get("status") in _STATUS_RUNNING:
-                judged = over_run is not None and (int(doc.get(start_key) or 0), int(doc.get("updatedAtTimestamp") or 0)) == tuple(over_run)
+                judged = over_run is not None and (int(doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0), int(doc.get("updatedAtTimestamp") or 0)) == tuple(over_run)
                 if not judged and not sync_progress_is_stale(doc, now):
                     if await owe_catch_up_on_live_run(graph_provider, connector_id, doc):
                         return LIVE_RUN
@@ -395,11 +413,11 @@ async def begin_licence(
                 connector_id,
                 CollectionNames.APPS.value,
                 {
-                    "status": status, start_key: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
-                    START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
-                    HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None, **carried_stamp(doc, now),
+                    "status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
+                    START_CLOCK: clock, START_AT_STORE: None, START_AT_STORE_FOR: None,
+                    HB_CLOCK: clock, HB_SEEN_VALUE: None, HB_SEEN_AT: None, **carried_stamp(doc, now),
                 },
-                {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), start_key: doc.get(start_key), "updatedAtTimestamp": doc.get("updatedAtTimestamp")},
+                {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), ConnectorStateKeys.LAST_SYNC_STARTED_AT: doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT), "updatedAtTimestamp": doc.get("updatedAtTimestamp")},
             )
             if applied:
                 _FENCED_START[connector_id] = (token, now)
@@ -1338,6 +1356,8 @@ class ResumeJob:
     #: connector is gone); False: the row is no longer a running row (the run ended, or changed): decide again. None (a job built with
     #: no way to record it): the live run is taken as the catch-up, as a run in flight always was for a connector owed nothing more.
     owe_catch_up: Callable[[], Awaitable[bool]] | None = None
+    #: When the catch-up last could not be recorded because the graph failed (the loop's clock); None once it was decided.
+    graph_failed_at: float | None = None
 
 
 @dataclass
@@ -1535,11 +1555,13 @@ class ResumeClaim:
                 # the stale repair and the next boot).
                 try:
                     recorded = True if job.owe_catch_up is None else await job.owe_catch_up()
+                    job.graph_failed_at = None
                 except Exception as e:  # a graph that cannot be read or written now: decide again, never publish behind the live run
                     error_class.log_failure(
                         self.logger, "resume_claim.owe_catch_up_failed", e, level=logging.WARNING, include_error_text=False, connector_id=job.connector_id
                     )
                     recorded = False
+                    job.graph_failed_at = _loop_time()
                 if not recorded:
                     self._finish_in_background(holder, stamp, started=False)  # the row moved: ask again from the claim
                     settled = True
@@ -1605,7 +1627,8 @@ class ResumeClaim:
     async def wait_for_takeover(self, job: ResumeJob) -> bool:
         """Poll behind a holder that may die; resume in its place when its licence lapses with nothing started. Ends when the
         connector is done, or when the wait has run out while the store was answering. The deadline is re-based on the end of
-        an outage: a wait never runs out because the store was down."""
+        an outage: a wait never runs out because the store was down, nor because the graph was, with a live run's catch-up still
+        to record (nothing else knows of that debt: a wait that ended there would leave it to the next boot)."""
         store = self.store
         loop = asyncio.get_running_loop()
         spawned = loop.time()
@@ -1614,9 +1637,15 @@ class ResumeClaim:
             await asyncio.sleep(interval)
             if (
                 not store.tripped
-                and loop.time() >= max(spawned + store.wait_max_seconds, store.recovered_at + 2 * store.lease_seconds + 60)
+                and loop.time() >= max(
+                    spawned + store.wait_max_seconds,
+                    max(store.recovered_at, job.graph_failed_at or 0.0) + 2 * store.lease_seconds + 60,
+                )
             ):
-                self.logger.warning("Boot resume of %s: gave up waiting behind a holder; the row stays flagged", job.connector_id)
+                self.logger.warning(
+                    "Boot resume of %s: gave up waiting behind a holder; this process recorded nothing on the row, the holder or the next boot resumes it",
+                    job.connector_id,
+                )
                 return False
             try:
                 async with self._admit:

@@ -158,7 +158,7 @@ def test_the_catch_up_is_not_written_on_another_run_of_the_same_connector() -> N
 
 # --- the finish hands the flag back --------------------------------------------------------------------------------------------
 def test_the_runs_finish_re_issues_the_catch_up_recorded_on_its_row_and_clears_it() -> None:
-    from app.connectors.core.sync.sync_dispatcher import SubmitResult
+    from app.connectors.core.sync.sync_dispatcher import SubmitResult, SyncSpec
 
     row = _row(pendingResync=True, status="IDLE")
     submitted = []
@@ -175,7 +175,7 @@ def test_the_runs_finish_re_issues_the_catch_up_recorded_on_its_row_and_clears_i
 
     g = G(row)
     with patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", lambda: Disp()):
-        asyncio.run(sr._reissue_pending_resync(g, LOG, "c1", SimpleNamespace(connector_id="c1")))
+        asyncio.run(sr._reissue_pending_resync(g, LOG, "c1", SyncSpec(connector_id="c1", connector_name="s3", org_id="o")))
     assert len(submitted) == 1 and g.row["pendingResync"] is False
 
 
@@ -276,6 +276,47 @@ def test_a_job_with_no_way_to_record_the_catch_up_publishes_nothing_behind_a_liv
 
     run_virtual(go)
     assert published == []
+
+
+@pytest.mark.parametrize("outage_s", [600, 7_200])
+def test_a_waiter_outlives_a_graph_outage_and_records_the_catch_up_when_the_graph_answers(outage_s) -> None:
+    """The claim store answers all along; only the row cannot be written. Nothing else knows of the debt, so a wait that ran out during the
+    outage (1,800 s) would leave the catch-up to the next boot."""
+    seen = SimpleNamespace(calls=0, recorded_at=None, ended=None)
+
+    async def go():
+        from app.connectors_main import _row_view
+
+        pg = FakePg(0.05)
+        store = PgResumeClaimStore(LOG, pg.client(0), 3)
+        loop = asyncio.get_running_loop()
+        with patch.object(rc, "time", SimpleNamespace(time=lambda: pg.now_ms() / 1000, monotonic=loop.time)):
+            store.boot_ms = await store.open_check()
+            down_until = loop.time() + outage_s
+
+            async def read_row():
+                now = pg.now_ms()
+                return _row_view({"status": "SYNCING", "lastSyncStartedAtTimestamp": store.boot_ms - 600_000, "updatedAtTimestamp": now - 20_000,
+                                  rc.START_CLOCK: "store", rc.HB_CLOCK: "store"})
+
+            async def owe_catch_up():
+                seen.calls += 1
+                if loop.time() < down_until:
+                    raise ConnectionError("graph down")
+                seen.recorded_at = loop.time() - down_until
+                return True
+
+            async def never(*a):
+                raise AssertionError("published behind a live run")
+
+            claim = ResumeClaim(LOG, store)
+            job = ResumeJob("c1", OWED_ALWAYS, read_row, never, never, owe_catch_up)
+            assert await claim.resume_one(job) is True
+            seen.ended = await claim.spawn_waiter(job)
+            await claim.close()
+
+    run_virtual(go)
+    assert seen.ended is True and seen.recorded_at is not None and seen.recorded_at < 120, seen
 
 
 # --- a note that cannot be written is logged, at most once per connector per window ------------------------------------------------
@@ -433,16 +474,3 @@ def test_a_failure_while_recording_the_debt_is_decided_again_and_never_published
 
 
 # --- a full sync asked for after the start write's read keeps the flag that re-issues it ----------------------------------------------
-def test_the_run_restores_the_resync_flag_when_a_full_sync_was_asked_for_after_the_decision_read() -> None:
-    from unittest.mock import AsyncMock, MagicMock
-
-    reads = [{"id": "c1", "pendingResync": True}, {"id": "c1", "pendingResync": False, "pendingFullSync": True, "lastSyncStartedAtTimestamp": 1}]
-    gp = AsyncMock()
-    gp.get_document = AsyncMock(side_effect=lambda **_: reads.pop(0) if len(reads) > 1 else reads[0])
-    gp.update_node = AsyncMock()
-    gp.batch_upsert_nodes = AsyncMock()
-    connector = MagicMock()
-    connector.run_sync = AsyncMock()
-    with patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", lambda: None):
-        asyncio.run(sr.run_sync_task(connector, "c1", gp, LOG))
-    assert any(c.args[2] == {"pendingResync": True} for c in gp.update_node.await_args_list), gp.update_node.await_args_list

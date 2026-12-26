@@ -362,3 +362,10 @@ async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_
         # a run whose heartbeat is a whole stale window old is dead
         assert await PROVIDER.update_node(KEY, APPS, {"updatedAtTimestamp": now - 4 * 3600 * 1000})
         assert await begin_licence(PROVIDER, KEY, "tok-2", "SYNCING") is True
+
+
+async def test_who_owns_pending_resync(pg_provider, org, org_ctx) -> None:
+    from tests.support.pending_resync_contract import check_pending_resync_ownership
+
+    with org_ctx(org):
+        await check_pending_resync_ownership(pg_provider, "cw-pending-resync", _app_doc("cw-pending-resync"))

@@ -202,9 +202,11 @@ from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
     SYNC_STOP_REQUESTED_FOR,
+    record_stop,
     repair_stale_sync,
     run_looks_dead,
     stale_sync_after_ms,
+    stop_was_requested,
     write_app_status,
 )
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -6777,20 +6779,11 @@ async def stop_connector_sync(
     # Before any branch below: a request queued behind this run would otherwise
     # be re-issued the moment it ends, by the finalizer or a later sweep, and
     # the connector the user just stopped would start again.
+    # pendingFullSync is deliberately kept: a filter change sets it, and the
+    # sync that applies a connector's new scope is owed until one runs. The cost
+    # is that a stopped full-sync request runs as a full sync next time.
     try:
-        current = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
-        # Written only when set: main's strict Arango app schema has no such
-        # field, so writing it on every stop broke a rollback for every
-        # connector anyone had stopped. pendingFullSync is deliberately kept:
-        # a filter change sets it, and the sync that applies a connector's new
-        # scope is owed until one runs. The cost is that a stopped full-sync
-        # request runs as a full sync next time.
-        if (current or {}).get(ConnectorStateKeys.PENDING_RESYNC):
-            await graph_provider.update_node(
-                connector_id,
-                CollectionNames.APPS.value,
-                {ConnectorStateKeys.PENDING_RESYNC: False},
-            )
+        await record_stop(graph_provider, connector_id)
     except Exception as e:
         logger.warning(
             f"Could not clear pending resync flags for {connector_id} "
@@ -6888,7 +6881,11 @@ async def stop_connector_sync(
                 # Record the stop on that very run, so the later repair of it (start-up sweep or periodic check) leaves it
                 # stopped instead of owing it a resync (repair_stale_sync). A run that started since is not touched.
                 started = app_doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
-                if started is not None and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                if (
+                    started is not None
+                    and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
+                    and not stop_was_requested(app_doc)  # already marked by record_stop
+                ):
                     try:
                         await graph_provider.update_node_fields_if_match(
                             connector_id, CollectionNames.APPS.value, {SYNC_STOP_REQUESTED_FOR: started},

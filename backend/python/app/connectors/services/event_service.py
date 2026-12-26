@@ -124,7 +124,7 @@ def _stored_type(connector_doc: dict[str, Any] | None) -> str:
 
 
 def _over_run(payload: dict[str, Any]) -> tuple[int, int] | None:
-    """The running row the licence's publisher judged dead (``resumeOverRun``: its start and its last heartbeat), or None."""
+    """The running row the event's publisher judged dead (``resumeOverRun``: its start and its last heartbeat), or None."""
     raw = payload.get("resumeOverRun")
     if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
         return (raw[0], raw[1])
@@ -1100,7 +1100,7 @@ class EventService:
                 pending_full_sync = True
                 effective_full_sync = True
 
-            licence = payload.get("resumeLicence")
+            licence = payload.get("resumeLicence") or payload.get("rowFence")
             fenced_token: str | None = None
             if licence:
                 # The licence's first side effect, before the full-sync prep and before the spawn: a compare-and-set on the

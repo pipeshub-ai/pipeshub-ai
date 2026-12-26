@@ -107,7 +107,15 @@ def _drain_env(rows: list[dict], budget: int | None = None):
         state[cid].update(updates)
 
     graph.get_nodes_by_field_in = AsyncMock(side_effect=get_nodes)
+    async def update_if(cid, _collection, updates, expected):
+        await asyncio.sleep(0)
+        if any(state[cid].get(k) != v for k, v in expected.items()):
+            return False
+        state[cid].update(updates)
+        return True
+
     graph.update_node = AsyncMock(side_effect=update_node)
+    graph.update_node_fields_if_match = AsyncMock(side_effect=update_if)
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
     graph.get_org_apps = AsyncMock(return_value=[
         {"_key": r["id"], "type": "Gmail", "isActive": r.get(ConnectorStateKeys.IS_ACTIVE, True)} for r in rows])

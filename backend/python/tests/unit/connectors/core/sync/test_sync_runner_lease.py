@@ -6,6 +6,7 @@ after `await asyncio.shield(...)` silently never runs.
 """
 
 import asyncio
+import dataclasses
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -38,11 +39,8 @@ def _statuses(graph_provider: AsyncMock) -> list[str]:
 def _resync_clears(graph_provider: AsyncMock) -> int:
     """Writes that clear pendingResync: the run's start write (it clears the request the run serves) and the re-issue's clear."""
     return sum(
-        1 for c in graph_provider.update_node.await_args_list
-        if c.args[2] == {"pendingResync": False}
-    ) + sum(
-        1 for c in graph_provider.batch_upsert_nodes.await_args_list
-        if c.args[0][0].get("pendingResync") is False
+        1 for c in graph_provider.update_node_fields_if_match.await_args_list
+        if c.args[2].get("pendingResync") is False
     )
 
 
@@ -105,23 +103,34 @@ class TestStartStatusWrite:
         assert gp.batch_upsert_nodes.await_count == 3
 
     @pytest.mark.asyncio
-    async def test_a_run_whose_start_is_not_recorded_does_not_reissue_a_pending_resync(self) -> None:
-        """The re-issued run would fail the same way seconds later, for as long as the store refuses the write."""
+    async def test_a_run_whose_start_is_not_recorded_reissues_a_pending_resync_once_per_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The request is not lost, and a store that keeps refusing the write does not re-issue it seconds later, for as long as it refuses."""
+        from app.connectors.core.sync import sync_runner
         from app.connectors.core.sync.sync_dispatcher import SubmitResult, SyncSpec
 
-        gp = _graph_provider()
-        gp.batch_upsert_nodes = AsyncMock(side_effect=RuntimeError("rejected"))
-        gp.get_document = AsyncMock(return_value={"id": "c1", "pendingResync": True})
+        monkeypatch.setattr(sync_runner, "_START_FAILED_REISSUED_AT", {})
         dispatcher = AsyncMock()
         dispatcher.submit = AsyncMock(return_value=SubmitResult.ACCEPTED)
-        with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), \
-                patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", return_value=dispatcher), \
-                pytest.raises(SyncStartNotRecorded):
-            await run_sync_task(
-                _connector(), "c1", gp, logging.getLogger("t"), lease=SyncLease("c1", "tok", 1), coordinator=AsyncMock(),
-                resync_spec=SyncSpec(connector_id="c1", connector_name="g", org_id="o"),
-            )
-        dispatcher.submit.assert_not_awaited()
+
+        async def failed_start(connector_id: str) -> None:
+            gp = _graph_provider()
+            gp.batch_upsert_nodes = AsyncMock(side_effect=RuntimeError("rejected"))
+            gp.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("rejected"))
+            gp.get_document = AsyncMock(return_value={"id": connector_id, "pendingResync": True})
+            with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), \
+                    patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", return_value=dispatcher), \
+                    pytest.raises(SyncStartNotRecorded):
+                await run_sync_task(
+                    _connector(), connector_id, gp, logging.getLogger("t"), lease=SyncLease(connector_id, "tok", 1),
+                    coordinator=AsyncMock(), resync_spec=SyncSpec(connector_id=connector_id, connector_name="g", org_id="o"),
+                )
+
+        await failed_start("c1")
+        assert dispatcher.submit.await_count == 1
+        await failed_start("c1")
+        assert dispatcher.submit.await_count == 1, "inside the window: left flagged"
+        await failed_start("c2")
+        assert dispatcher.submit.await_count == 2, "the window is per connector"
 
 
 class TestReleaseOrdering:
@@ -346,7 +355,10 @@ class TestDeclinedResyncIsReissued:
         # the time this submits, nothing reports the connector as running and the
         # dispatcher has no reason to decline. The flag existed only because the
         # registry outlived the lease.
-        dispatcher.submit.assert_awaited_once_with(spec)
+        dispatcher.submit.assert_awaited_once()
+        # The row fence keeps the follow-up from starting beside a run its consumer's process cannot see.
+        [sent] = dispatcher.submit.await_args.args
+        assert sent.row_fence and dataclasses.replace(sent, row_fence=None) == spec
         # Re-issuing before the lease ends would just be declined again.
         assert order == ["end", "resubmit"]
 
@@ -513,7 +525,7 @@ class TestExternalCancelReachesTheSync:
         dispatcher.submit.assert_not_awaited()
 
     async def _cancel_with_pending(self, *, shutting_down: bool) -> MagicMock:
-        from app.connectors.core.sync.sync_dispatcher import SubmitResult
+        from app.connectors.core.sync.sync_dispatcher import SubmitResult, SyncSpec
 
         graph_provider = _graph_provider()
         graph_provider.get_document = AsyncMock(
@@ -546,7 +558,7 @@ class TestExternalCancelReachesTheSync:
                     start_status=AppStatus.SYNCING.value,
                     lease=lease,
                     coordinator=manager,
-                    resync_spec=MagicMock(),
+                    resync_spec=SyncSpec(connector_id="c1", connector_name="g", org_id="o"),
                 )
             )
             await asyncio.sleep(0.05)
