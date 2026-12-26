@@ -10,7 +10,8 @@ import {
   type StoredAnswer,
 } from '../../agent-harness/domain/started-actions';
 import { CONVERSATION_STATUS } from '../constants/constants';
-import { answersACard } from './card-answers';
+import { isAskUserQuestionAnswer, isToolApprovalAnswer } from './card-answers';
+import { asksAnew, CARD_TURN_ROWS } from './question-card-turn';
 
 const PAGE = 200;
 
@@ -65,22 +66,40 @@ const questionsSince = async (
   branch: ChatSessionDto,
   maxSeq?: number,
   tx?: Tx,
-): Promise<MessageDto[]> =>
-  (
-    await getConversationRepository().listMessages(
-      chat._id,
-      {
-        orgId: chat.orgId,
-        messageTypes: ['user_query'],
-        afterSeq: fromSeqOf(branch) - 1,
-        ...(maxSeq !== undefined && { maxSeq }),
-        limit: QUESTIONS_READ,
-      },
-      tx,
-    )
-  )
-    .map(({ dto }) => dto)
-    .filter(({ content }) => !answersACard(content));
+): Promise<MessageDto[]> => {
+  const repo = getConversationRepository();
+  const rows = await repo.listMessages(
+    chat._id,
+    {
+      orgId: chat.orgId,
+      messageTypes: ['user_query'],
+      afterSeq: fromSeqOf(branch) - 1,
+      ...(maxSeq !== undefined && { maxSeq }),
+      limit: QUESTIONS_READ,
+    },
+    tx,
+  );
+  const questions: MessageDto[] = [];
+  for (const { dto } of rows) {
+    if (isToolApprovalAnswer(dto.content)) continue;
+    if (isAskUserQuestionAnswer(dto.content)) {
+      // Text alone does not make card answers: a reader can begin a question with the same words.
+      const older = await repo.listMessages(
+        chat._id,
+        {
+          orgId: chat.orgId,
+          maxSeq: dto.seq - 1,
+          order: 'desc',
+          limit: CARD_TURN_ROWS,
+        },
+        tx,
+      );
+      if (!asksAnew(dto, older.map((row) => row.dto))) continue;
+    }
+    questions.push(dto);
+  }
+  return questions;
+};
 
 /**
  * Whether `branch` compares the turn that the row at `seq` belongs to. Once the next question is asked it is of an

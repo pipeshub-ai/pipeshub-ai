@@ -9,6 +9,7 @@ import {
 } from '../../../../src/libs/repositories/conversation';
 import { ConflictError } from '../../../../src/libs/errors/http.errors';
 import * as drain from '../../../../src/libs/repositories/drain';
+import { comparedAnswers } from '../../../../src/modules/enterprise_search/utils/compared-answers';
 import * as fork from '../../../../src/modules/enterprise_search/utils/fork-conversation';
 import * as forkArtifacts from '../../../../src/modules/enterprise_search/utils/fork-artifacts';
 import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/constants/constants';
@@ -429,6 +430,41 @@ describe('compare.controller', () => {
         expect((fork.createCompareBranch as sinon.SinonStub).called).to.equal(false);
       } finally {
         QUESTIONS = before;
+      }
+    });
+
+    describe('and the next question begins with the words of card answers', () => {
+      const CARD = { messageType: 'bot_response', tools: [{ toolName: 'ask_user_question' }] };
+      const CASES: [string, string, object, boolean][] = [
+        ['typed after an ordinary reply, it is a question of its own', 'User selections: which are allowed?', {}, false],
+        ['after a stored card, it answers the card', 'User selections: which are allowed?', CARD, true],
+        ['written as the app writes answers, it stays one', 'User selections:\n1. "Where?" → Here', {}, true],
+      ];
+      for (const [what, content, reply, counts] of CASES) {
+        it(what, async () => {
+          // Oldest first: the compared question, its reply, the next question, its reply.
+          const chat = [
+            { _id: MSG, seq: 3, messageType: 'user_query', content: 'Create it' },
+            { _id: EARLIER, seq: 4, ...answer(reply) },
+            { _id: '555555555555555555555555', seq: 5, messageType: 'user_query', content },
+          ];
+          (repo.listBranches as sinon.SinonStub).resolves([branch()]);
+          (repo.listMessages as sinon.SinonStub).callsFake(
+            async (id: string, q: { orgId: string; messageTypes?: string[]; afterSeq?: number; maxSeq?: number; order?: string }) => {
+              expect(q.orgId).to.equal(ORG);
+              if (id === BRANCH) return [{ dto: answer({ parts: ACTED }) }];
+              const rows = chat.filter(
+                (row) =>
+                  row.seq > (q.afterSeq ?? 0) &&
+                  row.seq <= (q.maxSeq ?? Infinity) &&
+                  (!q.messageTypes || q.messageTypes.includes(row.messageType)),
+              );
+              return (q.order === 'desc' ? rows.reverse() : rows).map((dto) => ({ dto }));
+            },
+          );
+          const { compared } = await comparedAnswers(parent(), 6);
+          expect(compared?.length ?? 0).to.equal(counts ? 1 : 0);
+        });
       }
     });
 
