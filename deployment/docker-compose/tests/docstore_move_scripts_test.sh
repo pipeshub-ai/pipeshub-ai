@@ -186,6 +186,7 @@ check_eq "the import password is gone from the env file afterwards" "$(import_pw
 check "the other env lines are kept" "$(cat "$ENVF")" "PG_MIGRATE_PASSWORD=$MIGRATE_PW"
 check_eq "the env file stays private" "$(mode_of "$ENVF")" 600
 check "it says how to start the app on PostgreSQL" "$OUT" "docker-compose.postgres-docstore.yml"
+check "and what to do if that start refuses the change of store" "$OUT" "do not run the move again"
 
 echo
 echo "== offline: re-running is safe =="
@@ -310,6 +311,9 @@ new_install
 STDOUT="$(PATH="$BIN:$PATH" PIPESHUB_ENV_FILE="$ENVF" EXPECT_MIGRATE_PW="$MIGRATE_PW" EXPECT_NODE_PW="$NODE_PW" \
           "$BASH_UNDER_TEST" "$ROLLBACK" 2>/dev/null)"
 check_eq "rollback (offline): stdout is only the tool's JSON lines" "$(printf '%s\n' "$STDOUT" | grep -v '^{"ok": true}$' | grep -c .)" 0
+new_install
+run_script "$ROLLBACK"
+check "rollback says what to do if the start refuses the change of store" "$OUT" "do not run the move again"
 
 echo "== online: Ctrl+C reaches the follower, and the script still says how to close the login =="
 new_install "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml"
