@@ -127,6 +127,19 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(0);
     });
 
+    it('releaseAttempt gives back one attempt and keeps the ones before it when told the count to leave', async () => {
+      const org = await fx.newOrg();
+      const uid = await acct(org);
+      await credentials.savePassword(uid, org, 'hash-value', '1.1.1.1');
+      for (let i = 0; i < 3; i++) await credentials.reserveAttempt(uid, org, MAX);
+      await credentials.releaseAttempt(uid, org, 2, 1); // stale: count is 3
+      expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(3);
+      await credentials.releaseAttempt(uid, org, 3, 2);
+      expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(2);
+      await credentials.releaseAttempt(uid, org, 2, -1); // never below zero
+      expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(0);
+    });
+
     it('incrementWrongCount counts even for a blocked credential', async () => {
       const org = await fx.newOrg();
       const uid = await acct(org);
@@ -1184,7 +1197,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.markDeleted(await fx.newOrg(), v._id)).to.equal(null);
     });
 
-    it('markDeleted stamps deletedAt and the heir; a restore clears both, except once the purge is requested', async () => {
+    it('markDeleted stamps deletedAt and the heir; a restore clears the date and keeps the rest until it is finished, except once the purge is requested', async () => {
       const org = await fx.newOrg();
       const heir = fx.newId();
       const u = await person(org);
@@ -1193,11 +1206,61 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(d!.purge).to.deep.include({ heirUserId: heir });
       const [back] = await users.restoreByEmails(org, [u.email]);
       expect(back!.deletedAt ?? undefined).to.equal(undefined);
-      expect(back!.purge ?? undefined).to.equal(undefined);
+      const { restoredAt, ...kept } = back!.purge!;
+      expect(restoredAt).to.be.a('number');
+      expect(kept).to.deep.equal({ heirUserId: heir });
+      // Only its own callers see it: what the API answers with does not carry it.
+      expect((await users.listByEmails(org, [u.email]))[0]!.purge).to.deep.equal(back!.purge);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal(back!.purge);
+      expect((await users.getForEdit(org, u._id))!.purge).to.deep.equal(back!.purge);
+      expect((await users.getLive(org, u._id))!.purge ?? undefined).to.equal(undefined);
+      expect((await users.listLiveByIds(org, [u._id])).map((x) => x.purge ?? undefined)).to.deep.equal([undefined]);
+      // Another restore's, or another organisation's, leaves it.
+      await users.setOpenRestore(org, u._id, restoredAt! + 1, null);
+      await users.setOpenRestore(await fx.newOrg(), u._id, restoredAt!, null);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal(back!.purge);
+      await users.setOpenRestore(org, u._id, restoredAt!, { restoredAt });
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal({ restoredAt });
+      await users.setOpenRestore(org, u._id, restoredAt!, null);
+      expect((await users.getAny(org, u._id))!.purge ?? undefined).to.equal(undefined);
       const again = await users.markDeleted(org, u._id);
       expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
       expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
       expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
+    });
+
+    it('a heir\'s role leaves the list of the open restore once, and only of that restore', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const [p1, p2] = [{ projectId: fx.newId(), role: 'viewer' as const }, { projectId: fx.newId(), role: 'editor' as const }];
+      await users.markDeleted(org, u._id, { heirUserId: fx.newId(), handedOverProjects: [p1.projectId, p2.projectId], heirProjectRoles: [p1, p2] });
+      expect(await users.takeHeirProjectRole(org, u._id, 1, p1.projectId), 'still removed').to.equal(false);
+      const [back] = await users.restoreByEmails(org, [u.email]);
+      const { restoredAt, ...kept } = back!.purge!;
+      const roles = async () => (await users.getAny(org, u._id))!.purge!.heirProjectRoles;
+
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt! + 1, p1.projectId), 'another restore').to.equal(false);
+      expect(await users.takeHeirProjectRole(await fx.newOrg(), u._id, restoredAt!, p1.projectId), 'another organisation').to.equal(false);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, fx.newId()), 'another project').to.equal(false);
+      expect(await roles()).to.deep.equal([p1, p2]);
+
+      const both = await Promise.all([1, 2].map(() => users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId)));
+      expect(both.filter(Boolean), 'one of two at once').to.have.length(1);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.equal({ ...kept, restoredAt, heirProjectRoles: [p2] });
+
+      await users.putBackHeirProjectRole(await fx.newOrg(), u._id, restoredAt!, p1);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt! + 1, p1);
+      expect(await roles()).to.deep.equal([p2]);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      expect(await roles()).to.deep.equal([p2, p1]);
+
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId)).to.equal(true);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p2.projectId)).to.equal(true);
+      expect(await roles()).to.deep.equal([]);
+      await users.setOpenRestore(org, u._id, restoredAt!, null);
+      await users.putBackHeirProjectRole(org, u._id, restoredAt!, p1);
+      expect(await users.takeHeirProjectRole(org, u._id, restoredAt!, p1.projectId), 'finished').to.equal(false);
     });
 
     it('markDeleted with onlyLive: of two removals, the second answers null and changes nothing', async () => {
@@ -1828,6 +1891,28 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getAny(org, x._id)).to.equal(null);
       await users.deleteById(caller._id);
       expect(await users.getAny(org, caller._id)).to.equal(null);
+    });
+
+    it('releaseRemovedAddress frees the address of a removed account and keeps the account; a live one, another address or another organisation changes nothing', async () => {
+      const org = await fx.newOrg();
+      const gone = await person(org);
+      const to = `removed+${gone._id}@removed.invalid`;
+      expect(await users.releaseRemovedAddress(org, gone._id, gone.email, to)).to.equal(null); // live
+      await users.markDeleted(org, gone._id);
+      const before = (await users.getAny(org, gone._id))!;
+      expect(await users.releaseRemovedAddress(await fx.newOrg(), gone._id, gone.email, to)).to.equal(null);
+      expect(await users.releaseRemovedAddress(org, gone._id, `${uniq('other')}@example.com`, to)).to.equal(null);
+      expect((await users.getAny(org, gone._id))!.email).to.equal(gone.email);
+
+      expect((await users.releaseRemovedAddress(org, gone._id, gone.email, to))!.email).to.equal(to);
+      const after = (await users.getAny(org, gone._id))!;
+      expect([after.email, after.isDeleted]).to.deep.equal([to, true]);
+      expect(after.deletedAt).to.deep.equal(before.deletedAt); // its purge is due when it was
+      expect(await users.listRemovedIdsByEmail(org, gone.email)).to.deep.equal([]);
+      expect(await users.releaseRemovedAddress(org, gone._id, gone.email, to)).to.equal(null); // again: nothing
+
+      const next = await users.create(org, { email: gone.email, fullName: 'Next' });
+      expect(next._id).to.not.equal(gone._id);
     });
 
     it("an org deletion's accounts: disableEnabledAccounts answers whom it disabled; setAccountsDisabled turns them back", async () => {

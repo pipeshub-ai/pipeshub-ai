@@ -97,6 +97,12 @@ def test_a_shape_change_is_seen_and_a_label_change_is_not() -> None:
     assert _d().projection_shape() == _d(label="Points", aliases=("sp",)).projection_shape()
 
 
+def test_a_change_of_claim_methods_is_a_shape_change_and_their_order_is_not() -> None:
+    both = _d(claim_methods=(ClaimMethod.CONNECTOR, ClaimMethod.EXTRACTED))
+    assert both.projection_shape() != _d(claim_methods=(ClaimMethod.CONNECTOR,)).projection_shape()
+    assert both.projection_shape() == _d(claim_methods=(ClaimMethod.EXTRACTED, ClaimMethod.CONNECTOR)).projection_shape()
+
+
 def test_rows_round_trip_and_stay_small_for_plain_fields() -> None:
     plain = _d()
     assert definition_to_row(plain) == v1.definitions_to_rows([plain])[0]

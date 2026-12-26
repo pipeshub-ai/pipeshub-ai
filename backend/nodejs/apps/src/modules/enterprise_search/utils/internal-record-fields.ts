@@ -78,6 +78,30 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'statedDocumentDateBy',
   // A stored date-only value: answered as its day instead (date-only-fields.ts).
   'statedDocumentTimestamp',
+  // Claim maps hold every field the source sent, some under field grants the reader may lack:
+  // values reach a reader only through the record query planner, per visible key.
+  'sourceAttributes',
+  'extractedAttributes',
+  'valuesAsOf',
+  'sourceVersion',
+  'attrRev',
+  'changedAt',
+  // Resolved values on a Neo4j record node: restricted values, by attribute key.
+  'rv_kw',
+  'rv_nk',
+  'rv_nv',
+  'rv_dk',
+  'rv_dv',
+  'rv_unknown',
+  'rv_draft',
+  'rv_extracted',
+  'rv_corrected',
+  'rvFence',
+  'rvHash',
+  // Link keys: digests of what the record lives at and refers to, and a probe still joining its referrers.
+  'linkKeysDigest',
+  'linkRefsDigest',
+  'linksJoinPending',
 ]);
 
 /** A projected property value on a Neo4j record node (`p_<name>`). */
@@ -129,6 +153,15 @@ export const PROVENANCE_FIELDS = [
   'location',
   'author',
   'lastModifiedBy',
+] as const;
+
+/**
+ * What a record's source says of it, and the header lines made from it. The service answers those the org's settings
+ * show at the time, so a saved search neither keeps them nor returns ones saved before.
+ */
+export const SHOWN_WHEN_READ_FIELDS = [
+  'editionFields',
+  'headerDetails',
 ] as const;
 
 /**
@@ -233,7 +266,8 @@ function savedRecord(record: unknown): unknown {
     if (key in out) out[key] = null;
   }
   // The saver's trail and the other provenance are worked out per reader; a stored copy never carries them.
-  for (const key of PROVENANCE_FIELDS) Reflect.deleteProperty(out, key);
+  for (const key of [...PROVENANCE_FIELDS, ...SHOWN_WHEN_READ_FIELDS])
+    Reflect.deleteProperty(out, key);
   const file = out.fileRecord;
   if (file !== null && typeof file === 'object' && !Array.isArray(file)) {
     const ownFile: Record<string, unknown> = {

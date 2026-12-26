@@ -42,6 +42,8 @@ STAGE_STATE_PROPERTIES = frozenset({
 RECORD_PROPERTIES = frozenset({
     "deferralPending", "strandRepublish", "waitingMarker",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
     "incarnationId",      # names the life of the vertex; identity, not pipeline state. Minted at insert, changed only by a restore
+    "linkKeysDigest", "linkRefsDigest",   # what a save last wrote of the record's link keys and references, so an unchanged save writes neither
+    "linksJoinPending",   # set while links to the record are still being joined; readers say so instead of reading the record as unlinked
     "accessRule", "connectorId", "connectorName", "contentRev", "createdAtTimestamp", "definition",
     "deleteBatchId", "deleteSource", "deletedAtTimestamp", "deletedByUserId", "duplicateReconcileAttempts",
     "duplicateReconcileDueAt", "duplicateReconcilePending", "embedDeliveryId", "embedDigest", "embedDone",
@@ -108,6 +110,9 @@ RECORD_PROPERTIES = frozenset({
     # A scanned PDF's layered copy for viewing: written only where the OCR text layer runs (the Private AI modes, behind
     # a release switch that is off by default), so with it off a record still validates against the previous schema.
     "ocrLayerDocumentId", "ocrLayerRev",
+    # Whether the content is live at its source: accepted from this release, written only behind
+    # content_state.CONTENT_STATE_WRITE, which is off, so a record still validates against the previous schema.
+    "contentState",
 })
 
 

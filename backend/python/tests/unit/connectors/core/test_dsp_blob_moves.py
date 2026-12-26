@@ -96,6 +96,8 @@ def _make_record(**overrides):
 
 def _make_tx_store():
     tx_store = AsyncMock()
+    tx_store.replace_record_refs = AsyncMock(return_value=[])
+    tx_store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     tx_store.txn = "txn-123"
     tx_store.get_record_by_external_id = AsyncMock(return_value=None)
     tx_store.batch_upsert_records = AsyncMock()

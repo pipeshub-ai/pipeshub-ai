@@ -236,7 +236,7 @@ class KWorld:
         return "topic" if ident in self.spec.topics else self.spec.taxonomy.get(ident, ("", ""))[0]
 
 
-async def _context(state: object, graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
+async def _context(graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
     return NS(user=user_id)
 
 
@@ -549,6 +549,17 @@ def test_a_placeholder_opens_from_its_folder_and_not_from_a_virtual_id() -> None
     assert "record:S" in ids_of(opened)
     res = client(world(), "ada").post("/api/v1/graph/resolve", json={"source": "knowledge", "virtualRecordId": "v-stub"})
     assert res.status_code == 404
+
+
+def test_a_virtual_id_the_check_could_not_decide_is_not_a_missing_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = world()
+
+    async def undecided(*_: object, **__: object) -> AccessCheck:
+        return AccessCheck(undecided=frozenset({"v-stub"}))
+
+    monkeypatch.setattr(graph, "check_access", undecided)
+    res = client(graph, "ada").post("/api/v1/graph/resolve", json={"source": "knowledge", "virtualRecordId": "v-stub"})
+    assert res.status_code == 503
 
 
 def test_eve_sees_app_level_records_and_not_the_record_level_neighbour() -> None:

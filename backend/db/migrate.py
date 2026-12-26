@@ -31,7 +31,7 @@ from db.locations import DB_DIR, version_locations
 from db.schema_requirements import heads
 
 EXIT_FAILED, EXIT_CONFIG, EXIT_LOCK, EXIT_CHECK = 1, 2, 3, 4
-EXIT_DDL_LOCK = 7      # a lock the upgrade needs was still held at PG_MIGRATE_DDL_WAIT_S (5 and 6 are db.maintain's)
+EXIT_DDL_LOCK = 7      # a lock or a deadlock still stopped the upgrade at PG_MIGRATE_DDL_WAIT_S (5 and 6 are db.maintain's)
 LOCK_KEY = "pipeshub:migrate"
 # A dead peer is noticed within about a minute, so a killed runner does not keep its lock session.
 KEEPALIVES = {"keepalives": 1, "keepalives_idle": 20, "keepalives_interval": 10, "keepalives_count": 3}
@@ -335,14 +335,20 @@ class _Blockers:
         return text + (f"; also seen blocking earlier, since ended or no longer in the way: {'; '.join(before)}" if before else "")
 
 
-def _lock_timeout(exc: Exception) -> bool:
-    """55P03 from a revision: SQLAlchemy wraps it for ``op.execute``, a ``.sql`` revision (``run_sql``, the raw cursor) raises psycopg's own."""
-    return getattr(getattr(exc, "orig", exc), "sqlstate", None) == "55P03"
+# What rolls an attempt back and is retried to PG_MIGRATE_DDL_WAIT_S: a lock wait past lock_timeout, and a deadlock the attempt lost.
+_RETRIED = {"55P03": "lock timeout", "40P01": "deadlock"}
+# SQLAlchemy wraps them for ``op.execute``; a ``.sql`` revision (``run_sql``, the raw cursor) raises psycopg's own.
+_RETRIED_ERRORS = (OperationalError, *(psycopg.errors.lookup(s) for s in _RETRIED))
+
+
+def _retried(exc: Exception) -> str | None:
+    """Which of ``_RETRIED`` ``exc`` is ("lock timeout", "deadlock"), or None for any other error."""
+    return _RETRIED.get(getattr(getattr(exc, "orig", exc), "sqlstate", None))
 
 
 def _until_deadline[T](cfg: Config, step: Callable[[], T], held: Callable[[Exception], tuple[str, str]]) -> T:
-    """Run ``step``, whose statements wait ``ddl.LOCK_WAIT`` for a lock: one that timed out rolled the step back, so it is run again until
-    ``PG_MIGRATE_DDL_WAIT_S`` has passed (no attempt starts after it), then the run stops with ``EXIT_DDL_LOCK`` naming who held the lock.
+    """Run ``step``, whose statements wait ``ddl.LOCK_WAIT`` for a lock: one that timed out, or lost a deadlock, rolled the step back, so it
+    is run again until ``PG_MIGRATE_DDL_WAIT_S`` has passed (no attempt starts after it), then the run stops with ``EXIT_DDL_LOCK`` naming who held the lock.
     ``held(last error)`` says what needed the lock and what of the run stays. The step sets ``cfg.attributes["sampling_pid"]`` to its
     session while it runs, for the run's report (a report of its own outside ``run``)."""
     base = float(os.environ.get("PG_MIGRATE_RETRY_BASE_S", "1"))
@@ -356,17 +362,17 @@ def _until_deadline[T](cfg: Config, step: Callable[[], T], held: Callable[[Excep
                 if last is None:
                     raise RunnerError(EXIT_DDL_LOCK, f"PG_MIGRATE_DDL_WAIT_S ({wait_s:g}s) had passed before the first attempt")
                 needs, outcome = held(last)
-                raise RunnerError(EXIT_DDL_LOCK, f"a lock {needs} needs was still held after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S) by "
-                                  f"{blockers.describe()}. {outcome}") from last
+                raise RunnerError(EXIT_DDL_LOCK, f"a lock or a deadlock still stopped {needs} after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S); the lock "
+                                  f"it waited for was held by {blockers.describe()}. {outcome}") from last
             blockers.attempt += 1                   # before the step hands over its backend: a sample can only go to an earlier attempt
             try:
                 return step()
-            except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
-                if not _lock_timeout(exc):
+            except _RETRIED_ERRORS as exc:
+                if not (cause := _retried(exc)):
                     raise
                 last = exc
                 if (left := deadline - time.monotonic()) > 0:
-                    log(f"lock timeout, retrying ({attempt + 1}; {left:.0f}s of PG_MIGRATE_DDL_WAIT_S left)")
+                    log(f"{cause}, retrying ({attempt + 1}; {left:.0f}s of PG_MIGRATE_DDL_WAIT_S left)")
                     time.sleep(min(base * 2**min(attempt, 10), 30.0, left))
     raise AssertionError("unreachable")
 
@@ -382,8 +388,8 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
                 return command.upgrade(cfg, target)
             finally:                                # its session is gone: its pid may be another backend's next
                 cfg.attributes["sampling_pid"] = None
-        except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
-            if _lock_timeout(exc):                  # rolled back for sure: the commit check (_committed) has no session to wait for
+        except _RETRIED_ERRORS as exc:
+            if _retried(exc):                       # rolled back for sure: the commit check (_committed) has no session to wait for
                 cfg.attributes["upgrade_pid"] = None
             raise
 
@@ -399,7 +405,7 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
 
 
 def _downgrade_with_retries(cfg: Config, target: str) -> None:
-    """A development downgrade, its lock timeouts retried to ``PG_MIGRATE_DDL_WAIT_S`` like an upgrade's (``_until_deadline``)."""
+    """A development downgrade, its lock timeouts and deadlocks retried to ``PG_MIGRATE_DDL_WAIT_S`` like an upgrade's (``_until_deadline``)."""
     def attempt() -> None:
         try:
             return command.downgrade(cfg, target)
@@ -414,7 +420,7 @@ def _downgrade_with_retries(cfg: Config, target: str) -> None:
 @contextlib.contextmanager
 def _online_lock_waits(cfg: Config) -> Iterator[None]:
     """While it is open, each statement of the online steps that waits for a lock (``ddl._retry``: ADD COLUMN, the ``ON ONLY`` parent, a plain
-    build, ATTACH) is retried to ``PG_MIGRATE_DDL_WAIT_S`` like the upgrade, and the same report names who held it."""
+    build, ATTACH) is retried to ``PG_MIGRATE_DDL_WAIT_S`` like the upgrade, a lost deadlock too, and the same report names who held it."""
     def retry[T](conn: Connection, step: Callable[[], T]) -> T:
         pid = conn.connection.driver_connection.info.backend_pid
 

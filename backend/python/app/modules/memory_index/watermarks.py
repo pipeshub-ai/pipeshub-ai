@@ -62,6 +62,14 @@ class ProjectionWatermarks:
         n = raw.get("n", 0) if isinstance(raw.get("n"), int) else 0
         return n, raw.get("resetting") is True
 
+    async def orgs(self) -> set[str]:
+        """Every org a watermark is held for: the orgs whose index may hold points, whatever the parts registry still holds.
+        An outage raises (``ConfigStoreUnavailable``), never an empty set."""
+        # shortcut: lists one key per partition of every org each round; keep an org-level key if the listing gets slow.
+        keys = await self._config.list_keys_in_directory(WATERMARK_DIRECTORY)
+        return {org for key in keys if key.startswith(WATERMARK_DIRECTORY)
+                for org in [key[len(WATERMARK_DIRECTORY):].split("/", 1)[0]] if org}
+
     async def generation(self, collection: str, org_id: str) -> int:
         return (await self.generation_state(collection, org_id))[0]
 
@@ -98,6 +106,18 @@ class ProjectionWatermarks:
             if await self._config.compare_and_set_config(key, raw if raw is not None else None, value):
                 return True
         raise RuntimeError("the projection watermark could not be written")
+
+    @staticmethod
+    def _deleting_key(collection: str, org_id: str, partition: PartitionKey) -> str:
+        return f"{WATERMARK_DIRECTORY}{org_id}/{collection}/deleting/{partition.kind}/{partition.owner_id}"
+
+    async def deleting(self, collection: str, org_id: str, partition: PartitionKey) -> None:
+        """A partition whose points are being deleted: it vouches for nothing, and keeps the org listed (``orgs``) until
+        ``deleted``, so a delete that fails after the watermark went is retried by a later round."""
+        await self._config.create_config_if_absent(self._deleting_key(collection, org_id, partition), {"deleting": True})
+
+    async def deleted(self, collection: str, org_id: str, partition: PartitionKey) -> None:
+        await delete_config_or_raise(self._config, self._deleting_key(collection, org_id, partition))
 
     async def forget(self, collection: str, org_id: str, partition: PartitionKey) -> None:
         # Raises when the key may still be stored: a watermark left behind would vouch for points that are gone.

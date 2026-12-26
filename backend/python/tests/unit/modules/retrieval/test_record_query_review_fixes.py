@@ -16,6 +16,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine, recall
 from app.modules.retrieval.record_query.evaluate import field_value
@@ -44,7 +45,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in allowed)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
-    monkeypatch.setattr(recall, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 
@@ -164,7 +165,8 @@ class _RecallGraph:
     async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
         return RecordCandidates([CandidateKey(k, 1) for k in kw["pushdown"]["records"][0] if k in self.rows])
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         return [dict(self.rows[i]) for i in record_ids]
 
 
@@ -223,6 +225,7 @@ async def test_two_readable_copies_of_one_document_both_match_a_too_broad_mentio
         return frozenset(k for k in keys if k in {"a", "b"})
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     result = await engine.run_record_query(graph, CONTEXT, q(where=[{"mentions": {"kind": "date"}}]), user_id="u1")
     assert result.matched_ids == {"a", "b"} and result.total == 2
 

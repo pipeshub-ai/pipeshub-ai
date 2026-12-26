@@ -35,6 +35,9 @@ class FieldSpec:
     enum_values: tuple[tuple[str, str], ...] = ()
     #: The source decides per record who sees the value.
     row_only: bool = False
+    #: What the field is in a source with several kinds of field: the key's first part, so it can never change. A field
+    #: id is unique across the source's kinds.
+    kind: str = ""
 
 
 @dataclass(frozen=True)

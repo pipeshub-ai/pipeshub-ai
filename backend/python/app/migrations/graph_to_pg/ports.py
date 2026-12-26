@@ -12,6 +12,13 @@ class UnknownShape(RuntimeError):
     """The source holds a collection, label or relationship type the copy has no mapping for: the run stops (fail closed)."""
 
 
+def refuse_rows_not_copied(rows: dict[str, int]) -> None:
+    """Raises for a kind of row the application writes only while ``attr_rev.ATTR_REV_WRITE`` is on (the deletion log, the records' resolved
+    values) and the source already holds. shortcut: they are not copied, and are empty while the switch is off; copy them before it is turned on."""
+    if held := {name: n for name, n in rows.items() if n}:
+        raise UnknownShape(f"rows the copy does not carry to the PostgreSQL graph: {held}")
+
+
 @dataclass(frozen=True)
 class Stream:
     """One source collection (or label, or relationship type), read in key order."""

@@ -534,7 +534,7 @@ class TestKillSwitch:
         client.aclose.assert_awaited_once()
 
     async def test_create_picks_up_redis_key_namespace(self, monkeypatch) -> None:
-        """REDIS_KEY_NAMESPACE (R9) is read from the provider `create()`
+        """REDIS_KEY_NAMESPACE is read from the provider `create()`
         builds and applied by the key builders -- never as a client-level
         prefix."""
         monkeypatch.delenv(AccessibleRecordsCache.ENV_ENABLED, raising=False)

@@ -3,6 +3,10 @@ import {
   type OperatorStop,
 } from '../domain/operator-controls';
 import type { AnswerErrorCode } from '../contracts/generated/ext/pipeshub/enums';
+import {
+  HISTORY_CHANGED_ERROR,
+  HISTORY_CHANGED_MESSAGE,
+} from '../domain/session-audience';
 import { RunTranscript } from '../ports/conversation-writer';
 import { JournalEvent } from '../domain/journal';
 import { GVISOR_REQUIRED_MESSAGE } from '../domain/engine-isolation';
@@ -382,6 +386,13 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     textParts.push(text);
   }
   const answer = finalAnswer(timeline);
+  // An ending without citations (a failure, or a stop no worker answered) says nothing of what the answers before it
+  // used: they are marked, and judged by what the run read. A stop the worker answered cites for all its texts.
+  const markKept = (final: MessagePart | null): void => {
+    for (const kept of answersFollowed(timeline, parts))
+      if (kept !== final) kept['keptAnswer'] = true;
+  };
+  if (answer === null && timeline.end?.status === 'cancelled') markKept(null);
   if (answer !== null) {
     textParts.forEach((part, index) => {
       const normalized = answer.partTexts[index];
@@ -398,6 +409,11 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     }
     const elapsed = between(timeline.startedAt, timeline.endedAt);
     if (elapsed !== undefined) final['elapsedMs'] = elapsed;
+    if (
+      timeline.answer === null ||
+      (answer.outcome === 'error' && answer.citations.length === 0)
+    )
+      markKept(final);
     // On the final part too: a viewer other than the owner keeps only that part (`sharedCompletion`).
     const cut = cutShortField(answer);
     if (cut.truncatedBy !== undefined) final['truncatedBy'] = cut.truncatedBy;
@@ -650,6 +666,8 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   out_of_memory:
     "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
   // A run stopped by its budget (P6.5): the saved conversation says why (U3).
+  // An earlier answer of the chat is not shown to the person any more, and the run had been given it.
+  [HISTORY_CHANGED_ERROR]: HISTORY_CHANGED_MESSAGE,
   budget_exhausted: 'This task reached its spending limit and was stopped.',
   budget_insufficient:
     'This task did not have enough budget left for its next step and was stopped.',
@@ -768,11 +786,87 @@ function withEngineArtifacts(
 }
 
 /**
+ * The answers the run gave that a message it then took followed: the text parts among `parts`, in order. A text a step
+ * followed, or that no message followed, is not one. None for an engine's run.
+ */
+function answersFollowed(
+  timeline: Timeline,
+  parts: readonly MessagePart[],
+): MessagePart[] {
+  if (timeline.engine !== null) return [];
+  const followed = new Set(
+    timeline.inputs
+      .filter(({ afterTurns }) => {
+        const turn =
+          afterTurns === null ? undefined : timeline.turns[afterTurns - 1];
+        return (
+          turn !== undefined &&
+          turn.synthetic !== true &&
+          turn.calls.length === 0 &&
+          turn.text.trim() !== ''
+        );
+      })
+      .map((input) => input.messageSeq),
+  );
+  const answers = new Set<MessagePart>();
+  let text: MessagePart | null = null;
+  for (const part of parts) {
+    if (part['type'] === 'text') text = part;
+    else if (
+      part['type'] === 'user_input' &&
+      text !== null &&
+      followed.has(Number(part['messageSeq']))
+    )
+      answers.add(text);
+  }
+  return [...answers];
+}
+
+/**
+ * What the run said and was told while it worked, when it answered a message and then took another: each such answer
+ * and every message, in order. Null when there is none. `texts`: every text the run wrote, as its parts hold them.
+ */
+function answeredBefore(timeline: Timeline): {
+  parts: MessagePart[];
+  texts: MessagePart[];
+  lastAnswered: boolean;
+} | null {
+  // The parts as the run left them, before an ending writes its own text: a reply cut off and continued is one part.
+  const all = buildParts({ ...timeline, answer: null, end: null });
+  const answers = answersFollowed(timeline, all);
+  if (answers.length === 0) return null;
+  for (const answer of answers) answer['keptAnswer'] = true;
+  const texts = all.filter((part) => part['type'] === 'text');
+  return {
+    parts: all.filter(
+      (part) => part['type'] === 'user_input' || answers.includes(part),
+    ),
+    texts,
+    lastAnswered: texts[texts.length - 1] === answers[answers.length - 1],
+  };
+}
+
+/** `answeredBefore` with the failure's words as the final part, before the messages the run never took. */
+function failedAfterAnswers(
+  parts: readonly MessagePart[],
+  message: string,
+): MessagePart[] {
+  const taken = parts.filter((part) => part['consumed'] !== false);
+  return [
+    ...taken,
+    { type: 'text', content: message, isFinal: true },
+    ...parts.slice(taken.length),
+  ];
+}
+
+/**
  * What a run that ended without an answer keeps beside its failure: the
- * messages the user sent (C-21), and an engine's task, approvals and children,
- * so its card and rows are still there after a reload (U3).
+ * messages the user sent (C-21) with the answers it gave before them, and an
+ * engine's task, approvals and children, so its card and rows are still there
+ * after a reload (U3).
  */
 export function failureParts(timeline: Timeline): MessagePart[] {
+  const answered = answeredBefore(timeline);
   const runId = timeline.runId;
   return [
     ...commandParts(timeline),
@@ -780,7 +874,9 @@ export function failureParts(timeline: Timeline): MessagePart[] {
     ...(timeline.engine !== null
       ? [engineTaskPart(timeline.engine, runId)]
       : []),
-    ...inputParts(timeline),
+    ...(answered !== null
+      ? failedAfterAnswers(answered.parts, runFailure(timeline).message)
+      : inputParts(timeline)),
     ...[
       ...timeline.approvals.map((view) => ({
         seq: view.seq,
@@ -818,11 +914,17 @@ export function finalAnswer(timeline: Timeline): AnswerRecord | null {
   }
   const waited = waitedForApproval(timeline);
   const message = waited ? APPROVAL_EXPIRED_MESSAGE : DEADLINE_MESSAGE;
-  // `TranscriptCollector.replace_final_text`: the last text part carries it.
-  const partTexts = timeline.turns
-    .filter((turn) => turn.synthetic !== true)
-    .map((turn) => turn.text);
-  partTexts.splice(Math.max(partTexts.length - 1, 0), 1, message);
+  // `TranscriptCollector.replace_final_text`: the last text part carries it, unless that part is an answer the user
+  // already went on from: the message then gets a part of its own.
+  const answered = answeredBefore(timeline);
+  const partTexts =
+    answered === null
+      ? timeline.turns
+          .filter((turn) => turn.synthetic !== true)
+          .map((turn) => turn.text)
+      : answered.texts.map((part) => String(part['content']));
+  if (answered?.lastAnswered === true) partTexts.push(message);
+  else partTexts.splice(Math.max(partTexts.length - 1, 0), 1, message);
   return {
     outcome: 'error',
     answer: message,

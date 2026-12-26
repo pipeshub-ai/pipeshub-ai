@@ -25,9 +25,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
-from app.services.permissions.scope_fields import SCOPE_KEYS
+from app.services.permissions.scope_fields import SCOPE_KEYS, ScopeFields
 from app.services.vector_db import scope_expr as sx
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -36,7 +36,7 @@ from app.services.vector_db.const.const import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.services.vector_db.filters import ScopeFilter
 
@@ -293,4 +293,210 @@ class RecordIndex(ABC):
     @abstractmethod
     async def versions(self, org_id: str, record_ids: Sequence[str]) -> dict[str, int]:
         """The record version each document was written at; a record with no document is absent."""
+        raise NotImplementedError
+
+
+# Document v2: written by the record-index projector only, into its own collection. ---------------------------------
+
+#: The collection of document v2. Nothing writes the v1 collection once the projector runs.
+RECORD_INDEX_V2_COLLECTION = "record_index_v2"
+RECORD_INDEX_V2_SCHEMA_VERSION = 2
+#: A hard delete's fence. Absolute: a fence of any later projection epoch stays below it, so nothing written after a
+#: delete can bring the document back.
+MAX_FENCE = 2**63 - 1
+_ATTR_REV_BITS = 32
+
+#: Written when a document is inserted. A write for another connector inserts the document again (see ``IndexWriterV2``).
+IDENTITY_FIELDS = (ORG_FIELD, RECORD_ID_FIELD, "connectorId")
+FENCE_FIELD = "fence"
+DOC_HASH_FIELD = "doc_hash"
+TOMBSTONE_FIELD = "tombstone"
+DELETED_AT_FIELD = "deletedAt"
+#: The attribute part: every attribute write sets all of them (an absent value as null or empty), so a value the graph
+#: cleared is cleared here too, and touches nothing else. Every other field of a document is its scope part, written only
+#: on insert and by the scope writers, which keeps a field a newer release added when an older one writes attributes.
+ATTRIBUTE_PART_FIELDS = (
+    FENCE_FIELD, "attrRev", "projEpoch", SCHEMA_VERSION_FIELD, "slotGen", DOC_HASH_FIELD,
+    RECORD_TYPE_FIELD, "recordGroupId",
+    ATTR_KW_FIELD, ATTR_NUM_FIELD, ATTR_DATE_FIELD,
+    "attr_present", "attr_unknown", "attr_draft", "attr_extracted", "attr_corrected",
+    "ctx_kw", "conv_kw", "virtualRecordId", "textIndexed",
+    TOMBSTONE_FIELD, DELETED_AT_FIELD,
+)
+
+
+def fence_of(proj_epoch: int, attr_rev: int) -> int:
+    """The attribute fence of a projection: a later projection epoch wins over any revision of an earlier one."""
+    if not 0 <= attr_rev < 1 << _ATTR_REV_BITS or not 0 <= proj_epoch < (MAX_FENCE >> _ATTR_REV_BITS):
+        raise ValueError("projection epoch or attribute revision out of range")
+    return (proj_epoch << _ATTR_REV_BITS) | attr_rev
+
+
+def empty_attribute_part() -> dict[str, Any]:
+    return dict.fromkeys(ATTRIBUTE_PART_FIELDS)
+
+
+@dataclass(frozen=True)
+class IndexDocumentV2:
+    """One record's attribute part, built by the projector. ``attributes`` holds exactly ``ATTRIBUTE_PART_FIELDS``."""
+
+    org_id: str
+    record_id: str
+    connector_id: str
+    attributes: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        if set(self.attributes) != set(ATTRIBUTE_PART_FIELDS):
+            raise ValueError("an attribute part holds exactly the attribute fields")
+
+    @property
+    def fence(self) -> int:
+        return int(self.attributes[FENCE_FIELD])
+
+    @property
+    def doc_hash(self) -> str:
+        return str(self.attributes[DOC_HASH_FIELD])
+
+    def identity(self) -> dict[str, Any]:
+        return {ORG_FIELD: self.org_id, RECORD_ID_FIELD: self.record_id, "connectorId": self.connector_id}
+
+
+def latest_per_record(docs: Iterable[IndexDocumentV2]) -> list[IndexDocumentV2]:
+    """One document per ``(org, record)``, the one with the highest fence, in ``(org, record)`` order. A writer writes each
+    record once per call, so every id lands in exactly one of ``FencedWriteOutcome``'s sets, and one statement never
+    updates a row twice."""
+    best: dict[tuple[str, str], IndexDocumentV2] = {}
+    for d in docs:
+        key = (d.org_id, d.record_id)
+        if (seen := best.get(key)) is None or d.fence > seen.fence:
+            best[key] = d
+    return [best[k] for k in sorted(best)]
+
+
+class InsertScope(Protocol):
+    """The scope part of documents inserted now, by record id. An id it leaves out is not inserted."""
+
+    async def __call__(self, org_id: str, connector_id: str,
+                       record_ids: Sequence[str]) -> Mapping[str, Mapping[str, Any]]: ...
+
+
+async def stale_marker_scope(org_id: str, connector_id: str,
+                             record_ids: Sequence[str]) -> Mapping[str, Mapping[str, Any]]:
+    """The scope part of documents no scope job has stamped: the stale marker, which admits nothing by stamp, so a
+    stamp-trusting read never sees them until a scope writer stamps them."""
+    marker = ScopeFields.stale().to_payload()
+    return {rid: dict(marker) for rid in record_ids}
+
+
+@dataclass
+class FencedWriteOutcome:
+    """Every id of a call lands in exactly one of ``written``, ``superseded`` and ``unproven``.
+
+    ``superseded``: the store holds this fence or a later one already (an equal fence with an equal hash, or with
+    another hash and no ``repair``), or a tombstone. ``unproven``: the store could not show either; the write is retried
+    and nothing that depends on it moves on."""
+
+    written: set[str] = field(default_factory=set)
+    inserted: set[str] = field(default_factory=set)
+    superseded: set[str] = field(default_factory=set)
+    unproven: set[str] = field(default_factory=set)
+
+    @property
+    def done(self) -> set[str]:
+        return self.written | self.superseded
+
+
+#: The longest one ``upsert_attributes_fenced`` call may take from its start until its last write lands. The store stops a
+#: write that runs past it, and the call answers its documents unproven. The projector's catalog settle rests on this: a
+#: page that checked the catalog before a change has landed or been dropped within this long.
+PROJECTOR_PAGE_WRITE_DEADLINE_S = 60.0
+
+
+@dataclass(frozen=True)
+class WriterCapabilities:
+    #: Some reader decides by this store's documents; the projector runs for a store only while one does.
+    serves_readers: bool = False
+    conditional_upsert: bool = True
+    write_deadline_s: float = PROJECTOR_PAGE_WRITE_DEADLINE_S
+
+
+@dataclass(frozen=True)
+class StartupCheck:
+    ok: bool
+    #: Why the writer refused to start (no vector config allowed, replicas, server version); empty when ok.
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class VersionRow:
+    record_id: str
+    fence: int
+    doc_hash: str
+    tombstone: bool
+    connector_id: str = ""
+
+
+class IndexWriterV2(ABC):
+    """Fenced writes of document v2. The projector is the only caller.
+
+    A write of the attribute part applies when the store holds no document (it is inserted, with ``insert_scope``'s
+    scope part), when the stored fence is lower, or, with ``repair``, at an equal fence whose ``doc_hash`` differs.
+    It replaces exactly ``ATTRIBUTE_PART_FIELDS`` and keeps every other stored field as stored.
+
+    A write whose ``connector_id`` is not the stored document's, at the stored fence or a later one, is an insert: the
+    record moved to that connector (a legacy KB rewritten onto the KB app), so the document is replaced whole with the new
+    identity and the new connector's ``insert_scope``. The old connector's scope stamp says nothing about the new one,
+    and a document left under the old id is one the new connector never holds (``holds_any``) and the old one's purge
+    would remove. A hard-delete tombstone is still final.
+
+    A call has ``write_deadline_s`` from its start: a write the store has not finished by then is not applied and its
+    documents answer unproven."""
+
+    #: ``WriterCapabilities.write_deadline_s``; a test lowers it on one writer.
+    write_deadline_s: float = PROJECTOR_PAGE_WRITE_DEADLINE_S
+
+    @abstractmethod
+    def capabilities(self) -> WriterCapabilities:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def ensure_collection(self) -> StartupCheck:
+        """Create the collection when missing. A store that cannot hold it answers ``ok=False`` and never raises for that."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
+                                       repair: bool = False) -> FencedWriteOutcome:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def delete_fenced(self, org_id: str, connector_id: str, record_ids: Sequence[str], *,
+                            deleted_at_ms: int) -> FencedWriteOutcome:
+        """Each id ends as a tombstone at ``MAX_FENCE``, written even where no document was."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def purge(self, org_id: str, connector_id: str | None) -> int:
+        """Remove every document of the connector (None: of the org), tombstones included; how many were removed."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def collect_tombstones(self, org_id: str, connector_id: str, *, deleted_before_ms: int, limit: int) -> int:
+        """Remove at most ``limit`` hard-delete tombstones (fence ``MAX_FENCE``) older than ``deleted_before_ms``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def read(self, org_id: str, record_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Whole stored documents by record id, tombstones included."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def versions(self, org_id: str, connector_id: str | None, *, after: str | None, limit: int) -> list[VersionRow]:
+        """The stored documents of the connector (None: of the org), tombstones included, by record id after ``after``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
+        """Whether any document of the connector (None: of the org) is stored, tombstones included. A collection never
+        created holds none."""
         raise NotImplementedError

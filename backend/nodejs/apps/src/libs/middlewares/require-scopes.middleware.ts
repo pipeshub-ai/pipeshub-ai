@@ -28,11 +28,12 @@ export function requireScopes(
   res: Response,
   next: NextFunction,
 ) => void) & { requiredScopes: readonly string[] } {
-  const check = (
+  // Named so the route inventory lists it as `requireScopes`.
+  const check = function requireScopes(
     req: AuthenticatedUserRequest,
     _res: Response,
     next: NextFunction,
-  ): void => {
+  ): void {
     try {
       const user = req.user;
 

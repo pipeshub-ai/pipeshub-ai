@@ -1219,7 +1219,7 @@ class BlobStorage(Transformer):
         return headers, nodejs_endpoint, await self.storage_type()
 
     async def storage_type(self) -> str:
-        """The storage type downloads go through: ``local``, ``s3`` or ``azureBlob``."""
+        """The storage type downloads go through: ``local``, ``s3``, ``azureBlob`` or ``gcs``."""
         # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True
@@ -1851,10 +1851,11 @@ class BlobStorage(Transformer):
     # Stored-write helpers
     # ------------------------------------------------------------------
 
-    async def _mapping_node(self, virtual_record_id: str) -> dict[str, Any] | None:
-        """The vrid's own (keyed) mapping node. A failed read raises: it must not read as "none"."""
+    async def _mapping_node(self, virtual_record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        """The vrid's own (keyed) mapping node. With ``raise_on_error`` a failed read raises instead of reading as "none"."""
         return await self.graph_provider.get_document(
             virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+            **({"raise_on_error": True} if raise_on_error else {}),
         )
 
     @staticmethod
@@ -3676,7 +3677,7 @@ class BlobStorage(Transformer):
         self, org_id: str, record_id: str, virtual_record_id: str, metadata_dict: dict,
         document_path: str | None = None,
         *, connector_id: str | None = None, record_group_id: str | None = None,
-        create_if_missing: bool = True,
+        create_if_missing: bool = True, require_mapping: bool = False,
     ) -> str | None:
         """
         On first call, creates a new document. On subsequent calls, overrides in place.
@@ -3696,6 +3697,10 @@ class BlobStorage(Transformer):
                 at a guessed path (no document means no stale state to reset).
                 Raises StorageLookupUnavailableError when the existing one could
                 not be updated, so the caller retries.
+            require_mapping: True when the record's mapping must already exist
+                (the run that saves wrote it): with none, nothing is saved and
+                None is returned, and no mapping is created, so a save racing the
+                record's delete does not bring back what the delete removed.
 
         Returns:
             str | None: metadata document_id if successful
@@ -3709,8 +3714,12 @@ class BlobStorage(Transformer):
                 # As for the record document: a failed lookup must not create a
                 # second metadata document beside the unreferenced first one.
                 doc = await self.graph_provider.get_document(
-                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+                    # A failed read is not "no mapping": the save would be skipped and COMPLETED written without it.
+                    **({"raise_on_error": True} if require_mapping else {}),
                 )
+                if doc is None and require_mapping:
+                    return None
                 if doc and doc.get("record_metadata_doc_id"):
                     existing_metadata_doc_id = doc["record_metadata_doc_id"]
                 else:
@@ -3771,7 +3780,15 @@ class BlobStorage(Transformer):
                 )
 
             if metadata_document_id and self.graph_provider:
-                await self._map_reconciliation_document(org_id, virtual_record_id, metadata_document_id)
+                mapped = await self._map_reconciliation_document(
+                    org_id, virtual_record_id, metadata_document_id, create_mapping=not require_mapping,
+                )
+                if not mapped:
+                    # The record was deleted while this save ran: no mapping leads a sweep to what it uploaded, so
+                    # that goes now.
+                    for stranded in {metadata_document_id, replaced_metadata_doc_id} - {None}:
+                        await self._delete_replaced_document(org_id, stranded, virtual_record_id)
+                    return None
                 self.logger.debug(
                     "Stored metadata mapping: %s -> record_metadata_doc_id=%s",
                     virtual_record_id, metadata_document_id
@@ -3788,8 +3805,8 @@ class BlobStorage(Transformer):
             raise e
 
     async def _map_reconciliation_document(
-        self, org_id: str, virtual_record_id: str, metadata_document_id: str
-    ) -> None:
+        self, org_id: str, virtual_record_id: str, metadata_document_id: str, *, create_mapping: bool = True,
+    ) -> bool:
         """Name the metadata document on the mapping.
 
         When the mapping already names a stored document, this is a compare-and-set on
@@ -3806,7 +3823,8 @@ class BlobStorage(Transformer):
         collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         node: dict[str, Any] | None = None
         for _ in (1, 2):
-            node = await self._mapping_node(virtual_record_id)
+            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one.
+            node = await self._mapping_node(virtual_record_id, raise_on_error=not create_mapping)
             document_id = (node or {}).get("documentId")
             if not document_id:
                 break
@@ -3824,21 +3842,23 @@ class BlobStorage(Transformer):
             if await self.graph_provider.update_node_fields_if_match(
                 virtual_record_id, collection, updates, expected,
             ):
-                return
+                return True
         fields: dict[str, Any] = {
             "record_metadata_doc_id": metadata_document_id,
             "updatedAt": get_epoch_timestamp_in_ms(),
         }
+        if node is None and not create_mapping:
+            return False
         if node is None and await self.graph_provider.create_node_if_absent(
             virtual_record_id, collection,
             {"id": virtual_record_id, "orgId": org_id, "virtualRecordId": virtual_record_id, **fields},
         ):
-            return
+            return True
         updates, expected = _with_missing_org(node, org_id, fields, {})
         if expected and await self.graph_provider.update_node_fields_if_match(
             virtual_record_id, collection, updates, expected,
         ):
-            return
+            return True
         # The row names its org (or another writer named it since the read): the fields alone.
         if not await self.graph_provider.batch_update_nodes(
             [{"_key": virtual_record_id, **fields}], collection,
@@ -3847,6 +3867,7 @@ class BlobStorage(Transformer):
                 f"mapping for {virtual_record_id} disappeared before metadata document "
                 f"{metadata_document_id} was named on it"
             )
+        return True
 
     async def _update_metadata_buffer(
         self,
@@ -4147,7 +4168,8 @@ class BlobStorage(Transformer):
         depends on.
 
         Returns dict with ``documentId``, ``fileName`` and, on cloud storage,
-        ``signedUrl``.
+        ``signedUrl``; on local storage, which keeps the first version under an
+        index of its own at once, that index as ``storageVersion``.
         """
         import os as _os
 
@@ -4185,7 +4207,11 @@ class BlobStorage(Transformer):
                     if not document_id:
                         raise Exception("No document ID in local upload response")
 
-                return {"documentId": document_id, "fileName": file_name}
+                stored = response_data.get("versionHistory") or []
+                return {
+                    "documentId": document_id, "fileName": file_name,
+                    "storageVersion": stored[-1].get("version") if stored else None,
+                }
         else:
             placeholder_data = {
                 "documentName": doc_name_no_ext,
@@ -4483,6 +4509,14 @@ class BlobStorage(Transformer):
                     f"Storage purge {route} failed (status {response.status}): {error_text}",
                 )
             return int((await response.json()).get("purged", 0))
+
+    async def read_stored_version(self, org_id: str, document_id: str, version: int) -> bytes:
+        """The raw bytes `versionHistory[version]` of an artifact's document holds."""
+        from app.agents.actions.util.blob_staging import fetch_blob_bytes
+
+        return await fetch_blob_bytes(
+            org_id=org_id, config_service=self.config_service, storage_document_id=document_id, version=version,
+        )
 
     async def get_document_version_history(self, org_id: str, document_id: str) -> list[dict]:
         """Fetch the authoritative ``versionHistory`` array for `document_id`

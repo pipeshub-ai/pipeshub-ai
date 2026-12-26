@@ -1,4 +1,5 @@
 import { Router, type Request, type RequestHandler } from 'express';
+import { servesNoRoute } from '../../../libs/http/serving-router';
 import { withCause } from '../../../libs/errors/base.error';
 import {
   NotFoundError,
@@ -89,11 +90,19 @@ export const harnessNamespaceWhileOff = (
   harnessOn: OrgHarness = orgHarnessLabsFlag,
 ): RequestHandler => {
   if (!agentHarnessSwitchedOn(env)) {
-    return (_req, _res, next) => {
+    return servesNoRoute<RequestHandler>(function harnessNamespaceWhileOff(
+      _req,
+      _res,
+      next,
+    ) {
       next(new NotFoundError(AGENT_HARNESS_NOT_ENABLED));
-    };
+    }, 'refuses every harness path with 404 while the agent harness is off');
   }
-  return (req, _res, next) => {
+  return servesNoRoute<RequestHandler>(function harnessNamespaceWhileOff(
+    req,
+    _res,
+    next,
+  ) {
     const orgId = claimedOrgId(req);
     if (orgId === null) {
       next();
@@ -114,7 +123,7 @@ export const harnessNamespaceWhileOff = (
         );
       },
     );
-  };
+  }, 'refuses a harness path with 404 for an org where the harness is off, otherwise passes on');
 };
 
 /**
@@ -122,6 +131,7 @@ export const harnessNamespaceWhileOff = (
  * where the web app's SPA fallback would answer a GET with the page's HTML and a 200, so a removed route such as
  * `GET /model-accounts/me` reads as gone to an API client.
  */
-export const harnessNamespaceUnmatched: RequestHandler = (_req, _res, next) => {
-  next(new NotFoundError(AGENT_HARNESS_NO_SUCH_ROUTE));
-};
+export const harnessNamespaceUnmatched: RequestHandler =
+  servesNoRoute<RequestHandler>((_req, _res, next) => {
+    next(new NotFoundError(AGENT_HARNESS_NO_SUCH_ROUTE));
+  }, 'answers 404 for a harness path no harness route matched');

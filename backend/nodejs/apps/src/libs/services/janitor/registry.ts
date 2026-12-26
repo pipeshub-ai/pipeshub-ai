@@ -7,11 +7,14 @@ import { createFileVersionsTask } from './file-versions.task';
 import { nodeHeartbeatTask } from './heartbeat';
 import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifecycle';
 import { mailLogTask } from './mail-log.task';
+import { createCitationVerificationTask } from '../../../modules/enterprise_search/services/citation-verification-triggers';
+import { createCitationBackfillTask } from '../../../modules/enterprise_search/services/citation-backfill';
 import { oauthAppsTask } from './oauth-apps.task';
 import { createUserActivitiesTask } from './user-activities.task';
 import { createUserPurgeTask } from '../../../modules/user_management/janitor/user-purge.task';
 import { createGroupPurgeTask } from '../../../modules/user_management/janitor/group-purge.task';
 import { createOrgPurgeTask } from '../../../modules/user_management/janitor/org-purge.task';
+import { createProjectFileAccessTask } from '../../../modules/projects/janitor/project-file-access.task';
 import { docStore } from '../../repositories/store-select';
 import type { JanitorDeps, JanitorTask } from './types';
 
@@ -24,6 +27,7 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     ...(deps.appConfig
       ? createChatJanitorTasks({ appConfig: deps.appConfig, kv: deps.kv })
       : []),
+    ...(deps.appConfig ? [createProjectFileAccessTask(deps.appConfig)] : []),
     createFileVersionsTask(deps),
     createUserActivitiesTask(),
     mailLogTask,
@@ -31,6 +35,8 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     createUserPurgeTask(deps.kv),
     createGroupPurgeTask(),
     createOrgPurgeTask(),
+    createCitationVerificationTask(),
+    createCitationBackfillTask(deps.kv),
   ];
 }
 

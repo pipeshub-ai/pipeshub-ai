@@ -245,14 +245,19 @@ class ScopeSweep:
 
 async def sweep_forever(sweep: ScopeSweep, orgs: Callable[[], Awaitable[Iterable[str]]], interval: float, *, log: logging.Logger,
                         connectors: Collection[str] | None = None, report: Callable[[str, list[SweepRow]], None] | None = None,
-                        rounds: int | None = None, sleep: Callable[[float], Awaitable[None]] | None = None) -> bool:
+                        rounds: int | None = None, sleep: Callable[[float], Awaitable[None]] | None = None,
+                        refresh: Callable[[], Awaitable[object]] | None = None) -> bool:
     """Sweep every organisation, then wait ``interval`` seconds, again and again (``rounds`` times, or until cancelled). A listing that fails (the
     organisations, or one organisation's connectors) is logged and the loop goes on at the next round: a transient error must not end it.
-    Returns whether the last round had a failure (a connector's, or a listing)."""
+    ``refresh`` runs first in every round (`generation.refresh_scope_generation`): a round judged by a generation older than the deployment's
+    would take every connector passed at the newer one for not current and start its full pass over. Returns whether the last round had a
+    failure (a connector's, or a listing)."""
     done, failed = 0, False
     while True:
         failed = False
         try:
+            if refresh is not None:
+                await refresh()
             for org in list(await orgs()):
                 try:
                     rows = await sweep.run_once(org, connectors)

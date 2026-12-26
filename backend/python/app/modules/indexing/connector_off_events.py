@@ -31,7 +31,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.connector_off import ConnectorOffResult
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -76,6 +76,10 @@ class RecordHeldForDelete(RequeueWithoutAttempt):
 
     counts_toward_backstop = False
     pauses_consumer = False
+
+
+class RecordOnHold(RecordHeldForDelete):
+    """The record's organisation or connector is on hold (``services/messaging/work_hold.py``): handed back the same way."""
 
 
 # How long a same-bytes update whose skip could not finish waits before it is delivered again.
@@ -192,6 +196,16 @@ def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping
     if event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value):
         return True
     return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
+
+
+def indexing_stopped(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The event was queued before its record was stopped by hand, whatever kind of index event it is. A reindex asked
+    for later never looks like this: every one sets the record NOT_STARTED before it publishes."""
+    return (
+        record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and record.get("reason") == INDEXING_STOPPED
+        and not payload.get("vectorDbOnly")
+    )
 
 
 def auto_indexing_turned_off(
@@ -321,6 +335,8 @@ def read_time_outcome(
     if not is_live_record(record):
         return ReadTimeOutcome.SETTLE
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
+        return ReadTimeOutcome.PASS
+    if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
         return ReadTimeOutcome.PASS
     connector_id = gating_connector_id(record)
     if connector_id is None:

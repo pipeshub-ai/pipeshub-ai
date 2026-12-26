@@ -493,6 +493,11 @@ class BaseDataStore(ABC):
         missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
         raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict) -> bool:
+        """Create a sync point only when there is none; True for the one caller that created it. A store that cannot say
+        so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} cannot create a sync point if absent")
+
     @abstractmethod
     async def get_edges_from_node(
         self, from_node_id: str, edge_collection: str, *, raise_on_error: bool = False,
@@ -531,6 +536,7 @@ class BaseDataStore(ABC):
         relationship_types: list[str],
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges from a record by relationship types.
@@ -625,6 +631,16 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         """Records of the org stored under any of ``weburls``; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        """Store what the records refer to, in this transaction; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict[str, list[str]]:
+        """Store where the records can be found, in this transaction; see IGraphDBProvider."""
         pass
 
     @abstractmethod

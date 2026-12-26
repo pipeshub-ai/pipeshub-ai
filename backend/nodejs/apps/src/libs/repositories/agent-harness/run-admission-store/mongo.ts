@@ -32,16 +32,22 @@ import {
   notLastAnswer,
   assertPinCurrent,
   rootRunDocument,
+  sourcesGivenAsRead,
   rootRunRequirements,
   withAnswersOnlyHistory,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { MongoHeadRevisions } from '../../../../modules/control-plane';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { keepsTypedOnly } from '../../../../modules/agent-harness/domain/commands';
+import {
+  turnAskedAgain,
+  withAskedAgainSources,
+} from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -76,6 +82,7 @@ import type { TurnRole } from '../../../../modules/agent-harness/domain/session-
 import {
   MAX_OWN_RUNS,
   projectHistoryTurns,
+  writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
@@ -107,15 +114,13 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
-import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
   AccountedConversation,
   EMPTY_LEDGER,
   ImportPlan,
   planSessionImport,
   SessionImportSummary,
-  sessionImportedEvent,
-  historyLabelledEvent,
+  historyEvents,
 } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionImportContent } from '../../../../modules/agent-harness/application/session-import-content';
 import { RunHistoryContent } from '../../../../modules/agent-harness/application/run-history-content';
@@ -155,7 +160,10 @@ import {
 import { envFlag } from '../../../utils/env-flags';
 import { RunKeyDigest } from '../../../../modules/agent-harness/domain/run-key-digest';
 import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters/crypto/platform-run-key-digest';
-import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
+import {
+  appliedScopeOf,
+  broughtWithQuestion,
+} from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const activeSessionKey = (orgId: string, sessionId: string): string =>
   JSON.stringify([orgId, sessionId]);
@@ -313,6 +321,7 @@ export class MongoRunAdmissionStore
           throw notLastAnswer();
         }
         let previousConversations: Array<Record<string, unknown>> = [];
+        let sourcesGiven = command.sourcesGiven;
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
         // The session's counters and ledger as this transaction leaves them: the turn's write needs no read of it.
@@ -374,7 +383,7 @@ export class MongoRunAdmissionStore
             if (
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
-              command.pinnedHistory !== undefined ||
+              pinnedTurnConflicts(activeRun, command) ||
               command.input.sandboxCommand !== undefined
             ) {
               throw new HarnessConflictError(
@@ -384,7 +393,7 @@ export class MongoRunAdmissionStore
             }
             result = waitsAsNextRun(activeRun, command)
               ? await this.enqueueNextRun(
-                  { ...command, absoluteDeadlineAt },
+                  { ...withoutWithheldHistory(command), absoluteDeadlineAt },
                   activeRun,
                   now,
                   mongoSession,
@@ -431,6 +440,7 @@ export class MongoRunAdmissionStore
                 .session(mongoSession)
                 .lean();
         let input = command.input;
+        let named: Pick<AdmitRunCommand, 'historySources'> = command;
         let turn: UserTurn = {
           query: command.input.query,
           ...appliedScopeOf(command.input),
@@ -447,36 +457,31 @@ export class MongoRunAdmissionStore
             mongoTx(mongoSession),
           );
           if (asked === null) throw notLastAnswer();
-          // The stored question, never the browser's copy of it.
-          turn = { ...asked, chatMode: command.input.model.chatMode };
-          input = {
-            ...command.input,
-            // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
-            query:
-              keepsTypedOnly(asked.command) &&
-              command.regenerate.query !== undefined
-                ? command.regenerate.query
-                : asked.query,
-            attachments: asked.attachments,
-            ...(asked.command !== undefined ? { command: asked.command } : {}),
-            ...(asked.appliedFilters !== undefined
-              ? {
-                  appliedFilters: asked.appliedFilters,
-                }
-              : {}),
-          };
+          ({ turn, input } = turnAskedAgain(
+            command,
+            asked,
+            (binding as SessionBinding).ownerId,
+          ));
+          named = withAskedAgainSources(command, broughtWithQuestion(turn));
         }
         if (command.sessionId !== null) {
           // Capture history inside the admission transaction, before the new
           // user message is appended. The worker therefore receives the same
           // authoritative transcript shape as the legacy stream and never
           // trusts a browser-supplied history array.
-          const ref = { orgId: command.orgId, sessionId };
+          const { ownerId, neverHandedOver } = binding as SessionBinding;
+          const ref = {
+            orgId: command.orgId,
+            sessionId,
+            ownerId,
+            neverHandedOver,
+          };
           const history = await this.history.read(
             ref,
             mongoTx(mongoSession),
             accounted,
           );
+          sourcesGiven = sourcesGivenAsRead(command, history.messages);
           previousConversations = withoutSandboxCommands(
             history.messages.flatMap((m) => m.turns),
           );
@@ -485,6 +490,11 @@ export class MongoRunAdmissionStore
             role,
             binding as SessionBinding,
             sessionCounter?.actors ?? [],
+            writtenByOthers(
+              history.messages.flatMap((m) => m.turns),
+              command.actorId,
+              ownerId,
+            ),
             mongoSession,
           );
           if (audience !== null && command.pinnedHistory === undefined) {
@@ -573,6 +583,7 @@ export class MongoRunAdmissionStore
             now,
           }),
           activeSessionKey: activeSessionKey(command.orgId, sessionId),
+          ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
           ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
           // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
           // A turn whose host pinned it stores the host's fields on its answer too.
@@ -666,17 +677,17 @@ export class MongoRunAdmissionStore
         ]);
         let importSummary: SessionImportSummary | undefined;
         if (run.harnessMajor === 2) {
-          let importEvent: JournalEventInput[] | undefined;
+          let importEvent = historyEvents(named);
           if (imported !== null) {
             const stored = await this.importContent.store(
               run,
               imported,
               mongoSession,
             );
-            importEvent = [
-              sessionImportedEvent(imported, stored.ref),
-              historyLabelledEvent(stored.ref, imported.label),
-            ];
+            importEvent = historyEvents(named, {
+              plan: imported,
+              ref: stored.ref,
+            });
             importSummary = {
               upToMessageSeq: imported.upToMessageSeq,
               messages: imported.turns.length,
@@ -862,13 +873,16 @@ export class MongoRunAdmissionStore
     role: TurnRole,
     binding: SessionBinding,
     actors: readonly string[],
+    othersWrote: boolean,
     sessionHandle: Tx | ClientSession,
   ): Promise<RunAudience | null> {
     const session = asMongoSession(sessionHandle);
     const context = {
       ownerId: binding.ownerId,
       shared: binding.shared,
+      ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
+      othersWrote,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;
     const own = await AgentRunModel.find({

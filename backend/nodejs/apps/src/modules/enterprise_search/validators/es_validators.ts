@@ -2055,6 +2055,34 @@ export const carriedAttachmentsSchema = z.object({
     .strict(),
 });
 
+export const READABLE_CHAT_FILES_MAX = 200;
+
+const fileReaderId = z.string().min(1).max(128);
+
+/** Which of these chat files `readerId` may open now through a chat that holds them (the org is the token's). */
+export const readableChatFilesSchema = z.object({
+  body: z
+    .object({
+      readerId: fileReaderId,
+      /** The reader's teams, which open a project's chats. */
+      teamIds: z.array(fileReaderId).max(10_000),
+      files: z
+        .array(
+          z
+            .object({
+              recordId: fileReaderId,
+              ownerId: fileReaderId,
+              /** The chat a made file was made in. */
+              conversationId: fileReaderId.optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(READABLE_CHAT_FILES_MAX),
+    })
+    .strict(),
+});
+
 /** A deleted-record redaction: the records whose text leaves the org's conversations (the org is the token's). */
 export const redactRecordsSchema = z.object({
   body: z

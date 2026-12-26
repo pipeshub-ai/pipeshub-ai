@@ -14,9 +14,10 @@ Cheapest step first, stopping at the first decisive one, and no model call:
    without its context is not accepted (`unverifiable`);
 6. otherwise `changed`: the quote is gone. A new revision, a re-index or whitespace alone is never a change.
 
-The record's stored blocks are read once per call, for steps 3 to 5. Its reconciliation metadata would answer steps 3
-and 4 without them, but nothing ties it to the index run that wrote the blocks (the indexer saves it after COMPLETED),
-so a stale one could verify a sentence the source no longer has. A read that fails is `unreachable` and nothing else: the row's store keeps the last real result. Each record
+The record's stored blocks are read once per call, for steps 3 to 5. Its reconciliation metadata is not read: the indexer
+now saves it before COMPLETED, stamped with its run (`reconciliation.service.INDEX_RUN`), but no test yet shows that a
+stamped index gives the blocks' answer over the whole indexer path, and a stale one verified a sentence the source no
+longer had. A read that fails is `unreachable` and nothing else: the row's store keeps the last real result. Each record
 is read at most once per call, whatever the number of citations of it, and records are read a few at a time.
 """
 
@@ -82,6 +83,8 @@ class SourceBlock:
     type: str
     hash: str | None
     text: str | None
+    # The block's position in the record (`index`, 0-based), as an answer citation's `blockNum` counts it from 1.
+    index: int | None = None
 
 
 class ContentUnavailable(Exception):

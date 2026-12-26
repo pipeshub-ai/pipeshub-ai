@@ -43,7 +43,10 @@ def _route_dependency(app: Any, path: str, param: str) -> Any:  # noqa: ANN401
     raise LookupError(f"{path} has no dependency {param!r}")
 
 
-def _request(content: bytes, disconnect_after: float) -> MagicMock:
+def _request(content: bytes, disconnect_after: float | asyncio.Event) -> MagicMock:
+    """A request whose caller goes away *disconnect_after* seconds after it is built, or once that event is set. A test that
+    checks what a disconnect cancels waits for the work to reach that point (an event): on a busy runner the upload's earlier
+    steps can take longer than a fixed delay, and the disconnect then cancels the upload before it got there."""
     req = MagicMock()
     req.json = AsyncMock(return_value={"attachments": [{
         "fileName": "deck.pptx", "mimeType": PPTX, "size": len(content),
@@ -54,6 +57,8 @@ def _request(content: bytes, disconnect_after: float) -> MagicMock:
     started = time.monotonic()
 
     async def is_disconnected() -> bool:
+        if isinstance(disconnect_after, asyncio.Event):
+            return disconnect_after.is_set()
         return time.monotonic() - started >= disconnect_after
 
     req.is_disconnected = is_disconnected
@@ -61,8 +66,10 @@ def _request(content: bytes, disconnect_after: float) -> MagicMock:
 
 
 @pytest.mark.asyncio
+# 0.4 s: the upload's steps before the parse were slower than the old fixed 0.2 s disconnect on a busy CI runner.
+@pytest.mark.parametrize("store_seconds", [0, 0.4], ids=["fast-store", "slow-store"])
 async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_nothing(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, store_seconds: float,
 ) -> None:
     import logging
 
@@ -72,15 +79,21 @@ async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_not
     caplog.set_level(logging.INFO, logger="app.api.routes.chatbot")
 
     cancelled = asyncio.Event()
+    reading_started = asyncio.Event()
 
     async def reading(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        reading_started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.set()
             raise
 
-    blob = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("doc-1", None)))
+    async def store(*_args: Any, **_kwargs: Any) -> tuple[str, None]:  # noqa: ANN401
+        await asyncio.sleep(store_seconds)
+        return ("doc-1", None)
+
+    blob = AsyncMock(save_binary_to_storage=AsyncMock(side_effect=store))
     graph = AsyncMock()
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
     with patch("app.api.routes.chatbot.BlobStorage", return_value=blob), patch(
@@ -88,7 +101,7 @@ async def test_a_deck_upload_whose_caller_went_away_stops_reading_and_stores_not
     ), patch("app.api.routes.chatbot._DISCONNECT_POLL_S", 0.05), patch(
         "app.services.chat_attachments.presentations.parse_pool.submit_dedicated", reading,
     ), patch("app.api.routes.chatbot.write_attachment_graph", new_callable=AsyncMock) as write:
-        response = await upload_chat_attachments(_request(decks.text_deck(1), 0.2), graph, AsyncMock())
+        response = await upload_chat_attachments(_request(decks.text_deck(1), reading_started), graph, AsyncMock())
 
     assert response.status_code == 499
     assert cancelled.is_set()
@@ -129,7 +142,7 @@ async def test_an_upload_cancelled_while_its_images_are_described_takes_its_reco
     ), patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock()), patch(
         "app.api.routes.chatbot.TransformContext", MagicMock(),
     ):
-        response = await upload_chat_attachments(_request(decks.text_deck(1), 0.3), graph, AsyncMock())
+        response = await upload_chat_attachments(_request(decks.text_deck(1), describing), graph, AsyncMock())
 
     assert describing.is_set()
     assert vision_call_cancelled.is_set()
