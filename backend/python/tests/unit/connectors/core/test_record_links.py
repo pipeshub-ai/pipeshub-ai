@@ -329,7 +329,7 @@ class TestMarkdownProse:
         assert "PROJ-1" not in prose and "x.example" not in prose and "OPS-9" in prose
 
     def test_a_link_tail_with_no_label_before_it_leaves_code_spans_alone(self) -> None:
-        assert "PROJ-1" not in markdown_prose("see ](https://x.example/a`PROJ-1`b)")
+        assert "PROJ-1" not in markdown_prose("see ](/x/a`PROJ-1`b)")
 
     def test_a_link_tail_after_a_closed_label_leaves_code_spans_alone(self) -> None:
         # The "[" belongs to "[a]", which is closed: the later "](" closes nothing, so its backticks are code.
@@ -368,7 +368,7 @@ class TestMarkdownProse:
         assert "https://x.example/i`1`.svg" in prose and "https://x.example/a`b`c" in prose
 
     def test_unbalanced_parentheses_end_no_destination(self) -> None:
-        assert "PROJ-1" not in markdown_prose("[a](https://x.example/a(b`PROJ-1` c)")
+        assert "PROJ-1" not in markdown_prose("[a](/x/a(b`PROJ-1` c)")
 
     @pytest.mark.parametrize("spaces", [64, 256, 4096])
     def test_a_link_tail_of_spaces_that_never_closes_is_read_once(self, spaces: int) -> None:
@@ -415,3 +415,119 @@ class TestMarkdownProse:
     def test_prose_is_kept(self) -> None:
         body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
         assert markdown_prose(body) == body
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "See https://x.example/a` and `PROJ-1`",
+            "See HTTPS://x.example/a`. and `PROJ-1`",
+            "(https://x.example/a` and `PROJ-1`",
+            "See www.x.example/a` and `PROJ-1`",
+            "*www.x.example/a` and `PROJ-1`",
+        ],
+    )
+    def test_a_bare_url_takes_its_backtick_and_the_next_code_span_stays_code(self, body: str) -> None:
+        # GitHub autolinks the address up to the space, backtick included, so no code span opens inside it.
+        prose = markdown_prose(body)
+        assert "PROJ-1" not in prose
+        assert "x.example/a`" in prose
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "See https://a_b.c_d/x` and `PROJ-1`",
+            "See xhttps://x/a` and `PROJ-1`",
+            "See ftp://x/a` and `PROJ-1`",
+            "See awww.x.example/a` and `PROJ-1`",
+            "See WWW.x.example/a` and `PROJ-1`",
+            "[x https://x.example/a` and `PROJ-1`",
+        ],
+    )
+    def test_what_github_does_not_autolink_still_opens_a_code_span(self, body: str) -> None:
+        assert "PROJ-1" in markdown_prose(body)
+
+    def test_an_address_whose_host_opens_with_a_backtick_is_no_autolink(self) -> None:
+        assert markdown_prose("See https://`a` and `PROJ-1`").split() == ["See", "https://", "and"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "[a [b][ref] c](/y`PROJ-1`)\n\n[ref]: /x",
+            "[a [b][] c](/y`PROJ-1`)\n\n[b]: /x",
+            "[a [b] c](/y`PROJ-1`)\n\n[b]: /x",
+            "[a [b][Ref] c](/y`PROJ-1`)\n\n[ref]: /x",
+            "[b][ref](/y`PROJ-1`)\n\n[ref]: /x",
+        ],
+    )
+    def test_a_reference_link_closes_the_labels_around_it(self, body: str) -> None:
+        assert "PROJ-1" not in markdown_prose(body)
+
+    def test_a_reference_that_names_no_definition_leaves_the_outer_link(self) -> None:
+        assert "/y`PROJ-1`" in markdown_prose("[a [b][ref] c](/y`PROJ-1`)\n\n[other]: /x")
+
+    def test_a_reference_definition_keeps_its_address(self) -> None:
+        related = mentions_in(markdown_prose("See [spec][1]\n\n[1]: https://docs.example.com/spec%20v2"))
+        assert [r.weburl for r in related] == ["https://docs.example.com/spec%20v2"]
+
+    @pytest.mark.parametrize("body", ["[fix][`PROJ-1`]\n\n[`PROJ-1`]: /x", "[fix][PROJ-1]\n\n[proj-1]: /x"])
+    def test_a_reference_links_label_is_not_prose(self, body: str) -> None:
+        assert markdown_prose(body).split() == ["[fix]", "/x"]
+
+    def test_a_definition_no_link_uses_keeps_no_address(self) -> None:
+        body = "See [spec][1]\n\n[1]: https://docs.example.com/a\n[2]: https://docs.example.com/b"
+        assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
+
+    def test_a_label_with_an_escaped_line_break_names_its_definition(self) -> None:
+        body = "[x][a\\\nb]\n\n[a\\\nb]: https://docs.example.com/a"
+        assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
+
+    def test_a_reference_address_is_read_where_its_link_is(self) -> None:
+        """An early reference link keeps its place in the address budget ahead of later prose addresses."""
+        later = "\n".join(f"https://other.example.com/{i}" for i in range(MAX_LINKED_URLS))
+        body = f"See [spec][1].\n\n[1]: https://docs.example.com/spec\n\n{later}"
+        weburls = [r.weburl for r in mentions_in(markdown_prose(body))]
+        assert weburls[0] == "https://docs.example.com/spec"
+
+    @pytest.mark.parametrize("unit", ["[a]: /x\n", "[a][b] ", "[[a]", "https://", " www.a"])
+    def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
+        def cost(chars: int) -> float:
+            body = (unit * (chars // len(unit) + 1))[:chars] + "\n\n[b]: /x"
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        quarter = cost(MAX_MARKDOWN_CHARS // 4)
+        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+
+    @pytest.mark.parametrize("unit", ["[a]\n\n", "[a][a]\n\n", "[b] [a]\n\n"])
+    def test_a_reference_repeated_in_many_paragraphs_costs_linear_time(self, unit: str) -> None:
+        # The definition comes first so the cut at the limit keeps it; each paragraph is the same inline text, and
+        # a pass over every use of a label once per paragraph grows sixteen-fold from a quarter of the limit.
+        definitions = "[a]: https://docs.example.com/a\n[b]: https://docs.example.com/b\n\n"
+
+        def cost(chars: int) -> float:
+            body = definitions + unit * ((chars - len(definitions)) // len(unit))
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                prose = markdown_prose(body)
+                runs.append(time.process_time() - started)
+            assert prose.count("https://docs.example.com/a") == 1
+            return min(runs)
+
+        quarter = cost(MAX_MARKDOWN_CHARS // 4)
+        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+
+    @pytest.mark.parametrize(
+        ("body", "address"),
+        [
+            ("see ](https://x.example/a`PROJ-1`b)", "https://x.example/a`PROJ-1`b"),
+            ("[a](https://x.example/a(b`PROJ-1` c)", "https://x.example/a(b`PROJ-1`"),
+        ],
+    )
+    def test_backticks_inside_a_bare_url_are_part_of_its_address(self, body: str, address: str) -> None:
+        related = mentions_in(markdown_prose(body))
+        assert [(r.weburl, r.issue_key) for r in related] == [(address, None)]

@@ -344,12 +344,16 @@ Invariants, each checked at the moment of serving:
 - Conversation scope needs the same conversation and the author as the actor; agent scope the same agent and policy; shared scopes a
   current membership. A scope filter on a tool can only narrow.
 - Export and the Memories page show a person their own statements and feed no model; there the author is enough.
+  They are not run recall and never call the serve gate, which answers "off" for a paused person and needs the
+  run's conversation: pause keeps a person's memories for them to see, edit and delete.
 - Person memory reaches a run of an agent the person did not author only if the person turned that on for the
   agent. The built-in assistant is always allowed. Consent is asked again when someone other than the consented
   author edits the agent's instructions.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
-  conversation that exists and has memory on, and returns its scope and audience. So a delete, a move, a
+  conversation that exists and has memory on, and returns its scope and audience. Where they are separate reads,
+  each message's version is read again after the sessions and the read is retried when it moved, so a superseded
+  version is never paired with an audience read after it. So a delete, a move, a
   visibility change, a share or memory-off takes effect at once.
 - No decision of the person hides the item (E19); its status and its citations' verification allow the path
   (E23); its label passes for the reader; every referenced holder passes; its integrity and origin allow the
@@ -886,8 +890,10 @@ Each phase starts only when the one before it has its measurements.
 - Whether a revision token covers every block of a record, and whether a record's internal id for content is
   stable across its revisions.
 - No calibration data exists; the confidence design is not a result.
-- Until E4's reader check is built, a kept memory served to a private run follows ADR-MEM-05: a reader added
-  later sees the answer when its record label passes for them, including a memory that has no record sources.
+- E4's reader check is built for kept memories (As built). Until parts and claims are served, a kept memory is
+  the only holder there is. An edition that turns strict labels off (`strictLabels` in the conversation reader
+  check) sends another person's harness answer to the per-record view, which does not read memory holders; such an
+  edition must apply the holder check there before it does.
 - The benchmark's judge and rubrics for contradiction questions. No target rests on a guess about them.
 
 ### Sources
@@ -943,13 +949,126 @@ Where the evidence is weak:
 - The fact-only comparison (49.00 against 82.40) does not name the LongMemEval variant it ran.
 
 ## As built
-Nothing is built.
+
+E4's reader check, for kept memories (the only memory a run is given on main):
+
+- **What an answer records.** A turn's label (`PipeshubTurnLabel`, `turn-label.schema.json`) gained `memories`: the
+  ids of the kept memories whose text reached its model. Node adds them when the run's turn is labelled
+  (`runLabel` and `memoryHolders` in `domain/turn-labels.ts`, called by `ExecutionService.turnLabel`): the ids its
+  pinned spec names, the ones its worker rendered (`x.pipeshub.memory.recalled`) and the ones its recall tool
+  handed over (`skillLabels` entries that name a `memory`), for the run and its children. `joinLabels` unions
+  them, so a turn carries the holders of every earlier turn its model saw, and a memory proposed from such a
+  turn carries them in its own label. The label is stored where it already was (the run record and the answer
+  row, JSON on both document stores), so no migration. More than 500 is unknown (`MAX_LABEL_MEMORIES`).
+- **Where it is checked.** `SharedCitationService.passingAnswers`: `passingTurns`, then every holder for the
+  reader. A holder passes when it still exists, its own label passes (its record sources, and the memories it
+  carries, followed in turn), and the reader wrote it, or the conversation it was learned in is the one being
+  shown, or the reader may open that conversation now (`ChatSessionRepository.findStreamAccess`). Fails closed.
+  Run admission (another participant's history, `visibleRuns`) and the fork (`SessionForkService`) call it with
+  the reader's own id and credential.
+- **The conversation read and the live stream** go through the conversation reader check (`privacy/visibility.ts`),
+  where a harness answer has no answer provenance (`labelStateOf` is `missing`): with strict labels, which is
+  the only mode on main, every reader but its asker already gets the hidden placeholder. There is no export of a
+  conversation to another person on main. Compaction summaries are made inside a run from the history it was
+  given, so their holders are already in that run's label.
+- **Not built:** the actor's release (E4), and the holder check in the per-record view (Open).
+
+E7's serve gate (`MemoryServeGate`, `application/memory-serve-gate.ts`, #8524), bound but not yet called by a path
+that serves memory:
+
+- **What it reads.** The switches, then one `ConversationRepository.currentPartVersions` call for the run's request
+  message and every holder. PostgreSQL reads messages and conversations in one statement. MongoDB reads messages,
+  then conversations, then each message's `contentRev`, conversation and removal again; when any moved, it reads
+  again, and after three tries it throws, which the gate answers `incomplete`. So on both stores the version a
+  holder is matched at and the audience it is judged under are from one moment (`contentRev` only moves up).
+  Pinned by the shared contract `stores/contract/memory-serve-gate.contract.ts`, which puts an edit and a widening
+  between MongoDB's two reads.
+- **Run recall only.** `GateSubject.path` is `hook` or `tool` (`RecallPath`), and `export` is refused at run time.
+  The Memories page reads through `MemoryService` (`listOwn`, `getOwn`), which a pause does not empty (MEMSW-2,
+  `memory-personal-switch.test.ts`); there is no personal export on main. `memory-serve-gate.test.ts` pins which
+  modules import the gate. `mayServe` and `pathAllows` (`domain/memory-scopes.ts`) keep their `export` rows for
+  that export's own path.
+
+E3 and E8's change feed (the memory index's marks, which tell the projector what the parts registry changed):
+
+- **A mark is part of the registry write it is for.** Each `PartRegistry` write (`putHolders`, `removeHolders`,
+  `setSessionState`, `eraseAuthor`) marks what it changed through `PartChangeMarks` inside its own unit: the feed's
+  sequence and changed contents (`MemoryIndexFeed.mark`, or `reset` for a person's erasure) and the projector's
+  wake-up row in the outbox. On a MongoDB replica set the three share the write's transaction; on PostgreSQL the feed
+  and the outbox join the unit the registry opened. So a failed mark rolls the write back, and the retry (the next
+  sync, the erasure job's next attempt) finds the change again and marks it. A conversation's erasure, memory-off and
+  a sync can no longer leave the feed unaware, and erased text no longer waits for the full pass to leave the index.
+- **What is marked** is what the write changed: the holders it replaced, removed or suspended or resumed, before and
+  after (`changedContents`). A move or a link changes no content and is not marked. A person's erasure resets their
+  partition even when nothing was left to erase, so a retry still resets.
+- **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
+  conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
+  holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's
+  (`withMemoryParts`), as before.
+- Tested in the shared contract (`tests/stores/contract/memory-parts.contract.ts`, "durable index marks") on a MongoDB
+  replica set and on PostgreSQL: a mark or a wake-up that is written and then fails leaves the registry, the feed and
+  the outbox as they were, for a sync, a deleted conversation, a conversation erasure, memory-off and a person's
+  erasure, and the retry marks it.
+  The same contract writes one person's conversations in parallel and checks that every write commits its own mark,
+  and checks that a person with nothing left to erase is still reset.
+- **Contention.** Every write that changes a person's contents now writes that person's feed row in its own
+  transaction, and a sync runs up to 100 conversations' writes in parallel. On a MongoDB replica set (mongo 7.0, one
+  member, one Node process, a loaded host) the review measured N parallel writes to one person's N conversations:
+
+  | N | put / memory-off / remove, no marks | with marks | failed |
+  | --- | --- | --- | --- |
+  | 10 | 82 / 25 / 44 ms | 259 / 166 / 162 ms | 0 |
+  | 50 | 154 / 74 / 106 ms | 1553 / 850 / 2189 ms | 0 |
+  | 100 | 157 / 61 / 122 ms | 3176 / 2013 / 2787 ms | 0 |
+
+  Every write committed, and the sequence ended at exactly 3N: conflicting writes retry, none is lost or doubled. A
+  burst of 100 delays its marks by seconds, against the day a lost mark used to wait. **Before B1 serves from the
+  index**, measure the same on PostgreSQL (where the writes queue on the row lock) and with two Node processes.
+
+E11's pre-run push of the person's earlier words (the memory packet, `harness_core/memories/packet.py`), off by default:
+
+- **One switch.** `HARNESS_MEMORY_PACKET` on Node binds the packet's gate (`MemoryPacketService`,
+  `application/memory-packet.ts`) and names `memory_packet` on its claims; a worker pushes a packet only under a claim
+  that names it, so the switch also covers a rolling upgrade. It stays off until E15's pollution gate is measured.
+- **Who gets one.** A person's own top-level loop run: never a child run, a sub-agent, an engine run or a run a schedule
+  or trigger fired (`run_packet` in `assembly/assembler.py`).
+- **Search, then gate.** The worker searches the person's own partition of the memory index (`MemorySearch`: a dense and a
+  BM25 leg, each a single-leg request, fused by RRF) with the request and the person's previous message. Node gates the
+  candidates on the `packet` path (`POST …/internal/runs/{runId}/memories/packet`, attempt token): the run's person's own
+  live words only, read from the conversation store and checked against the content key, through `MemoryServeGate`. The
+  index only nominates content keys; the words served are never the index's. The answer names only what is served.
+- **Three outcomes**, with a 2 s deadline: passages as a resolved note of the run's own key (`memory.packet.<runId>`,
+  references and a hash in the journal, left in history and re-resolved through the gate on each request); "found
+  nothing" only when the index has caught up and every leg ran; otherwise the fixed note that memory could not be
+  checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
+- **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
+  slot), as a recalled memory does.
+- **Not built:** the person's assistant answers (their labels are not read per part yet, so the gate's label check would
+  refuse them); paste detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
+  marked so); a typed query for counts and lists; time ranges; one-per-conversation fill; a budget relative to the
+  model's window (a fixed 1,500 tokens); the answer's reference set for passages (a harness answer is shown only to its
+  asker under strict labels, which is the only mode on main).
 
 ## Deviations
-None: nothing is built.
+
+- The reference set rides the turn label as its own field rather than beside it. Labels already join the turns a
+  run saw on main, which is the reference set E4 describes for a one-person conversation; record sources and
+  memory holders stay separate fields, and only `passingAnswers` reads `memories`.
+- The feed's marks were first written after the registry write had committed, in a separate write (#8730), so a mark
+  that failed left the change unmarked until the projector's full pass. They are now part of the write's own unit
+  (As built). A standalone MongoDB server, which has no transactions, still marks after each write: the harness does
+  not run there (it needs a replica set or PostgreSQL), so no parts are written on one. Rejected: a durable intent
+  written before the write and cleared after, with a sweeper. It covers the standalone server only, which writes no
+  parts, and a sweeper that clears the intent of a slow write before that write's own mark would reopen the gap.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.
+
+Proposed with the memory packet, awaiting the owner: E11's "a hook never gives ... unknown-origin items" stays for the
+hook path. The packet gets a path of its own, `packet` (`MemoryServePath`), because a passage is quoted evidence of what
+the person said and never a card that counts as their claim: it takes the person's own first-party words typed or of
+unrecorded origin, marks the second "origin not recorded", and the reader cites such text and does not infer from it
+(E10). Pasted, attached, imported and derived text, and assistant answers, stay refused there.
 
 ## Status
 
@@ -959,5 +1078,5 @@ of those against the code, after reviews against seven further
 requirements: scope, tiers, context safety, write tools, lazy tool loading, a context budget, and reach through
 the knowledge graph, semantic search and exact text search; amended on 2026-12-24 after review: readers of a
 conversation shared later (E4), counts that wait for observation (E10, E11) and the withheld counts the person's own
-export and delete prompt keep (E10)). Nothing here is built. Every expected score in this
+export and delete prompt keep (E10)). Only E4's reader check, for kept memories, is built (As built). Every expected score in this
 ADR is an estimate, not a result.

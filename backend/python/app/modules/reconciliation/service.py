@@ -19,6 +19,37 @@ def _content_hash(data: Any, title: str | None) -> str:  # noqa: ANN401 - block 
     return hashlib.sha256(payload).hexdigest() + ":" + hashlib.md5(payload).hexdigest()
 
 
+#: The metadata's key for the index run that wrote it. A reader decides from the metadata only when
+#: ``index_run_matches`` says so.
+INDEX_RUN = "indexRun"
+
+
+def index_run_stamp(*, virtual_record_id: str | None, indexed_at_ms: int, stored_run: str | None) -> dict[str, Any]:
+    """The run's stamp. ``indexed_at_ms`` is the ``lastIndexTimestamp`` the same run's COMPLETED write stores;
+    ``stored_run`` the run its stored copy was written under (None when the run wrote none, so it never matches)."""
+    return {"virtualRecordId": virtual_record_id, "indexedAt": indexed_at_ms, "storedRun": stored_run}
+
+
+def index_run_matches(
+    metadata: dict[str, Any] | None, *, virtual_record_id: object, last_index_timestamp: object, stored_run: object,
+) -> bool:
+    """Whether ``metadata`` was written by the run whose blocks are stored now: its stamp equals the record's
+    ``virtualRecordId`` and ``lastIndexTimestamp`` and the mapping's ``storedRun``. The one place this rule lives.
+
+    A field missing or None on either side never matches (a vector-only run stamps no ``storedRun``, and a mapping from
+    before stored writes has none: ``None == None`` would vouch for blocks nobody tied to this metadata).
+    """
+    stamp = metadata.get(INDEX_RUN) if isinstance(metadata, dict) else None
+    if not isinstance(stamp, dict):
+        return False
+    pairs = (
+        (stamp.get("virtualRecordId"), virtual_record_id),
+        (stamp.get("indexedAt"), last_index_timestamp),
+        (stamp.get("storedRun"), stored_run),
+    )
+    return all(ours is not None and theirs is not None and ours == theirs for ours, theirs in pairs)
+
+
 def _legacy_code_group_hash(text: str) -> str:
     """A code class's hash as code_file_parser wrote it before EMBED_UNITS_VERSION was folded in."""
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()

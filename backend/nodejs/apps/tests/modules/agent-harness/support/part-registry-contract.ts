@@ -174,6 +174,36 @@ export function describePartRegistryContract(fx: PartRegistryFixture): void {
     }
 
     // Registered only where the fixture can run it: a skipped case fails CI's unexpected-skip check.
+    describe('the memory index listing (MEM-V2 V1.3)', () => {
+      it("lists one partition's content keys in key order, by page, and no other partition's or org's", async () => {
+        const w = world();
+        const other = world();
+        await w.as(async () => {
+          const mine = ['a', 'b', 'c', 'd', 'e'].map((t, i) =>
+            reg(`s${String(i)}`, 'm', `mine ${t}`, 0, 'alice'),
+          );
+          await registry.putHolders(w.org, [
+            ...mine,
+            reg('s9', 'm', 'theirs', 0, 'bob'),
+          ]);
+          const keys = mine.map((r) => r.part.contentKey).sort();
+          const first = await registry.contentKeysOf(w.org, 'person:alice', null, 3);
+          const rest = await registry.contentKeysOf(w.org, 'person:alice', first[2]!, 3);
+          expect([...first, ...rest]).to.deep.equal(keys);
+          expect(await registry.contentKeysOf(w.org, 'team:alice', null, 10)).to.deep.equal([]);
+          expect(await registry.partitionsAfter(w.org, null, 10)).to.deep.equal([
+            'person:alice',
+            'person:bob',
+          ]);
+          expect(await registry.partitionsAfter(w.org, 'person:alice', 10)).to.deep.equal(['person:bob']);
+        });
+        await other.as(async () => {
+          expect(await registry.contentKeysOf(other.org, 'person:alice', null, 10)).to.deep.equal([]);
+          expect(await registry.partitionsAfter(other.org, null, 10)).to.deep.equal([]);
+        });
+      });
+    });
+
     if (fx.dropHolderRow !== undefined) {
       it('repairOrphans removes a content row no holder names, and nothing else', async () => {
         const w = world();
