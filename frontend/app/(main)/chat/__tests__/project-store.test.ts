@@ -303,6 +303,14 @@ describe('setProjectScope', () => {
     expect(useChatStore.getState().projectKnowledgeScope).toEqual(restored);
   });
 
+  it("keeps a reopened conversation's scope of records picked alone, with nothing under them", () => {
+    const restored = { apps: [], kb: [], recordsExact: ['folder-1'] };
+    useChatStore.getState().restoreProjectKnowledgeScope('p1', restored);
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectScope(makeScope());
+    expect(useChatStore.getState().projectKnowledgeScope).toEqual(restored);
+  });
+
   it('treats a reopened scope equal to the whole project as no narrowing', () => {
     useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: ['kb-1'] });
     useChatStore.getState().setProjectScope(makeScope());
