@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.content_cache.source_choice import owed_keys_of_connector
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.token_service.oauth_revoke import (
     revoke_connector_grant,
@@ -173,7 +174,7 @@ async def delete_connector_credentials(
     logger: Logger, config_service: ConfigurationService, connector_id: str,
 ) -> bool:
     """Whether the connector's credentials, and every other key it kept under its own
-    directory, are gone. Never raises."""
+    directory or in the ledgers of the git sources, are gone. Never raises."""
     directory = f"/services/connectors/{connector_id}/"
     key = f"{directory}config"
     await _revoke_vendor_grants(logger, config_service, connector_id)
@@ -183,7 +184,9 @@ async def delete_connector_credentials(
         gone = await delete_config_confirmed(config_service, key) and users_gone
         # What a connector stored for itself between syncs (Slack's pending threads, metadata
         # schemas) belongs to no other connector and would outlive this one.
-        for leftover in await config_service.list_keys_in_directory(directory):
+        for leftover in [
+            *await config_service.list_keys_in_directory(directory), *await owed_keys_of_connector(config_service, connector_id),
+        ]:
             if leftover.endswith(lease_key(connector_id)):
                 continue  # held by the delete this release is part of; it goes with its holder, or expires
             gone = await delete_config_confirmed(config_service, leftover) and gone

@@ -2117,7 +2117,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Sweeps what indexing still writes for a connector after its delete.
     from app.connectors.services.late_write_sweep import run_late_write_sweep_loop
     app.state.late_write_sweep_task = spawn_detached(
-        run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
+        run_late_write_sweep_loop(app_container, graph_provider, config_service_for=_org_config_service), name="late_write_sweep",
     )
     # Keeps the graph's deletion log to its retention; a Redis lease keeps it to one replica.
     from app.connectors.services.deletion_log_trim import run_deletion_log_trim_loop

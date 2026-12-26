@@ -682,6 +682,9 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # the same for a knowledge base, which is an app
     ("app/connectors/sources/localKB/handlers/kb_service.py", "delete_connector_instance"): "deletes the knowledge base (an app) itself, as above",
     ("app/connectors/core/registry/connector_registry.py", "delete_connector_instance"): "takes back a connector instance its own create just wrote, with nothing in it yet",
+    # what a sync wrote for a connector after its delete: its groups, roles, cursors and accounts, and who used the app
+    ("app/connectors/services/late_write_sweep.py", "delete_nodes_and_edges"): "nodes of a connector already gone, and its generation with it",
+    ("app/connectors/services/late_write_sweep.py", "delete_edges_of_nodes"): "memberships of an app already gone, as above",
     # removes unlinked taxonomy, person, external-org and stub-user nodes with their own leftover edges: none is a record,
     # record group, group or role, so no point's scope is made of them
     ("app/services/janitor/tasks/orphan_graph_nodes.py", "delete_orphan_nodes"): "removes no record, group or role, and no edge another node's scope reads",
@@ -735,6 +738,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
         "only edges with an end that no longer exists; the projector stamps from nodes, and a node that is gone has no points"
     ),
     ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
+    # contacts and accounts whose CRM connector is gone: person and external organisation nodes nothing else links
+    ("app/services/janitor/tasks/crm_orphans.py", "delete_nodes_if"): "people and external organisations, not records or groups",
+    ("app/services/janitor/tasks/crm_orphans.py", "delete_edges_of_nodes"): "a contact's membership of an account",
+    ("app/services/janitor/tasks/crm_orphans.py", "batch_delete_edges"): "the organisation's links to its contacts and accounts",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"

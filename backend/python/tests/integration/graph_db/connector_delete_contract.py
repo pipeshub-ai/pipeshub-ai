@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.services import event_service, storage_release
 from app.connectors.services.connector_delete_request import request_connector_delete
+from app.connectors.services.late_write_sweep import GRACE_MS, LateWriteSweeper
 from app.core.org_context import for_org
 from tests.support.connector_delete_world import (
     MINUTE_MS,
@@ -171,8 +172,29 @@ async def assert_a_put_back_never_creates_a_connector_that_is_gone(deletes: Dele
     assert deletes.world.told == []
 
 
+async def assert_the_link_reconcilers_row_goes_with_the_late_writes(deletes: DeletesOn) -> None:
+    org, states = deletes.orgs[0], CollectionNames.LINK_STATES.value
+    gone, other = await deletes.connector(org, status="IDLE"), await deletes.connector(org, status="IDLE")
+    rows = [f"catchup:{gone}", f"catchup:{other}", f"reconcile:{org}"]
+    with for_org(org, job="test"):
+        await deletes.graph.batch_upsert_nodes([{"id": row, "orgId": org, "kind": row.partition(":")[0]} for row in rows], states)
+    await deletes.ask(org, gone)
+
+    sweeper = LateWriteSweeper(
+        logger=logger, graph_provider=deletes.graph, config_service=deletes.world.settings,
+        lock=AsyncMock(try_acquire=AsyncMock(return_value=True)), processor_for=AsyncMock(),
+        now_ms=lambda: deletes.world.now + GRACE_MS + 1,
+    )
+    assert await sweeper.tick() == {"swept": 1}
+
+    with for_org(org, job="test"):
+        left = [row for row in rows if await deletes.graph.get_document(row, states, raise_on_error=True)]
+    assert left == rows[1:]
+
+
 CASES = {
     "found": assert_marks_without_a_record_are_found,
     "put_back": assert_a_refused_delete_puts_the_connector_back_once,
     "never_created": assert_a_put_back_never_creates_a_connector_that_is_gone,
+    "link_state": assert_the_link_reconcilers_row_goes_with_the_late_writes,
 }
