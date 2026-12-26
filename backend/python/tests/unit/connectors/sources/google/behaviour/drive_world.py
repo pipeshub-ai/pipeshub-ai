@@ -778,8 +778,8 @@ class DriveWorld:
         if denied := self._admin_guard(req):
             return denied
         users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)]
-        if "query" in req.query:  # "<field>:<start>*", for one field, as the search guide documents it
-            field, _, start = req.query["query"].partition(":")
+        for clause in req.query.get("query", "").split():  # "<field>:<start>*", joined with AND, as the search guide says
+            field, _, start = clause.partition(":")
             users = [u for u in users if {
                 "email": u["primaryEmail"], "givenName": u["name"]["fullName"].split()[0], "familyName": u["name"]["fullName"].split()[-1],
             }[field].lower().startswith(start.removesuffix("*").lower())]

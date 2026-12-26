@@ -8,6 +8,7 @@ of scope, and an expired history leads to a full read that removes what Gmail no
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -239,6 +240,35 @@ async def test_incremental_follows_adds_moves_trash_spam_and_deletes() -> None:
     assert "new" in store.records
     assert store.records["m1"].external_record_group_id == f"{MAILBOX}:OTHERS"
     assert not {"m0", "m2", "m3"} & set(store.records)
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_broke_off_is_made_again() -> None:
+    """A linked Drive file is closed to everybody until its own grant is written."""
+    gmail, store, point = mailbox_of(1), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    granted: list[str] = []
+    failures = [RuntimeError("store down")]
+
+    async def grant(record: SimpleNamespace, grants: list) -> None:
+        if failures:
+            raise failures.pop()
+        granted.append(record.external_record_id)
+
+    async def with_drive_file(message: dict, thread_id: str) -> list:
+        [(mail, _)] = await build_records(message, thread_id)
+        file = SimpleNamespace(**{**vars(mail), "id": "r-file", "external_record_id": "drive-file"})
+        return [(mail, []), (file, ["owner"])]
+
+    store.on_updated_record_permissions = grant  # type: ignore[attr-defined]
+    gmail.relabel("m0", ["Label_3"])
+    for _ in range(2):
+        sync = make(gmail, store, point)
+        sync.build_records = with_drive_file
+        with contextlib.suppress(RuntimeError):
+            await sync.run()
+    assert granted == ["drive-file"]
+    assert store.records["m0"].external_record_group_id == f"{MAILBOX}:OTHERS"
 
 
 @pytest.mark.asyncio

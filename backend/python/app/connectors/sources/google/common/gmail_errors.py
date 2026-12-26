@@ -13,7 +13,7 @@ from enum import Enum
 
 from googleapiclient.errors import HttpError
 
-_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "dailyLimitExceededUnreg"}
 _RETRY_AFTER = re.compile(r"Retry after (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)")
 
 

@@ -2845,6 +2845,9 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         # is asked for the first word (https://developers.google.com/workspace/admin/directory/v1/guides/search-users).
         start = words[0].replace("'", "\\'") if words else ""
         queries = [f"{field}:{start}*" for field in ("email", "givenName", "familyName")] if words else [None]
+        if len(words) > 1:  # a full name, found also when more people share its first name than one page holds
+            last = words[-1].replace("'", "\\'")
+            queries.append(f"givenName:{start}* familyName:{last}*")
         try:
             pages = [
                 await self.admin_data_source.users_list(

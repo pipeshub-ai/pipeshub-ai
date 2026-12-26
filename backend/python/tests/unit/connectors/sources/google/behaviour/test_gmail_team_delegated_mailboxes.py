@@ -210,6 +210,9 @@ async def test_the_mailboxes_filter_lists_the_directory_and_finds_by_the_start_o
     assert await found("jess") == ["jessica.may@example.com", "jstout@example.com"]
     assert await found("jessica st") == await found("Stout Jess") == ["jstout@example.com"]
     assert await found("nobody") == []
+    for n in range(100):    # a page of people with the same first name, all before the one searched for
+        ws.directory.add_user(f"a{n}@example.com", "Jessica Adams")
+    assert await found("jessica st") == ["jstout@example.com"]
     listed, page = [], await connector.get_filter_options("users", limit=2)
     while page.has_more:
         listed += page.options

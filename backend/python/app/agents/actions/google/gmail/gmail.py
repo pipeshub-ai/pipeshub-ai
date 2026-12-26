@@ -603,7 +603,7 @@ class Gmail:
 
             enriched = [m for m in await asyncio.gather(*[fetch_metadata(m) for m in messages]) if m is not None]
             payload: dict[str, Any] = {
-                "read_from": "the signed-in person's own mailbox, not a shared or delegated one or anybody else's",
+                "read_from": "only the mailbox of the signed-in Gmail account, no other shared or delegated one or anybody else's",
                 "messages": enriched,
                 "nextPageToken": next_page_token,
                 "resultSizeEstimate": result_size_estimate,
