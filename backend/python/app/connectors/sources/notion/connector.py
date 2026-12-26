@@ -84,7 +84,6 @@ from app.connectors.core.registry.filters import (
     IndexingFilterKey,
     load_connector_filters,
 )
-from app.connectors.services.vector_store_rebuild import find_busy_connectors
 from app.connectors.sources.notion.block_parser import NotionBlockParser, property_items_fetcher
 from app.connectors.sources.notion.common.apps import NotionApp
 from app.connectors.utils.record_ids import new_record_id
@@ -185,6 +184,7 @@ from app.utils.streaming import create_stream_record_response, start_streaming_r
 from app.utils.url_redaction import redact_url
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 from app.connectors.core.base.error.stream_errors import (
+    SOURCE_REFUSAL_HEADER,
     connector_not_ready,
     is_source_outage,
     map_source_status,
@@ -240,6 +240,18 @@ _OAUTH_REQUIRED_SCOPES = (
 # Waiting for indexing, which a filter turned off since must stop. Not a record indexing has
 # reached: a save would erase its parsing state and failure reason, or race a live run.
 _WAITING_FOR_INDEXING = frozenset((ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value))
+
+
+# In per-person mode, why a page is not read. Stored as the record's reason; _reconcile_user_view queues it again by it.
+_NOBODY_CONNECTED = "Nobody who can open this in Notion has connected their account yet."
+_READERS_DISCONNECTED = "Someone who can open this in Notion needs to reconnect their Notion account."
+_READ_REFUSALS = (_NOBODY_CONNECTED, _READERS_DISCONNECTED)
+
+
+def _waits_for_a_reader(record: Record) -> bool:
+    """Not queued yet, its event lost, or refused when nobody could read it."""
+    return record.indexing_status == ProgressStatus.NOT_STARTED.value or (
+        record.indexing_status == ProgressStatus.FAILED.value and any(r in (record.reason or "") for r in _READ_REFUSALS))
 
 
 _INDEXING_FILTER_OF = {
@@ -991,8 +1003,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     @contextlib.asynccontextmanager
     async def _as_a_reader_of(self, record: Record) -> AsyncIterator[None]:
         """In per-user mode, read with the credential of a connected user who holds a grant on the record
-        (its page, for a file); 403 when nobody holds one. With the connector's own credential otherwise: in
-        workspace mode, without a licence (no grant is ever written), or when no holder is connected now."""
+        (its page, for a file); 403 when there is none. The connector's own credential is used only in workspace
+        mode and without a licence (no grant is ever written)."""
         connection = await self._reader_connection(record) if await self._load_access_mode() else None
         if connection is None:
             yield
@@ -1011,16 +1023,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         readers = await self.data_entities_processor.get_users_with_permission_to_node(
             target.id, CollectionNames.RECORDS.value, raise_on_error=True
         ) if target.id else []
-        if not readers and not await self.data_entities_processor.skips_permission_writes(self.connector_id):
-            # The connector's credential sees what a later reader may not. Final for indexing: the page's first
-            # reader queues it again (_index_again_for_first_reader).
-            raise HTTPException(status_code=403, detail="Nobody who can open this in Notion has connected their account yet.")
         connections = {c.user_id: c for c in await list_connections(self.config_service, self.connector_id)}
         for reader in readers:
             connection = connections.get(reader.user_id or "")
             if connection is not None and connection.active:
                 return connection
-        return None
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return None
+        # The connector's credential sees what a reader may not. Final for indexing, and a copy already served stays:
+        # the next pass of someone who can open the page queues it again (_reconcile_user_view).
+        raise HTTPException(status_code=403, detail=_READERS_DISCONNECTED if readers else _NOBODY_CONNECTED,
+                            headers={SOURCE_REFUSAL_HEADER: "1"})
 
     async def _prepare_per_user_workspace(self) -> None:
         """Make the workspace reach nobody by itself, and, after a switch from workspace mode, cut the
@@ -1047,9 +1060,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         elif record_group.permission_model != PermissionModel.RECORD_LEVEL:
             # A run that already read a page in workspace mode could still finish its copy after the drop below.
             # Asked before this sync queues anything, so it never waits for its own work.
-            if await find_busy_connectors(
-                self.data_store_provider.graph_provider, [(self.data_entities_processor.org_id, self.connector_id)]
-            ):
+            if await self.data_entities_processor.is_indexing(self.connector_id):
                 raise RuntimeError(
                     "pages are still being indexed, so the switch to per-person access has not started. "
                     "It is tried again at the next sync"
@@ -1519,6 +1530,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if row.get("externalRecordId") and row.get("id")
         }
         grant = user_grant(connection)
+        readable: set[str] = set()
         for object_type, record_type in (("data_source", RecordType.DATASOURCE), ("page", RecordType.WEBPAGE)):
             listed = await self._list_visible_objects(object_type)
             if listed is None:
@@ -1553,15 +1565,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             for record in ungranted:
                 if record.id not in first_read:
                     await self.data_entities_processor.add_permission_to_record(record, [grant])
-            # Saved or granted earlier, but the event was lost: the walk no longer reaches an unchanged page.
-            waiting = [
+            readable.update(live)
+            # The walk no longer reaches an unchanged page.
+            await self._queue_waiting(record_type, [
                 stored[e] for e in live
-                if e in stored and e in granted and stored[e].indexing_status == ProgressStatus.NOT_STARTED.value
-            ]
-            if waiting:
-                await self.data_entities_processor.queue_waiting_records(
-                    waiting, self.connector_id, indexing_off=not self._indexing_wanted(record_type)
-                )
+                if e in stored and stored[e].id not in first_read and _waits_for_a_reader(stored[e])])
 
             candidates = [stored[e] for e in granted if e in stored and e not in live]
             verdicts = await gather_with_concurrency(
@@ -1580,7 +1588,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     "Notion per-user sync: user %s can no longer open %d %s(s)", connection.user_id, len(lost), object_type
                 )
                 await self.data_entities_processor.remove_user_grants(self.connector_id, user.id, lost)
+        # A file is read through its page: it waits for the page's reader too, and no listing names it.
+        files = await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE)
+        await self._queue_waiting(RecordType.FILE, [
+            f for f in files or [] if f.parent_external_record_id in readable and _waits_for_a_reader(f)])
         return complete
+
+    async def _queue_waiting(self, record_type: RecordType, records: list[Record]) -> None:
+        if records:
+            await self.data_entities_processor.queue_waiting_records(
+                records, self.connector_id, indexing_off=not self._indexing_wanted(record_type), refusals=_READ_REFUSALS)
 
     async def _delete_records_nobody_sees(self, users: list[User]) -> None:
         """After every connected user's listing completed: delete pages and data sources none of them

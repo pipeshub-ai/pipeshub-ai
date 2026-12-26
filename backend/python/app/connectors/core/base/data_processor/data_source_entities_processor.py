@@ -9163,6 +9163,15 @@ class DataSourceEntitiesProcessor:
         if edges:
             await self._access_changed([connector_id])
 
+    async def is_indexing(self, connector_id: str) -> bool:
+        """Whether the connector has records queued or being indexed now. A stub does not count: no event of its own ends
+        its wait. A failed read raises."""
+        # Here, not at the top: that module imports this one.
+        from app.connectors.services.vector_store_rebuild import find_busy_connectors
+
+        return bool(await find_busy_connectors(
+            self.data_store_provider.graph_provider, [(self.org_id, connector_id)], is_placeholder=False))
+
     async def drop_indexed_copies(
         self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
     ) -> None:
@@ -9184,8 +9193,8 @@ class DataSourceEntitiesProcessor:
         ids = [r.id for r in records if r.id]
         while ids:
             chunk, ids = ids[:500], ids[500:]
-            async with self.data_store_provider.transaction() as tx_store:
-                left = {i: ((await tx_store.get_record_by_key(i, raise_on_error=True)) or {}).get("virtualRecordId") for i in chunk}
+            docs = await graph.get_nodes_by_field_in(CollectionNames.RECORDS.value, "_key", chunk, raise_on_error=True)
+            left = {**dict.fromkeys(chunk), **{doc.get("_key") or doc.get("id"): doc.get("virtualRecordId") for doc in docs}}
             vrids = sorted({vrid for vrid in left.values() if vrid})
             sharers = await graph.get_nodes_by_field_in(
                 CollectionNames.RECORDS.value, "virtualRecordId", vrids, raise_on_error=True) if vrids else []
@@ -9220,39 +9229,57 @@ class DataSourceEntitiesProcessor:
         if records:
             await self._access_changed([connector_id])
 
-    async def _switch_off_waiting(self, record_ids: list[str]) -> set[str]:
-        """Switch off those stored NOT_STARTED with no copy in search. One whose old copy is still served is left to be
+    @staticmethod
+    def _waits_to_be_queued(stored: Mapping[str, Any], refusals: Collection[str]) -> bool:
+        status, reason = stored.get("indexingStatus"), stored.get("reason") or ""
+        return status == ProgressStatus.NOT_STARTED.value or (
+            status == ProgressStatus.FAILED.value and any(refusal in reason for refusal in refusals))
+
+    async def _switch_off_waiting(self, record_ids: list[str], refusals: Collection[str]) -> set[str]:
+        """Switch off those that wait to be queued with no copy in search. One whose old copy is still served is left to be
         queued: an indexed record is kept current whatever its filter says now (``_saved_indexing``)."""
         off = []
         async with self.data_store_provider.transaction() as tx_store:
             for record_id in record_ids:
                 stored = await tx_store.get_record_by_key(record_id, raise_on_error=True) or {}
-                if stored.get("indexingStatus") == ProgressStatus.NOT_STARTED.value and not stored.get(HAS_INDEXED_COPY):
-                    off.append({"id": record_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
+                if self._waits_to_be_queued(stored, refusals) and not stored.get(HAS_INDEXED_COPY):
+                    off.append({"id": record_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": None,
                                 PARSE_NOW_STATUS: None})
             if off:
                 await tx_store.batch_update_nodes(off, CollectionNames.RECORDS.value)
         return {doc["id"] for doc in off}
 
     async def queue_waiting_records(
-        self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
+        self, records: list[Record], connector_id: str, *, indexing_off: bool = False, refusals: Collection[str] = (),
     ) -> None:
         """Queue a forced reindex of those of ``records`` that are stored NOT_STARTED: they want indexing and no
         event of theirs was acknowledged. One that cannot be read or sent holds up no other and stays
         NOT_STARTED, so the next call sends it. ``indexing_off``: their filter was turned off since
-        (``_switch_off_waiting``)."""
+        (``_switch_off_waiting``). ``refusals``: reasons a connector refused a read with that no longer hold for these
+        records; one that failed with such a reason is queued too."""
         ids = [r.id for r in records if r.id]
         for start in range(0, len(ids), 500):
             batch = ids[start:start + 500]
             try:
                 if indexing_off:
-                    switched_off = await self._switch_off_waiting(batch)
+                    switched_off = await self._switch_off_waiting(batch, refusals)
                     batch = [i for i in batch if i not in switched_off]
                     if not batch:
                         continue
+                # From the stored document: a typed record does not carry the reason.
+                docs = await self.data_store_provider.graph_provider.get_nodes_by_field_in(
+                    CollectionNames.RECORDS.value, "_key", batch, raise_on_error=True)
+                waits = {doc.get("_key") or doc.get("id"): doc for doc in docs if self._waits_to_be_queued(doc, refusals)}
+                batch = list(waits)
+                if not batch:
+                    continue
+                refused = [i for i, doc in waits.items() if doc.get("indexingStatus") == ProgressStatus.FAILED.value]
+                if refused:
+                    # Only a NOT_STARTED record is marked queued after its event is sent; left FAILED, the next call sends it again.
+                    await self.data_store_provider.compare_and_set_indexing_status(
+                        refused, ProgressStatus.FAILED.value, ProgressStatus.NOT_STARTED.value)
                 # A read by type returns plain ``Record``s, which carry no reindex event.
-                typed = await self.get_typed_records_by_ids(batch, raise_on_error=True)
-                waiting = [r for r in typed.values() if r.indexing_status == ProgressStatus.NOT_STARTED.value]
+                waiting = list((await self.get_typed_records_by_ids(batch, raise_on_error=True)).values())
                 queued = await self.reindex_existing_records(waiting)
             except Exception as e:
                 self.logger.warning("Connector %s: %d records wait to be queued: %s",

@@ -287,7 +287,7 @@ class TestARowPageShowsItsValues:
             {"object": "property_item", "type": "title", "title": item} for item in [_text("a")] * 25 + [mention]]
         assert (await _values(notion)) == _NOT_SHOWN
 
-    @pytest.mark.parametrize("status", [403, 404])
+    @pytest.mark.parametrize("status", [400, 403, 404, 422])
     async def test_a_title_notion_refuses_past_25_items_is_left_out_and_the_rest_is_shown(self, status: int) -> None:
         # What follows may be a mention, so what was read cannot be shown either.
         notion = _Notion(_page({"Name": {"id": "title", "type": "title", "title": [_text("a")] * 25},

@@ -12,6 +12,7 @@ from tests.integration.test_dropped_copies_never_served_e2e import (  # noqa: F4
     test_a_page_is_read_only_while_somebody_holds_it,
     test_a_rebuild_from_stored_content_published_before_the_drop_fails_hidden,
     test_a_refused_read_is_final_and_leaves_the_page_hidden,
+    test_a_refused_read_leaves_a_good_copy_served_until_a_reader_is_back,
     test_a_reindex_published_before_the_drop_does_not_touch_the_twins_copy,
     test_a_stored_page_its_first_reader_walks_is_sent_once,
     test_points_no_record_holds_are_never_served,

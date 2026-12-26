@@ -10,6 +10,7 @@ the scope fields read or not, before and after the orphan sweep takes them. Drop
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import uuid
@@ -33,9 +34,9 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.core.base.user_access import UserConnection
+from app.connectors.core.base.user_access import STATUS_REVOKED, UserConnection
 from app.connectors.sources.notion import connector as notion_module
-from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.notion.connector import _READ_REFUSALS, NotionConnector
 from app.connectors.sources.notion.per_user import acting_as
 from app.core import org_context
 from app.ee.permission_sync.notion_per_user import user_grant
@@ -168,7 +169,7 @@ async def _use_scope_fields(w: _World, monkeypatch: pytest.MonkeyPatch) -> Calla
 
     async def scopes_now(self: object, org_id: str, user_key: str) -> object:
         # The viewer's scopes come from a Redis cache filled in the background; read from the graph here instead.
-        return await ViewerScopeService(self._resolver).resolve_now(org_id, user_key)
+        return await ViewerScopeService(self._resolver, timeout_seconds=None).resolve_now(org_id, user_key)
 
     monkeypatch.setattr(wiring._ScopesAtUse, "scopes", scopes_now)
     monkeypatch.setattr(ServingPlanner.__init__, "__defaults__", (30.0, *ServingPlanner.__init__.__defaults__[1:]))
@@ -330,8 +331,8 @@ async def _event_of(w: _World, record_id: str, **extra: object) -> dict:
     return {**DataSourceEntitiesProcessor._reindex_event_payload(record, vector_db_only=False), **extra}
 
 
-def _refusal() -> ApiCallError:
-    return ApiCallError("Nobody who can open this in Notion has connected their account yet.", status_code=403)
+def _refusal(words: str = _READ_REFUSALS[0]) -> ApiCallError:
+    return ApiCallError(f"API call failed: 403 {words}", status_code=403, source_reason=words)
 
 
 async def _hidden(w: _World, f: Any) -> None:  # noqa: ANN401
@@ -354,6 +355,33 @@ async def test_a_refused_read_is_final_and_leaves_the_page_hidden(world: _World,
         doc = await _doc(w, f.copy_id)
         assert doc["indexingStatus"] == FAILED and doc["virtualRecordId"] != f.vrid and written == []
         await _hidden(w, f)
+
+
+@pytest.mark.parametrize("event_type", [EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value])
+async def test_a_refused_read_leaves_a_good_copy_served_until_a_reader_is_back(world: _World, event_type: str) -> None:  # noqa: F811
+    w = world
+    with org_context.for_org(w.org_id, job="dropped-copies-it"):
+        await _attach_and_promote(w)
+        f = w.copies()[0]
+        served, points = await _served(w, w.owner2), await _points(w, f.vrid, membership=True)
+        assert served[f.vrid] == {f.copy_id}
+        handler, written = _handler(w)
+        raised = await _deliver(w, handler, event_type, await _event_of(w, f.copy_id), _refusal(_READ_REFUSALS[1]))
+        assert raised is not None and MessageErrorClassifier.classify_by_exception(raised) == MessageErrorType.TERMINAL
+        doc = await _doc(w, f.copy_id)
+        assert doc["indexingStatus"] == FAILED and _READ_REFUSALS[1] in doc["reason"] and doc["virtualRecordId"] == f.vrid
+        assert written == [] and await _points(w, f.vrid, membership=True) == points
+        assert await _served(w, w.owner2) == served
+
+        # A reader is back: their pass sends it again, once, and the new copy is theirs.
+        processor, events = _entities(w)
+        record = Record.from_arango_base_record(doc)
+        await processor.queue_waiting_records([record], w.k2, refusals=_READ_REFUSALS)
+        await processor.queue_waiting_records([record], w.k2, refusals=_READ_REFUSALS)
+        [event] = events
+        assert event["eventType"] == EventTypes.REINDEX_RECORD.value
+        assert await _deliver(w, handler, event["eventType"], event["payload"], b"what the reader sees now") is None
+        assert (await _doc(w, f.copy_id))["indexingStatus"] == "COMPLETED" and len(written) == 1
 
 
 async def test_a_rebuild_from_stored_content_published_before_the_drop_fails_hidden(world: _World) -> None:  # noqa: F811
@@ -381,7 +409,7 @@ async def test_a_reindex_published_before_the_drop_does_not_touch_the_twins_copy
         await _drop(w, [f.copy_id], w.k2)
         twin, theirs = await _points(w, f.vrid, membership=True), await _served(w, w.owner1)
         handler, written = _handler(w)
-        # A holder whose connection lapsed: the page is still read. Its content is new, as another reader sees it.
+        # Its content is new, as another reader sees it.
         raised = await _deliver(w, handler, EventTypes.REINDEX_RECORD.value, payload, b"what the new reader sees")
         assert raised is None and len(written) == 1 and written[0] != f.vrid
         assert (await _doc(w, f.copy_id))["virtualRecordId"] == written[0]
@@ -476,9 +504,20 @@ def _notion(w: _World, *, licensed: bool = True) -> NotionConnector:
 
 async def test_a_page_is_read_only_while_somebody_holds_it(world: _World) -> None:  # noqa: F811
     w = world
-    with org_context.for_org(w.org_id, job="dropped-copies-it"), patch(f"{notion_module.__name__}.list_connections", AsyncMock(return_value=[])):
+    reader = UserConnection(user_id=w.owner2, email=f"{w.owner2}@example.com", token="t", source_user_id="n-u2",
+                            source_email=f"{w.owner2}@example.com", workspace_id="ws-1", connected_at=1)
+    connections = AsyncMock(return_value=[reader])
+    with org_context.for_org(w.org_id, job="dropped-copies-it"), patch(f"{notion_module.__name__}.list_connections", connections):
         record = Record.from_arango_base_record(await _doc(w, w.copies()[0].copy_id))
         assert await _notion(w).stream_record(record) == "content"
+        for lapsed in ([dataclasses.replace(reader, status=STATUS_REVOKED)], []):  # inactive, removed
+            connections.return_value = lapsed
+            connector = _notion(w)
+            with pytest.raises(HTTPException) as refused:
+                await connector.stream_record(record)
+            assert refused.value.status_code == 403 and refused.value.detail == _READ_REFUSALS[1]
+            connector._stream_record_once.assert_not_awaited()
+            assert await _notion(w, licensed=False).stream_record(record) == "content"
         await w.graph.batch_delete_edges([{
             "from_id": w.keys[w.owner2], "from_collection": CollectionNames.USERS.value, "to_id": record.id, "to_collection": RECORDS,
         }], collection=CollectionNames.PERMISSION.value)
@@ -507,7 +546,9 @@ async def test_the_switch_is_refused_while_the_connector_is_indexing(world: _Wor
         with pytest.raises(RuntimeError, match="still being indexed"):
             await connector._prepare_per_user_workspace()
         connector.data_entities_processor.on_new_record_groups.assert_not_awaited()
-        await w.graph.update_node(busy, RECORDS, {"indexingStatus": FAILED})
+        # Neither a stub nor a record in the trash is work that ends.
+        await w.graph.update_node(busy, RECORDS, {"isPlaceholder": True})
+        await w.graph.update_node(w.copies()[1].copy_id, RECORDS, {"indexingStatus": waiting, "isDeleted": True})
         await connector._prepare_per_user_workspace()
         assert group.permission_model == PermissionModel.RECORD_LEVEL
 
