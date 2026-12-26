@@ -42,6 +42,7 @@ from harness_core.testing.engines.script import (
     current_turn,
 )
 from harness_core.workspace.types import ObjectScope
+from tests.unit.harness_core.engines.durable.test_run_workspace import person_spec
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -242,6 +243,20 @@ async def test_continue_twice_resumes_the_cut_short_task_without_refetching() ->
     world.admit("run-4", "say hello")
     assert (await world.attempt("run-4")).status == "completed"
     assert RESUME_FROM_HANDOFF not in engine.prompts[-1]
+
+
+async def test_a_chats_next_owner_does_not_continue_the_task_an_earlier_owner_was_cut_short_in() -> None:
+    world, engine, wrap_up = _world()
+    world.admit("run-1", REQUEST)
+    assert (await world.attempt("run-1")).status == "completed"
+    left = await _file(world, HANDOFF_PATH)
+    assert left is not None
+
+    world.admit("run-2", "continue", principal="p_next", spec=person_spec("p_next", role="collaborator", tools=world.tools))
+    assert (await world.attempt("run-2")).status == "completed"
+    assert RESUME_FROM_HANDOFF not in engine.prompts[-1] and "PP-1" not in engine.prompts[-1]
+    assert all(earlier is None for earlier in wrap_up.earlier)
+    assert await _file(world, HANDOFF_PATH) == left
 
 
 async def test_a_request_for_no_file_saves_the_handoff_but_writes_no_deliverable() -> None:

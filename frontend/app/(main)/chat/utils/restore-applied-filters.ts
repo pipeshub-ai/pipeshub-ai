@@ -99,9 +99,20 @@ export function scopeOf(
   };
 }
 
-/** A stored question's scope as it is sent again (Ask again, Regenerate, Try again). */
+/**
+ * A stored question's scope as it is sent again (Ask again, Regenerate, Try again). A source shown without its id
+ * can't be named; the server reads it back from the question.
+ */
 export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
-  scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
+  scopeOf(applied, (bucket) => (applied[bucket] ?? []).flatMap((node) => node?.id || []), forAgent);
+
+/** The stored scope as it is stored with the question sent again: the sources `resendScope` names, and no other. */
+export const resendApplied = (applied: AppliedFilters): AppliedFilters => ({
+  ...applied,
+  ...Object.fromEntries(
+    BUCKETS.flatMap((bucket) => (applied[bucket] ? [[bucket, applied[bucket].filter((node) => node?.id)]] : []))
+  ),
+});
 
 /**
  * The selection a stored message carried, as a plain chat's filters. Collections that an
@@ -158,7 +169,7 @@ export function noteDeletedSources(asked: ReadonlyArray<AppliedFilters | null | 
   const { collectionMetaCache: known, setCollectionMetaCache } = useChatStore.getState();
   const gone = asked
     .flatMap((applied) => BUCKETS.flatMap((bucket) => applied?.[bucket] ?? []))
-    .filter((node) => node.deleted === true && selectable(true)(node) && known[node.id]?.unavailable === false);
+    .filter((node) => selectable(true)(node) && node.deleted === true && known[node.id]?.unavailable === false);
   if (gone.length > 0) setCollectionMetaCache(Object.fromEntries(gone.map((node) => [node.id, deletedMeta(node)])));
 }
 
