@@ -10,6 +10,7 @@ import { VirtualRows, useRowState } from '../virtual-rows';
 import { ArtifactCard } from '../message-area/artifacts-panel';
 import { previewJobFile } from '../message-area/job-card/preview-job-file';
 import { FileRow, estimateFile, fileKey } from './activity-rows';
+import { Fold } from '@/app/components/ui/fold';
 
 const TOUCH_HEIGHT = 44;
 
@@ -82,14 +83,14 @@ export function JobOutputs({ outputs, files, live, phone, onMachine, runId }: Jo
               {t('jobPanel.workingFiles', { count: working.length })}
             </Text>
           </button>
-          {open ? (
+          <Fold open={open}>
             <Flex id={workingId} direction="column" gap="2" style={{ marginTop: 'var(--space-2)' }}>
               <Text size="1" color="gray">
                 {t('jobPanel.workingFilesHint')}
               </Text>
               <VirtualRows items={working} getKey={fileKey} estimateSize={estimateFile} gap="var(--space-2)" renderRow={(file) => <FileRow file={file} />} />
             </Flex>
-          ) : null}
+          </Fold>
         </Box>
       ) : null}
       {onMachine && !empty ? (

@@ -182,10 +182,21 @@ def _masked(value: Any) -> Any:
 
 
 def _serialize_messages(messages: "list[Message]", system: str | None = None) -> list[dict]:
-    serialized = [m.model_dump(mode="json") for m in messages]
+    serialized = [_traced(m) for m in messages]
     if system:
         serialized = [{"role": "system", "content": system}, *serialized]
     return serialized
+
+
+def _traced(message: "Message") -> dict:
+    """A message as a trace keeps it: a resolved note as its references, whose text the journal never holds either."""
+    from harness_core.context.notes import note_reference
+
+    doc = message.model_dump(mode="json")
+    refs = getattr(message, "note_refs", None)
+    if refs:
+        doc["content"] = note_reference(refs)
+    return doc
 
 
 @contextlib.contextmanager

@@ -11,26 +11,32 @@ import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import AuthHero from '../components/auth-hero';
 import FormPanel from '../components/form-panel';
 import { SingleProvider, MultipleProviders } from '../forms';
-import { AuthApi, type AuthMethod } from '../api';
+import { AuthApi, type AuthMethod, type SignInResponse } from '../api';
 import { getOrgExists, invalidateOrgExistsCache } from '@/lib/api/org-exists-public';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { getSamlErrorDescription } from '../../../ee/lib/auth/saml-errors';
 import { isElectron } from '@/lib/electron';
 import { requestElectronServerUrlChange } from '@/lib/store/auth-store';
 
+/** Why an email change failed, by the code `/reset-email` sends. Text in the address itself is never shown. */
+const EMAIL_VERIFY_FAILURES = new Map([
+  ['missing_token', 'auth.login.emailVerifyMissingToken'],
+  ['link_expired', 'auth.login.emailVerifyLinkExpired'],
+  ['email_in_use', 'auth.login.emailVerifyEmailInUse'],
+]);
+
 // --- Auth step state machine --------------------------------------------------
 
 type AuthStep =
   | { type: 'loading' }
   | {
-    type: 'single';
-    method: AuthMethod;
-    authProviders: Record<string, Record<string, string>>;
-  }
-  | {
-    type: 'multiple';
+    type: 'form';
+    /** 0 for the first step; a later one follows a step already passed. */
+    number: number;
     allowedMethods: AuthMethod[];
     authProviders: Record<string, Record<string, string>>;
+    /** The email the earlier steps were passed with. */
+    confirmedEmail?: string;
   }
   | { type: 'error'; message: string };
 
@@ -114,9 +120,11 @@ export default function LoginPage() {
           description: t('auth.login.emailVerifiedDescription'),
         });
       } else {
-        const detail = params.get('email_verify_msg');
         toast.error(t('auth.login.emailVerifyFailedTitle'), {
-          description: detail?.trim() || t('auth.login.emailVerifyFailedDescription'),
+          description: t(
+            EMAIL_VERIFY_FAILURES.get(params.get('email_verify_code') ?? '') ??
+              'auth.login.emailVerifyFailedDescription',
+          ),
         });
       }
       router.replace('/login');
@@ -139,21 +147,12 @@ export default function LoginPage() {
       })
       .then((response) => {
         if (response === undefined) return;
-        const methods = response.allowedMethods ?? [];
-        const providers = response.authProviders ?? {};
-        if (methods.length <= 1) {
-          setStep({
-            type: 'single',
-            method: methods[0] ?? 'password',
-            authProviders: providers,
-          });
-        } else {
-          setStep({
-            type: 'multiple',
-            allowedMethods: methods,
-            authProviders: providers,
-          });
-        }
+        setStep({
+          type: 'form',
+          number: 0,
+          allowedMethods: response.allowedMethods ?? [],
+          authProviders: response.authProviders ?? {},
+        });
       })
       .catch((err: unknown) => {
         // Not a password-only fallback: that hides an unreachable server behind
@@ -171,6 +170,16 @@ export default function LoginPage() {
     setAttempt((n) => n + 1);
   };
 
+  const showNextStep = (response: SignInResponse, email: string) => {
+    setStep({
+      type: 'form',
+      number: response.nextStep,
+      allowedMethods: response.allowedMethods,
+      authProviders: response.authProviders ?? {},
+      confirmedEmail: email,
+    });
+  };
+
   function renderForm() {
     switch (step.type) {
       case 'error':
@@ -180,21 +189,28 @@ export default function LoginPage() {
         // Avoid empty FormPanel (especially with narrow layout / AuthHero hidden === null).
         return <LoadingScreen />;
 
-      case 'single':
+      case 'form': {
+        const shared = {
+          authProviders: step.authProviders,
+          confirmedEmail: step.confirmedEmail,
+          onNextStep: showNextStep,
+        };
         return (
-          <SingleProvider
-            method={step.method}
-            authProviders={step.authProviders}
-          />
+          // Keyed: a new step starts with an empty form, never the last step's password or code.
+          <React.Fragment key={step.number}>
+            {step.allowedMethods.length <= 1 ? (
+              <SingleProvider method={step.allowedMethods[0] ?? 'password'} {...shared} />
+            ) : (
+              <MultipleProviders allowedMethods={step.allowedMethods} {...shared} />
+            )}
+            {step.number > 0 && (
+              <Button type="button" size="2" variant="ghost" onClick={retry} style={{ marginTop: 'var(--space-5)' }}>
+                {t('resetPassword.failure.backToSignIn')}
+              </Button>
+            )}
+          </React.Fragment>
         );
-
-      case 'multiple':
-        return (
-          <MultipleProviders
-            allowedMethods={step.allowedMethods}
-            authProviders={step.authProviders}
-          />
-        );
+      }
     }
   }
 

@@ -26,6 +26,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.modules.providers.skills.base import (
         Skill,
         SkillFilter,
@@ -40,9 +42,14 @@ __all__ = ["ScopedSkillManager"]
 
 
 class ScopedSkillManager:
-    def __init__(self, manager: "SkillManager", allowed_names: set[str]) -> None:
+    def __init__(
+        self, manager: "SkillManager", allowed_names: set[str], *, held_back: "Mapping[str, str] | None" = None,
+    ) -> None:
+        """`held_back`: the skills the run could see but for the trust check, by name, and what a load is told
+        even where admission already left them out of `allowed_names`."""
         self._manager = manager
         self._allowed = set(allowed_names)
+        self._held_back = held_back if held_back is not None else {}
 
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
@@ -54,6 +61,15 @@ class ScopedSkillManager:
 
     def _visible(self, name: str) -> bool:
         return name in self._allowed or any(m.name == name and self._shown(m) for m in self._manager.catalog_snapshot())
+
+    def _require_visible(self, name: str) -> None:
+        from app.agent_loop_lib.core.exceptions import RegistryError
+
+        if self._visible(name):
+            return
+        if name in self._held_back:
+            raise RegistryError(self._held_back[name])
+        raise RegistryError(f"Skill {name!r} is not assigned to this agent")
 
     # ---- Tier 1: catalog -----------------------------------------------
 
@@ -75,34 +91,30 @@ class ScopedSkillManager:
         source: "SkillSource | None" = None,
         limit: int = 10,
     ) -> "list[SkillMatch]":
-        # Over-fetch, then filter — the underlying index doesn't know about
-        # per-agent scoping, so a naive `limit` passthrough could return
-        # fewer than `limit` visible matches even when more exist.
+        # Every match, then filter: the index knows nothing of per-agent scoping, so any cut before the filter
+        # can fill the limit with skills the agent may not see and hide one it may.
         matches = await self._manager.search(
             query, category=category, subcategory=subcategory, tags=tags,
-            status=status, source=source, limit=max(limit * 4, limit),
+            status=status, source=source, limit=max(len(self._manager.catalog_snapshot()), limit),
         )
         return [m for m in matches if self._shown(m.skill)][:limit]
 
     # ---- Tier 2/3: activation + resources --------------------------------
 
     async def get_skill(self, name: str) -> "Skill":
-        from app.agent_loop_lib.core.exceptions import RegistryError
-
-        if not self._visible(name):
-            raise RegistryError(f"Skill {name!r} is not assigned to this agent")
+        self._require_visible(name)
         return await self._manager.get_skill(name)
 
     async def activate_skill(self, name: str, session_id: str | None = None) -> "Skill":
-        from app.agent_loop_lib.core.exceptions import RegistryError
-
-        if not self._visible(name):
-            raise RegistryError(f"Skill {name!r} is not assigned to this agent")
+        self._require_visible(name)
         return await self._manager.activate_skill(name, session_id)
 
-    async def load_resource(self, name: str, path: str) -> str | bytes:
-        from app.agent_loop_lib.core.exceptions import RegistryError
+    async def create(self, *args: Any, **kwargs: Any) -> "SkillMetadata":  # noqa: ANN401
+        """A skill this run made is the run's to use and edit for the rest of it, whatever it was assigned."""
+        metadata = await self._manager.create(*args, **kwargs)
+        self._allowed.add(metadata.name)
+        return metadata
 
-        if not self._visible(name):
-            raise RegistryError(f"Skill {name!r} is not assigned to this agent")
+    async def load_resource(self, name: str, path: str) -> str | bytes:
+        self._require_visible(name)
         return await self._manager.load_resource(name, path)

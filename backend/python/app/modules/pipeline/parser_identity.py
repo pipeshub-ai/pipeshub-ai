@@ -164,6 +164,10 @@ def parser_key(
     if service is None:
         service = service_pipeline_configured()
     mime, ext, name = _known(mime_type), _known(extension), record_name or ""
+    if record_type != RecordTypes.CODE_FILE.value and (held := file_types.inside_envelope(ext, name)) is not None:
+        # A signed envelope is read by the parser of the file it holds, whether the labels are the graph's (the
+        # envelope's) or a run's (already the held file's).
+        extension, ext, mime = held[0], _known(held[0]), _known(held[1])
     code_ext = file_types.code_extension(ext, file_path, name)
     as_code = reads_as_code_file(record_type, mime or "", code_ext, name)
     dispatch = file_types.legacy_route(
@@ -235,6 +239,10 @@ def untracked_key(
     if service is None:
         service = service_pipeline_configured()
     mime, ext, name = _known(mime_type), _known(extension), record_name or ""
+    if record_type != RecordTypes.CODE_FILE.value and (held := file_types.inside_envelope(ext, name)) is not None:
+        # A signed envelope is read by the parser of the file it holds, whether the labels are the graph's (the
+        # envelope's) or a run's (already the held file's).
+        extension, ext, mime = held[0], _known(held[0]), _known(held[1])
     code_ext = file_types.code_extension(ext, file_path, name)
     as_code = reads_as_code_file(record_type, mime or "", code_ext, name)
     dispatch = file_types.legacy_route(

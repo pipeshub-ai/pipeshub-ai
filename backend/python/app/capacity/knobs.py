@@ -96,7 +96,8 @@ KNOBS: tuple[Knob, ...] = (
     _k("EMBEDDING_SERVER_MAX_CONCURRENCY", int, None, "cpu", "Embedding server encode slots."),
     _k("EMBEDDING_SERVER_QUERY_RESERVED_SLOTS", int, None, "cpu", "Encode slots kept for search queries."),
     _k("EMBEDDING_BATCH_CONCURRENCY", int, None, "downstream", "Embedding requests in flight per batch."),
-    _k("MAX_CONCURRENT_INDEXING_LLM_CALLS", int, 24, "downstream", "LLM calls in flight per LLM-calling service."),
+    _k("INDEXING_LLM_MAX_CONCURRENCY", int, 4, "downstream", "Indexing LLM calls in flight per LLM-calling service."),
+    _k("MAX_CONCURRENT_INDEXING_LLM_CALLS", int, 4, "downstream", "Older name of INDEXING_LLM_MAX_CONCURRENCY."),
     # The profile flag and its two calibration knobs. ``legacy`` (the default) is today's sizing.
     _k("PIPESHUB_CAPACITY_PROFILE", str, "legacy", "override", "Sizing profile: legacy (default) or auto."),
     _k("PIPESHUB_CAPACITY_CELL_CPUS", float, 16.0, "cell", "CPUs one indexing process (cell) is planned for."),

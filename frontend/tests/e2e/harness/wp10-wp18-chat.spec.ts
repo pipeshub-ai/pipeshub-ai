@@ -294,7 +294,8 @@ test.describe('WP-10 approvals and WP-15 links on the real stack (live)', () => 
     // The streamed answer is drawn again as the saved message when the stream ends, which drops a confirm opened on
     // the streamed copy: a click in that last moment opened nothing (gate 1e7ca64f69).
     await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, { timeout: 90_000 });
-    await expect(page.getByRole('button', { name: 'Regenerate' }).last()).toBeVisible({ timeout: 30_000 });
+    // The saved answer's row (its ⋯ holds Regenerate) is up.
+    await expect(page.getByTestId('answer-more').last()).toBeVisible({ timeout: 30_000 });
     await flagged.click();
     const popover = page.getByRole('dialog').filter({ hasText: 'This link sends extra data' });
     await expect(popover).toContainText('reports.example.net');

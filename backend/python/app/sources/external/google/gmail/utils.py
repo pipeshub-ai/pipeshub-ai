@@ -5,6 +5,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import List, Optional
 
+from app.utils.error_class import error_text
+
 logger = logging.getLogger(__name__)
 
 class GmailUtils:
@@ -65,7 +67,7 @@ class GmailUtils:
             try:
                 data = p.read_bytes()
             except Exception as e:
-                logger.error("Attachment skipped (read error) %s: %s", file_path, e)
+                logger.error("Attachment skipped (read error) %s: %s", file_path, error_text(e))
                 continue
 
             # EmailMessage handles Content-Transfer-Encoding and headers correctly

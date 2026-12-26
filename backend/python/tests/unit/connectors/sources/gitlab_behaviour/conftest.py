@@ -27,16 +27,22 @@ from gitlab_store_fakes import (
 )
 from gitlab_world import CONFIG_PATH, CONNECTOR_ID
 
+import app.connectors.sources.gitlab.leavers as leavers_module
 import app.connectors.sources.gitlab.repos as repos_module
+import app.connectors.sources.gitlab.runtime as runtime_module
+import app.connectors.sources.gitlab.users as users_module
+import app.ee.permission_sync.gitlab as permission_sync_module
 import app.sources.client.gitlab.gitlab as gitlab_client_module
 from app.connectors.core.base.token_service.startup_service import startup_service
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.connectors.sources.gitlab.connector import (
     GitLabConnector,
     GitLabSyncIncompleteError,
 )
+from app.services.notification.types import NotificationOutcome
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 
 
@@ -53,9 +59,28 @@ class _RecordingAsyncio:
         return getattr(asyncio, name)
 
 
+class Clock:
+    """Epoch milliseconds for the member reads and their absence record. Each sync starts ten minutes after the last,
+    as scheduled runs do, so two runs' reads never overlap unless a test says so."""
+
+    RUN_GAP_MS = 10 * 60_000
+
+    def __init__(self) -> None:
+        self.now = int(time.time() * 1000)
+
+    def __call__(self) -> int:
+        self.now += 1
+        return self.now
+
+    def advance(self, ms: int) -> None:
+        self.now += ms
+
+
 class GitLabHarness:
-    def __init__(self, server: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore) -> None:
+    def __init__(self, server: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore,
+                 clock: Clock | None = None) -> None:
         self.server = server
+        self.clock = clock or Clock()
         self.db = db
         self.checkpoints = checkpoints
         self.config = FakeConfigService({CONFIG_PATH: {
@@ -95,6 +120,7 @@ class GitLabHarness:
 
     async def sync(self, connector: GitLabConnector | None = None) -> GitLabConnector:
         connector = connector or await self.connector()
+        self.clock.advance(Clock.RUN_GAP_MS)
         await connector.run_sync()
         task = connector._code_file_timestamp_backfill_task
         if task is not None:
@@ -104,6 +130,7 @@ class GitLabHarness:
     async def sync_incomplete(self, connector: GitLabConnector | None = None) -> GitLabConnector:
         """A sync that could not read part of GitLab: it does the rest, then reports failure."""
         connector = connector or await self.connector()
+        self.clock.advance(Clock.RUN_GAP_MS)
         with pytest.raises(GitLabSyncIncompleteError):
             await connector.run_sync()
         task = connector._code_file_timestamp_backfill_task
@@ -132,8 +159,34 @@ def checkpoints() -> FakeCheckpointStore:
 
 
 @pytest.fixture
-async def harness(gitlab: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore) -> AsyncIterator[GitLabHarness]:
-    h = GitLabHarness(gitlab, db, checkpoints)
+def notices(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """The owner's notices every connector of the test sent."""
+    sent: list[dict] = []
+
+    async def notify(self, **kwargs) -> None:
+        sent.append(kwargs)
+
+    async def notify_and_wait(self, **kwargs) -> NotificationOutcome:
+        sent.append(kwargs)
+        return NotificationOutcome.SENT
+
+    monkeypatch.setattr(GitLabConnector, "notify", notify)
+    monkeypatch.setattr(GitLabConnector, "notify_and_wait", notify_and_wait)
+    return sent
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    for module in (users_module, leavers_module, permission_sync_module):
+        monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", clock)
+    return clock
+
+
+@pytest.fixture
+async def harness(gitlab: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore,
+                  clock: Clock) -> AsyncIterator[GitLabHarness]:
+    h = GitLabHarness(gitlab, db, checkpoints, clock)
     yield h
     await h.close()
 
@@ -153,6 +206,12 @@ def fake_network(monkeypatch: pytest.MonkeyPatch, gitlab: FakeGitLab) -> None:
 
 
 @pytest.fixture(autouse=True)
+def git_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake GitLab serves REST and GraphQL only: file dates take the per-file path (git off), as these behaviours describe."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")
+
+
+@pytest.fixture(autouse=True)
 def sdk_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """python-gitlab's rate-limit and retry waits, recorded instead of slept."""
     import gitlab.utils as gitlab_utils
@@ -160,6 +219,44 @@ def sdk_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     slept: list[float] = []
     monkeypatch.setattr(gitlab_utils, "time", SimpleNamespace(sleep=slept.append, time=time.time))
     return slept
+
+
+class _RateWaitClock:
+    """``asyncio`` and ``time`` for the runtime module: a rate-limit wait is recorded and moves a fake
+    monotonic clock by its length, so the connector's hold on new calls ends as it would have."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+        self.now = 1_000.0
+
+    async def sleep(self, delay: float, *_: object) -> None:
+        self.waits.append(delay)
+        self.now += delay
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(asyncio, name)
+
+
+@pytest.fixture(autouse=True)
+def rate_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The runtime's rate-limit waits (on the event loop, not in python-gitlab), recorded instead of waited out."""
+    clock = _RateWaitClock()
+    monkeypatch.setattr(runtime_module, "asyncio", clock)
+    monkeypatch.setattr(runtime_module, "time", SimpleNamespace(monotonic=clock.monotonic, time=time.time))
+    return clock.waits
+
+
+@pytest.fixture
+def sync_run() -> Iterator[None]:
+    """Run inside a sync run's id, as ``sync_runner`` binds it in production: a rate limit is waited out longer."""
+    token = set_run_sync_id("behaviour-run")
+    try:
+        yield
+    finally:
+        reset_run_sync_id(token)
 
 
 @pytest.fixture(autouse=True)
@@ -196,3 +293,9 @@ def deletion_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     clock.advance = lambda seconds: setattr(clock, "offset_ms", clock.offset_ms + int(seconds * 1000))
     monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + clock.offset_ms)
     return clock
+
+
+@pytest.fixture(autouse=True)
+def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")

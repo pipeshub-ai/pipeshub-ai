@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -157,7 +158,9 @@ def _reset_converter() -> None:
 _get_converter.cache_clear = _reset_converter  # type: ignore[attr-defined]  # the name callers and tests know it by
 
 
-def _build_converter() -> "DocumentConverter":
+def _build_converter(choice: tuple[str | None, str, str | None] | None = None) -> "DocumentConverter":
+    """The shared converter's build. ``choice`` (a ``_baked_choice`` result) replaces the parser's own: the load check
+    (``docling_models.load``) builds one for a given directory."""
     global _converter_choice  # noqa: PLW0603
     from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
     from docling.datamodel.base_models import InputFormat
@@ -173,12 +176,15 @@ def _build_converter() -> "DocumentConverter":
         WordFormatOption,
     )
 
+    from app.modules.parsers.pptx.chart_smartart import pptx_format_option
+
     # Stage batch sizes and queue depth are held far below docling's defaults (4 / 100)
     # to cap how many pages the threaded pipeline keeps in flight, trading throughput
     # for a lower CPU and RAM ceiling on low-resource deployments.
     table_mode = _get_table_mode(TableFormerMode)
-    choice = _baked_choice(table_mode.value)
-    _converter_choice = choice
+    if choice is None:
+        choice = _baked_choice(table_mode.value)
+        _converter_choice = choice
     pipeline_options = ThreadedPdfPipelineOptions(
         do_ocr=False,
         table_structure_options=TableStructureOptions(
@@ -200,6 +206,7 @@ def _build_converter() -> "DocumentConverter":
             InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options, backend=PyPdfiumDocumentBackend),
             InputFormat.DOCX: WordFormatOption(),
             InputFormat.MD: MarkdownFormatOption(),
+            InputFormat.PPTX: pptx_format_option(),
         },
     )
 
@@ -218,9 +225,12 @@ def _table_mode_name() -> str:
     return env_choice("PDF_DOCLING_TABLE_MODE", "accurate", ("accurate", "fast"))
 
 
-def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
+def _baked_choice(mode: str, *, remember: bool = True) -> tuple[str | None, str, str | None]:
     """``(directory, source, reason)``: where Docling reads its PDF models for table *mode*. ``directory`` is the
-    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``)."""
+    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``).
+
+    ``remember=False`` (a check, not the converter): a directory the operator named is hashed now and the verdict is
+    not kept, so the converter still hashes what it loads, and a directory repaired after a failed check is taken."""
     if docling_models.operator_artifacts_path():
         return None, "operator", None
     if _baked_disabled:
@@ -234,12 +244,15 @@ def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
     if setting and setting != docling_models.DEFAULT_DIR:
         # A directory the operator named is hashed once per process: a same-size file with other bytes passes the size check.
         with _baked_lock:
-            if directory not in _baked_verified:
+            verified = _baked_verified.get(directory)
+            if verified is None:
                 problems = docling_models.verify(directory)
-                _baked_verified[directory] = not problems
+                verified = not problems
+                if remember:
+                    _baked_verified[directory] = verified
                 if problems:
                     _log.error("docling.models.verify_failed problem_count=%d first=%s", len(problems), problems[0])
-        if not _baked_verified[directory]:
+        if not verified:
             return None, "hub", "verify_failed"
     return directory, "image", None
 
@@ -308,6 +321,93 @@ def _pdf_converter() -> "DocumentConverter":
             _log.info("docling.models.source source=%s", source)
         _pdf_probe_done = True
         return converter
+
+
+RECYCLED_ENV = "LOCAL_DOCLING_RECYCLED"
+
+
+def recycled_local_docling() -> bool:
+    """The ``LOCAL_DOCLING_RECYCLED`` setting: the parsing role converts DOCX, PPTX, Markdown and OCR text in a worker
+    process that exits when idle (and when the pod's memory guard asks for it), so that the parsing process does not import
+    ``docling`` for them and the pod gets the memory back."""
+    return os.environ.get(RECYCLED_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Set by the parsing service at start, so every ``DoclingProcessor`` in that process converts the same way whichever parser
+# calls it. The Docling service never sets it: its conversions stay in its own process, where its models are.
+_recycled_default: list[bool] = [False]
+
+
+def enable_recycled_conversions(on: bool) -> None:  # noqa: FBT001
+    _recycled_default[0] = on
+
+
+def recycled_conversions_enabled() -> bool:
+    return _recycled_default[0]
+
+
+PRELOAD_ENV = "DOCLING_PRELOAD_MODELS"
+PRELOAD_SECONDS_ENV = "DOCLING_PRELOAD_SECONDS"
+# Below the process monitor's 120 s start limit, so a slow load never ends the container.
+DEFAULT_PRELOAD_SECONDS = 90.0
+
+
+def preload_enabled() -> bool:
+    return os.environ.get(PRELOAD_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def preload_seconds() -> float:
+    try:
+        value = float(os.environ.get(PRELOAD_SECONDS_ENV, ""))
+    except ValueError:
+        return DEFAULT_PRELOAD_SECONDS
+    return value if value > 0 else DEFAULT_PRELOAD_SECONDS
+
+
+def pdfs_convert_in_worker_processes() -> bool:
+    """Whether this process sends its PDF conversions to the spawned pool (``LOCAL_DOCLING_PARSE_WORKERS`` above 1). Each
+    pool worker builds its own converter, so PDF models loaded here would serve no conversion."""
+    return LOCAL_DOCLING_PARSE_WORKERS > 1
+
+
+def docling_worker_count() -> int:
+    try:
+        return max(1, int(os.environ.get("DOCLING_UVICORN_WORKERS", "1")))
+    except ValueError:
+        return 1
+
+
+is_out_of_memory = _is_out_of_memory
+_START_ID = uuid.uuid4().hex
+_models_ready = threading.Event()
+
+
+def models_state() -> dict[str, object]:
+    """What the Docling service says about itself to the parsing service's memory guard: whether the PDF models are in
+    memory, and which start of the service this is (a restart changes it)."""
+    return {"models_loaded": _models_ready.is_set() or _pdf_pipeline_initialized(), "start_id": _START_ID}
+
+
+def _pdf_pipeline_initialized() -> bool:
+    """True once any path (the preload, or a conversion that loaded them lazily) has built a pipeline that holds models:
+    the converter keeps one pipeline per class, and the simple one (DOCX, Markdown) holds none."""
+    with _converter_lock:
+        converter = _converter
+    if converter is None:
+        return False
+    try:
+        return any("Simple" not in getattr(key[0], "__name__", "Simple") for key in list(converter.initialized_pipelines))
+    except Exception:  # an unknown shape of the library's cache: say not loaded, the guard then adds the model term
+        return False
+
+
+def warm_up_pdf_models() -> None:
+    """Load the PDF models now, through the one path the first conversion would take (the same baked-model check, the same
+    fallback to the Hub). Imports ``docling``: call it from a worker thread."""
+    from docling.datamodel.base_models import InputFormat
+
+    _pdf_converter().initialize_pipeline(InputFormat.PDF)
+    _models_ready.set()
 
 
 _ZIP_MAGIC = (b"PK\x03\x04", b"PK\x05\x06")
@@ -554,6 +654,7 @@ class _DoclingExecutor:
                 raise RuntimeError("the Docling executor is shut down")
             if self._executor is None:
                 self._executor = self._factory(self.width)
+                self.killed = False
             if self._timer is None:
                 self._timer = threading.Thread(target=self._run_timer, name="docling-idle", daemon=True)
                 self._timer.start()
@@ -572,13 +673,28 @@ class _DoclingExecutor:
             self._inflight -= 1
             self._last_used = self._clock()
 
+    @contextlib.contextmanager
+    def pinned(self) -> Iterator[bool]:
+        """Keep the worker from being reaped (idle timer or the guard's reclaim) until the block ends; yields whether a
+        worker is running now. A caller that skips asking for the worker's memory because one is warm must submit inside
+        this block, or a reap between the check and the submit starts a new worker nobody priced."""
+        with self._lock:
+            self._inflight += 1
+            warm = bool(getattr(self._executor, "_processes", None))
+        try:
+            yield warm
+        finally:
+            with self._lock:
+                self._inflight -= 1
+                self._last_used = self._clock()
+
     def _run_timer(self) -> None:
         while not self._stopped.wait(self._tick):
             self.reap_if_idle()
 
-    def reap_if_idle(self) -> bool:
+    def reap_if_idle(self, *, force: bool = False) -> bool:
         with self._lock:
-            if self._executor is None or self._inflight > 0 or self._clock() - self._last_used < self._idle:
+            if self._executor is None or self._inflight > 0 or (not force and self._clock() - self._last_used < self._idle):
                 return False
             executor, self._executor = self._executor, None
         # submit runs on the event loop and takes this lock; joining the old
@@ -586,6 +702,21 @@ class _DoclingExecutor:
         # a submit from reaching the executor being shut down.
         executor.shutdown(wait=True)
         return True
+
+    killed = False
+
+    def kill(self) -> None:
+        """Stop the worker now, a conversion in it included (a request that was cancelled or ran out of time): a process,
+        unlike a thread, can be stopped, so the memory the conversion held really comes back."""
+        with self._lock:
+            executor, self._executor = self._executor, None
+            self.killed = True
+        if executor is None:
+            return
+        for process in list((getattr(executor, "_processes", None) or {}).values()):
+            with contextlib.suppress(Exception):
+                process.terminate()
+        executor.shutdown(wait=False, cancel_futures=True)
 
     def drop_broken(self) -> None:
         with self._lock:
@@ -615,6 +746,93 @@ def _get_auto_executor(width: int) -> _DoclingExecutor:
         if current is None or current.width != width:
             current = _auto[0] = _DoclingExecutor(width)
         return current
+
+
+def reap_recycled_docling_workers() -> int:
+    """Stop the recycled conversion worker now if it is idle (the pod memory guard's reclaim). 1 if one was stopped."""
+    executor = _auto[0]
+    return 1 if executor is not None and executor.reap_if_idle(force=True) else 0
+
+
+_recycled_slot: list[tuple[object, asyncio.Lock] | None] = [None]
+
+
+def _recycled_lock() -> asyncio.Lock:
+    """One conversion at a time reaches the recycled worker, so a request that waits for its turn has submitted nothing and
+    can leave without touching another request's conversion (a one-worker pool also marks the next queued job as running)."""
+    loop = asyncio.get_running_loop()
+    held = _recycled_slot[0]
+    if held is None or held[0] is not loop:
+        held = _recycled_slot[0] = (loop, asyncio.Lock())
+    return held[1]
+
+
+async def _convert_recycled(processor: "DoclingProcessor", doc_name: str, raw: bytes, page_range: tuple[int, int] | None) -> DoclingDocument:
+    async with _recycled_lock():
+        executor = _get_auto_executor(1)
+        with executor.pinned() as warm:
+            await _ask_for_recycled_worker(processor, warm=warm)
+            cf = executor.submit(run_and_release, _parse_document_in_worker, doc_name, raw, page_range)
+        try:
+            serialized_doc = await asyncio.wrap_future(cf)
+        except asyncio.CancelledError:
+            # The request ended (deadline, client gone) while its conversion ran: it is the only job in the pool, so stopping
+            # the worker stops exactly that conversion, and the route's ticket and permit are released against free memory.
+            if not cf.cancel():
+                executor.kill()
+            raise
+        except BrokenProcessPool:
+            if executor.killed:
+                raise  # stopped on purpose by a cancel: not an out-of-memory kill, nothing to report
+            processor.logger.warning("The recycled Docling worker broke while parsing '%s' (likely OOM-killed)", doc_name)
+            executor.drop_broken()
+            if _resource_governor is not None:
+                _resource_governor.report_memory_incident("docling worker OOM-killed (BrokenProcessPool)")
+            raise
+    return DoclingDocument.model_validate_json(serialized_doc)
+
+
+_worker_priced: contextvars.ContextVar[bool] = contextvars.ContextVar("docling_worker_priced", default=False)
+
+
+@contextlib.contextmanager
+def worker_priced_by_caller() -> Iterator[None]:
+    """The caller's ticket already includes the recycled worker (DOCX and PPTX rows): do not ask for it again."""
+    token = mark_worker_priced()
+    try:
+        yield
+    finally:
+        unmark_worker_priced(token)
+
+
+def mark_worker_priced() -> contextvars.Token:
+    """The parse route marks a request whose ticket was priced with the recycled worker in it; only the route knows."""
+    return _worker_priced.set(True)
+
+
+def unmark_worker_priced(token: contextvars.Token) -> None:
+    with contextlib.suppress(ValueError):  # released from another context once a conversion still running ends
+        _worker_priced.reset(token)
+
+
+RECYCLED_WORKER_BYTES = 460 * 2**20
+
+
+async def _ask_for_recycled_worker(processor: "DoclingProcessor", *, warm: bool) -> None:
+    """Starting the worker costs 440 to 456 MiB: a Markdown, HTML or OCR-text conversion holds no ticket for it, so it asks
+    the pod's memory guard (when one is bound to this request) before the worker starts. Alone in the pod and no room: it
+    goes on (the document cannot be skipped) and says so; with other parses in flight: ``PodMemoryFull``, answered 429."""
+    if _worker_priced.get() or warm:
+        return
+    from app.services.resource_governor.pod_memory import (
+        FallbackDeclined,
+        request_fallback_memory,
+    )
+
+    try:
+        await request_fallback_memory(RECYCLED_WORKER_BYTES)
+    except FallbackDeclined:
+        processor.logger.warning("parse.recycled_worker_without_room: converting anyway, the pod holds only this parse")
 
 
 def shutdown_docling_pool() -> bool:
@@ -776,6 +994,8 @@ class DoclingProcessor():
         doc_name: str,
         content: bytes | BytesIO,
         page_range: tuple[int, int] | None = None,
+        *,
+        recycled: bool | None = None,
     ) -> DoclingDocument:
         """Parse document and return raw Docling result (no block conversion).
 
@@ -785,6 +1005,10 @@ class DoclingProcessor():
         if (mode := _lane_mode()) is not None:
             return await _parse_on_lanes(self, mode, doc_name, content, page_range)
         raw_content = content.getvalue() if isinstance(content, BytesIO) else content
+        if recycled is None:
+            recycled = _recycled_default[0]
+        if recycled and isinstance(raw_content, bytes):
+            return await _convert_recycled(self, doc_name, raw_content, page_range)
 
         if LOCAL_DOCLING_PARSE_WORKERS > 1:
             loop = asyncio.get_running_loop()
@@ -834,6 +1058,11 @@ class DoclingProcessor():
             )
 
         return conv_res.document
+
+    async def warm_up(self) -> None:
+        """Load the PDF models before the first parse (``DOCLING_PRELOAD_MODELS``)."""
+        await ensure_docling()
+        await asyncio.to_thread(warm_up_pdf_models)
 
     def _convert_in_process(self, source: object, kwargs: dict) -> "ConversionResult":
         name, head = _source_identity(source)

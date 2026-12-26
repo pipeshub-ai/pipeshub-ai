@@ -10,6 +10,8 @@ import { logoutAndRedirect, useAuthStore, notificationExtension } from '@/config
 import { useNotificationStore } from './store';
 import { NotificationsApi, type NotificationListItem } from './api';
 import { isCatchUpPrimed, noteSeen, resetCatchUp, takeMissed } from './catch-up';
+import { popUpChatShared } from './chat-shared';
+import { useReadOpenedChatNotices } from './read-with-chat';
 
 /**
  * On every (re)connect: the counts, the open panel's list, and the unread notices pushed while the socket was down,
@@ -86,6 +88,7 @@ export function useNotificationSocket(): void {
       if (payload._id) {
         noteSeen(payload);
         addNotification(payload);
+        popUpChatShared(payload);
       }
     };
 
@@ -132,8 +135,9 @@ export function useNotificationSocket(): void {
   }, [accessToken, isAuthenticated, isHydrated]);
 }
 
-/** Thin wrapper so layout can mount the hook once. */
+/** Thin wrapper so layout can mount the hooks once. */
 export function NotificationProvider(): null {
   useNotificationSocket();
+  useReadOpenedChatNotices();
   return null;
 }

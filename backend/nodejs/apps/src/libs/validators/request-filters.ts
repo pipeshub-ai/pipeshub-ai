@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { emailCheck, guidCheck, integerCheck } from '../utils/zod-formats';
 import { PERSON_ROLES } from './person-roles';
+import { turnDateFieldsSchema } from './turn-dates';
 import { redactTokens } from '../../modules/agent-harness/domain/token-redaction';
 
 /**
@@ -260,17 +261,12 @@ const peopleSchema = z
     }),
   );
 
-/** Ids a filter value selects: a list counts its entries, `people` its ids and emails. */
-const selectedIds = (key: string, value: unknown): number => {
-  if (key === 'people' && Array.isArray(value)) {
-    return value.reduce<number>(
-      (count, clause: PeopleClause) =>
-        count + (clause.ids?.length ?? 0) + (clause.emails?.length ?? 0),
-      0,
-    );
-  }
-  return Array.isArray(value) ? value.length : 0;
-};
+/**
+ * Ids a filter value selects: a list counts its entries. `people` counts none: its clauses have their own bounds
+ * (5 of 20 ids and 20 emails), and a refinement by person must not be refused for the sources it narrows.
+ */
+export const selectedIds = (key: string, value: unknown): number =>
+  key !== 'people' && Array.isArray(value) ? value.length : 0;
 
 const filtersShape = {
   apps: z
@@ -395,6 +391,8 @@ const appliedFilterNodeSchema = z.object({
   mimeType: z.string().optional(),
   // Named in the question with @, so it is shown as a chip there.
   mentioned: z.boolean().optional(),
+  // Named with @ and also part of the chat's own selection, which a reopened chat goes on with.
+  picked: z.boolean().optional(),
 });
 
 /**
@@ -407,5 +405,10 @@ export const appliedFiltersSchema = z.object({
   recordGroups: z.array(appliedFilterNodeSchema).optional(),
   records: z.array(appliedFilterNodeSchema).optional(),
   recordsExact: z.array(appliedFilterNodeSchema).optional(),
+  // Project chats: whether the chat's sources were narrowed. The lists alone can't say so once a source is named.
+  narrowed: z.boolean().optional(),
   people: z.array(appliedPeopleClauseSchema).max(5).optional(),
+  // The date bounds the turn ran with, for the composer's chip on replay. The turn's own top-level fields are what
+  // search holds to; the server stores these from them (stored-scope.ts), never the other way round.
+  ...turnDateFieldsSchema,
 });

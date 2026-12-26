@@ -52,7 +52,6 @@ export function IndexActionButton({
         appearance: 'none',
         margin: 0,
         font: 'inherit',
-        outline: 'none',
         display: 'inline-flex',
         alignItems: 'center',
         gap: 4,

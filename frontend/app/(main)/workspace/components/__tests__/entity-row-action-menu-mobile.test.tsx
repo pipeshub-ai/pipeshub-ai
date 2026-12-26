@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -29,5 +29,27 @@ describe('EntityRowActionMenu on phones', () => {
     expect(onRemove).toHaveBeenCalledOnce();
     expect(onRow).not.toHaveBeenCalled();
     expect(sheet.isConnected).toBe(false);
+  });
+
+  it('does not run an action again while it is still running', async () => {
+    let finish = () => {};
+    const onResend = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(
+      <Theme>
+        <EntityRowActionMenu actions={[{ icon: 'send', label: 'Resend invite', onClick: onResend }]} />
+      </Theme>,
+    );
+    const pick = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Resend invite' }));
+    };
+    pick();
+    expect(screen.getByRole('button', { name: 'More options' }).getAttribute('aria-busy')).toBe('true');
+    pick();
+    expect(onResend).toHaveBeenCalledOnce();
+
+    await act(async () => finish());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Resend invite' }));
+    expect(onResend).toHaveBeenCalledTimes(2);
   });
 });

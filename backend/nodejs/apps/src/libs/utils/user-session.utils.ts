@@ -115,9 +115,11 @@ export async function findSessionRefusal(
 
   const userId = claims.userId as string;
   const orgId = claims.orgId as string;
-  // The claims are not checked here to be present: a token without them reads no activity and no organisation.
+  // Every session is minted for an account of an org; one naming no org cannot be read as any org's, so it is refused.
+  if (typeof orgId !== 'string' || orgId === '') {
+    return SESSION_EXPIRED_MESSAGE;
+  }
   const hasUser = Boolean(userId);
-  const hasOrg = Boolean(orgId);
   // The account and its latest session-invalidating activity are independent
   // reads: asked together they cost one round trip to the database on every
   // authenticated request instead of two. A failed read propagates (callers
@@ -128,10 +130,10 @@ export async function findSessionRefusal(
     () =>
       Promise.all([
         getUserRepository().getLiveById(userId),
-        hasUser && hasOrg
+        hasUser
           ? getActivityRepository().latestSessionEnding(userId, orgId)
           : Promise.resolve(null),
-        hasOrg ? getOrgRepository().isActive(orgId) : Promise.resolve(true),
+        getOrgRepository().isActive(orgId),
       ]),
   );
 
@@ -155,9 +157,13 @@ export async function findSessionRefusals(
   const refusals = new Map<AcceptedSession, string | null>();
   await Promise.all(
     [...byOrg].map(async ([orgId, group]) => {
-      const found = await asVerified(orgId, undefined, () =>
-        findSessionRefusalsInOrg(group),
-      );
+      // a session naming no org is refused, as findSessionRefusal refuses it
+      const found =
+        typeof orgId !== 'string' || orgId === ''
+          ? group.map(() => SESSION_EXPIRED_MESSAGE)
+          : await asVerified(orgId, undefined, () =>
+              findSessionRefusalsInOrg(group),
+            );
       group.forEach((s, i) => refusals.set(s, found[i] ?? null));
     }),
   );

@@ -15,6 +15,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolProvider,
     ToolsetCategory,
 )
+from app.utils.error_class import error_text
 
 AGENT_LOOP_TOOL_META_ATTR = "_agent_tool_meta"
 
@@ -249,7 +250,7 @@ class ToolsetRegistry:
             return True
 
         except Exception as e:
-            logger.error(f"Failed to register toolset {toolset_class.__name__}: {e}", exc_info=True)
+            logger.error(f"Failed to register toolset {toolset_class.__name__}: {error_text(e)}", exc_info=True)
             return False
 
     def _extract_icon_path(self, metadata: dict[str, Any]) -> str:
@@ -323,7 +324,7 @@ class ToolsetRegistry:
                         'tags': [{'key': t.key, 'value': t.value} for t in getattr(agent_meta, 'tags', [])],
                     })
             except Exception as e:
-                logger.error("Failed to discover tool from %s.%s: %s", toolset_class.__name__, attr_name, e, exc_info=True)
+                logger.error("Failed to discover tool from %s.%s: %s", toolset_class.__name__, attr_name, error_text(e), exc_info=True)
                 continue
 
         return tools
@@ -432,7 +433,7 @@ class ToolsetRegistry:
 
             except Exception as e:
                 import traceback
-                logger.error(f"Failed to discover toolsets in {module_path}: {e}", exc_info=True)
+                logger.error(f"Failed to discover toolsets in {module_path}: {error_text(e)}", exc_info=True)
                 logger.debug(f"Full traceback for {module_path}:\n{traceback.format_exc()}")
 
     def auto_discover_toolsets(self) -> None:

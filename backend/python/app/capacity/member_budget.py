@@ -32,7 +32,7 @@ import weakref
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.capacity.budget_policy import (
     PRECEDENCE,
@@ -55,9 +55,10 @@ except ImportError:  # pragma: no cover - POSIX only
     fcntl = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 _LOG = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 FAMILIES = tuple(Family)
 CLASSES = ("small", "large", "huge", None)
@@ -93,7 +94,7 @@ _BODY = struct.Struct(
 _CHANGES = struct.Struct("<QQ")  # cpu-side changes, llm-side changes
 _HEAD = struct.Struct("<QQQfHBBB")
 _DEMAND = struct.Struct("<fIIH")
-_SLOT = struct.Struct(f"<iQ{_NK}iqqi16s" + "fIIH" * len(DEMAND_POOLS) + "Q")  # ..., the time demand was published
+_SLOT = struct.Struct(f"<iQ{_NK}iqqi16s" + "fIIH" * len(DEMAND_POOLS) + "Qq")  # ..., the time demand was published, the bytes this process's units hold (zero in an older slot)
 assert _SLOT.size <= SLOT
 assert _BODY.size + MAX_HEADS * _HEAD.size <= HOT - _HDR.size
 
@@ -411,6 +412,7 @@ class MemberBudget:
         self._holdings = [0] * _NK
         self._mem_est = 0
         self._mem_excess = 0
+        self._mem_held = 0  # what this process's live units hold: each one's observed RSS, else its estimate
         self._llm = 0
         self._service_raw = self.service.encode()[:16]
         self._demand_flat: list[Any] = [0.0, 0, 0, 0] * len(DEMAND_POOLS)
@@ -552,7 +554,7 @@ class MemberBudget:
                     os.close(fd)
         self._pid = os.getpid()
         self._holdings = [0] * _NK
-        self._mem_est = self._mem_excess = self._llm = 0
+        self._mem_est = self._mem_excess = self._mem_held = self._llm = 0
         self._demand_flat = [0.0, 0, 0, 0] * len(DEMAND_POOLS)
         self._demand_ms = 0
         self._live = set()
@@ -568,7 +570,7 @@ class MemberBudget:
 
     def _write_slot(self) -> None:
         raw = _SLOT.pack(self._pid, _now_ms(), *self._holdings, self._mem_est, self._mem_excess, self._llm,
-                         self._service_raw, *self._demand_flat, self._demand_ms)
+                         self._service_raw, *self._demand_flat, self._demand_ms, self._mem_held)
         os.pwrite(self._fd, raw, self._slot_offset(self._slot))
 
     def _read_slot(self, i: int) -> dict[str, Any]:
@@ -578,7 +580,7 @@ class MemberBudget:
         for k, pool in enumerate(DEMAND_POOLS):
             o = n + 4 + 4 * k
             demand[pool] = (float(v[o]), int(v[o + 1]), int(v[o + 2]), int(v[o + 3]))
-        return {"pid": v[0], "beat_ms": v[1], "demand_ms": int(v[-1]), "holdings": list(v[2:n]), "mem": v[n],
+        return {"pid": v[0], "beat_ms": v[1], "demand_ms": int(v[-2]), "held": int(v[-1]), "holdings": list(v[2:n]), "mem": v[n],
                 "excess": v[n + 1], "llm": v[n + 2], "service": v[n + 3].rstrip(b"\0").decode(errors="replace"), "demand": demand}
 
     def close(self) -> None:
@@ -646,6 +648,7 @@ class MemberBudget:
         The look for a dead holder takes no ledger lock (it reads the hot block, which is checksummed, and tries each
         occupied slot's lifetime lock); the ledger lock is taken only when someone is found.
         """
+        self._attach_if_forked()  # the hot block is read below, before any ``_txn`` would reattach a forked child's descriptors
         hot = self._read_hot()
         dead = False
         for i in range(MAX_SLOTS):
@@ -717,11 +720,15 @@ class MemberBudget:
         with self._txn() as hot:
             return self._floors(hot)
 
-    def set_baseline(self, baseline_ws: int) -> None:
+    def set_baseline(self, baseline_ws: int, *, epoch: int | None = None) -> bool:
+        """Publish the baseline (container-wide). With ``epoch`` the write is fenced to the controller: ``False`` when a newer one holds the role."""
         with self._txn() as hot:
+            if epoch is not None and (epoch != hot.ctl_epoch or hot.ctl_slot != self._slot):
+                return False
             hot.baseline_ws = max(0, int(baseline_ws))
             hot.dirty = True
             self._bump(cpu=WAKE_MANY)
+            return True
 
     # ---- reserve and release --------------------------------------------------------------------
 
@@ -729,6 +736,25 @@ class MemberBudget:
         used = {(FAMILIES[k // _NC], CLASSES[k % _NC]): n for k, n in enumerate(hot.used) if n}
         return LedgerState(used=used, heads=list(hot.heads), llm_used=hot.llm_used, llm_cap=hot.llm_cap,
                            last_critical_ms=hot.last_critical_ms or None)
+
+    def held_bytes(self) -> int:
+        """The memory every live process's units hold now: each unit's observed RSS, else its estimate (it is assumed to use
+        what it reserved until it reports). This is what ``anon + shmem`` already contains for running work, so the baseline
+        takes it off (``app.capacity.baseline``). A process that died is returned first: its slot is not live work."""
+        return self.held_while(lambda: None)[0]
+
+    def held_while(self, read: Callable[[], _T]) -> tuple[int, _T]:
+        """``held_bytes`` and ``read()``, with no reservation or release in between: both are taken under the ledger lock.
+
+        A reading of the container's memory is idle only if nothing was held while it was taken; two reads of the held bytes
+        either side of it cannot show that, because a unit can reserve, allocate and release between them."""
+        self._reap_dead()
+        with self._txn() as hot:
+            total = 0
+            for i in range(MAX_SLOTS):
+                if hot.occupancy[i // 64] >> (i % 64) & 1:
+                    total += max(0, self._read_slot(i)["held"])
+            return total, read()
 
     @staticmethod
     def _mem_avail(hot: _Hot) -> int:
@@ -762,6 +788,7 @@ class MemberBudget:
             self._holdings[k] += d.cpu
         hot.mem_charged += d.mem_bytes
         self._mem_est += d.mem_bytes
+        self._mem_held += d.mem_bytes
         if is_critical(d.family, d.cls):
             hot.last_critical_ms = now_ms
         if head is not None:
@@ -825,6 +852,7 @@ class MemberBudget:
                 self._holdings[k] = max(0, self._holdings[k] - d.cpu)
             hot.mem_charged = max(0, hot.mem_charged - d.mem_bytes)
             self._mem_est = max(0, self._mem_est - d.mem_bytes)
+            self._mem_held = max(0, self._mem_held - d.mem_bytes)
             self._apply_excess(hot)
             hot.dirty = True
             self._write_slot()
@@ -834,6 +862,7 @@ class MemberBudget:
         with self._live_lock:
             live = list(self._live)
         excess = sum(max(0, p.actual_bytes - p.mem_bytes) for p in live)
+        self._mem_held = sum(p.actual_bytes or p.mem_bytes for p in live)
         hot.mem_excess = max(0, hot.mem_excess - self._mem_excess + excess)
         self._mem_excess = excess
 

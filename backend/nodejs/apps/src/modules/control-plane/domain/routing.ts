@@ -34,6 +34,8 @@ export interface RoutingFacts {
     /** It has a durable turn: its later turns stay with it. */
     readonly durable: boolean;
     readonly projectId: string | null;
+    /** Not durable and nothing answered yet: its first turn's `requested` chooses, as a new one's does. */
+    readonly unanswered?: true;
   } | null;
   /**
    * The configured model the request names, by its server-side key; null: the
@@ -189,7 +191,8 @@ function durableMode(
   }
   const asked =
     facts.existing === true
-      ? facts.placement?.durable === true
+      ? facts.placement?.durable === true ||
+        (facts.placement?.unanswered === true && facts.requested === 'durable')
       : facts.requested === 'durable';
   return asked && agentModes.includes(loop.trim().toLowerCase());
 }

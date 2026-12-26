@@ -2119,6 +2119,35 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1",
+      "c2",
+      "g1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -2363,6 +2392,30 @@
    [
     "get_document",
     [
+     "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
      "org-1_ghost",
      "agentSkills"
     ],
@@ -2572,6 +2625,17 @@
       "agentKey": "<uuid-1>",
       "orgId": "org-1"
      }
+    ],
+    {}
+   ],
+   [
+    "get_nodes_by_field_in",
+    [
+     "agentSkills",
+     "_key",
+     [
+      "org-1_mine"
+     ]
     ],
     {}
    ],
@@ -3036,6 +3100,33 @@
     "get_user_by_user_id",
     [
      "u-bob"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-bob",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-bob",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -4416,6 +4507,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -4813,6 +4931,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -5062,6 +5207,33 @@
     "get_user_by_user_id",
     [
      "u-alice"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -6424,19 +6596,9 @@
     {}
    ],
    [
-    "batch_create_edges",
+    "begin_transaction",
     [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
+     "<collections>"
     ],
     {}
    ],
@@ -6460,6 +6622,30 @@
      "private",
      "k-alice",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
+    ],
+    {}
+   ],
+   [
+    "commit_transaction",
+    [
+     "txn-1"
     ],
     {}
    ],
@@ -6514,7 +6700,7 @@
     {}
    ]
   ],
-  "committed": 0,
+  "committed": 1,
   "edges": {
    "permission": [
     {
@@ -7975,72 +8161,28 @@
     {}
    ],
    [
-    "batch_create_edges",
+    "get_user_connector_instances",
     [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
-    ],
-    {}
-   ],
-   [
-    "update_agent",
-    [
-     "private",
-     {
-      "knowledge": [
-       {
-        "connectorId": "c9"
-       }
-      ],
-      "mcpServers": [
-       {
-        "allTools": true,
-        "instanceId": "mi",
-        "name": "gh"
-       }
-      ],
-      "models": [
-       {
-        "isReasoning": true,
-        "modelKey": "m",
-        "modelName": "n"
-       }
-      ],
-      "name": "All",
-      "shareWithOrg": true,
-      "skills": [
-       "mine"
-      ],
-      "toolsets": [
-       {
-        "name": "jira",
-        "tools": [
-         {
-          "name": "a"
-         }
-        ]
-       }
-      ]
-     },
-     "k-alice",
+     "apps",
+     "u-alice",
      "org-1"
     ],
     {}
    ],
    [
-    "check_agent_permission",
+    "check_access",
     [
-     "private",
      "k-alice",
+     "org-1",
+     [
+      "c9"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
      "org-1"
     ],
     {}
@@ -8342,10 +8484,28 @@
     {}
    ],
    [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
      "agentHasSkill"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
     ],
     {}
    ],
@@ -8381,6 +8541,91 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_agent",
+    [
+     "private",
+     {
+      "knowledge": [
+       {
+        "connectorId": "c9"
+       }
+      ],
+      "mcpServers": [
+       {
+        "allTools": true,
+        "instanceId": "mi",
+        "name": "gh"
+       }
+      ],
+      "models": [
+       {
+        "isReasoning": true,
+        "modelKey": "m",
+        "modelName": "n"
+       }
+      ],
+      "name": "All",
+      "shareWithOrg": true,
+      "skills": [
+       "mine"
+      ],
+      "toolsets": [
+       {
+        "name": "jira",
+        "tools": [
+         {
+          "name": "a"
+         }
+        ]
+       }
+      ]
+     },
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_agent_permission",
+    [
+     "private",
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
+    ],
+    {}
+   ],
+   [
+    "commit_transaction",
+    [
+     "txn-5"
+    ],
+    {}
+   ],
+   [
     "get_agent",
     [
      "private",
@@ -8396,6 +8641,17 @@
       "agentKey": "private",
       "orgId": "org-1"
      }
+    ],
+    {}
+   ],
+   [
+    "get_nodes_by_field_in",
+    [
+     "agentSkills",
+     "_key",
+     [
+      "org-1_mine"
+     ]
     ],
     {}
    ],
@@ -8431,7 +8687,7 @@
     {}
    ]
   ],
-  "committed": 4,
+  "committed": 5,
   "edges": {
    "agentHasKnowledge": [
     {
@@ -9331,6 +9587,33 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9609,6 +9892,33 @@
     [
      "private",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -9932,6 +10242,34 @@
     [
      "private",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1",
+      "c2"
+     ]
     ],
     {}
    ],
@@ -14223,19 +14561,9 @@
     {}
    ],
    [
-    "batch_create_edges",
+    "begin_transaction",
     [
-     [
-      {
-       "_from": "organizations/org-1",
-       "_to": "agentInstances/private",
-       "createdAtTimestamp": "<ts>",
-       "role": "READER",
-       "type": "ORG",
-       "updatedAtTimestamp": "<ts>"
-      }
-     ],
-     "permission"
+     "<collections>"
     ],
     {}
    ],
@@ -14257,6 +14585,30 @@
      "private",
      "k-alice",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "batch_create_edges",
+    [
+     [
+      {
+       "_from": "organizations/org-1",
+       "_to": "agentInstances/private",
+       "createdAtTimestamp": "<ts>",
+       "role": "READER",
+       "type": "ORG",
+       "updatedAtTimestamp": "<ts>"
+      }
+     ],
+     "permission"
+    ],
+    {}
+   ],
+   [
+    "commit_transaction",
+    [
+     "txn-1"
     ],
     {}
    ],
@@ -14311,7 +14663,7 @@
     {}
    ]
   ],
-  "committed": 0,
+  "committed": 1,
   "edges": {
    "permission": [
     {
@@ -14775,6 +15127,16 @@
     {}
    ],
    [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
@@ -14786,6 +15148,30 @@
     "get_document",
     [
      "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
      "agentSkills"
     ],
     {}
@@ -14853,6 +15239,17 @@
       "agentKey": "private",
       "orgId": "org-1"
      }
+    ],
+    {}
+   ],
+   [
+    "get_nodes_by_field_in",
+    [
+     "agentSkills",
+     "_key",
+     [
+      "org-1_mine"
+     ]
     ],
     {}
    ],
@@ -15100,6 +15497,34 @@
      "<collections>"
     ],
     {}
+   ],
+   [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
    ],
    [
     "delete_all_edges_for_node",
@@ -15364,10 +15789,28 @@
     {}
    ],
    [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
      "agentHasSkill"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
     ],
     {}
    ],

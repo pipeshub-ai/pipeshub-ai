@@ -7,7 +7,7 @@ Tests cover:
 - connect: success, failure
 - disconnect: with session, without session
 - _check_response_for_errors: dict error, list with errors, no errors
-- database_exists: found, not found
+- database_exists: found, not found (asked through the database itself, never _system)
 - create_database: success, conflict, failure
 - get_document: found, not found, error
 - create_document: success, conflict, error
@@ -232,6 +232,33 @@ class TestConnect:
             assert result is True
 
     @pytest.mark.asyncio
+    async def test_connect_asks_through_the_database_not_system(self, client) -> None:
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(200, json_data={"version": "3.12.4"})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.connect() is True
+        assert mock_session.get.call_args.args[0] == "http://localhost:8529/_db/test_db/_api/version"
+
+    @pytest.mark.asyncio
+    async def test_connect_before_the_database_exists(self, client) -> None:
+        # an administrator's login on a new server: the provider creates the database next
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(
+            404, text_data='{"code":404,"error":true,"errorNum":1228,"errorMessage":"database not found"}'
+        )
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.connect() is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", ["", "<html><body>404 Not Found</body></html>", '{"errorNum":1203}'])
+    async def test_connect_404_not_from_arango_fails(self, client, body) -> None:
+        # a reverse proxy's 404, or any other ArangoDB error, is not "the database does not exist yet"
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(404, text_data=body)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.connect() is False
+
+    @pytest.mark.asyncio
     async def test_connect_failure(self, client):
         mock_resp = MockResponse(401)
         mock_session = MagicMock()
@@ -364,31 +391,26 @@ class TestCheckResponseForErrors:
 
 
 class TestDatabaseExists:
-    @pytest.mark.asyncio
-    async def test_database_exists_true(self, client):
-        mock_resp = MockResponse(200, json_data={"result": ["_system", "test_db"]})
-        mock_session = MagicMock()
-        mock_session.get.return_value = mock_resp
+    """Asked through the database itself: the application's own login has no access to _system, where the list lives."""
 
-        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+    @staticmethod
+    def _session(status: int) -> MagicMock:
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(status, json_data={"result": {"name": "test_db"}})
+        return mock_session
+
+    @pytest.mark.asyncio
+    async def test_database_exists_true(self, client) -> None:
+        session = self._session(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
             assert await client.database_exists("test_db") is True
+        assert session.get.call_args.args[0] == "http://localhost:8529/_db/test_db/_api/database/current"
 
     @pytest.mark.asyncio
-    async def test_database_exists_false(self, client):
-        mock_resp = MockResponse(200, json_data={"result": ["_system"]})
-        mock_session = MagicMock()
-        mock_session.get.return_value = mock_resp
-
-        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
-            assert await client.database_exists("nonexistent") is False
-
-    @pytest.mark.asyncio
-    async def test_database_exists_error_status(self, client):
-        mock_resp = MockResponse(500)
-        mock_session = MagicMock()
-        mock_session.get.return_value = mock_resp
-
-        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+    @pytest.mark.parametrize("status", [404, 401, 500])
+    async def test_database_missing_or_refused(self, client, status) -> None:
+        # 404: absent (as an administrator sees it); 401: absent or not this login's (ArangoDB does not say which)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=self._session(status)):
             assert await client.database_exists("test_db") is False
 
 
@@ -1825,3 +1847,118 @@ class TestExecuteAqlMaxRuntime:
             await client.execute_aql("RETURN 1", max_runtime=max_runtime)
 
         assert mock_session.post.call_args.kwargs["json"].get("options") == options
+
+
+class TestUpdateCollectionSchemaSkipsUnchanged:
+    """A properties change takes the collection's exclusive lock (it queues every new transaction that declares the collection),
+    so a start that finds the rule in place must not send it."""
+
+    RULE = {"rule": {"type": "object", "properties": {"a": {"type": "string"}}}, "level": "strict", "message": "no"}
+
+    @pytest.mark.asyncio
+    async def test_no_put_when_the_live_schema_equals_the_wanted_one(self, client) -> None:
+        session = MagicMock()
+        live = {**self.RULE, "type": "json"}  # the server adds the type
+        session.get.return_value = MockResponse(200, json_data={"schema": live})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_default_level_and_message_still_count_as_equal(self, client) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {"rule": self.RULE["rule"], "level": "strict", "message": ""}})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema={"rule": self.RULE["rule"]}) is True
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_put_when_the_rule_changed(self, client) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {**self.RULE, "rule": {"type": "object"}}})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_put_when_the_collection_has_no_schema_or_cannot_be_read(self, client) -> None:
+        for get in (MockResponse(200, json_data={}), MockResponse(500, json_data={})):
+            session = MagicMock()
+            session.get.return_value = get
+            session.put.return_value = MockResponse(200)
+            with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+                assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+            session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_put_when_an_enum_value_changes_from_a_number_to_a_boolean(self, client) -> None:
+        wanted = {"rule": {"enum": [True, 2]}, "level": "strict", "message": "no"}
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {**wanted, "rule": {"enum": [1, 2]}, "type": "json"}})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=wanted) is True
+        session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_outlasts_the_timeout_sends_no_put(self, client) -> None:
+        # A caller's timeout bounds its whole wait (a lease may run out after it): the read counts, and no write starts late.
+        class StalledRead(MockResponse):
+            async def __aenter__(self) -> MockResponse:
+                await asyncio.Event().wait()  # never answers
+                return self
+
+        session = MagicMock()
+        session.get.return_value = StalledRead(200, json_data={"schema": None})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=0.05) is False
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_put_gets_what_is_left_of_the_timeout_after_the_read(self, client, monkeypatch) -> None:
+        # The loop's clock is stood in for, so the read takes exactly 0.25 s of the 1 s whatever the host's load.
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        class SlowRead(MockResponse):
+            async def __aenter__(self) -> MockResponse:
+                now[0] += 0.25
+                return self
+
+        session = MagicMock()
+        session.get.return_value = SlowRead(200, json_data={})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is True
+        assert session.put.call_args.kwargs["timeout"].total == pytest.approx(0.75)
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_uses_the_whole_timeout_sends_no_put(self, client, monkeypatch) -> None:
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        class SpentRead(MockResponse):
+            async def __aenter__(self) -> MockResponse:
+                now[0] += 1.0
+                return self
+
+        session = MagicMock()
+        session.get.return_value = SpentRead(200, json_data={})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is False
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_times_out_with_no_caller_timeout_still_writes(self, client) -> None:
+        # Without a caller's deadline, a read the session timed out is an unreadable schema, as any other failed read.
+        session = MagicMock()
+        session.get.side_effect = TimeoutError()
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_called_once()

@@ -12,6 +12,7 @@ import pytest
 
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import OrgContext, bind
+from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
@@ -40,11 +41,13 @@ def _fresh_literal_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
     monkeypatch.setattr(kg_read, "ROOT_FACTS_KEPT", kg_read._root_facts_kept())
     monkeypatch.setattr(kg_read, "ROOT_SEEN", {})
-    for gauge in (kg_read.LITERAL_CACHE_SIZE, kg_read.CLASS_CACHE_SIZE, kg_read.ROOT_FACTS_SIZE):      # the gauges follow the caches: none kept
-        gauge.set(value=0)
+    kg_metrics.READ_LITERAL_CACHE_SIZE.set(value=0)          # the gauges follow the caches: none kept
+    kg_metrics.READ_CLASS_CACHE_SIZE.set(value=0)
+    kg_metrics.READ_ROOT_FACTS_SIZE.set(value=0)
     yield
-    for gauge in (kg_read.LITERAL_CACHE_SIZE, kg_read.CLASS_CACHE_SIZE, kg_read.ROOT_FACTS_SIZE):
-        gauge.set(value=0)
+    kg_metrics.READ_LITERAL_CACHE_SIZE.set(value=0)
+    kg_metrics.READ_CLASS_CACHE_SIZE.set(value=0)
+    kg_metrics.READ_ROOT_FACTS_SIZE.set(value=0)
 
 
 @pytest.fixture(autouse=True)
@@ -120,6 +123,15 @@ async def pg_db(pg_required: None) -> AsyncIterator[KernelDB]:
 @pytest.fixture
 def pg_provider(pg_db) -> PostgresGraphProvider:
     return PostgresGraphProvider(logging.getLogger("pg-graph"), pg_db)
+
+
+@pytest.fixture
+def pg_service_provider(pg_db) -> PostgresGraphProvider:
+    """The provider class the services build (``app.edition_services``), for a test of a service end to end; ``pg_provider`` is the
+    provider these tests' mechanics are written for."""
+    from app.edition_services import PostgresGraphProvider as ServiceProvider
+
+    return ServiceProvider(logging.getLogger("pg-graph"), pg_db)
 
 
 @pytest.fixture

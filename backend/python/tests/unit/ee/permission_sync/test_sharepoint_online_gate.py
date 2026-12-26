@@ -22,6 +22,7 @@ class _Connector(SharePointPermissionsMixin):
         self._sharepoint_rest_get = AsyncMock()
         self._inheritance_when_unreadable = AsyncMock(return_value=False)
         self.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
+        self._group_grace = MagicMock(load=AsyncMock(), closed_ids=MagicMock(return_value=[]))
 
 
 # Every method the free connector calls, and what it gets back when the gate holds: no grants (the processor keeps the

@@ -7,6 +7,9 @@ import {
   historyTurns,
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { IMessage, IMessagePart } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { answersOnlyTurns } from '../../../../src/modules/enterprise_search/utils/earlier-turns'
+import { asHistory } from '../../../../src/libs/repositories/agent-harness/history-source/mongo'
+import { projectHistoryTurns, withoutSandboxCommands } from '../../../../src/modules/agent-harness/domain/session-audience'
 import { STEERED_SCENARIOS } from '../../../contracts/support/durable'
 import { GOLDEN_DIR } from '../../../contracts/support/golden'
 import { persistedRun } from '../../../contracts/support/surfaces'
@@ -252,4 +255,73 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
       expect(roles.slice(at + 1)).to.deep.equal(['bot_response'])
     })
   }
+})
+
+describe('history turns: an answer removed because a file it used was deleted', () => {
+  // As the redaction leaves it (`rowWithoutRecords`): no text, no tool results or references, `sourceRemoved: true`.
+  const removed = (over: Partial<IMessage> = {}): IMessage =>
+    ({
+      _id: 'a1',
+      messageType: 'bot_response',
+      content: '',
+      sourceRemoved: true,
+      parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'docs__search', status: 'completed' }, { type: 'text', content: '' }],
+      ...over,
+    }) as unknown as IMessage
+  const asked = { _id: 'q1', messageType: 'user_query', content: 'What do the 2027 bands say?' } as unknown as IMessage
+  const next = [
+    { _id: 'q2', messageType: 'user_query', content: 'And the review date?' },
+    { _id: 'a2', messageType: 'bot_response', content: 'March 3.' },
+  ] as unknown as IMessage[]
+  const removedTurn = (turns: ReadonlyArray<Record<string, unknown>>) => turns.find((t) => t['status'] === 'source_removed')
+
+  it('classic, follow-up, regenerate and non-streaming chat (formatPreviousConversations): a marked turn with no content', () => {
+    const turns = formatPreviousConversations([asked, removed(), ...next])
+    expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
+      ['user_query', 'What do the 2027 bands say?', undefined],
+      ['bot_response', '', 'source_removed'],
+      ['user_query', 'And the review date?', undefined],
+      ['bot_response', 'March 3.', undefined],
+    ])
+    expect(removedTurn(turns)).to.not.have.property('tool_results')
+    expect(removedTurn(turns)).to.not.have.property('referenceData')
+  })
+
+  it('is marked over a stopped status, and never sends text that reached the row', () => {
+    const turns = historyTurns(removed({ status: 'stopped', content: 'Band 3 starts at' }))
+    expect(turns).to.deep.equal([{ content: '', role: 'bot_response', status: 'source_removed' }])
+  })
+
+  it('a steered answer: its last segment is the marked turn, the steering message stays', () => {
+    const turns = historyTurns(
+      removed({
+        parts: [
+          { type: 'text', content: '' },
+          { type: 'user_input', content: 'and Q3?', messageSeq: 1, consumed: true },
+          { type: 'text', content: '', isFinal: true },
+        ] as IMessagePart[],
+      }),
+    )
+    expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
+      ['user_query', 'and Q3?', undefined],
+      ['bot_response', '', 'source_removed'],
+    ])
+  })
+
+  it('a row the reader check withheld keeps its mark', () => {
+    const turns = formatPreviousConversations([asked, removed({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } } as Partial<IMessage>)])
+    expect(removedTurn(turns)).to.include({ content: '', status: 'source_removed' })
+  })
+
+  it('the agent harness admission (asHistory, then the sender projection and answers-only): the mark survives', () => {
+    const imported = [asked, removed(), ...next].flatMap((m, i) => asHistory({ ...m, seq: i + 1 } as IMessage & { seq: number }).turns)
+    expect(removedTurn(imported)).to.include({ content: '', status: 'source_removed' })
+    const projected = answersOnlyTurns(projectHistoryTurns(withoutSandboxCommands(imported), '', ''))
+    expect(removedTurn(projected)).to.include({ content: '', status: 'source_removed' })
+  })
+
+  it('an answer no redaction removed carries no mark', () => {
+    expect(formatPreviousConversations([asked, ...next]).some((t) => t.status === 'source_removed')).to.equal(false)
+    expect(historyTurns({ messageType: 'bot_response', content: 'a', sourceRemoved: { scope: 'whole' } } as unknown as IMessage)[0]).to.not.have.property('status')
+  })
 })

@@ -158,6 +158,25 @@ class SandboxBroker(Protocol):
 
 
 @runtime_checkable
+class ReportsGvisorRelease(Protocol):
+    """A broker that keeps the runsc release of the gVisor it offers (Docker does not report a runtime's version; the
+    installer records it, the broker repeats it): a remote client from its last health, a failover broker from the
+    provider acquire tries first for gVisor, so a provider that missed this turn's health is judged by what it said."""
+
+    def gvisor_release(self) -> str | None: ...
+
+
+def broker_gvisor_release(broker: object, health: BrokerHealth) -> str | None:
+    """The runsc release of ``broker``'s gVisor: its own when it keeps one, else what ``health`` reports (``None``:
+    not said, an unknown release)."""
+    if isinstance(broker, ReportsGvisorRelease):
+        return broker.gvisor_release()
+    from harness_core.sandbox.types import gvisor_release
+
+    return gvisor_release(health)
+
+
+@runtime_checkable
 class ClosesClients(Protocol):
     """A broker that holds a connection pool of its own (a remote broker's HTTP session), closed with the process."""
 
@@ -210,11 +229,13 @@ __all__ = [
     "ByteStream",
     "ClosesClients",
     "ProcessHandle",
+    "ReportsGvisorRelease",
     "ReportsMemoryExhaustion",
     "SandboxBroker",
     "SandboxHandle",
     "SessionFolderEraser",
     "WarmSandboxPool",
+    "broker_gvisor_release",
     "close_broker",
     "hold_sandbox_flow",
     "memory_exhausted",

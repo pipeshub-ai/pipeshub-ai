@@ -144,6 +144,36 @@ describe('ServiceTokenService', () => {
       }
     });
 
+    it('refuses every scope that changes something, and offers none of them', async () => {
+      const { service } = makeService();
+      const offered = await service.getAvailableScopes();
+      for (const scope of [
+        'kb:write',
+        'kb:upload',
+        'kb:delete',
+        'connector:write',
+        'connector:sync',
+        'project:delete',
+        'conversation:write',
+        'notification:write',
+      ]) {
+        expect(offered, scope).to.not.include(scope);
+        try {
+          await service.createToken(orgId, adminId, {
+            serviceAccountId: accountId,
+            name: 'nightly',
+            scopes: ['kb:read', scope],
+          });
+          expect.fail(`expected ${scope} to be refused`);
+        } catch (error) {
+          expect((error as Error).message).to.equal(
+            `Service tokens are read-only and cannot hold: ${scope}`,
+          );
+        }
+      }
+      expect(SERVICE_TOKEN_DENIED_SCOPES).to.not.include('conversation:chat');
+    });
+
     it('refuses a scope the instance does not allow', async () => {
       const { service } = makeService();
       try {

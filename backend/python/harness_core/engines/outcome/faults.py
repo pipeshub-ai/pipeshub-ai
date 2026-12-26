@@ -25,6 +25,7 @@ from harness_core.sandbox.errors import (
     SandboxNotFound,
     SandboxOutOfMemory,
     SandboxRefusal,
+    SandboxReleaseIncomplete,
 )
 from harness_core.skills.types import SkillBundleError
 from harness_core.workspace.types import (
@@ -144,7 +145,8 @@ _RULES: Final[tuple[_Rule, ...]] = (
     _Rule("refused", REFUSALS),
     _Rule("out_of_memory", (SandboxOutOfMemory,)),
     _Rule("writer_busy", (WorkspaceWriterBusy,), nested=False),
-    _Rule("broker_unavailable", (BrokerUnavailable,)),
+    # A kept sandbox whose changes are not copied out yet waits like an outage: a crash would start a new attempt.
+    _Rule("broker_unavailable", (BrokerUnavailable, SandboxReleaseIncomplete)),
     _Rule("store_unavailable", (WorkspaceStoreUnavailable,)),
     _Rule("turn_lost", (EngineGone, SandboxNotFound, SandboxConnectError)),
     _Rule("save_refused", SAVES_REFUSED),

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+from itertools import islice
 from typing import Any, TextIO
 
 from app.modules.parsers.text_decoding import decode_text
@@ -28,34 +29,49 @@ class DelimitedReadError(ValueError):
 # Separators a ".csv" is written with besides the comma (";" where the comma is the decimal mark).
 _OTHER_SEPARATORS = (";", "\t", "|")
 
+# The start of the file its separator is chosen from: this many characters, at most this many rows.
+_SEPARATOR_SAMPLE_CHARS = 64 * 1024
+_SEPARATOR_SAMPLE_ROWS = 20
 
-def _fields(line: str, separator: str) -> int:
-    """How many fields ``line`` splits into on ``separator``, counting only separators outside quotes."""
+
+def _row_widths(sample: str, separator: str) -> list[int]:
+    """How many fields each of the first rows of ``sample`` has when split on ``separator`` outside quotes; blank
+    rows are left out. Empty when the sample cannot be read with that separator."""
     try:
-        return len(next(csv.reader([line], delimiter=separator), []))
+        rows = list(islice(csv.reader(io.StringIO(sample), delimiter=separator), _SEPARATOR_SAMPLE_ROWS))
     except csv.Error:
-        return 1
+        return []
+    return [len(row) for row in rows if row]
 
 
-def comma_or_other(first_line: str) -> str:
-    """The separator of a file read as comma-separated: another one when its first line has no comma outside
-    quotes and that one splits it ("Name;City;Amount"). A quoted header such as ``"Address; line"`` stays one
-    column."""
-    if _fields(first_line, ",") > 1:
+def comma_or_other(sample: str) -> str:
+    """The separator of a file read as comma-separated, from the start of its text.
+
+    Another one only when the first row has no comma outside quotes ("Name;City;Amount") and that separator splits
+    the first row, most rows, and no fewer rows than the comma does. So a comma file with a title line such as
+    "Report; 2024", and a one-column file with a quoted header such as ``"Address; line"``, are read with commas.
+    """
+    commas = _row_widths(sample, ",")
+    if not commas or commas[0] > 1:
         return ","
-    counts = {sep: _fields(first_line, sep) for sep in _OTHER_SEPARATORS}
-    best = max(counts, key=counts.__getitem__)
-    return best if counts[best] > 1 else ","
+    split_by_comma = sum(width > 1 for width in commas)
+    best, best_score = ",", (0, 0)
+    for separator in _OTHER_SEPARATORS:
+        widths = _row_widths(sample, separator)
+        split = sum(width > 1 for width in widths)
+        if not widths or widths[0] < 2 or split * 2 <= len(widths) or split < split_by_comma:
+            continue
+        if (split, widths[0]) > best_score:
+            best, best_score = separator, (split, widths[0])
+    return best
 
 
-def read_raw_rows(
-    file_stream: TextIO, delimiter: str = ",", quotechar: str = '"', sniff: bool = False,  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
-) -> list[list[str]]:
-    """Read a delimited file as a raw list of rows, each a list of strings. ``sniff`` (a Private AI mode) reads a
-    comma file written with another separator with that one (``comma_or_other``)."""
-    if sniff and delimiter == ",":
+def read_raw_rows(file_stream: TextIO, delimiter: str = ",", quotechar: str = '"') -> list[list[str]]:
+    """Read a delimited file as a raw list of rows, each a list of strings. A comma file written with another
+    separator is read with that one (``comma_or_other``)."""
+    if delimiter == ",":
         start = file_stream.tell()
-        delimiter = comma_or_other(file_stream.readline())
+        delimiter = comma_or_other(file_stream.read(_SEPARATOR_SAMPLE_CHARS))
         file_stream.seek(start)
     return list(csv.reader(file_stream, delimiter=delimiter, quotechar=quotechar))
 
@@ -203,14 +219,14 @@ def find_tables(all_rows: list[list[Any]]) -> list[dict[str, Any]]:
 
 
 def read_csv_tables(
-    content: bytes | str, delimiter: str = ",", quotechar: str = '"', sniff: bool = False,  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
+    content: bytes | str, delimiter: str = ",", quotechar: str = '"',
 ) -> list[dict[str, Any]] | None:
     """Read rows and find the tables in them, as one function a parse worker can be sent.
 
     ``None`` when the file has no rows.
     """
     try:
-        all_rows = read_raw_rows(io.StringIO(decode_text(content)), delimiter, quotechar, sniff)
+        all_rows = read_raw_rows(io.StringIO(decode_text(content)), delimiter, quotechar)
     except Exception as e:
         raise DelimitedReadError(str(e)) from None
     if not all_rows:

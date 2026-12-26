@@ -4,7 +4,7 @@ import { forOrg } from '../../../libs/context/orgContext';
 import { withDeliveryRecorded } from '../../../libs/context/envelope';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import { ValidationError } from '../../../libs/errors/validation.error';
-import { metricsBackend } from '../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import { NotificationService } from './notification.service';
 import { resolveNotificationRecipientUserIds } from '../utils/notification-recipient.resolver';
 import {
@@ -36,12 +36,6 @@ export function messageFacts(value: unknown): {
   };
 }
 
-export const notificationEventRefused = metricsBackend.createCounter({
-  name: 'notification_event_refused_total',
-  help: 'Notification events refused before any write, by reason',
-  labelNames: ['reason'],
-});
-
 /**
  * Stores one notification per recipient of *event* in its org and pushes each
  * to the user's open sockets. Returns how many were stored. Store errors are
@@ -49,12 +43,6 @@ export const notificationEventRefused = metricsBackend.createCounter({
  * Throws DuplicateEnvelope when this delivery's event was already stored for
  * the org (the durable consumer inbox).
  */
-export const notificationLegacySigned = metricsBackend.createCounter({
-  name: 'notification_event_legacy_signed_total',
-  help: 'Signed notification events in the older shape, whose top-level fields the signature does not cover',
-  labelNames: [],
-});
-
 export function deliverToOrg(
   event: NotificationBrokerMessage,
   notificationService: NotificationService,
@@ -64,7 +52,9 @@ export function deliverToOrg(
   // read or written (the org binding below would refuse it too, as a mismatch).
   const signedOrg = currentEnvelopeOrg();
   if (signedOrg !== null && event.orgId !== signedOrg) {
-    notificationEventRefused.inc({ reason: 'org_not_signed' });
+    emitPlatformEvent('notification.event.refused', {
+      reason: 'org_not_signed',
+    });
     return Promise.reject(
       new ValidationError('Notification event refused', [
         {
@@ -94,7 +84,9 @@ export function deliverToOrg(
 
     // A supplied id names one stored row; copied to several recipients it would reach only the first. Refuse the whole event.
     if (event._id != null && recipientUserIds.length > 1) {
-      notificationEventRefused.inc({ reason: 'id_with_many_recipients' });
+      emitPlatformEvent('notification.event.refused', {
+        reason: 'id_with_many_recipients',
+      });
       throw new ValidationError('Notification event refused', [
         {
           field: '_id',

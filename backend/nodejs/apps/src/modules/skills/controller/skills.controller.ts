@@ -174,15 +174,26 @@ const encParam = (value: string | undefined) => encodeURIComponent(String(value 
 
 // ---- Catalog / search --------------------------------------------------
 
-export const listSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/`, 'List Skills');
-export const getSkillCategories = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/categories`, 'Get Skill Categories');
-export const searchSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/search`, 'Search Skills');
-export const listOrgSkills = forwardJson(
+export const listSkills = forwardJson(
   HttpMethod.GET,
-  () => `${SKILLS_BASE}/admin/skills`,
-  'List Organization Skills',
+  () => `${SKILLS_BASE}/`,
+  'List Skills',
 );
-export const getSkill = forwardJson(HttpMethod.GET, (req) => `${SKILLS_BASE}/${encName(req)}`, 'Get Skill');
+export const getSkillCategories = forwardJson(
+  HttpMethod.GET,
+  () => `${SKILLS_BASE}/_categories`,
+  'Get Skill Categories',
+);
+export const searchSkills = forwardJson(
+  HttpMethod.GET,
+  () => `${SKILLS_BASE}/_search`,
+  'Search Skills',
+);
+export const getSkill = forwardJson(
+  HttpMethod.GET,
+  (req) => `${SKILLS_BASE}/${encName(req)}`,
+  'Get Skill',
+);
 
 // ---- CRUD ---------------------------------------------------------------
 
@@ -231,13 +242,8 @@ export const getSkillVersion = forwardJson(
 );
 export const rollbackSkill = forwardJson(HttpMethod.POST, (req) => `${SKILLS_BASE}/${encName(req)}/rollback`, 'Rollback Skill');
 
-// ---- Sharing a /command (SLASH1 S4) -----------------------------------------
+// ---- Sharing a skill -----------------------------------------------------------
 
-export const getCommandShareTargets = forwardJson(
-  HttpMethod.GET,
-  () => `${SKILLS_BASE}/commands/share-targets`,
-  'Get Command Share Targets',
-);
 export const getCommandProvenance = forwardJson(
   HttpMethod.GET,
   () => `${SKILLS_BASE}/commands/provenance`,
@@ -248,16 +254,19 @@ export const publishCommand = forwardJson(
   (req) => `${SKILLS_BASE}/${encName(req)}/publish`,
   'Publish Command',
 );
+// An org admin moves every skill one user owns to another (Python checks the role).
+export const transferSkills = forwardJson(
+  HttpMethod.POST,
+  () => `${SKILLS_BASE}/_transfer`,
+  'Transfer Skills',
+);
 
 // ---- Bundled resources ------------------------------------------------------
 
-const isTextType = (contentType: string): boolean =>
-  /^(text\/|application\/json)/i.test(contentType);
-
 /**
  * GET /skills/:name/resource?path=… — a skill file as the skills service sends it: text, or the bytes of a
- * binary file. Read as bytes and never parsed, so a binary file arrives intact. A binary file is a download
- * (`Content-Disposition: attachment`) and no answer may be sniffed as another type.
+ * binary file. Read as bytes and never parsed, so a binary file arrives intact. Every file is a download
+ * (`Content-Disposition: attachment`), no answer may be sniffed as another type, and none is cached.
  */
 export const getSkillResource =
   (appConfig: AppConfig) =>
@@ -282,7 +291,8 @@ export const getSkillResource =
       passThroughStatus(res, response.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (response.status < 300 && !isTextType(contentType)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (response.status < 300) {
         res.setHeader(
           'Content-Disposition',
           String(response.headers['content-disposition'] || 'attachment'),
@@ -526,6 +536,8 @@ export const exportSkill =
 
       passThroughStatus(res, response.status);
       res.setHeader('Content-Type', String(response.headers['content-type'] || 'text/markdown'));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
       if (response.headers['content-disposition']) {
         res.setHeader('Content-Disposition', String(response.headers['content-disposition']));
       }

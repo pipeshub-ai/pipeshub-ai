@@ -65,6 +65,10 @@ describe('TokenScopes', () => {
     expect(TokenScopes.AGENT_NAMES).to.equal('agent:names');
   });
 
+  it('should have CITATION_VERIFY as "citation:verify"', () => {
+    expect(TokenScopes.CITATION_VERIFY).to.equal('citation:verify');
+  });
+
   it('should have DESKTOP_COMMAND as "desktop:command"', () => {
     expect(TokenScopes.DESKTOP_COMMAND).to.equal('desktop:command');
   });
@@ -93,8 +97,12 @@ describe('TokenScopes', () => {
     expect(TokenScopes.PROJECT_PURGE).to.equal('project:purge');
   });
 
-  it('should have exactly 28 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(28);
+  it('should have RECORD_DOWNLOAD as "record:download"', () => {
+    expect(TokenScopes.RECORD_DOWNLOAD).to.equal('record:download');
+  });
+
+  it('should have exactly 32 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(32);
   });
 
   it('should contain only the expected keys', () => {
@@ -111,6 +119,7 @@ describe('TokenScopes', () => {
       'CONVERSATION_FORK',
       'AGENT_ERASE',
       'AGENT_NAMES',
+      'CITATION_VERIFY',
       'VALIDATE_EMAIL',
       'ENTITY_USER_WRITE',
       'ORG_EMAIL_VERIFY',
@@ -124,9 +133,12 @@ describe('TokenScopes', () => {
       'DIRECTORY_READ',
       'CAPABILITIES_SYNC',
       'PRINCIPAL_ERASE',
+      'MEMORY_GRAPH',
       'CONVERSATION_ATTACHMENT_REFS',
+      'CONVERSATION_FILE_READERS',
       'CONVERSATION_PURGE',
       'PROJECT_PURGE',
+      'RECORD_DOWNLOAD',
     ];
     expect(Object.keys(TokenScopes)).to.have.members(expectedKeys);
   });
@@ -156,8 +168,9 @@ describe('isUserActionScope', () => {
       TokenScopes.TOKEN_REFRESH,
       TokenScopes.ORG_EMAIL_VERIFY,
       TokenScopes.EMAIL_VERIFIED,
+      TokenScopes.RECORD_DOWNLOAD,
     ].forEach((scope) => expect(isUserActionScope(scope)).to.be.true);
-    expect(USER_ACTION_TOKEN_SCOPES.size).to.equal(5);
+    expect(USER_ACTION_TOKEN_SCOPES.size).to.equal(6);
   });
 
   it('should be false for service scopes and unknown strings', () => {
@@ -174,7 +187,9 @@ describe('isUserActionScope', () => {
       TokenScopes.CONTROL_PLANE_BINDINGS,
       TokenScopes.ENTITY_USER_WRITE,
       TokenScopes.PRINCIPAL_ERASE,
+      TokenScopes.MEMORY_GRAPH,
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+      TokenScopes.CONVERSATION_FILE_READERS,
       TokenScopes.CONVERSATION_PURGE,
       TokenScopes.PROJECT_PURGE,
       'not:a:scope',

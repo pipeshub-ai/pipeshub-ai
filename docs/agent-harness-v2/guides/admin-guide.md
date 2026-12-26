@@ -115,8 +115,10 @@ release's behaviour on upgrade, true runs the hardened defaults; `install.sh` wr
 ### gVisor
 
 The release requires gVisor (`runsc`) for coding engines: `engineProfile.isolationMin` is `gvisor` in
-`contracts/harness/core/policy/release.json`. Without `runsc` an engine run is refused (`gvisor_unavailable`) and
-admins see "Coding engines need the gVisor sandbox runtime on this server". `run_code` and every other feature keep
+`contracts/harness/core/policy/release.json`, at release 20261130.0 or later and outside the known-bad range of the
+December 2026 escape chain (`engineIsolation.gvisor`). Without such a `runsc` an engine run is refused
+(`gvisor_unavailable`) and admins see "Coding engines need the gVisor sandbox runtime, release 20261130.0 or later, on
+this server". `run_code` and every other feature keep
 working. `./install.sh --enable-engines` installs it with the rest of what engines need, and
 `./install.sh --install-gvisor` installs it alone ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 

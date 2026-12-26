@@ -26,6 +26,7 @@ from app.connectors.core.registry.filters import (
     name_passes_filter,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.path_glob import name_regex
 
 if TYPE_CHECKING:
@@ -890,6 +891,8 @@ async def _saved_filter(
     """
     try:
         config = await config_service.get_config(f"/services/connectors/{connector_id}/config")
+    except SecretUnavailable:
+        raise
     except Exception as e:  # an unreadable config removes nothing
         logger.warning(f"Not removing de-selected {filter_name}: the connector config could not be read: {e}")
         return None

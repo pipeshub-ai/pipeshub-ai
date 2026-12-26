@@ -12,6 +12,7 @@ import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature
 import { RAIL_UNPINNED_ROWS, SIDEBAR_CONVERSATIONS_PAGE_SIZE, SIDEBAR_LISTS_STALE_MS } from '../constants';
 import { anyWorking, onJobListsRefresh, useJobListsRefresh } from '@/lib/harness-jobs/swr-keys';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { listenForSectionChanges } from './section-change-events';
 
 let inFlight: Promise<void> | null = null;
 /** Something changed after the load in flight started, so it runs once more when that one ends. */
@@ -33,6 +34,25 @@ const FOCUS_THROTTLE_MS = 5_000;
 let nextFocusLoadAt = 0;
 /** Rails on screen that keep these lists; an org switch reads them again only while one is shown. */
 let railsShown = 0;
+/** The one socket listener the rails on screen share, so a burst reads the lists once however many rails show them. */
+let stopSectionChanges: (() => void) | null = null;
+
+/**
+ * A chat was shared with the user or taken from them, or moved into or out of a project, here or elsewhere (or the
+ * socket was down): the lists are read again once for a burst. A load already out (the first one too) may have read
+ * the lists before the change, so it runs once more.
+ */
+function listenForListChanges(): void {
+  stopSectionChanges ??= listenForSectionChanges({
+    accepts: () => true,
+    reread: () => loadSidebarConversations({ again: true }),
+  });
+}
+
+function stopListeningForListChanges(): void {
+  stopSectionChanges?.();
+  stopSectionChanges = null;
+}
 
 /**
  * Whether Projects is on, once the flags are known: Your chats leaves project chats out while it is, so reading it
@@ -257,6 +277,7 @@ export function useSidebarConversations(enabled = true): void {
   useEffect(() => {
     if (!enabled) return undefined;
     railsShown += 1;
+    listenForListChanges();
     refreshIfStale();
     const onVisible = () => {
       if (document.visibilityState === 'visible') refreshOnFocus();
@@ -276,6 +297,7 @@ export function useSidebarConversations(enabled = true): void {
     const stopJobs = onJobListsRefresh(() => void loadSidebarConversations({ again: true }));
     return () => {
       railsShown -= 1;
+      if (railsShown === 0) stopListeningForListChanges();
       window.removeEventListener('focus', refreshOnFocus);
       document.removeEventListener('visibilitychange', onVisible);
       stopVersion();

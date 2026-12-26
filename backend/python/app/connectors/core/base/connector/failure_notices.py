@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import functools
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.base.token_service.oauth_service import (
     RefreshTokenInvalidError,
 )
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.error_class import failure_reason
 from app.utils.url_redaction import redact_urls_in_text
@@ -93,7 +98,8 @@ def listed(names: list[str]) -> str:
 
 async def _send(
     connector: "BaseConnector", notice_type: NotificationType, severity: NotificationSeverity, event: str, message: str
-) -> None:
+) -> bool:
+    """True when the notice was sent. A failed send is logged and never raised."""
     try:
         await connector.notify(
             type=notice_type,
@@ -103,6 +109,8 @@ async def _send(
         )
     except Exception as e:
         connector.logger.warning('Could not send the notice "%s": %s', event, e)
+        return False
+    return True
 
 
 async def notify_reconnect(connector: "BaseConnector", message: str) -> None:
@@ -117,6 +125,40 @@ async def notify_incomplete(connector: "BaseConnector", message: str) -> None:
         connector, NotificationType.CONNECTOR_WARNING, NotificationSeverity.WARNING,
         "sync finished with problems", message,
     )
+
+
+# One warning per condition per day per process: (connector id, title, message) -> when it was last sent. In memory, as the
+# platform's own repeat suppression is (``BaseConnector._suppress_notification``): a restart may repeat one.
+WARNING_REPEAT_S = 86400.0
+_WARNED: dict[tuple[str, str, str], float] = {}
+
+
+async def notify_warning(
+    connector: "BaseConnector", title: str, message: str, *, clock: Callable[[], float] = time.monotonic
+) -> bool:
+    """Tell the admin about a condition that is not a failure of the run: something kept on purpose that is worth knowing
+    (a feature that fell back, a name that could not be stored). It never touches ``SyncRunState.problems``, so the run stays
+    complete and what it did not write is still unlinked; ``title`` and ``message`` must leave out what changes run to run.
+    At most one per (connector, title, message) per day in this process, counted from a send that went through. True when it was sent."""
+    key = (str(connector.connector_id), title, message)
+    now = clock()
+    sent = _WARNED.get(key)
+    if sent is not None and now - sent < WARNING_REPEAT_S:
+        return False
+    try:
+        outcome = await connector.notify_and_wait(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=connector._notification_title(title),
+            message=message,
+        )
+    except Exception as e:
+        connector.logger.warning('Could not send the notice "%s": %s', title, e)
+        return False
+    if outcome is not NotificationOutcome.SENT:
+        return False  # failed, skipped or already sent by the platform: the next run asks again, not a day later
+    _WARNED[key] = now
+    return True
 
 
 async def notify_sync_failed(connector: "BaseConnector", source: str, error: BaseException) -> None:

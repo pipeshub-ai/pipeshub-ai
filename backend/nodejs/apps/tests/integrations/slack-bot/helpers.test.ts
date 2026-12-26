@@ -2036,3 +2036,37 @@ describe('slack-bot/helpers', () => {
     });
   });
 });
+
+describe('Slack error for missing setup', () => {
+  const refused = (status: number, data: unknown) =>
+    new AxiosError('refused', undefined, undefined, undefined, { status, data } as never);
+  const body = (missing: string, canFix = true) => ({
+    error: { code: 'SETUP_REQUIRED', message: 'No AI model is connected yet.', details: { missing: [missing], canFix } },
+  });
+  const saved = process.env.FRONTEND_PUBLIC_URL;
+  before(() => {
+    process.env.FRONTEND_PUBLIC_URL = 'https://hub.example.com/';
+  });
+  after(() => {
+    if (saved === undefined) delete process.env.FRONTEND_PUBLIC_URL;
+    else process.env.FRONTEND_PUBLIC_URL = saved;
+  });
+
+  it('links the page that sets it up, also when the body arrives as a stream', async () => {
+    const data = Readable.from([JSON.stringify(body('llm'))]);
+    expect(await resolveSlackErrorMessageAsync(refused(424, data))).to.equal(
+      'No AI model is connected yet.\nOpen PipesHub: https://hub.example.com/workspace/ai-models',
+    );
+  });
+
+  it('gives a member the words without a link', async () => {
+    expect(await resolveSlackErrorMessageAsync(refused(424, body('llm', false)))).to.equal('No AI model is connected yet.');
+  });
+
+  it('links the app for storage, and adds nothing to other errors', async () => {
+    expect(await resolveSlackErrorMessageAsync(refused(424, body('storage')))).to.match(
+      /Open PipesHub: https:\/\/hub\.example\.com$/,
+    );
+    expect(await resolveSlackErrorMessageAsync(refused(400, { message: 'Bad input' }))).to.equal('Bad input');
+  });
+});

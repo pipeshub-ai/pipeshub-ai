@@ -34,7 +34,8 @@ import asyncio
 import time
 from dataclasses import asdict, dataclass
 
-from app.config.configuration_service import delete_config_or_raise
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
+from app.core.org_context import spawn_in_request
 
 # The whole-map value of earlier releases: read, never written.
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
@@ -90,6 +91,7 @@ class CollectionManifestStore:
         self._cache: dict[str, ManagedCollection] | None = None
         self._cached_at: float = 0.0
         self._lock = asyncio.Lock()
+        self._loading: asyncio.Future | None = None
         self._legacy_names: set[str] = set()
         # The collections' own keys as the last read found them (raw), and what it could not use, for the next write
         # to drop: a malformed entry's own value as read (None when only the whole-map value holds it); see _repair.
@@ -122,12 +124,16 @@ class CollectionManifestStore:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
-    async def record(self, entry: ManagedCollection) -> None:
-        """Add or update one entry, never touching another collection's.
+    async def record(self, entry: ManagedCollection, *, only_if_still: ManagedCollection | None = None) -> bool:
+        """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
         No-ops when the stored entry is already identical, so the steady-state
         re-record from ``ensure_collection`` does not write to the KV store on
         every existence-cache miss.
+
+        ``only_if_still`` writes only while the stored entry is exactly that one, checked in the write itself (a
+        compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
+        caller looked is never replaced: restoring a lost model must not overwrite a model a writer just recorded.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -136,8 +142,8 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
-                if existing == entry:
-                    return
+                if existing == entry or (only_if_still is not None and existing != only_if_still):
+                    return False
                 if existing is not None and existing.collection_type != entry.collection_type:
                     raise ManifestConflictError(
                         f"Collection '{entry.name}' is already managed as "
@@ -151,11 +157,16 @@ class CollectionManifestStore:
                     # so the type it finds there is checked above before anything is written.
                     if await self._config_service.create_config_if_absent(key, asdict(entry)):
                         self._remember(entry.name, entry)
-                        return
+                        return True
                     continue
-                await self._put(key, asdict(entry))
+                # The value as read, not as this release would write it: a key stored without a field (an older shape, a
+                # hand edit) parses as the entry and would never equal its asdict().
+                expected = None if only_if_still is None else seen.own_raw[entry.name]
+                if not await self._put(key, asdict(entry), only_if=expected):
+                    self._cache = None  # another process wrote the key since the read: the next read is fresh
+                    return False
                 self._remember(entry.name, entry)
-                return
+                return True
             raise RuntimeError(
                 f"The collection manifest entry for '{entry.name}' kept changing while it was written; it will be retried."
             )
@@ -176,15 +187,27 @@ class CollectionManifestStore:
                 await delete_config_or_raise(self._config_service, key)
             self._remember(name, None)
 
-    async def _put(self, key: str, value: dict) -> None:
+    async def _put(self, key: str, value: dict, *, only_if: dict | None = None) -> bool:
+        """Write ``value``; with ``only_if``, only while the key still holds exactly that. Answers whether it wrote.
+
+        ``update_config`` is a compare-and-set on the stored bytes on every store, across processes, so the check and
+        the write cannot be split by another writer."""
+        wrote = True
+
+        def mutate(current: object) -> object:
+            nonlocal wrote
+            wrote = only_if is None or current == only_if
+            return value if wrote else NO_CHANGE
+
         # set_config answers False on any store failure rather than raising. Ignoring it made record()
         # succeed while nothing was stored, and left the cache claiming the new state: a collection in
         # use that the manifest does not list, which is what makes a delete miss its points.
-        if await self._config_service.set_config(key, value) is False:
+        if await self._config_service.update_config(key, mutate) is False:
             raise RuntimeError(
                 f"Could not save the collection manifest entry {key}; "
                 "the configuration store rejected the write. It will be retried."
             )
+        return wrote
 
     def _seen(self) -> "_Seen":
         return _Seen(dict(self._own_raw), set(self._legacy_names), self._legacy_unusable, dict(self._malformed))
@@ -218,6 +241,31 @@ class CollectionManifestStore:
 
     # ------------------------------------------------------------------
 
+    async def _load(self) -> tuple[object, dict[str, object]]:
+        """The whole-map value and the collections' own keys, as stored."""
+        raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
+        keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
+        own = {
+            key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
+            for key in sorted(keys)
+            if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
+        }
+        return raw, own
+
+    async def _shared_load(self) -> tuple[object, dict[str, object]]:
+        """``_load``, shared by the readers that accept the TTL'd view.
+
+        When the cache expires under load every concurrent request misses at once, and a listing scans the
+        whole keyspace, so each would run its own. A fresh reader never joins: a read started before it asked
+        may miss a write it must see.
+        """
+        if self._loading is None or self._loading.done():
+            self._loading = spawn_in_request(self._load())
+            # Retrieved here too, so a failure every waiter stopped waiting for is not logged as unretrieved.
+            self._loading.add_done_callback(lambda task: task.cancelled() or task.exception())
+        # A waiter that is cancelled must not cancel the read the others wait on.
+        return await asyncio.shield(self._loading)
+
     async def _read(
         self, *, fresh: bool, strict: bool = False, raise_if_unreadable: bool = False
     ) -> dict[str, ManagedCollection]:
@@ -236,13 +284,7 @@ class CollectionManifestStore:
                 return dict(self._cache)
 
         try:
-            raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
-            keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
-            own = {
-                key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
-                for key in sorted(keys)
-                if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
-            }
+            raw, own = await (self._load() if fresh else self._shared_load())
         except Exception:
             if strict or raise_if_unreadable:
                 raise

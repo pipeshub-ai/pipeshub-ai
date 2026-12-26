@@ -19,20 +19,22 @@ import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from harness_core.engines.isolation import gvisor_release_verdict
 from harness_core.logs import HarnessLog
 from harness_core.sandbox.errors import (
     BrokerUnavailable,
     IsolationUnavailable,
     SandboxNotFound,
+    SandboxReleaseIncomplete,
 )
-from harness_core.sandbox.ports import close_broker
-from harness_core.sandbox.types import BrokerHealth
+from harness_core.sandbox.ports import ReportsGvisorRelease, close_broker
+from harness_core.sandbox.types import BrokerHealth, RuntimeMode
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from harness_core.sandbox.ports import SandboxBroker, SandboxHandle
-    from harness_core.sandbox.types import LeaseRef, RuntimeMode, SandboxSpec
+    from harness_core.sandbox.types import LeaseRef, SandboxSpec
 
 # Seconds between create attempts on one provider; its length is the retries before the next provider is asked.
 CREATE_BACKOFF_S: tuple[float, ...] = (0.5, 2.0)
@@ -72,6 +74,19 @@ class FailoverSandboxBroker:
             modes |= provider.broker.modes()
         return modes
 
+    def gvisor_release(self) -> str | None:
+        """The release the engine floor judges this broker's gVisor by. Acquire moves to the next provider when one
+        fails, so every provider that offers gVisor can serve an engine run: the first refused (or unknown) release
+        among them, else the highest-priority one's. A provider that missed this turn's health keeps the release it
+        last reported."""
+        releases = [
+            provider.broker.gvisor_release() if isinstance(provider.broker, ReportsGvisorRelease) else None
+            for provider in self._providers
+            if RuntimeMode.GVISOR in provider.broker.modes()
+        ]
+        refused = [release for release in releases if gvisor_release_verdict(release) != "ok"]
+        return (refused or releases or [None])[0]
+
     async def acquire(self, spec: SandboxSpec, *, lease: LeaseRef, idempotency_key: str) -> SandboxHandle:
         last: Exception | None = None
         for index, provider in enumerate(self._providers):
@@ -103,7 +118,7 @@ class FailoverSandboxBroker:
         for attempt in range(len(self._backoff) + 1):
             try:
                 return await provider.broker.acquire(spec, lease=lease, idempotency_key=key)
-            except BrokerUnavailable as exc:
+            except (BrokerUnavailable, SandboxReleaseIncomplete) as exc:
                 if attempt >= len(self._backoff):
                     raise
                 delay = self._backoff[attempt]

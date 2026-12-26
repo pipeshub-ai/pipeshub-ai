@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, renderHook, cleanup } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import '@/lib/__tests__/test-i18n';
 
@@ -272,6 +273,16 @@ describe('default chat slots', () => {
     expect(body.getByText('default list')).toBeTruthy();
     expect(render(<slots.QueryText text="plain <b>" />).getByText('plain <b>')).toBeTruthy();
     expect(render(<slots.ComposerBanners slotId={null} hasMessages={false} />).container.innerHTML).toBe('');
+  });
+
+  it('says above the box that a new chat is one only its author can see, in the project it was asked for in', () => {
+    const banner = () => render(<Theme><slots.ComposerBanners slotId={null} hasMessages={false} /></Theme>);
+    useChatStore.setState({ activeSlotId: null, activeProjectId: 'p1', onlyMeChatIn: 'p1' });
+    expect(banner().getByText('New chat only you can see')).toBeTruthy();
+    cleanup();
+    useChatStore.setState({ activeProjectId: 'p2' });
+    expect(banner().queryByText('New chat only you can see')).toBeNull();
+    useChatStore.setState({ activeProjectId: null, onlyMeChatIn: null });
   });
 
   it('draws the default message list, and nothing beside the chat', () => {

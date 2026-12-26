@@ -99,7 +99,10 @@ export function SubPanel({ isOpen, title, onBack, children, choiceGroupLabel }: 
   return (
     <Box
       ref={panelRef}
+      // Opens like the menus: grows out of the menu beside it, sliding right from its edge.
+      className="menu-in"
       style={{
+        ...({ '--menu-origin': 'top left', '--surface-slide': '-6px 0' } as React.CSSProperties),
         position: 'absolute',
         left: '100%',
         marginLeft: 'var(--space-2)',

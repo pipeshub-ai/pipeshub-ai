@@ -119,6 +119,22 @@ export const flows: Flow[] = [
   },
 ]
 
+/**
+ * The same flow, its regenerate asked of an earlier failure: the row holds no answer, so a run that fails or is ended
+ * writes over it, as a send writes its own row. (`regenerate-keeps-answer.test.ts` has the regenerate of an answer.)
+ */
+export const overFailure = (flow: Flow): Flow =>
+  flow.regenerate
+    ? {
+        ...flow,
+        prepare: (store) => {
+          const prepared = flow.prepare(store)
+          store.messages.find((m) => String(m._id) === prepared.replacedMessageId)!.set({ messageType: 'error' })
+          return prepared
+        },
+      }
+    : flow
+
 export interface Run {
   store: InMemoryChatStore
   ai: FakeAIBackend
@@ -170,6 +186,12 @@ export async function startStream(
   store.install()
   ai.install()
   before?.(ai)
+  // The final frame is the asker's view, so the AI service is asked which cited records they can read; as the real
+  // one does for their own answer, it grants them all. A reply registered in `before` comes first and wins.
+  ai.replyWith(/\/chat\/records\/access/, (call) => ({
+    status: 200,
+    body: { accessible: (call.body.recordIds as string[] | undefined) ?? [], accessibleUrls: [], unmatchedUrls: [] },
+  }))
   const prepared = flow.prepare(store)
   const res = new FakeSSEResponse()
   const done = asOwnerRequest(() => flow.handler(c)(requestFor(prepared) as never, res as never))

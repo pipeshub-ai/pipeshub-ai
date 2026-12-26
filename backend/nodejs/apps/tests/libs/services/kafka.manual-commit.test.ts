@@ -84,6 +84,44 @@ describe('Kafka consumer: opt-in manual commit', () => {
       expect(kafkaConsumer.commitOffsets.called).to.be.false;
     });
 
+    it('a message that keeps failing is a WARNING each time, and one ERROR once its partition has been stuck 30 s', async () => {
+      const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+      try {
+        const handler = sinon.stub().rejects(new Error('outbox down'));
+        const eachMessage = await consumeWith(handler, true);
+        const deliver = (offset = '41') =>
+          eachMessage(kafkaMessage(JSON.stringify({ n: 1 }), offset)).catch(
+            () => undefined,
+          );
+
+        for (let s = 0; s < 30; s += 10) {
+          await deliver();
+          clock.tick(10_000);
+        }
+        expect(logger.error.called, 'retried for 20 s').to.be.false;
+        await deliver(); // 30 s
+        await deliver();
+        expect(
+          logger.error.withArgs('Error processing message').callCount,
+        ).to.equal(1);
+        expect(
+          logger.warn.withArgs('Error processing message').callCount,
+        ).to.equal(4);
+
+        // Once a message on the partition gets through, the next one stuck starts its 30 s again.
+        handler.resolves();
+        await deliver('42');
+        handler.rejects(new Error('outbox down'));
+        clock.tick(60_000);
+        await deliver('43');
+        expect(
+          logger.error.withArgs('Error processing message').callCount,
+        ).to.equal(1);
+      } finally {
+        clock.restore();
+      }
+    });
+
     it('skips and commits a message it cannot read, so it never blocks the partition', async () => {
       const handler = sinon.stub().resolves();
       const eachMessage = await consumeWith(handler, true);
@@ -164,6 +202,17 @@ describe('Kafka consumer: opt-in manual commit', () => {
       expect(kafkaConsumer.run.firstCall.args[0].autoCommit).to.equal(true);
       expect(logger.error.calledOnce).to.be.true;
       expect(kafkaConsumer.commitOffsets.called).to.be.false;
+    });
+
+    it('handles one partition at a time unless partitionsConsumedConcurrently is set', async () => {
+      await consumeWith(sinon.stub().resolves());
+      expect(kafkaConsumer.run.firstCall.args[0]).to.not.have.property('partitionsConsumedConcurrently');
+
+      kafkaConsumer.run.resetHistory();
+      const consumer = new TestKafkaConsumer({ ...config, partitionsConsumedConcurrently: 6 }, logger as never);
+      (consumer as unknown as { consumer: typeof kafkaConsumer }).consumer = kafkaConsumer;
+      await consumer.consume(sinon.stub().resolves());
+      expect(kafkaConsumer.run.firstCall.args[0].partitionsConsumedConcurrently).to.equal(6);
     });
   });
 

@@ -18,12 +18,13 @@ The script writes the token to `--token-file` (mode `0600`) and never prints it.
 | Step | Method | Path | Notes |
 | --- | --- | --- | --- |
 | Empty check | `GET` | `/api/v1/org/exists` | Public. `{exists:true}` means an org already exists, not that search works. The script **exits** if true. |
-| First org | `POST` | `/api/v1/org` | Unauthenticated. Requires `accountType`. Whoever reaches a fresh instance first owns it. |
+| First org | `POST` | `/api/v1/org` | Unauthenticated. Requires `accountType` and `setupToken`, the one-time token only whoever runs the server can read: the installer prints it and saves it as `PIPESHUB_SETUP_TOKEN` in `.env`; otherwise the app logs it at every start until the organisation exists. |
 | Login | `POST` | `/api/v1/userAccount/initAuth` | `x-session-token` is a **response header**. |
 | | `POST` | `/api/v1/userAccount/authenticate` | Needs that header. Body: `method` + `credentials`. Turnstile if `TURNSTILE_SECRET_KEY` is set. |
 | LLM | `POST` | `/api/v1/configurationManager/ai-models/providers` | Session JWT + admin. Provider-shaped `configuration`. |
 | PAT | `POST` | `/api/v1/personal-access-tokens` | Not `/api/v1/pat`. **Always send `scopes`.** Omitting them grants the `MCP_SCOPES` set (cut to what the caller's role may hold). A PAT may be given any scope an OAuth app registered by the same user may carry, less any stock `MCP_SCOPES` scope the instance's `MCP_SCOPES` leaves out. |
 | Wizard | `PUT` | `/api/v1/org/onboarding-status` | `{ "status": "configured" }` |
+| Embedding | `GET`, `POST` | `/api/v1/configurationManager/ai-models/registry`, `…/ai-models/providers` | Saves the built-in embedding model, which uploads and connectors need. A failure is reported and the run goes on. |
 | Demo data | `POST` | `/api/v1/connectors/` | Only with `PIPESHUB_DEMO_DATA=1`. Creates the bundled **Demo** connector (the Acme Corp sample company) as a team connector, then `PUT …/config` and `POST …/toggle` to start its sync. Nothing external is contacted; the records index over the next minute or two. |
 | Demo personas | `POST` | `/api/v1/users/` | Only with `PIPESHUB_DEMO_PERSONAS=1` (needs `PIPESHUB_DEMO_DATA=1`, a business account, and `PIPESHUB_DEMO_PASSWORD`). Creates Alice Chen and Bob Okafor as members with that starting password, before the connector sync so their group memberships attach. Sign in as each and ask the pricing question to see permission-aware answers. |
 
@@ -51,11 +52,12 @@ The instance must already be up (`GET /api/v1/health/services` — that is the i
 ```bash
 cp bootstrap-first-run.env.example bootstrap-first-run.env
 # edit the env file in an editor — do not paste secrets into a chat
+# PIPESHUB_SETUP_TOKEN: copy it from the install's .env
 ./bootstrap-first-run.sh --env-file ./bootstrap-first-run.env \
   --token-file "$HOME/.config/pipeshub/token"
 ```
 
-The script refuses a public DNS origin unless `PIPESHUB_ALLOW_NONLOCAL=1`, and that override still requires `https://`. Keep first-run on localhost: `POST /api/v1/org` is whoever-reaches-it-first.
+The script refuses a public DNS origin unless `PIPESHUB_ALLOW_NONLOCAL=1`, and that override still requires `https://`. Keep first-run on localhost: the request carries the setup token and the admin password.
 
 ## Tests
 

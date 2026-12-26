@@ -27,7 +27,7 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
 eval "$(grep -E '^(PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_file_set pin_release_images; do
+for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_assignments env_copy_left persist_env_var env_file_set pin_release_images; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 info() { printf '  > %s\n' "$*"; }; success() { printf '  + %s\n' "$*"; }

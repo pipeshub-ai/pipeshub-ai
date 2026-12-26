@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from aiokafka import AIOKafkaConsumer, TopicPartition  # type: ignore
 
 from app.core.org_context import spawn_in_request
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -297,4 +298,4 @@ class OffsetFetcher:
             try:
                 await asyncio.wait_for(consumer.stop(), timeout=10.0)
             except Exception as e:
-                self._logger.debug("Could not stop the fetch-back reader cleanly: %s", e)
+                self._logger.debug("Could not stop the fetch-back reader cleanly: %s", error_text(e))

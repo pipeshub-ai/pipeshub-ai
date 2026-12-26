@@ -142,7 +142,7 @@ def _walk(url: str) -> _HopWalk:
 
 
 def _resolve_to(monkeypatch: pytest.MonkeyPatch, pin: PublicTarget) -> None:
-    async def resolve(url: str) -> PublicTarget:
+    async def resolve(url: str, **_: object) -> PublicTarget:
         return pin
 
     monkeypatch.setattr(fetch_strategy, "resolve_target", resolve)

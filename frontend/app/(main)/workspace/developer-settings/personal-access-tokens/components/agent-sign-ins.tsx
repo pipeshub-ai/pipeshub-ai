@@ -52,7 +52,7 @@ export function AgentSignIns() {
         </Text>
         <Button
           type="button"
-          variant="soft"
+          variant="soft" color="gray"
           size="2"
           disabled={loading}
           onClick={() => void load()}

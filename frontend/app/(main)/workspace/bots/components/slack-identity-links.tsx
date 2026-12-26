@@ -8,6 +8,7 @@ import { toastApiFailure } from '@/lib/api';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { BotsApi } from '../api';
 import type { SlackIdentityLink } from '../types';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /**
  * Who each Slack person acts as in PipesHub. A person links once by signing in from the link the bot sends them
@@ -97,7 +98,7 @@ export function SlackIdentityLinks() {
                       </Text>
                     ) : null}
                   </Table.Cell>
-                  <Table.Cell>{new Date(link.linkedAt).toLocaleDateString()}</Table.Cell>
+                  <Table.Cell>{new Date(link.linkedAt).toLocaleDateString(appLocale())}</Table.Cell>
                   <Table.Cell>
                     <Button
                       size="1"

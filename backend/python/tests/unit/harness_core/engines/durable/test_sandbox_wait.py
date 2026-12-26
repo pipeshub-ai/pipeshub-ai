@@ -99,3 +99,31 @@ async def test_qa31f_9_a_missing_image_fails_at_once_with_the_admin_reason(monke
     disposition = await world.attempt(RUN)
     assert (disposition.status, disposition.reason) == ("failed", "engine_image_missing")
     assert [e.type for e in world.events(RUN) if e.type == "run.yielded"] == []
+
+
+async def test_gv16_a_run_s_unsaved_sandbox_holds_the_next_attempt_before_any_sandbox_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's reap before acquire could not copy a kept sandbox's changes out (a stale runsc release): the attempt
+    waits, never a crash, and acquires nothing until the reap succeeds, so no new sandbox starts over those folders."""
+    from harness_core.sandbox.errors import SandboxReleaseIncomplete
+
+    world = EngineWorld()
+    world.admit(RUN, "say hello")
+    reap = type(world.broker).reap
+    failing = [True]
+
+    async def reaping(self: object, *, labels: dict[str, str], older_than_s: int) -> int:
+        if failing[0] and "runId" in labels:
+            raise SandboxReleaseIncomplete("kept: copy-out failed")
+        return await reap(self, labels=labels, older_than_s=older_than_s)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(type(world.broker), "reap", reaping)
+    disposition = await world.attempt(RUN)
+    assert (disposition.status, disposition.reason) == ("yielded", SANDBOX_WAIT)
+    assert world.broker.acquisitions == 0
+    failing[0] = False
+    _ = world.clock.advance(SANDBOX_RECHECK_S[0])
+    final = await world.attempt(RUN)
+    assert final.status == "completed", final
+    assert world.broker.acquisitions >= 1

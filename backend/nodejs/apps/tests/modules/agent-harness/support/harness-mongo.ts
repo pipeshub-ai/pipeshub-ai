@@ -129,6 +129,20 @@ export const harnessModels = (): ReadonlyArray<Model<never>> => registered;
 const CONNECT_HOOK_TIMEOUT_MS = 300_000;
 
 /**
+ * How long the driver looks for a server before the hook fails with what it saw. Without it a MongoDB that
+ * died (the replica-set lane's mongod was killed for memory) is looked for until the hook's hang guard, in every
+ * suite after it, and the lane ends at its timeout with no error printed.
+ */
+export const HARNESS_SERVER_SELECTION_TIMEOUT_MS = 20_000;
+
+export const harnessConnectOptions = (dbName: string): mongoose.ConnectOptions => ({
+  dbName,
+  // What commandsDuring (commit-store-commands) counts, as the rig does.
+  monitorCommands: true,
+  serverSelectionTimeoutMS: HARNESS_SERVER_SELECTION_TIMEOUT_MS,
+});
+
+/**
  * A `before` hook of its own (`before(connectHarnessMongo)`): it raises that hook's timeout and the suite's
  * tests keep theirs. Called inside another hook it would run under that hook's timeout, so it refuses.
  */
@@ -139,11 +153,10 @@ export async function connectHarnessMongo(
     throw new Error('pass connectHarnessMongo to before(): it sets its own hook timeout');
   }
   this.timeout(CONNECT_HOOK_TIMEOUT_MS);
-  await mongoose.connect(harnessMongoUri(), {
-    dbName: `agent_harness_it_${Date.now()}_${process.pid}`,
-    // What commandsDuring (commit-store-commands) counts, as the rig does.
-    monitorCommands: true,
-  });
+  await mongoose.connect(
+    harnessMongoUri(),
+    harnessConnectOptions(`agent_harness_it_${Date.now()}_${process.pid}`),
+  );
   await Promise.all(registered.map((model) => model.init()));
   // The harness schemas opt out of autoIndex: their indexes come from the migrations.
   await migrateHarnessIndexes(mongoose.connection.db!);

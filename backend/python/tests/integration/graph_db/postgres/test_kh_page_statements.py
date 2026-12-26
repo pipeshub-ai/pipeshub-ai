@@ -96,7 +96,7 @@ async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_sa
     narrow, wide = runs[50], runs[400]
     assert wide[:3] == narrow[:3] and wide[0] == [f"r{i:04d}" for i in (2, 1, 0)], runs
     assert (narrow[3], wide[3]) == (25, 5), runs      # windows of the two pages: 50, 400, 400, 350 (the end) and the second page's one
-    assert (narrow[4], wide[4]) == (58, 33), runs      # every statement of the two pages
+    assert (narrow[4], wide[4]) == (55, 29), runs      # every statement of the two pages
 
 
 async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_round_trips(pg_db, monkeypatch) -> None:
@@ -120,8 +120,10 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
     # 90: the page also reads its rows' authors and last modifiers (``get_records_people_summary``, #7203) in a transaction of its own: its BEGIN, a WITH and
     # its COMMIT, and the statement itself, four more round trips than the 86 before it. (The hides read changed its name, ``kg.listing_hiders`` to ``kg.listing_hides``,
-    # and still runs once.)
-    assert sum(seen.values()) == 90, seen
+    # and still runs once.) 78: a unit's BEGIN goes with its prologue (eight units), and a check's reads under PROFILE no longer switch the seek settings on and off
+    # (two reads, two round trips each).
+    # 74: the seek settings go with BEGIN and are put back only before a further read (kg.reader.SEEKS_FIRST).
+    assert sum(seen.values()) == 65, seen
 
 
 async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_marks_its_windows_once(pg_db, monkeypatch) -> None:
@@ -160,8 +162,10 @@ async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_ma
     assert sorted(r.id for r in view.rows) == want
     assert windows and all(w.count("r.hdepth = ") >= 4 for w in windows), windows      # a read per range: depths 1 to 3, and 0
     assert all(w.count("graph.edges e") == 1 and w.count("unnest('{1,2,3}'::smallint[])") == 1 for w in windows), windows
-    # 98: the people summary read of the page (#7203) as in the group walk above, four more round trips than the 94 before it.
-    assert sum(seen.values()) == 98, seen
+    # 98: the people summary read of the page (#7203) as in the group walk above, four more round trips than the 94 before it. 88: the merged BEGINs
+    # and the seek settings held by a check, as there.
+    # 84: the seek settings, as in the group walk above.
+    assert sum(seen.values()) == 78, seen
 
 
 async def _spread(p, db, org: str, n: int, every: int) -> list[str]:
@@ -206,7 +210,7 @@ async def test_a_listing_decided_window_by_window_reads_its_windows_ahead_and_li
     assert sorted(one[0]) == sorted(granted) and runs["ASC", 50][0] == one[0][::-1], runs
     assert (one[5], ahead[5]) == (37, 13), runs      # window statements
     assert (one[6], ahead[6]) == (14, 8), runs       # class reads
-    assert (one[7], ahead[7]) == (172, 133), runs    # every statement of the pages: a change here is a change for every such listing, recount it on purpose
+    assert (one[7], ahead[7]) == (172, 126), runs    # every statement of the pages: a change here is a change for every such listing, recount it on purpose
     monkeypatch.setattr(kh_listing, "MAX_SCANNED", 120)
     pages = {}
     for rows in (50, 200):

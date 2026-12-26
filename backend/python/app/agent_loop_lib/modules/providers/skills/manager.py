@@ -180,6 +180,12 @@ class SkillManager:
         sandbox costs one read per skill, not one per file."""
         return await self._store.get_resources(name)
 
+    async def owns(self, name: str) -> bool:
+        """Whether the caller owns `name` (a builtin or a skill they created), as the store says. A store with no
+        notion of an owner (the single-user filesystem store) answers yes for every skill."""
+        owns = getattr(self._store, "owns", None)
+        return True if owns is None else await owns(name)
+
     # ---- Search ------------------------------------------------------------
 
     async def search(

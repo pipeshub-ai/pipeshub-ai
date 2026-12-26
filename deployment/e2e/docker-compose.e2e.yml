@@ -120,6 +120,8 @@ services:
       PIPESHUB_TEST_TRUST_ROOT: ${E2E_TEST_TRUST_ROOT:-}
       # E2E_SANDBOX_RUNTIME=runc (run.sh): runsc withheld, so a gVisor host runs the runc lane.
       SANDBOX_WITHHOLD_RUNTIMES: ${E2E_WITHHOLD_RUNTIMES:-}
+      # The daemon's runsc release (run.sh reads it, as install.sh does): the engine floor refuses an unknown one.
+      SANDBOX_RUNSC_RELEASE: ${E2E_RUNSC_RELEASE:-}
     volumes:
       - ${E2E_SRC}/backend/python:/app/python:ro
       - ${E2E_SITE_PACKAGES}:/site:ro

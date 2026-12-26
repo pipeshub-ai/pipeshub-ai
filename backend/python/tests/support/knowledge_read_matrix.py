@@ -71,14 +71,19 @@ CELLS: Final[tuple[Cell, ...]] = (
 
 def access(cell: Cell, reader: Reader = "alice") -> Access:
     """Own access wins whatever is published; another user's live record is disclosed only by a live publication
-    whose audience holds the reader, in its mode; the trash and an id that does not exist disclose nothing.
+    whose audience holds the reader, in its mode, and only when the publication's creator may read the record now;
+    the trash and an id that does not exist disclose nothing.
 
-    Alice owns the ``own`` records and is in the group; every user of the org has the ``org`` ones. The ``full``
-    and ``answer_only`` publications are to alice, ``other_audience`` (``full``) to carol."""
+    Alice owns the ``own`` records and is in the group; every user of the org has the ``org`` ones; bob owns the
+    ``other`` ones and created every publication, so a publication discloses only those (alice's own and her
+    group's records are not bob's to share). The ``full`` and ``answer_only`` publications are to alice,
+    ``other_audience`` (``full``) to carol."""
     if cell.ownership in ("trashed", "missing"):
         return "none"
     if cell.ownership == "org" or (reader == "alice" and cell.ownership in ("own", "group")):
         return "own"
+    if cell.ownership != "other":
+        return "none"
     if reader == "carol":
         return "published_full" if cell.publication == "other_audience" else "none"
     if cell.publication == "full":

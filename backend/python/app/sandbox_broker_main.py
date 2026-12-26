@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, cast
 from aiohttp import web
 
 import app.utils.runtime_threads  # noqa: F401 - must precede all ML library imports
+from app.agent_loop_lib.sandbox.capacity import build_daemon_capacity
 from app.agent_loop_lib.sandbox.coding.egress_firewall import (
     open_egress_pool,
     parse_cidrs,
@@ -33,26 +34,28 @@ from app.core.org_context import spawn_detached
 from app.edition import check_runtime_settings
 from app.harness.credential_roles import listener_auth
 from app.harness.placement import deployment_region
+from app.harness.plugin_metrics import broker_metrics, metrics_text
 from app.harness.sandbox import docker_broker, docker_policy
 from app.harness.sandbox.docker_broker import (
     VOLUME_PREFIX,
     DockerSandboxBroker,
     WriteBound,
+    docker_unreachable,
 )
 from app.harness.sandbox.docker_client import DockerClientProvider
 from app.harness.sandbox.egress_config import broker_egress_wiring
 from app.harness.sandbox.engine_images import EngineImageAvailability
 from app.harness.sandbox.images import mcp_runner_image, sandbox_image
 from app.harness.supply_chain.images import image_trust_from_env
+from app.plugins import load_plugins
 from app.sandbox.docker_proxy import ENV_BROKER_CALLER_TOKEN
-from app.telemetry.backend import METRICS_BACKEND
-from app.telemetry.modules.sandbox_broker_metrics import BackendBrokerMetrics
 from harness_core.clock import SystemClock
 from harness_core.engines.controller import (
     EngineControllerConfig,
     engine_mode,
     engine_warm_shapes,
 )
+from harness_core.engines.isolation import GVISOR_RELEASE_ENV, engine_modes
 from harness_core.http_limits import ReadLimits, start_guarded_site
 from harness_core.ids import RandomIds
 from harness_core.logs import HarnessLog
@@ -83,6 +86,7 @@ from harness_engines.release import (
 check_runtime_settings()
 
 if TYPE_CHECKING:
+    from app.agent_loop_lib.sandbox.capacity import SandboxCapacity
     from app.config.configuration_service import ConfigurationService
     from harness_core.clock import Clock
     from harness_core.ids import IdSource
@@ -106,10 +110,8 @@ _ENV_WARM_POOL_MAX = "SANDBOX_WARM_POOL_MAX"
 # How much a session's persistent workspace may hold on the host's disk (SEC-ISO-06); twice the sync's archive limit.
 _ENV_WORKSPACE_QUOTA_MB = "SANDBOX_WORKSPACE_QUOTA_MB"
 DEFAULT_WORKSPACE_QUOTA_MB = 4096
-# The install's ceiling on live sandboxes (C2.19): the legacy governor's variable and default, now counted across
-# every broker process of the namespace instead of per process.
-_ENV_MAX_TOTAL = "SANDBOX_MAX_TOTAL"
-DEFAULT_MAX_SANDBOXES = 50
+# How long start-up waits for the daemon's size before the ceiling is its minimum until the daemon answers.
+CAPACITY_SIZING_WAIT_S = 10.0
 # Runtimes the daemon has that the broker must not offer (a runsc after a bad upgrade, a runc test lane on a gVisor
 # host): the release floor still refuses engines without gVisor unless the dev override is on.
 _ENV_WITHHOLD_RUNTIMES = "SANDBOX_WITHHOLD_RUNTIMES"
@@ -119,6 +121,9 @@ _DEFAULT_EGRESS_NETWORK = docker_policy.DEFAULT_EGRESS_NETWORK
 EX_CONFIG = 78
 
 _LOG = HarnessLog.named("app.sandbox_broker")
+
+# Before anything is built: the harness's metric ports and its /metrics route come from the plug-ins (app.harness.plugin_metrics).
+plugin_host = load_plugins("sandbox_broker")
 
 
 def allowed_images() -> frozenset[str]:
@@ -211,21 +216,15 @@ def write_bound() -> WriteBound | None:
         raise InvalidWriteBound(f"{_ENV_DATA_DEVICE}={device!r} {_ENV_WRITE_MBPS}={raw!r} is not a write bound") from None
 
 
-class InvalidMaxSandboxes(ValueError):
-    reason_code = "invalid_max_sandboxes"
-
-
-def max_sandboxes() -> int | None:
-    """``SANDBOX_MAX_TOTAL``: unset or blank is the default; zero or less is no ceiling, as the legacy governor reads
-    it; anything but an integer refuses to start."""
-    raw = (os.getenv(_ENV_MAX_TOTAL) or "").strip()
-    if not raw:
-        return DEFAULT_MAX_SANDBOXES
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise InvalidMaxSandboxes(f"{_ENV_MAX_TOTAL}={raw!r} is not an integer") from exc
-    return value if value > 0 else None
+async def sandbox_capacity(provider: DockerClientProvider) -> SandboxCapacity:
+    """The install's ceiling on live sandboxes (C2.19, ADR-CAP-02), counted across every broker process of the
+    namespace: ``SANDBOX_MAX_TOTAL`` and the sizing variables read and sized exactly as the app reads them, from this
+    broker's daemon, the one that runs the sandboxes. Waits a little for the daemon's size, then keeps sizing in the
+    background."""
+    capacity = build_daemon_capacity(lambda: provider.run_blocking(lambda: provider.client.info()))
+    capacity.start_sizing()
+    await capacity.wait_measured(CAPACITY_SIZING_WAIT_S)
+    return capacity
 
 
 class InvalidWithheldRuntimes(ValueError):
@@ -253,9 +252,10 @@ def warm_images() -> frozenset[str]:
 
 def warm_pool_config(modes: frozenset[RuntimeMode]) -> WarmPoolConfig | None:
     """Warm sandboxes of every image an installed engine runs on, in the mode engine turns get on this host, shaped
-    as the controller's default configuration builds them; other shapes of those images are learned from acquires."""
+    as the controller's default configuration builds them; other shapes of those images are learned from acquires.
+    A gVisor whose release the engine floor refuses is not the mode engine turns get, so it is not warmed."""
     ceiling = warm_pool_max()
-    mode = engine_mode(modes)
+    mode = engine_mode(engine_modes(modes, os.getenv(GVISOR_RELEASE_ENV)))
     if ceiling == 0 or mode is None:
         return None
     images = warm_images()
@@ -329,9 +329,11 @@ async def docker_backend(context: BrokerBackendContext) -> DockerSandboxBroker:
         farewells={"claude_code": CLAUDE_CODE_FAREWELL},
         workspace_quota_mb=workspace_quota_mb(),
         write_bound=write_bound(),
-        max_sandboxes=max_sandboxes(),
-        metrics=BackendBrokerMetrics(),
+        capacity=await sandbox_capacity(provider),
+        metrics=broker_metrics(),
         withheld_runtimes=withheld,
+        # Docker does not report a runtime's version: the installer reads the daemon's runsc and records it here.
+        runsc_release=os.getenv(GVISOR_RELEASE_ENV),
         egress=await broker_egress_wiring(
             context.config_service, provider=provider, clock=clock, network_prefix=f"{VOLUME_PREFIX}-net-"
         ),
@@ -369,7 +371,7 @@ async def create_service(
             _LOG.warning("broker.reconcile_failed", errorType=type(exc).__name__)
     # SEC-C-10: the worker's credential on the broker's routes, the scraper's on /metrics, nothing else.
     auth = listener_auth(config_service, "sandbox-broker")
-    app = create_broker_app(broker, auth, region=deployment_region(), metrics=METRICS_BACKEND.serialize)
+    app = create_broker_app(broker, auth, region=deployment_region(), metrics=metrics_text())
     return BrokerService(broker, app)
 
 
@@ -385,7 +387,11 @@ async def _sweep_warm(broker: DockerSandboxBroker, stopped: asyncio.Event) -> No
         try:
             swept = await broker.sweep_warm()
         except Exception as exc:
-            _LOG.error("broker.warm_sweep_failed", exc=exc, errorType=type(exc).__name__)
+            if docker_unreachable(exc):
+                # An outage, not a fault here: the next round sweeps again.
+                _LOG.warning("broker.warm_sweep_failed", errorType=type(exc).__name__)
+            else:
+                _LOG.error("broker.warm_sweep_failed", exc=exc, errorType=type(exc).__name__)
             continue
         if swept:
             _LOG.info("broker.warm_swept", count=swept)

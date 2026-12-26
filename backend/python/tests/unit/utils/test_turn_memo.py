@@ -186,3 +186,21 @@ async def test_memo_each_retries_a_failed_batch_and_keeps_turns_apart() -> None:
     assert await asyncio.create_task(turn()) == {"a": 1}
     assert asked == [["a"], ["a"], ["a"]]
     assert await turn_memo.memo_each("ns", ["a", "a"], compute) == {"a": 1}
+
+
+@pytest.mark.asyncio
+async def test_memo_if_asks_again_for_an_answer_it_may_not_keep() -> None:
+    answers = [None, None, "u"]
+
+    async def compute() -> str | None:
+        return answers.pop(0)
+
+    async def turn() -> list:
+        turn_memo.begin_turn()
+        return [await turn_memo.memo_if("k", compute, bool) for _ in range(4)]
+
+    assert await asyncio.create_task(turn()) == [None, None, "u", "u"]
+    answers.append("outside")
+    assert await turn_memo.memo_if("k", compute, bool) == "outside"
+    answers.append(None)
+    assert await turn_memo.memo_if("k", compute, bool) is None

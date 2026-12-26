@@ -715,6 +715,7 @@ class TestRegisterAuthenticatedSourceUser:
         conn.data_entities_processor.link_authenticator_to_source_user = AsyncMock(
             return_value=AuthenticatorLinkResult(outcome, CREATED_BY, "darshan@pipeshub.com")
         )
+        conn.data_entities_processor.unlink_authenticator = AsyncMock()
         return conn
 
     def _processor_call(self, conn: MagicMock) -> AsyncMock:
@@ -776,6 +777,29 @@ class TestRegisterAuthenticatedSourceUser:
 
         assert self._presence(conn) is A
 
+    @pytest.mark.parametrize("email", [None, ""])
+    async def test_an_identified_account_with_a_hidden_email_removes_the_link_to_an_earlier_one(self, email) -> None:
+        """The credentials moved from account A to B and B hides its email: B is identified but cannot be linked, and
+        A's link must not stay, since it alone passes the connector gate with A's grants."""
+        conn = self._connector()
+
+        await self._register(conn, email, "acct-b")
+
+        conn.data_entities_processor.unlink_authenticator.assert_awaited_once_with(CONNECTOR)
+        assert not self._processor_call(conn).await_args.args[2], "no email reaches the processor, so it links nobody"
+
+    @pytest.mark.parametrize(("email", "source_user_id"), [(None, None), ("darshan@pipeshub.com", None),
+                                                           ("darshan@pipeshub.com", "")])
+    async def test_an_identity_read_that_failed_leaves_the_link(self, email, source_user_id) -> None:
+        """No account id: the identity read failed (a rate limit, a 5xx) or gave nothing. That is no evidence the
+        credentials changed, so the authenticator's own link stays as it is."""
+        conn = self._connector()
+
+        await self._register(conn, email, source_user_id)
+
+        conn.data_entities_processor.unlink_authenticator.assert_not_called()
+        assert not self._processor_call(conn).await_args.args[3], "no id reaches the processor, so it links nobody"
+
     @pytest.mark.parametrize(
         ("email", "source_user_id"),
         [(None, "acct-123"), ("", "acct-123"), ("darshan@pipeshub.com", None), ("darshan@pipeshub.com", "")],
@@ -787,6 +811,24 @@ class TestRegisterAuthenticatedSourceUser:
 
         assert self._presence(conn) is P
         conn.logger.warning.assert_called_once()
+
+    async def test_a_write_that_fails_leaves_the_link(self) -> None:
+        """The repoint is one transaction: a write that raises rolls back, and the link committed before stands."""
+        conn = self._connector()
+        self._processor_call(conn).side_effect = RuntimeError("graph down")
+
+        await self._register(conn)
+
+        conn.logger.warning.assert_called_once()
+        conn.data_entities_processor.unlink_authenticator.assert_not_called()
+
+    async def test_an_unlink_that_fails_is_logged_not_raised(self) -> None:
+        from app.connectors.core.base.connector.connector_service import BaseConnector
+
+        conn = self._connector()
+        conn.data_entities_processor.unlink_authenticator.side_effect = RuntimeError("graph down")
+        await BaseConnector.register_authenticated_source_user(conn, None, "acct-123")
+        assert conn.logger.warning.call_count == 2
 
     async def test_a_new_link_notifies_only_the_authenticator(self) -> None:
         conn = self._connector(AuthenticatorLink.LINKED)

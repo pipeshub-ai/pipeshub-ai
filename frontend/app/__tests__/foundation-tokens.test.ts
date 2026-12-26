@@ -72,8 +72,8 @@ describe('foundation tokens', () => {
   });
 
   it('hides scrollbars everywhere except the escape hatches, and keeps no per-surface bars', () => {
-    expect(css).toContain(':where(*:not(.keep-scrollbar):not([data-table-scroll-area]))::-webkit-scrollbar {\n  display: none;');
-    expect(css).toMatch(/:where\(\*:not\(\.keep-scrollbar\):not\(\[data-table-scroll-area\]\)\) \{[^}]*scrollbar-width: none;/);
+    expect(css).toContain(':where(*:not(.keep-scrollbar, .file-preview-pdf-root .PdfHighlighter):not([data-table-scroll-area]))::-webkit-scrollbar {\n  display: none;');
+    expect(css).toMatch(/:where\(\*:not\(\.keep-scrollbar, \.file-preview-pdf-root \.PdfHighlighter\):not\(\[data-table-scroll-area\]\)\) \{[^}]*scrollbar-width: none;/);
     expect(css).toContain('.rt-ScrollAreaScrollbar:not(.keep-scrollbar .rt-ScrollAreaScrollbar) {\n  display: none !important;');
     for (const gone of ['.no-scrollbar {', '[data-upload-scroll-area]', '.workspace-menu-scroll', '.team-member-scroll-area', '.chat-message-scroll', '.response-tabs-scroll', '.file-preview-scroll-area', 'scrollbar-gutter']) {
       expect(css, gone).not.toContain(gone);

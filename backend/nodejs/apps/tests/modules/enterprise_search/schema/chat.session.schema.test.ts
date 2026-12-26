@@ -67,3 +67,37 @@ describe('enterprise_search/schema/chat.session.schema: projectVisibleAt', () =>
     expect(await validationErrorOf(session)).to.equal(undefined)
   })
 })
+
+describe('enterprise_search/schema/chat.session.schema: agent chats in projects', () => {
+  it('declares the partial index of live agent chats in a project, by id, which the start-up move-out pages', () => {
+    const idx = (ChatSession.schema.indexes() as Array<[Record<string, number>, Record<string, unknown> | undefined]>).find(
+      ([, opts]) => opts?.name === 'agent_chats_in_projects',
+    )
+    expect(idx?.[0]).to.deep.equal({ sessionType: 1, _id: 1 })
+    expect(idx?.[1]?.partialFilterExpression).to.deep.equal({
+      sessionType: 'agent',
+      projectId: { $type: 'objectId' },
+      isDeleted: false,
+    })
+  })
+})
+
+describe('enterprise_search/schema/chat.session.schema: a project list section', () => {
+  it("declares one person's chats in one project, newest first, which the Your chats section reads", () => {
+    const keys = (ChatSession.schema.indexes() as Array<[Record<string, number>, unknown]>).map(([key]) => key)
+    expect(keys).to.deep.include({ userId: 1, projectId: 1, orgId: 1, isDeleted: 1, lastActivityAt: -1, _id: -1 })
+  })
+})
+
+describe('enterprise_search/schema/chat.session.schema: the shared section of a project list', () => {
+  it('declares the chats others may read, by project, newest first: shared, readable by the project, or with share rows', () => {
+    const shared = (ChatSession.schema.indexes() as Array<[Record<string, number>, Record<string, unknown>]>).filter(
+      ([, options]) => options?.name === 'project_shared_chats',
+    )
+    expect(shared).to.have.length(1)
+    expect(shared[0]![0]).to.deep.equal({ orgId: 1, projectId: 1, isDeleted: 1, lastActivityAt: -1, _id: -1 })
+    expect(shared[0]![1].partialFilterExpression).to.deep.equal({
+      $or: [{ isShared: true }, { projectVisibility: 'project' }, { 'sharedWith.0': { $type: 'object' } }],
+    })
+  })
+})

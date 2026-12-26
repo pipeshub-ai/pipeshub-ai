@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.config.constants.arangodb import CollectionNames, Connectors, PermissionModel
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import facet_value
+from app.models.entities import facet_value, remember_app_types
 from app.modules.indexing.entity_facets import (
     EntityFacetsState,
     facets_complete,
@@ -141,6 +141,8 @@ class EntitySearchTimedOut(EntityAccessError):
     """The deadline passed before any match was confirmed reachable. Not an
     empty result: reported as "no entities matched", it reads as a fact."""
 
+    log_error_class = "timeout"  # the search answers without this lookup
+
 
 @dataclass(frozen=True)
 class EntityAccessContext:
@@ -156,6 +158,9 @@ class EntityAccessContext:
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
     row_scopes: tuple[RowScope, ...] = ()
+    # The turn's dates (a search's ``time_range``) when a tool is held to them: every candidate query
+    # bounds its records by them in the store, so lists, counts, offsets and probes are the dated ones.
+    time_range: Mapping[str, Any] | None = None
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -370,6 +375,8 @@ async def _load_access_context(
             app_level.add(app_id)
         else:
             record_level.add(app_id)
+    # Read from the store with the apps: the link rule decides each listed record's link by its app.
+    remember_app_types({app_id: t for app_id, t in app_types.items() if t})
 
     return EntityAccessContext(
         org_id=org_id,
@@ -457,6 +464,7 @@ async def _candidate_windows(
             **({"any_order": True} if any_order else {}),
             **({"by_key": True} if by_key else {}),
             **({"listed": True} if listed else {}),
+            **({"time_range": dict(context.time_range)} if context.time_range else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc
@@ -509,6 +517,59 @@ async def admitted_node_ids(
         return frozenset(check.node_ids_in_scope if context.row_scopes else check.node_ids)
     except Exception as exc:
         raise EntityAccessError("Entity access check failed") from exc
+
+
+# Only this module holds it, so only ``admit`` and ``AdmittedIds.for_system_job`` can build an ``AdmittedIds``.
+_MINT = object()
+
+
+@dataclass(frozen=True)
+class AdmittedIds:
+    """Record ids the access check admitted for one asker in one org: the proof a
+    read of record facts (field values, names, people, links) takes instead of
+    bare ids, so no fact is read for a record the check has not admitted. Built
+    only by ``admit`` and, for a job with no asker, ``for_system_job``."""
+
+    org_id: str
+    user_key: str | None  # None: a system job, no asker
+    ids: tuple[str, ...]
+    _mint: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._mint is not _MINT:
+            raise TypeError("AdmittedIds is built only by admit() or AdmittedIds.for_system_job()")
+
+    @classmethod
+    def for_system_job(cls, org_id: str, ids: Iterable[str]) -> AdmittedIds:
+        """For a job that reads records with no asker (the record index backfill), never for a request.
+        A static guard keeps its callers to an allowlist."""
+        return cls(org_id, None, tuple(dict.fromkeys(i for i in ids if i)), _MINT)
+
+    def restrict(self, ids: Iterable[str]) -> AdmittedIds:
+        """The ids of ``ids`` this proof admits, in that order: narrowing a proof keeps it one."""
+        held = set(self.ids)
+        return replace(self, ids=tuple(dict.fromkeys(i for i in ids if i in held)))
+
+    def merged(self, other: AdmittedIds) -> AdmittedIds:
+        """Both proofs' ids; both must be for the same asker in the same org."""
+        if (other.org_id, other.user_key) != (self.org_id, self.user_key):
+            raise ValueError("admitted ids of another asker or org")
+        return replace(self, ids=tuple(dict.fromkeys((*self.ids, *other.ids))))
+
+    def check_org(self, org_id: str) -> None:
+        """Raises unless these ids were admitted in ``org_id``."""
+        if self.org_id != org_id:
+            raise ValueError("admitted ids are for another org")
+
+
+async def admit(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, ids: Iterable[str],
+) -> AdmittedIds:
+    """The ids among ``ids`` the access check admits (``admitted_node_ids``, same
+    errors), in their order, as the proof a record fact read takes."""
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    admitted = await admitted_node_ids(graph_provider, context, wanted) if wanted else frozenset()
+    return AdmittedIds(context.org_id, context.user_key, tuple(i for i in wanted if i in admitted), _MINT)
 
 
 # The loop holds tasks weakly: a grants read is held here until it ends, also after its context let it go.
@@ -1832,6 +1893,8 @@ async def _list_ref_records(
 
 
 __all__ = [
+    "AdmittedIds",
+    "admit",
     "COUNT_MAX_RECORDS",
     "RecordCount",
     "count_accessible_entity_records",

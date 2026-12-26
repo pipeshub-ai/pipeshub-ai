@@ -29,6 +29,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
 from app.connectors.sources.localKB.handlers import knowledge_hub_service as svc
 from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     NO_LISTING,
+    KnowledgeHubListing,
     listing_unavailable,
 )
 
@@ -95,7 +96,7 @@ class Service:
         return _Issued(json.loads(base64.b64decode(cursor[4:]))).filters.get("ext")
 
 
-class Listing:
+class Listing(KnowledgeHubListing):
     def __init__(self, active: bool) -> None:
         self.active = active
 

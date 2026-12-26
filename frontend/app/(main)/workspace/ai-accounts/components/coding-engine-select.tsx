@@ -2,7 +2,7 @@
 
 import React, { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
 import { engineName, reasonKey } from '../access-copy';
 import { OFF_FOR_ORG } from '../engine-setup';
 import type { CodingEngineOption } from '../types';
@@ -19,7 +19,6 @@ const selectStyle: React.CSSProperties = {
   width: '100%',
   maxWidth: 420,
   outline: 'none',
-  appearance: 'auto',
 };
 
 export interface CodingEngineChoice {
@@ -58,6 +57,7 @@ export function CodingEngineSelect({
   error = null,
   audience = 'member',
   setup,
+  inline = false,
 }: {
   label: string;
   helper: string;
@@ -76,27 +76,52 @@ export function CodingEngineSelect({
    * server older than ENGINE-SETUP, which keeps the install lines here.
    */
   setup?: 'checklist' | 'pending';
+  /** The label and helper beside the select, as in a settings row, instead of around it. */
+  inline?: boolean;
 }) {
   const id = useId();
   const memberPending = setup === 'pending' && audience === 'member';
+  const labelText = (
+    <Text as="label" htmlFor={id} size="2" weight={inline ? 'medium' : 'bold'}>
+      {label}
+    </Text>
+  );
+  const select = (
+    <select
+      id={id}
+      value={value}
+      aria-describedby={`${id}-helper${error ? ` ${id}-error` : ''}`}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+      style={selectStyle}
+    >
+      <CodingEngineOptions value={value} leading={leading} engines={engines} trailing={trailing} notSetUp={memberPending} />
+    </select>
+  );
+  const helperText = (
+    <Text id={`${id}-helper`} size="1" color="gray">
+      {helper}
+    </Text>
+  );
   return (
     <Flex direction="column" gap="1">
-      <Text as="label" htmlFor={id} size="2" weight="bold">
-        {label}
-      </Text>
-      <select
-        id={id}
-        value={value}
-        aria-describedby={`${id}-helper${error ? ` ${id}-error` : ''}`}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-        style={selectStyle}
-      >
-        <CodingEngineOptions value={value} leading={leading} engines={engines} trailing={trailing} notSetUp={memberPending} />
-      </select>
-      <Text id={`${id}-helper`} size="1" color="gray">
-        {helper}
-      </Text>
+      {inline ? (
+        <Flex direction={{ initial: 'column', sm: 'row' }} align={{ initial: 'stretch', sm: 'center' }} gap={{ initial: '2', sm: '6' }}>
+          <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
+            {labelText}
+            {helperText}
+          </Flex>
+          <Box width={{ initial: '100%', sm: '280px' }} flexShrink="0">
+            {select}
+          </Box>
+        </Flex>
+      ) : (
+        <>
+          {labelText}
+          {select}
+          {helperText}
+        </>
+      )}
       {setup === undefined && audience === 'admin' && <NotInstalled engines={engines} />}
       {setup === undefined && <RunsOff engines={engines} audience={audience} />}
       {setup === 'pending' && <EngineSetupNote admin={audience === 'admin'} />}

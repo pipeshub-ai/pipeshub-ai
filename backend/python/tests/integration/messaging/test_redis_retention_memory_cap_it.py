@@ -95,6 +95,21 @@ async def _fill_to_the_cap(client: Redis) -> int:
             return added
 
 
+async def _settle_at_the_cap(client: Redis) -> list[str]:
+    """Add entries until three in a row are refused. Used memory counts the client buffers too, so it dips under the limit
+    whenever a large reply (an XRANGE of the stream) is freed: this runs after the last read, and one refusal never says
+    that the next write is refused too. Returns the ids added."""
+    added: list[str] = []
+    refused = 0
+    while refused < 3:
+        try:
+            added.append(await client.xadd(STREAM, {"d": PAYLOAD}))
+            refused = 0
+        except OutOfMemoryError:
+            refused += 1
+    return added
+
+
 async def _consume(client: Redis, count: int, leave_pending: int) -> tuple[list[str], list[str]]:
     """Group ``g`` reads ``count`` entries and acks all but the last ``leave_pending``; returns (pending, unread)."""
     got = await client.xreadgroup("g", "c1", {STREAM: ">"}, count=count)
@@ -108,25 +123,35 @@ async def _consume(client: Redis, count: int, leave_pending: int) -> tuple[list[
 async def _capped_stream(client: Redis) -> tuple[int, list[str], list[str]]:
     await client.xgroup_create(STREAM, "g", id="0", mkstream=True)
     added = await _fill_to_the_cap(client)
-    pending, unread = await _consume(client, count=int(added * 0.9), leave_pending=5)
-    return added, pending, unread
+    pending, _ = await _consume(client, count=int(added * 0.9), leave_pending=5)
+    # Acking frees memory (the pending list shrinks): fill to the refusal again, so the Redis is at its limit when the test starts.
+    added += await _fill_to_the_cap(client)
+    unread = [i for i, _ in await client.xrange(STREAM, min=f"({pending[-1]}")]
+    extra = await _settle_at_the_cap(client)
+    return added + len(extra), pending, unread + extra
 
 
 async def test_redis_at_its_limit_trims_without_the_lease_and_then_gets_it_back(full_redis: Redis) -> None:
     added, pending, unread = await _capped_stream(full_redis)
     limit = int((await full_redis.config_get("maxmemory"))["maxmemory"])
-    assert await _used(full_redis) > limit
-    with pytest.raises(OutOfMemoryError):
-        await full_redis.xadd(STREAM, {"d": "1"})
-    assert await full_redis.exists(LEASE) == 0
+    # Redis refuses a write only while used memory is above the limit, and after the fill it sits within a few hundred bytes
+    # of it (client buffers move it either side), so "at its limit" is made certain: the limit goes below what is used, and
+    # comes back once the first pass has freed memory.
+    await full_redis.config_set("maxmemory", await _used(full_redis) - 64 * 1024)
+    try:
+        with pytest.raises(OutOfMemoryError):
+            await full_redis.xadd(STREAM, {"d": "1"})
+        assert await full_redis.exists(LEASE) == 0
 
-    lock = _lock("a")
-    assert await lock.acquire() is LeaseOutcome.MEMORY_CAPPED
-    assert not await lock.try_acquire()
+        lock = _lock("a")
+        assert await lock.acquire() is LeaseOutcome.MEMORY_CAPPED
+        assert not await lock.try_acquire()
 
-    retention = StreamRetention(full_redis, log, lock)
-    # One approximate XTRIM removes at most 100 x stream-node-max-entries (10,000) entries, so a deep backlog takes a few passes.
-    first = (await retention.trim_once([STREAM]))[STREAM]
+        retention = StreamRetention(full_redis, log, lock)
+        # One approximate XTRIM removes at most 100 x stream-node-max-entries (10,000) entries, so a deep backlog takes a few passes.
+        first = (await retention.trim_once([STREAM]))[STREAM]
+    finally:
+        await full_redis.config_set("maxmemory", limit)
     assert first > 0
     assert await _used(full_redis) < limit
     await full_redis.xadd(STREAM, {"d": "writes work again"})
@@ -188,3 +213,17 @@ async def test_two_unleased_passes_racing_a_consumer_keep_every_entry_a_group_st
     assert await _used(full_redis) < int((await full_redis.config_get("maxmemory"))["maxmemory"])
     for lock in locks:
         await lock.close()
+
+
+async def test_the_first_pass_at_the_cap_frees_the_whole_acked_backlog_not_one_calls_worth(full_redis: Redis) -> None:
+    """One XTRIM ~ removes at most 10,000 entries; a pass repeats it, so memory is freed in one pass, not one per minute."""
+    added, pending, unread = await _capped_stream(full_redis)
+    acked = added - len(pending) - len(unread)
+    assert acked > 12_000, "the test Redis holds too few entries to show more than one call's worth"
+    lock = _lock("a")
+    assert await lock.acquire() is LeaseOutcome.MEMORY_CAPPED
+    trimmed = (await StreamRetention(full_redis, log, lock).trim_once([STREAM]))[STREAM]
+    assert trimmed >= 0.97 * acked, f"trimmed {trimmed} of {acked} acked entries in one pass"
+    kept = {i for i, _ in await full_redis.xrange(STREAM)}
+    assert set(pending) <= kept and set(unread) <= kept
+    await lock.close()

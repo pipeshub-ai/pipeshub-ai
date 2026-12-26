@@ -227,13 +227,20 @@ class McpSource:
     async def load(
         self, env: ToolEnvironment, run: RunContext, registry: ToolRegistry
     ) -> list[SourcedTool]:
+        # The connected servers first: of two tools with one name, the one that can run keeps it.
+        connected = await self._load_connected(env, run, registry)
+        return [*_unconnected_mcp(env, registry), *connected]
+
+    async def _load_connected(
+        self, env: ToolEnvironment, run: RunContext, registry: ToolRegistry
+    ) -> list[SourcedTool]:
         from app.agents.agent_loop.mcp_tool_loader import (
             MCPToolProvider,
             answered_listings,
             mcp_digests,
         )
 
-        sourced = _unconnected_mcp(env, registry)
+        sourced: list[SourcedTool] = []
         self._granted = frozenset(run.tool_ids)
         if not env.context.mcp_servers:
             return sourced
@@ -422,7 +429,9 @@ class SkillsSource:
         # extractor resolves its transport lazily, at the end of the run.
         self._transports = TransportRegistry()
         self.provenance = RunSkillProvenance(run.run_id, run.session_id)
-        manager = await build_skill_manager(env.context, self._transports, provenance=self.provenance)
+        manager = await build_skill_manager(
+            env.context, self._transports, provenance=self.provenance, pinned=run.skill_digests
+        )
         if manager is None:
             return []
         if run.skill_digests:
@@ -444,7 +453,11 @@ class SkillsSource:
         manager = LabelledSkillManager(manager, env.context.tool_state)
         self._manager, self._skills, self._digests = manager, run.skills, run.skill_digests
         before = set(registry.names())
-        register_skill_tools(registry, manager)  # type: ignore[arg-type]  # a wrapper with the manager's read surface
+        # SandboxSource loads first (default_sources): without run_code the skill tools say plainly that bundled
+        # files can't be used here, instead of pointing the model at a sandbox the run does not have.
+        register_skill_tools(  # type: ignore[arg-type]  # a wrapper with the manager's read surface
+            registry, manager, code_execution=registry.has("run_code")
+        )
         return [
             _platform(name, f"{PLATFORM}@skills/{name}")
             for name in sorted(set(registry.names()) - before)

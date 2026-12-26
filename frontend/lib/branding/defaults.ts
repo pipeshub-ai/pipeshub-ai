@@ -5,7 +5,7 @@ export const DEFAULT_BRAND = {
   supportEmail: 'support@pipeshub.com',
   websiteUrl: 'https://pipeshub.com',
   docsUrl: 'https://docs.pipeshub.com/',
-  privacyUrl: '/privacy',
+  privacyUrl: 'https://pipeshub.com/privacy-policy',
   githubUrl: 'https://github.com/pipeshub-ai/pipeshub-ai',
 };
 

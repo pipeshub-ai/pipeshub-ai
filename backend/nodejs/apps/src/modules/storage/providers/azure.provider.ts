@@ -441,8 +441,10 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       const blobClient = this.containerClient.getBlockBlobClient(blobPath);
 
       // Prepare safe content-disposition for non-ASCII filenames
+      // A stored document may lack an extension, whatever the schema type says.
+      const stored: { extension?: string } = document;
       const fullName = fileName
-        ? `${fileName}${document.extension}`
+        ? `${fileName}${stored.extension ?? ''}`
         : undefined;
       const filenameStar = fullName ? encodeRFC5987(fullName) : undefined;
 

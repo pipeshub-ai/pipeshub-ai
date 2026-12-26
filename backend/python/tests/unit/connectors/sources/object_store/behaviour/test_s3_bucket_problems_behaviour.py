@@ -5,6 +5,7 @@ buckets). Such a bucket is skipped with one notification for the run, gets no
 empty group in the browse tree, and does not stop the full sync's cleanup.
 """
 
+import logging
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,11 +16,17 @@ from object_store_behaviour_fakes import (
     FakeObjectStore,
     FakeRecordsDb,
     Response,
+    idle_write,
     make_connector,
+    run_full_sync_task,
+    runner_graph,
+    sync_fails,
+    sync_refused,
 )
 
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.services.notification.types import NotificationSeverity
+from tests.support.log_capture import assert_text_free, logged_line
 
 DENIED = ["logs-1", "logs-2"]
 
@@ -59,6 +66,7 @@ class TestUnreadableBuckets:
         assert sent[0]["severity"] == NotificationSeverity.WARNING
         assert all(name in sent[0]["message"] for name in DENIED)
         assert "Bucket Names filter" in sent[0]["message"]
+        assert "s3:ListBucket and s3:GetObject" in sent[0]["message"]
         assert f"{BUCKET}/a.txt" in db.paths()
 
     @pytest.mark.asyncio
@@ -89,17 +97,39 @@ class TestUnreadableBuckets:
         await connector.run_sync()
         connector.data_source.denied.add(BUCKET)
 
-        await connector.run_sync()
+        await sync_refused(connector.run_sync)
 
         assert f"{BUCKET}/a.txt" in db.paths()
         assert db.deleted == []
         assert not connector.full_sync_coverage().complete
 
     @pytest.mark.asyncio
+    async def test_a_full_resync_with_every_bucket_refused_ends_and_owes_no_full_sync(
+        self, connector, store, db, monkeypatch,
+    ) -> None:
+        from app.connectors.core.constants import ConnectorStateKeys
+        from app.connectors.core.sync import sync_runner
+
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+        store.put("a.txt")
+        await connector.run_sync()
+        connector.data_source.denied.add(BUCKET)
+        connector.notify = AsyncMock()
+        graph = runner_graph()
+
+        await run_full_sync_task(connector, graph)  # the refusal is a skipped bucket, not a failed run
+
+        assert not idle_write(graph).get(ConnectorStateKeys.PENDING_FULL_SYNC)
+        graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+        assert f"{BUCKET}/a.txt" in db.paths()
+        message = connector.notify.await_args.kwargs["message"]
+        assert f"{BUCKET} (AccessDenied)" in message and connector.access_grant_hint in message
+
+    @pytest.mark.asyncio
     async def test_a_chosen_bucket_it_cannot_read_is_an_error(self, connector, config) -> None:
         config.set_selection("buckets", [DENIED[0]])
 
-        await connector.run_sync()
+        await sync_refused(connector.run_sync)
 
         sent = notices(connector)
         assert len(sent) == 1, sent
@@ -128,11 +158,13 @@ class TestFailedBuckets:
 
         sent = notices(connector)
         assert [n["title"].split(": ", 1)[1] for n in sent] == ["Some buckets could not be listed"]
-        assert DENIED[0] in sent[0]["message"] and "service unavailable" in sent[0]["message"]
+        # The code only: the source's own message text stays out of notifications.
+        assert f"{DENIED[0]} (ServiceUnavailable)" in sent[0]["message"]
+        assert "service unavailable" not in sent[0]["message"]
         assert f"{BUCKET}/a.txt" in db.paths()
 
     @pytest.mark.asyncio
-    async def test_a_bucket_that_fails_here_is_reported_and_fails_the_run_after_the_others(
+    async def test_a_bucket_that_fails_here_is_reported_and_the_run_ends_partial_after_the_others(
         self, connector, store, db,
     ) -> None:
         connector.data_source.denied.clear()
@@ -147,11 +179,11 @@ class TestFailedBuckets:
 
         connector._sync_bucket = save_fails_in_one_bucket
 
-        with pytest.raises(RuntimeError, match="sync failed"):
-            await connector.run_sync()
+        await connector.run_sync()  # another bucket synced: partial, not failed
 
         sent = notices(connector)
         assert [n["title"].split(": ", 1)[1] for n in sent] == ["Some buckets failed to sync"]
+        assert f"{DENIED[0]} (RuntimeError)" in sent[0]["message"]
         assert f"{BUCKET}/a.txt" in db.paths()
         assert not connector.full_sync_coverage().complete
 
@@ -273,7 +305,7 @@ async def test_a_failed_access_check_raises_with_the_reason() -> None:
     connector.notify = AsyncMock()
     connector.data_source.list_objects_v2 = AsyncMock(side_effect=ConnectionError("connection reset"))
 
-    with pytest.raises(ConnectorInitError, match="connection reset"):
+    with pytest.raises(ConnectorInitError, match="ConnectionError"):
         await connector.test_connection_and_access()
 
 
@@ -286,9 +318,11 @@ async def test_listing_logs_carry_the_status_and_the_vendor_reason(caplog) -> No
         return_value=Response(False, error="SlowDown: Please reduce your request rate.", status_code=503)
     )
 
-    await connector.run_sync()
+    await sync_fails(connector.run_sync)
 
-    assert "status 503" in caplog.text and "Please reduce your request rate" in caplog.text
+    line = logged_line(caplog.records, logging.WARNING, "connector.bucket_list_failed")
+    assert (line.status, line.error_code) == (503, "SlowDown")
+    assert_text_free(caplog.records, "Please reduce your request rate")
 
 
 class TestStaleListingPosition:

@@ -31,7 +31,7 @@ import httpx
 from gitlab import Gitlab
 from gitlab.exceptions import GitlabError
 
-from app.sources.client.gitlab.gitlab import GitLabResponse
+from app.sources.client.gitlab.gitlab import GitLabResponse, read_rate_limit_headers
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
@@ -116,6 +116,21 @@ def _cap_diffs(
     return {
         "changes": kept + named, "truncated": omitted > 0, "omitted_count": omitted, "omitted_exact": exact,
     }
+
+
+def _quote_path(path: str) -> str:
+    """``path`` percent-encoded for a URL; a name that is not valid UTF-8 (a lone surrogate from ``surrogateescape``)
+    is encoded as the raw bytes it came from instead of failing."""
+    return quote(path.encode("utf-8", errors="surrogateescape"), safe="")
+
+
+def _declared_size(headers: httpx.Headers) -> int | None:
+    """The file's size as the answer declares it before the body: ``X-Gitlab-Size``, else ``Content-Length``."""
+    for name in ("X-Gitlab-Size", "Content-Length"):
+        value = headers.get(name)
+        if value is not None and value.strip().isdigit():
+            return int(value)
+    return None
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -985,6 +1000,36 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
+    #   gitlab/pins.py - PinResolver (a pinned tag)
+    def get_tag(self, project_id: int | str, tag: str) -> GitLabResponse:
+        """One tag by its exact name. ``data.commit`` is the commit the tag names (GitLab peels an annotated tag)."""
+        try:
+            return GitLabResponse(success=True, data=self._project(project_id).tags.get(tag))
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/pins.py - PinResolver (a pinned commit)
+    def get_commit(self, project_id: int | str, sha: str) -> GitLabResponse:
+        """One commit by its full id (404 when the project's repository does not hold it)."""
+        try:
+            return GitLabResponse(success=True, data=self._project(project_id).commits.get(sha))
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/pins.py - PinResolver (a pinned commit is an ancestor of its ref)
+    def get_merge_base(self, project_id: int | str, ref_a: str, ref_b: str) -> GitLabResponse:
+        """``GET /projects/:id/repository/merge_base``: the best common ancestor of two commits. A commit is an ancestor of
+        another exactly when it is their merge base."""
+        try:
+            return GitLabResponse(
+                success=True, data=self._project(project_id).repository_merge_base(refs=[ref_a, ref_b]),
+            )
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
     #   gitlab/filters.py - FiltersHelper._branch_filter_options
     def list_branches(
         self,
@@ -1088,6 +1133,97 @@ class GitLabDataSource:
                     "commit_count": commit_count,
                 },
             )
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/git_dates.py - the per-file fallback when git cannot date the files
+    def commit_dates_for_path(
+        self,
+        project_id: int | str,
+        path: str,
+        ref_name: str | None = None,
+        *,
+        max_pages: int = 5,
+        per_page: int = 100,
+    ) -> GitLabResponse:
+        """The newest and the oldest commit date of a path, reading at most ``max_pages`` pages of the path's commit list.
+
+        ``data``: ``newest_committed_date``, ``oldest_committed_date`` (``None`` when the list is longer than ``max_pages`` pages:
+        the oldest commit was not reached, and a middle one is never given as the oldest), ``capped`` and ``calls``. Without
+        ``X-Total-Pages`` (GitLab leaves it out for a long list) the pages are followed one by one through ``X-Next-Page``.
+        """
+        calls = 0
+        try:
+            p = self._project(project_id)
+            query_data: dict[str, object] = {"path": path, "per_page": per_page, "page": 1}
+            if ref_name is not None:
+                query_data["ref_name"] = ref_name
+
+            def page(number: int) -> tuple[list[dict[str, object]] | None, Any]:
+                nonlocal calls
+                calls += 1
+                resp = self._sdk.http_request("get", p.commits.path, query_data={**query_data, "page": number})
+                resp.raise_for_status()
+                payload = resp.json()
+                return (payload if isinstance(payload, list) else None), resp
+
+            first, resp = page(1)
+            if first is None:
+                return GitLabResponse(success=False, error="Unexpected commits response")
+            if not first:
+                data: dict[str, object] = {"newest_committed_date": None, "oldest_committed_date": None, "capped": False, "calls": calls}
+                return GitLabResponse(success=True, data=data)
+            newest, oldest, capped = first[0], first[-1], False
+            total_text = resp.headers.get("X-Total-Pages")
+            next_text = resp.headers.get("X-Next-Page")
+            if total_text and total_text.isdigit():
+                total = int(total_text)
+                if total > max_pages:
+                    capped = True
+                elif total > 1:
+                    last, _ = page(total)
+                    if last is None:
+                        return GitLabResponse(success=False, error="Unexpected commits response")
+                    oldest = last[-1] if last else first[-1]
+            else:
+                number = 1
+                while next_text and next_text.isdigit() and len(first) >= per_page:
+                    if number >= max_pages:
+                        capped = True
+                        break
+                    number += 1
+                    first, resp = page(number)
+                    if first is None:
+                        return GitLabResponse(success=False, error="Unexpected commits response")
+                    next_text = resp.headers.get("X-Next-Page")
+                    if first:
+                        oldest = first[-1]
+            data = {
+                "newest_committed_date": newest.get("committed_date"),
+                "oldest_committed_date": None if capped else oldest.get("committed_date"),
+                "capped": capped,
+                "calls": calls,
+            }
+            return GitLabResponse(success=True, data=data)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/git_dates.py - the size that admits a history fetch
+    def get_project_repository_size(self, project_id: int | str) -> GitLabResponse:
+        """``statistics.repository_size`` of a project, in bytes (one call); ``data`` is the integer, or ``None`` when the
+        answer has no statistics (the token cannot read them)."""
+        try:
+            p = self._project(project_id)
+            project_path = p.commits.path.removesuffix("/repository/commits")  # the encoded id python-gitlab builds
+            resp = self._sdk.http_request("get", project_path, query_data={"statistics": True})
+            resp.raise_for_status()
+            body = resp.json()
+            stats = body.get("statistics") if isinstance(body, dict) else None
+            size = stats.get("repository_size") if isinstance(stats, dict) else None
+            ok = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+            return GitLabResponse(success=True, data=size if ok else None)
         except Exception as e:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
@@ -1199,12 +1335,65 @@ class GitLabDataSource:
                 },
             )
             resp.raise_for_status()
-            return GitLabResponse(success=True, data=resp.content)
+            signal = read_rate_limit_headers(resp.status_code, resp.headers)
+            return GitLabResponse(
+                success=True, data=resp.content,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
+            )
         except httpx.HTTPStatusError as e:
-            retry_after = e.response.headers.get("Retry-After")
+            signal = read_rate_limit_headers(e.response.status_code, e.response.headers)
             return GitLabResponse(
                 success=False, error=f"{type(e).__name__}: {e}", status_code=e.response.status_code,
-                retry_after=float(retry_after) if retry_after and retry_after.isdigit() else None,
+                retry_after=signal.wait,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
+            )
+        except Exception as e:
+            return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
+
+    async def get_repo_subtree_g(
+        self, project_id: int | str, ref: str | None, path: str, after_cursor: str = "", *, recursive: bool = False,
+    ) -> GitLabResponse:
+        """One page of the entries directly under ``path`` (``""`` is the root), or all below it with ``recursive``. Used to learn how GitLab
+        spells a name that is not valid UTF-8; ``data`` is the raw JSON body, as ``get_repo_entries_g`` gives it."""
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        query = """
+        query ($fullPath: ID!, $branch: String!, $path: String!, $afterCursor: String!, $recursive: Boolean!) {
+          project(fullPath: $fullPath) {
+            repository {
+              paginatedTree(path: $path, recursive: $recursive, ref: $branch, after: $afterCursor) {
+                nodes {
+                  trees {
+                    nodes { name path sha type }
+                  }
+                  blobs {
+                    nodes { name path sha type }
+                  }
+                }
+                pageInfo { endCursor hasNextPage }
+              }
+            }
+          }
+        }
+        """
+        try:
+            resp = await self.http_client.post(
+                f"{self._base_url}/api/graphql",
+                headers=headers,
+                json={"query": query, "variables": {
+                    "fullPath": project_id, "branch": ref or "HEAD", "path": path, "afterCursor": after_cursor, "recursive": recursive}},
+            )
+            resp.raise_for_status()
+            signal = read_rate_limit_headers(resp.status_code, resp.headers)
+            return GitLabResponse(
+                success=True, data=resp.content,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
+            )
+        except httpx.HTTPStatusError as e:
+            signal = read_rate_limit_headers(e.response.status_code, e.response.headers)
+            return GitLabResponse(
+                success=False, error=f"{type(e).__name__}: {e}", status_code=e.response.status_code,
+                retry_after=signal.wait,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
             )
         except Exception as e:
             return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
@@ -1560,6 +1749,54 @@ class GitLabDataSource:
             )
         except Exception as e:
             return GitLabResponse(success=False, error=f"Error fetching image from {image_url}: {e}", status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/repos.py - ReposSync._fetch_code_file_content
+    async def get_raw_file(
+        self, project_id: int | str, file_path: str, ref: str = "HEAD", max_bytes: int | None = None,
+    ) -> GitLabResponse:
+        """Read a repository file's bytes from ``/repository/files/:path/raw``.
+
+        The body is the file itself: a quarter fewer bytes than the JSON form and no base64 copy in memory. GitLab
+        sends the file's size in ``Content-Length`` (and ``X-Gitlab-Size``) before the body, so with ``max_bytes`` a
+        larger file is refused without reading any of it: ``success=False``, status 413, ``data`` the size. An
+        answer with no size is read with a running count and refused once it passes the limit (``data`` None: the
+        size is not known, only that it is larger). ``data`` is the
+        ``bytes`` on success; the rate-limit headers ride along on every outcome.
+        """
+        # Identity: a compressed body would make Content-Length the wire size, not the file's.
+        headers = {"Authorization": f"Bearer {self.token}", "Accept-Encoding": "identity"}
+        try:
+            pid = quote(str(project_id), safe="") if not isinstance(project_id, int) else project_id
+            # surrogateescape: a path of raw (non-UTF-8) bytes is quoted as those bytes, as git names them.
+            url = f"{self._base_url}/api/v4/projects/{pid}/repository/files/{_quote_path(file_path)}/raw"
+            async with self.http_client.stream("GET", url, params={"ref": ref}, headers=headers) as resp:
+                signal = read_rate_limit_headers(resp.status_code, resp.headers)
+                meta: dict[str, Any] = {
+                    "rate_limit_remaining": signal.remaining, "rate_limit_reset_in": signal.reset_in,
+                }
+                if resp.status_code != 200:
+                    return GitLabResponse(
+                        success=False, error=f"HTTP {resp.status_code} reading {file_path!r}",
+                        status_code=resp.status_code, retry_after=signal.wait, **meta,
+                    )
+                declared = _declared_size(resp.headers)
+                if max_bytes is not None and declared is not None and declared > max_bytes:
+                    return GitLabResponse(
+                        success=False, error=f"File is {declared} bytes, above the {max_bytes}-byte limit",
+                        status_code=413, data=declared, **meta,
+                    )
+                body = bytearray()
+                async for chunk in resp.aiter_bytes(chunk_size=65536):
+                    body.extend(chunk)
+                    if max_bytes is not None and len(body) > max_bytes:
+                        return GitLabResponse(
+                            success=False, error=f"File is above the {max_bytes}-byte limit",
+                            status_code=413, data=None, **meta,
+                        )
+                return GitLabResponse(success=True, data=bytes(body), **meta)
+        except Exception as e:
+            return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
 
     # Used by:
     #   gitlab/attachments.py - AttachmentsHelper._fetch_attachment_content

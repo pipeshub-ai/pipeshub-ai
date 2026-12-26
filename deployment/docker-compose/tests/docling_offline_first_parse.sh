@@ -86,7 +86,7 @@ start_stub() { # internal network with a stub Hub; log in $WORK/hub.log
     -v "$HERE/docling_stub_hub.py:/stub.py:ro" -v "$WORK/hub.log:/hub.log" "$IMAGE" /stub.py 8080 /hub.log >/dev/null || return 1
   docker run -d --name "$P-redis" --network "$P-net" --memory 64m --cpus 0.25 redis:7.4-bookworm redis-server --save '' --appendonly no >/dev/null || return 1
   local n=0 why
-  until docker exec "$P-redis" redis-cli ping 2>/dev/null | grep -q PONG; do
+  until docker exec "$P-redis" redis-cli ping 2>/dev/null | grep PONG >/dev/null; do
     if why="$(container_failure "$P-redis")"; then echo "redis did not become ready: $why" >&2; return 1; fi
     n=$((n+1)); [[ $n -gt 100 ]] && { echo "redis did not become ready within 30 s" >&2; return 1; }; sleep 0.3
   done
@@ -95,8 +95,9 @@ stop_stub() { docker rm -f -v "$P-svc" "$P-stub" "$P-redis" >/dev/null 2>&1; doc
 
 # the Docling service in the redis container's network namespace, as the cold-start rig runs it; POST a PDF; $1 = extra -e args
 service_parse() {
+  local sk; sk="$(python3 -c 'import secrets;print(secrets.token_hex(32))')"
   docker run -d --name "$P-svc" --network "container:$P-redis" --memory "$MEM" --cpus 2 -e PIPESHUB_ROLE=parsing \
-    -e SECRET_KEY="$(python3 -c 'import secrets;print(secrets.token_hex(32))')" -e KV_STORE_TYPE=redis -e REDIS_HOST=localhost \
+    -e SECRET_KEY="$sk" -e KV_STORE_TYPE=redis -e REDIS_HOST=localhost \
     -e HF_ENDPOINT=http://hub:8080 "$@" "$IMAGE" >/dev/null || return 1
   local n=0
   until docker run --rm --name "$P-health" --memory 256m --network "container:$P-redis" --entrypoint python "$IMAGE" -c \
@@ -104,10 +105,28 @@ service_parse() {
     if why="$(container_failure "$P-svc")"; then echo "service did not become healthy: $why"; return 1; fi
     n=$((n+1)); [[ $n -gt 240 ]] && { echo "service did not become healthy"; return 1; }; sleep 1
   done
-  docker run --rm --name "$P-client" --memory 256m --network "container:$P-redis" --entrypoint python -v "$FIX:/fixtures:ro" "$IMAGE" -c '
-import sys, requests
+  # /parse-pdf takes the parsing service token. With no Node here to write the JWT secrets, the client seeds them in
+  # the same store, under the same SECRET_KEY, and mints the token the indexing and parsing services send.
+  docker run --rm --name "$P-client" --memory 256m --network "container:$P-redis" --entrypoint python -w /app/python \
+    -e SECRET_KEY="$sk" -e KV_STORE_TYPE=redis -e REDIS_HOST=localhost -v "$FIX:/fixtures:ro" "$IMAGE" -c '
+import asyncio, logging, secrets, requests
+from app.config.configuration_service import ConfigurationService
+from app.config.constants.service import TokenScopes, config_node_constants
+from app.config.providers.encrypted_store import EncryptedKeyValueStore
+from app.utils.jwt import generate_jwt
+
+async def parse_token():
+    log = logging.getLogger("probe")
+    config = ConfigurationService(logger=log, key_value_store=EncryptedKeyValueStore(logger=log))
+    keys = await config.get_config(config_node_constants.SECRET_KEYS.value, use_cache=False) or {}
+    if not keys.get("scopedJwtSecret"):
+        keys = {**keys, "jwtSecret": secrets.token_hex(32), "scopedJwtSecret": secrets.token_hex(32)}
+        await config.set_config(config_node_constants.SECRET_KEYS.value, keys, raise_on_error=True)
+    return await generate_jwt(config, {"scopes": [TokenScopes.DOCUMENT_PARSE.value]})
+
+token = asyncio.run(parse_token())
 r = requests.post("http://127.0.0.1:8081/parse-pdf", files={"file": ("one_page_table.pdf", open("/fixtures/one_page_table.pdf","rb"), "application/pdf")},
-                  data={"record_name": "one_page_table.pdf"}, timeout=170)
+                  data={"record_name": "one_page_table.pdf"}, headers={"Authorization": f"Bearer {token}"}, timeout=170)
 print(r.status_code)'
 }
 

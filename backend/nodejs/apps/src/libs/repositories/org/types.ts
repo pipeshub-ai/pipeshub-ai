@@ -63,6 +63,12 @@ export interface NewOrgWithAdmin {
   admin: { fullName: string; email: string };
   passwordHash: string;
   ipAddress: string | undefined;
+  /**
+   * Refuse (`BadRequestError`) when the install has a live organisation already. Creations that ask for it are checked one after
+   * another, so of several at the same moment at most one succeeds. Without a transaction (MongoDB on a single server) they may
+   * all be refused.
+   */
+  onlyOrg?: boolean;
 }
 
 export interface OrgRepository {

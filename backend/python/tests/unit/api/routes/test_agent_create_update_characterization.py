@@ -89,6 +89,7 @@ def _seed(g: InMemoryGraph) -> None:
     g.add_node("agentSkills", {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice"), "name": "mine"})
     # The org's sources the scenarios attach as knowledge: an agent may only be given sources that exist.
     g.add_apps("c1", "c2", "c9")
+    g.let_open("alice", "g1")
 
 
 def _seed_attachments(g: InMemoryGraph) -> None:
@@ -323,3 +324,18 @@ def test_update_response_shape() -> None:
     assert set(body) == {"status", "message", "version"}
     assert (body["status"], body["message"]) == ("success", "Agent updated successfully")
     assert body["version"]["agentKey"] == "private"
+
+
+@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+def test_a_save_keeps_a_switched_off_skill_the_agent_already_has() -> None:
+    """Saving dropped every skill that was not active: the link was gone for good, and re-enabling did not bring it back."""
+    def setup(g: InMemoryGraph) -> None:
+        g.add_node("agentSkills", {
+            "_key": "org-1_off", "orgId": "org-1", "createdBy": user_key("alice"), "name": "off", "status": "disabled",
+        })
+        g.add_edge("agentHasSkill", {"_from": f"{AGENTS}/private", "_to": "agentSkills/org-1_off", "skillName": "off"})
+
+    record = _run(("keep-off", setup, "PUT", "/private", "alice", {"skills": ["off", "mine"]}))
+
+    assert record["status"] == 200
+    assert sorted(e["skillName"] for e in record["edges"]["agentHasSkill"]) == ["mine", "off"]

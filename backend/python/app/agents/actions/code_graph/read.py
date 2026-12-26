@@ -6,8 +6,10 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.public_error import public_error
+from app.models.entities import answered_link, learn_app_types
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.parsers.code_parser.models import FILLER_KINDS
+from app.utils.error_class import error_text
 
 from .ops import (
     _RECORDS,
@@ -97,6 +99,7 @@ async def read_code_impl(
     if isinstance(loaded, dict):
         return loaded
     record_id, record_doc, record, file_path = loaded
+    await learn_app_types(graph_provider, [(record_doc or {}).get("connectorId")])
 
     # `_record_id` is an internal handle the tool wrapper strips before the
     # model sees it: record-escalation keys on record ids, but every code tool
@@ -111,7 +114,7 @@ async def read_code_impl(
         ref = SymbolRef.from_block(block)
         ref["connector_id"] = connector_id
         ref["code"] = found
-        if link := line_link(record_doc.get("webUrl"), ref.get("start_line"), ref.get("end_line")):
+        if link := line_link(_shown_link(record_doc, record_id), ref.get("start_line"), ref.get("end_line")):
             ref["web_url"] = link
         ref["_record_id"] = record_id
         return ref
@@ -131,10 +134,18 @@ async def read_code_impl(
     names = await repo_names(graph_provider, org_id, [(record_doc or {}).get("recordGroupId")])
     if names:
         out["repo"] = next(iter(names.values()))
-    if link := line_link(record_doc.get("webUrl"), *(span or (None, None))):
+    if link := line_link(_shown_link(record_doc, record_id), *(span or (None, None))):
         out["web_url"] = link
     out["_record_id"] = record_id
     return out
+
+
+def _shown_link(record_doc: dict[str, Any], record_id: str) -> str | None:
+    """The file's link as its reader is given it: a GitLab link spells the group path, so it is the record's page."""
+    return answered_link(
+        record_doc.get("webUrl"), record_doc.get("hideWeburl"), record_doc.get("connectorName"), record_id,
+        connector_id=record_doc.get("connectorId"),
+    )
 
 
 def line_link(web_url: str | None, start: int | None, end: int | None) -> str | None:
@@ -145,7 +156,7 @@ def line_link(web_url: str | None, start: int | None, end: int | None) -> str | 
     """
     if not web_url:
         return None
-    if not start:
+    if not start or not web_url.startswith("http"):  # the record's own page has no line anchors
         return web_url
     if not end or end == start:
         return f"{web_url}#L{start}"
@@ -217,7 +228,7 @@ async def _load_blob(
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id)
     except Exception as exc:
-        logger.warning("Blob fetch failed for %s: %s", virtual_record_id, exc)
+        logger.warning("Blob fetch failed for %s: %s", virtual_record_id, error_text(exc))
         return {"error": f"Failed to read stored content for {file_path!r}"}
     if not record:
         return {"error": f"No stored content for {file_path!r}"}

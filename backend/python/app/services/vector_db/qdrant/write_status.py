@@ -2,15 +2,15 @@
 
 ``wait_timeout`` (the server stopped waiting) and ``acknowledged`` (queued, not applied) come back as a normal response, so a client that
 ignores the status treats a write the shard may still drop as stored. ``checked_write`` turns every other status into
-``VectorWriteNotCompleted`` and counts each outcome by operation and status.
+``VectorWriteNotCompleted`` and announces each outcome by operation and status.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
+from app import platform_events
 from app.services.vector_db.models import VectorWriteNotCompleted
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -24,13 +24,6 @@ UNKNOWN = "unknown"
 # gRPC status 3 is ClockRejected; qdrant-client 1.20 has no REST model for it and raises this from the call itself.
 _CLOCK_REJECTED_PREFIX = "invalid UpdateStatus model: "
 _CLOCK_REJECTED_NUMBER = "3"
-
-WRITE_STATUS = METRICS_BACKEND.counter(
-    "pipeshub_vector_write_status_total",
-    "Qdrant waited writes by operation and the status the server reported",
-    ["op", "status"],
-)
-
 
 def _status_of(result: object) -> str:
     status = getattr(result, "status", None)
@@ -48,7 +41,7 @@ def require_completed(op: str, result: T) -> T:
     results = result if isinstance(result, (list, tuple)) else [result]
     statuses = [_status_of(r) for r in results] or [UNKNOWN]
     for status in statuses:
-        WRITE_STATUS.inc(op, status)
+        platform_events.emit("vector.write.status_reported", operation=op, status=status)
     for status in statuses:
         if status != COMPLETED:
             raise VectorWriteNotCompleted(op, status)
@@ -62,6 +55,6 @@ async def checked_write(op: str, call: Awaitable[T]) -> T:
     except ValueError as error:
         if not _is_clock_rejected(error):
             raise
-        WRITE_STATUS.inc(op, CLOCK_REJECTED)
+        platform_events.emit("vector.write.status_reported", operation=op, status=CLOCK_REJECTED)
         raise VectorWriteNotCompleted(op, CLOCK_REJECTED) from error
     return require_completed(op, result)

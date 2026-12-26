@@ -1,4 +1,5 @@
-"""USAGE1 U1-16: the CLI's usage line prices a run from the one price table, cached tokens once."""
+"""USAGE1 U1-16: the CLI's usage line prices a run from the one price table, cached tokens once; and its
+skill-learning default."""
 
 from __future__ import annotations
 
@@ -50,3 +51,29 @@ def test_u1_16_two_calls_cost_what_each_costs(fmt_usage: Callable[[RunUsage | No
 def test_u1_16_no_usage_prints_nothing(fmt_usage: Callable[[RunUsage | None, str], str]) -> None:
     assert fmt_usage(None, "gpt-6-sol") == ""
     assert fmt_usage(RunUsage(), "gpt-6-sol") == ""
+
+
+def test_importing_the_cli_leaves_logging_on() -> None:
+    """Only running the CLI silences logging: a module that imports it (a test, a tool) keeps its log lines, so a later
+    test in the same worker still reads an INFO line (the grant auditor's ``gateway.call``)."""
+    from tests.support.fresh_module import fresh_copy
+
+    before = logging.root.manager.disable
+    try:
+        fresh_copy(importlib.import_module("app.agent_loop_lib.cli"))
+        assert logging.root.manager.disable == before
+    finally:
+        logging.disable(before)
+
+
+def test_cli_skill_learning_needs_review_unless_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dev CLI queues learned skills for review by default; auto-approval is an explicit opt-in."""
+    silenced = logging.root.manager.disable
+    _skill_manager_config_from_env = importlib.import_module("app.agent_loop_lib.cli")._skill_manager_config_from_env
+    logging.disable(silenced)
+    monkeypatch.delenv("AGENT_LOOP_SKILLS_DISABLE", raising=False)
+    monkeypatch.delenv("AGENT_LOOP_SKILLS_AUTO_APPROVE", raising=False)
+    assert _skill_manager_config_from_env().auto_approve is False
+    for value, expected in (("", False), ("maybe", False), ("false", False), ("true", True), ("1", True)):
+        monkeypatch.setenv("AGENT_LOOP_SKILLS_AUTO_APPROVE", value)
+        assert _skill_manager_config_from_env().auto_approve is expected, value

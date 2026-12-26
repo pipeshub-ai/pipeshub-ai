@@ -252,6 +252,21 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     assert "duplicateReconcilePending" in await w.p.get_document("ref", "records")
 
 
+async def test_promoted_ids_gets_the_copies_the_promotion_wrote(w: World) -> None:
+    same = {"md5Checksum": "m", "sizeInBytes": 5}
+    await record(w, "ref", indexingStatus="COMPLETED", extractionStatus="COMPLETED", **same)
+    await record(w, "q1", indexingStatus="QUEUED", **same)
+    await record(w, "q2", indexingStatus="QUEUED", **same)
+    await record(w, "done", indexingStatus="COMPLETED", **same)
+    with other_org():
+        await w.nodes("records", {"_key": "x1", "indexingStatus": "QUEUED", "orgId": "x", **same})
+    promoted = ["earlier"]
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=promoted) == 2
+    assert promoted[0] == "earlier" and sorted(promoted[1:]) == ["q1", "q2"]
+    again: list[str] = []
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=again) == 0 and again == []
+
+
 async def test_queued_duplicates_are_skipped_when_the_reference_cannot_promote_them(w: World) -> None:
     """An indexed twin promotes its copies whatever its classification is doing (they owe the enrichment instead of waiting for it)."""
     await record(w, "indexing", indexingStatus="IN_PROGRESS", extractionStatus="QUEUED", md5Checksum="m")

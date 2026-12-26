@@ -46,7 +46,7 @@ import {
 } from '../domain/errors';
 import { listedEngines } from '../domain/coding-engines';
 import { AgentAccessPolicy } from '../ports/agent-access';
-import { workspaceRefusal } from './workspace-controller';
+import { workspaceRefusal } from './errors';
 import {
   identityString,
   KNOWLEDGE_LIMITED_MESSAGE,
@@ -54,6 +54,7 @@ import {
   requestPrincipalKind,
   requestVia,
 } from './request-identity';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import {
   admissionBodySchema,
   controlSessionRunSchema,
@@ -1090,6 +1091,7 @@ export class AgentHarnessSessionController {
             ...(agentCapabilities !== undefined ? { agentCapabilities } : {}),
             model,
             ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
+            ...turnDatesOf(body),
             ...(body.currentTime !== undefined
               ? { currentTime: body.currentTime }
               : {}),

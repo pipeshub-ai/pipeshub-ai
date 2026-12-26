@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { TFunction } from 'i18next';
 import type { CategorizedNodes, EnhancedFolderTreeNode } from '../types';
-import { collectionNameError, findOwnedCollectionNamed, folderNameError, hasPathSeparator } from '../utils/name-rules';
+import {
+  collectionNameError,
+  findOwnedCollectionNamed,
+  folderNameError,
+  hasPathSeparator,
+  NameRefusedError,
+  renameFailureText,
+} from '../utils/name-rules';
 
 const t = ((key: string, fallback?: string, opts?: { name?: string }) =>
   typeof fallback === 'string' ? fallback.replace('{{name}}', opts?.name ?? '') : key) as unknown as TFunction;
@@ -23,6 +30,17 @@ describe('folder names', () => {
 
   it('accepts other punctuation', () => {
     expect(folderNameError('Q3 v1.2 - draft (final)', t)).toBeNull();
+  });
+});
+
+describe('a refused rename', () => {
+  it('says why the name was refused, and nothing of our own errors', () => {
+    expect(renameFailureText(new NameRefusedError(folderNameError('a/b', t)!))).toBe(
+      'Folder names cannot contain "/" or "\\".',
+    );
+    expect(renameFailureText(new Error('No collection context for rename'))).toBe(
+      "We couldn't rename it. Please try again in a moment.",
+    );
   });
 });
 

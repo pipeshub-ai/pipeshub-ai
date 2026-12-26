@@ -21,6 +21,27 @@ Two checkouts are described:
 - **M** = `main`: what customers run today.
 - **H** = `feat/agent-harness-rebased`: the durable harness branch. It is not merged and not pushed yet.
 
+**As built on `main` (checked 2026-12-13).** Where the target design below differs from what ships, this
+list is the truth:
+
+- **Model gateway:** its own process, `app.model_gateway_main` on `:8096`, beside the worker, not inside it.
+- **Credential service:** no process of its own. `app/harness/credentials/service.py` keeps a handle table in
+  each process that issues handles (the worker or the query service for tools, the model gateway for model
+  keys); the dedicated process role is still planned.
+- **Sandboxes:** one broker, `app.sandbox_broker_main`, over Docker only (`app/harness/sandbox/docker_broker.py`).
+  It offers `docker` and, where the daemon has `runsc`, `gvisor`. No Kata, microVM, Kubernetes
+  (agent-sandbox) or E2B-compatible broker is served yet.
+- **Engines:** native adapters for opencode, Codex and Claude Code (`harness_engines/opencode`, `codex`,
+  `claude_code`), and ACP agents (`harness_engines/acp`: opencode, Gemini, Goose, Qwen, dsh), as listed in
+  `harness_engines/allowlist.json`. `jcode` is still named in `NativeEngineKind` but has no adapter and no
+  release entry; only the test fake engine answers to it.
+- **Which path a chat turn takes:** the server decides, not the client. A turn goes to the existing chat
+  routes, where Node's `chatTurnMiddleware` (`backend/nodejs/apps/src/modules/agent-harness/transport/chat-turn-route.ts`)
+  asks the rollout and either admits a durable run or hands the turn to the legacy handler on the same
+  request. A person's classic-path switch (`harness: "legacy"`) is only a request: admission honours it where
+  the conversation may run classic and the agent has no engine profile, and ignores it otherwise. Only the harness's own `/runs` API answers a legacy decision with `admission: null` and leaves it
+  to the API client to send the turn to a chat route.
+
 ---
 
 ## 1. What the system is for
@@ -50,7 +71,7 @@ Those jobs give the harness five non-negotiable properties. Every design choice 
 
 | Area | M (customers today) | H (durable branch) |
 |---|---|---|
-| Run lifetime | One HTTP request = one agent run. Python rebuilds the agent per request; Node saves the answer after the stream ends | Durable runs: admission transaction, outbox, claim, fenced journal commits, Redis LiveBus, Node projection. Steering, Slack and MCP surfaces run durably |
+| Run lifetime | One HTTP request = one agent run. Python rebuilds the agent per request; Node saves the answer after the stream ends | Durable runs: admission transaction, outbox, claim, fenced journal commits, LiveBus (Redis; without a Redis server, Node's memory), Node projection. Steering, Slack and MCP surfaces run durably |
 | Gating | — | Org Labs flag, kill switch, durability probe, env switches (off by default in compose) |
 | Chat modes on the durable path | — | `auto`, `quick`, `react`, assistant `internal_search`/`web_search`. **`deep` and `planExecute` are legacy only** |
 | Sandboxes | Per-request `SandboxManager`; Docker sibling containers via the mounted Docker socket (Helm: privileged DinD); files copied as tar; deleted at end of request | Same code, hardened. **Durable runs get no sandbox** (`sandboxProfile: 'none'` pinned) |
@@ -90,9 +111,10 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  B["Browser"] -->|"POST …/:sessionId/runs"| RA["RunAdmissionService.submit"]
+  B["Browser"] -->|"POST the existing chat route"| CT["chatTurnMiddleware (Node decides the path)"]
+  CT --> RA["RunAdmissionService.submit"]
   RA --> RO{"HarnessRollout"}
-  RO -->|legacy| LEG["client falls back to /messages/stream"]
+  RO -->|legacy| LEG["legacy stream handler, same request"]
   RO -->|"active run"| STEER["input.queued (steering)"]
   RO -->|durable| TX["ONE Mongo txn: user turn + agentRuns + run.admitted + outbox"]
   TX --> OB["OutboxDispatcher → broker wake hint"] --> WK["worker RunClaimer"]
@@ -209,7 +231,7 @@ flowchart TB
     ACC["Model accounts: org keys, users' keys, linked accounts"]
     APR["Interactions: approvals, questions (resolve while running or suspended)"]
   end
-  subgraph CRED["Credential service (own process role)"]
+  subgraph CRED["Credential service (in each issuing process today; own process role planned)"]
     VLT["Vault: connector + model-account secrets"] --> ISS["Short-lived, purpose-bound tokens"]
   end
   subgraph WRK["Python worker"]
@@ -221,16 +243,18 @@ flowchart TB
     MCPG["Run-scoped MCP endpoint"] --> ER --> INV
     DK --> ER
     MAL["Model access layer: policy, budget, routes"]
-    MGW["Model gateway HTTP: chat completions · Responses · Anthropic Messages"] --> MAL
     DK --> MAL
     WS["Workspace store (CAS + versions)"]
     ART["Artifact publisher"]
     EK --> WS & ART
   end
+  subgraph MGWP["Model gateway (own process)"]
+    MGW["Model gateway HTTP: chat completions · Responses · Anthropic Messages"] --> MGA["Model access layer (the worker's code, in this process)"]
+  end
   subgraph SBXP["Sandbox plane"]
     BRK["Sandbox broker (modes, leases, reaping, warm pool, volumes)"]
     subgraph SBX["Sandbox (one per engine child run)"]
-      ENG["Engine process (opencode | Codex | jcode | Claude Code*)"]
+      ENG["Engine process (opencode | Codex | Claude Code* | ACP agents)"]
       FS["/workspace rw · /inputs ro · skills ro"]
     end
     EGR["Egress proxy (allowlist + token injection + binding)"]
@@ -247,7 +271,7 @@ flowchart TB
   EGR -->|tools| MCPG
   EGR -->|models| MGW
   EGR -.->|"vendor-direct, per access route"| PROV
-  MAL --> PROV
+  MAL & MGA --> PROV
   INV --> SAAS & STORES
   TOK -.-> EGR
   ISS -.-> EGR & INV & MAL
@@ -277,10 +301,10 @@ backend/python/
     gateway/        NEW  transport-agnostic RunToolEndpoint core (grant listing, dedupe, token-pattern refusal)
     testing/        +    FakeEngine, conformance suites (engines, sandbox, workspace, access)
   harness_engines/                  NEW  one sub-package per engine; depends on harness_core only
-    opencode/ codex/ jcode/ claude_code/   (launch renderer, session driver, event mapper, state codec)
+    opencode/ codex/ claude_code/ acp/   (launch renderer, session driver, event mapper, state codec)
   app/harness/                      PipesHub adapters (exist on H)
     gateway/        NEW  MCP HTTP transport, model gateway HTTP surfaces, gateway token verification
-    sandbox/        NEW  broker adapters: Docker, gVisor, Kata, agent-sandbox, E2B-compatible
+    sandbox/        NEW  broker adapters: Docker (with gVisor as a Docker runtime) built; Kata, agent-sandbox, E2B-compatible planned
     workspace/      MODIFY  PipeshubBinaryObjectStore, manifest store (Mongo), sync, artifact publisher
     engines/        NEW  stage 1 binding (code_task tool for the legacy loop), EngineRunPresenter, profile loading
     skills/         MODIFY  SkillBundleBuilder, materializer
@@ -291,7 +315,7 @@ backend/nodejs/apps/src/modules/
   agent-harness/    MODIFY  child admission, RunSpec v3 (executor), gateway token authority, resolveActive, engine frames
   model-accounts/   NEW  org keys, users' keys, linked accounts, consent records, policy view of vendor rules
 deployment/
-  sandbox-broker/  egress-proxy/  credential-service/   NEW  process roles (compose services, Helm charts)
+  sandbox-broker/  egress-proxy/   NEW  process roles (compose services, Helm charts); credential-service planned
   sandbox-images/   NEW  engine images pinned by digest, per arch, SBOM, licence notices
 ```
 
@@ -330,7 +354,8 @@ on ports (inverted).
 
 ```python
 # types.py
-EngineKind = Literal["opencode", "codex", "jcode", "claude_code"]   # internal ids; never shown as product names
+NativeEngineKind = Literal["opencode", "codex", "jcode", "claude_code"]   # internal ids; never shown as product names
+EngineKind = str                      # a native kind or an ACP agent id (acp-gemini, …); jcode has no adapter
 
 @dataclass(frozen=True, slots=True)
 class EngineVersion:
@@ -366,7 +391,7 @@ class EngineCapabilities:
     sub_agents: bool
     model_apis: frozenset[ModelApi]
     max_tools: int | None             # e.g. Codex degrades above ~100 tools
-    drive: Literal["stdio", "port"]   # opencode = port (HTTP), Codex/jcode/Claude Code = stdio
+    drive: Literal["stdio", "port"]   # opencode = port (HTTP), Codex/Claude Code/ACP agents = stdio
 
 @dataclass(frozen=True, slots=True)
 class GatewayEndpoints:               # as the sandbox sees them; secrets are placeholders
@@ -778,6 +803,14 @@ sequenceDiagram
   N-->>P: child.completed → parent merges fork, folds citations
 ```
 
+The LiveBus carries what a watcher sees before it is committed: answer text and command output. It is best effort:
+the journal supplies whatever it loses. A worker writes it to Redis Streams, which every Node process reads. On an
+install without a Redis server (`REDIS_MODE=postgres` or `inprocess`) the worker posts the frames to Node's internal
+listener instead (`POST …/internal/runs/{runId}/live`, on the attempt token, which supplies the run and the
+organization), and the Node process that takes them keeps them in memory, up to a size per run and in total, until the
+run ends, its chat is erased or an hour passes without a frame. Such a Node names `live_frames` on the claim; a worker
+posts to no other. A stream served by another Node process shows the answer when it is committed.
+
 ### 5.3 Tool call from an engine, with approval
 
 ```mermaid
@@ -844,7 +877,8 @@ Deleting a conversation, or reaching the org's retention period, enqueues an era
 
 1. Destroy the session's workspace data key (crypto-shred): workspace objects and engine state become
    unreadable at once.
-2. Delete messages, citations, artifacts and their blobs, and LiveBus streams.
+2. Delete messages, citations, artifacts and their blobs, and LiveBus streams (in Redis, or held in
+   the memory of the Node process that runs the job).
 3. Journal envelopes stay as tombstones (ids, types, sizes) so the fold and the audit chain stay valid;
    their sealed payloads are deleted.
 4. The audit chain records the erasure with ids and counts only.
@@ -922,8 +956,8 @@ principals (§6.13), data protection and audit (§6.16, amended by §4.3 and §5
 An org may raise its minimum; a host that cannot meet an org's minimum refuses engine runs with
 `IsolationUnavailable`.
 
-New process roles, each a compose service and a Helm chart: sandbox broker, egress proxy, credential
-service. The app container loses the Docker socket. Engine images are per arch, pinned by digest, built
+New process roles, each a compose service and a Helm chart: sandbox broker, egress proxy, and (planned)
+credential service. The model gateway is its own process in the app container. The app container loses the Docker socket. Engine images are per arch, pinned by digest, built
 into air-gapped bundles, and pulled only on hosts with engines enabled.
 
 **Observability.** Every log line on an engine path carries the correlation chain `orgId → sessionId →

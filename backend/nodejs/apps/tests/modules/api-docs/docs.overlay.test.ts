@@ -108,6 +108,18 @@ describe('ApiDocsService spec overlays', () => {
     expect(paths['/overlay/kept'].get.summary).to.equal('Kept');
   });
 
+  it('leaves out an overlay that was registered and then dropped', async () => {
+    const dropped = path.join(dir, 'dropped.yaml');
+    fs.writeFileSync(dropped, ['paths:', '  /overlay/dropped:', '    get:', '      summary: Dropped', ''].join('\n'));
+    ApiDocsService.registerSpecOverlay(dropped);
+    ApiDocsService.unregisterSpecOverlay(dropped);
+    ApiDocsService.unregisterSpecOverlay(path.join(dir, 'never-registered.yaml'));
+
+    const merged = await combinedSpec();
+
+    expect(merged.paths['/overlay/dropped']).to.equal(undefined);
+  });
+
   it('skips an unreadable overlay and still applies the others', async () => {
     const good = path.join(dir, 'good.yaml');
     fs.writeFileSync(good, ['paths:', '  /overlay/ok:', '    get:', '      summary: Ok', ''].join('\n'));

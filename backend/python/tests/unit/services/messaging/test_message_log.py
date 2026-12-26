@@ -3,6 +3,7 @@
 import asyncio
 import contextvars
 import logging
+import time
 
 import pytest
 from pydantic import ValidationError
@@ -15,6 +16,7 @@ from app.utils.logger import log_record_fields
 from app.utils.logging_fields import current_log_fields
 from app.utils.request_context import get_context
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import failure_line
 
 LOGGER = "test.message_log"
 log = logging.getLogger(LOGGER)
@@ -124,7 +126,8 @@ class TestEnd:
     @pytest.mark.parametrize(("disposition", "exc", "level", "cls"), [
         ("retry", None, logging.WARNING, None),
         ("retry", ConnectionError("graph unavailable"), logging.WARNING, "unavailable"),
-        ("retry", KeyError("k"), logging.ERROR, "internal"),
+        ("retry", KeyError("k"), logging.WARNING, "internal"),  # read again: the dead-letter line is the ERROR
+        ("dead_letter", KeyError("k"), logging.ERROR, "internal"),
         ("dead_letter", None, logging.ERROR, None),
         ("dead_letter", ConnectionError("graph unavailable"), logging.ERROR, "unavailable"),
     ])
@@ -161,7 +164,7 @@ class TestEnd:
             ML.note(reason="exception", exc=exc2)
             ML.end("retry")
         record, _ = _only_end(caplog)
-        assert record.levelno == logging.ERROR and record.exc_info is None and record.exc_text is None
+        assert record.levelno == logging.WARNING and record.exc_info is None and record.exc_text is None
 
     def test_control_plain_log_failure_would_demote_the_end_line(self, caplog) -> None:
         exc = ConnectionError("graph unavailable")
@@ -269,3 +272,60 @@ class TestBoundMessage:
         before = _state()
         with ML.bound_message(None):
             assert _state() == before
+
+
+class TestLoopFailures:
+    """A consume loop that sleeps and reads again: WARNING per failure, one ERROR every 30 in a row."""
+
+    def test_a_streak_warns_and_errors_once_every_thirty(self, caplog: pytest.LogCaptureFixture,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+        now = [0.0]
+        monkeypatch.setattr(ML.time, "monotonic", lambda: now[0])
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        for _ in range(60):
+            now[0] += 1.0
+            failures.failed(ConnectionError(), retry_in_s=1)  # empty text: the type still shows
+        lines = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert [i for i, r in enumerate(lines) if r.levelno == logging.ERROR] == [29, 59] and len(lines) == 60
+        assert log_record_fields(lines[29])["consecutive"] == 30
+        assert log_record_fields(lines[0])["error_type"] == "ConnectionError"
+
+    def test_a_quiet_gap_starts_the_count_again(self, caplog: pytest.LogCaptureFixture,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+        now = [0.0]
+        monkeypatch.setattr(ML.time, "monotonic", lambda: now[0])
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        failures.failed(ConnectionError(), retry_in_s=1)
+        now[0] += ML.LoopFailures.STREAK_GAP_S + 1
+        failures.failed(ConnectionError(), retry_in_s=1)
+        assert failures.consecutive == 1
+
+    def test_a_failure_a_delivery_already_logged_keeps_the_loops_level(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = ConnectionError("redis went away")
+        error_class.log_failure(logging.getLogger(LOGGER), "message.end", exc, level=logging.ERROR)
+        ML.LoopFailures(logging.getLogger(LOGGER)).failed(exc, retry_in_s=1)
+        (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        fields = log_record_fields(line)
+        assert line.levelno == logging.WARNING and fields["consecutive"] == 1 and fields["error_type"] == "ConnectionError"
+        assert "error_message" not in fields and line.exc_info is None  # the delivery's line has the text and stack
+
+    def test_the_escalated_failure_keeps_its_text_when_a_delivery_logged_it_lower(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = ConnectionError("redis went away")
+        error_class.log_failure(logging.getLogger(LOGGER), "message.end", exc, level=logging.WARNING)
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        failures.consecutive = failures.ERROR_EVERY - 1
+        failures._last = time.monotonic()
+        failures.failed(exc, retry_in_s=1)
+        (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert line.levelno == logging.ERROR and "redis went away" in log_record_fields(line)["error_message"]
+
+    def test_the_escalated_failure_never_quotes_a_payload(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = _validation_error()
+        error_class.log_failure(logging.getLogger(LOGGER), "message.end", exc, level=logging.WARNING, include_error_text=False)
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        failures.consecutive = failures.ERROR_EVERY - 1
+        failures._last = time.monotonic()
+        failures.failed(exc, retry_in_s=1)
+        failure_line(caplog.records, "consumer.loop_failed", error_class.classify_error(exc), logging.ERROR, SEEDED)
+        (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert "_validation_error" in line.exc_text  # the stack keeps its frames, without the quoted values

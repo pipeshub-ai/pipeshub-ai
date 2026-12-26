@@ -20,6 +20,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.models.entities import AppRole, AppUser, AppUserGroup
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 PAGE_SIZE_MEMBERS           = 999
 
@@ -113,7 +114,7 @@ class SlackWorkspacePermissionsMixin:
                         )
                     except Exception as exc:
                         self.logger.warning(
-                            f"Could not note user group {ug.source_user_group_id} as kept: {exc}"
+                            f"Could not note user group {ug.source_user_group_id} as kept: {error_text(exc)}"
                         )
                     continue
 
@@ -139,7 +140,7 @@ class SlackWorkspacePermissionsMixin:
             )
 
         except Exception as exc:
-            self.logger.error(f"User group sync failed: {exc}", exc_info=True)
+            self.logger.error(f"User group sync failed: {error_text(exc)}", exc_info=True)
             raise
 
     def _to_user_group(self, gd: dict[str, Any]) -> Optional[AppUserGroup]:
@@ -167,7 +168,7 @@ class SlackWorkspacePermissionsMixin:
                 source_updated_at=date_update,
             )
         except Exception as exc:
-            self.logger.error(f"_to_user_group failed for {gid}: {exc}")
+            self.logger.error(f"_to_user_group failed for {gid}: {error_text(exc)}")
             return None
 
     async def _fetch_usergroup_members(self, group_id: str) -> list[str] | None:
@@ -177,7 +178,7 @@ class SlackWorkspacePermissionsMixin:
             ds = await self._fresh_datasource()
             r  = await ds.usergroups_users_list(usergroup=group_id)
         except Exception as exc:
-            self.logger.error(f"usergroups.users.list({group_id}) failed: {exc}", exc_info=True)
+            self.logger.error(f"usergroups.users.list({group_id}) failed: {error_text(exc)}", exc_info=True)
             return None
         if not r or not r.success:
             self.logger.warning(
@@ -213,6 +214,7 @@ class SlackWorkspacePermissionsMixin:
             if email:
                 return self._with_authenticator([Permission(
                     email=email,
+                    external_id=remote_uid,      # "The other user's ID" on an IM (conversation object)
                     entity_type=EntityType.USER,
                     type=PermissionType.READ,
                 )])
@@ -231,7 +233,7 @@ class SlackWorkspacePermissionsMixin:
                 # The channel still syncs for the workspace. Its guests get no grant this
                 # time, and neither does the authenticator, who may not be in it.
                 self._full_sync_read_failed = True
-                self.logger.warning(f"Members of {channel_data.get('name')} not read: {exc}")
+                self.logger.warning(f"Members of {channel_data.get('name')} not read: {error_text(exc)}")
                 return perms
             if member_ids is None:
                 # The token cannot read this channel's members, so its holder may not be in it:
@@ -244,6 +246,7 @@ class SlackWorkspacePermissionsMixin:
                 if email:
                     perms.append(Permission(
                         email=email,
+                        external_id=uid,
                         entity_type=EntityType.USER,
                         type=PermissionType.READ,
                     ))
@@ -258,8 +261,10 @@ class SlackWorkspacePermissionsMixin:
         for uid in member_ids:
             email = self.user_id_to_email_cache.get(uid)
             if email:
+                # conversations.members lists "user IDs": the grant names the member's own account.
                 perms.append(Permission(
                     email=email,
+                    external_id=uid,
                     entity_type=EntityType.USER,
                     type=PermissionType.READ,
                 ))
@@ -318,7 +323,7 @@ class SlackWorkspacePermissionsMixin:
                 raise
             except Exception as exc:
                 self.logger.error(
-                    f"_fetch_channel_members({channel_id}): {exc}", exc_info=True
+                    f"_fetch_channel_members({channel_id}): {error_text(exc)}", exc_info=True
                 )
                 raise RuntimeError(f"conversations.members({channel_id}) failed: {exc}") from exc
 

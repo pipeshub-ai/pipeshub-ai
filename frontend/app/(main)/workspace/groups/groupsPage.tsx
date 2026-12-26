@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
@@ -23,6 +24,7 @@ import {
   AvatarCell,
   ConfirmationDialog,
 } from '../components';
+import { LoadFailed } from '../components/load-failed';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
@@ -68,7 +70,7 @@ function GroupsPageContent() {
     searchQuery,
     filters,
     isLoading,
-    error: _error,
+    error,
     setGroups,
     setSelectedGroups,
     setPage,
@@ -97,8 +99,11 @@ function GroupsPageContent() {
 
   // ── Fetch groups (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchGroups = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -111,10 +116,13 @@ function GroupsPageContent() {
       });
       if (isStale()) return;
       setGroups(result.groups, result.totalCount);
+      shownView.current = result.groups.length > 0 ? view : null;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load groups');
-      setError(message);
+      // Access was taken away: the rows go too, and a later failure does not bring them back.
+      if (apiErrorStatus(err) === 403) shownView.current = null;
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }
@@ -363,7 +371,7 @@ function GroupsPageContent() {
         width: '140px',
         render: (group) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {group.createdAt ? formatDate(group.createdAt) : '-'}
+            {group.createdAt ? formatDate(group.createdAt) : '—'}
           </Text>
         ),
       },
@@ -428,7 +436,8 @@ function GroupsPageContent() {
     filters.createdAfter ||
     filters.createdBefore
   );
-  const isEmpty = !isLoading && groups.length === 0 && !hasActiveFilters;
+  const loadFailed = !isLoading && Boolean(error);
+  const isEmpty = !isLoading && !loadFailed && groups.length === 0 && !hasActiveFilters;
   const isEmptyFiltered = !isLoading && groups.length === 0 && hasActiveFilters;
 
   // Guard: don't render until profile is resolved / redirect non-admin users
@@ -493,7 +502,9 @@ function GroupsPageContent() {
             {/* Filter bar */}
             <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
-            {isEmptyFiltered ? (
+            {loadFailed ? (
+              <LoadFailed onRetry={() => void fetchGroups()} />
+            ) : isEmptyFiltered ? (
               <Flex
                 direction="column"
                 align="center"

@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+from arango.exceptions import ServerVersionError
 
-from app.health.health import Health
+from app.health.health import Health, arango_server_version
 
 
 def _make_container(config_overrides=None):
@@ -151,6 +152,63 @@ class TestHealthCheckConnectorService:
         ):
             with pytest.raises(Exception, match="health check"):
                 await Health.health_check_connector_service(container)
+
+    @pytest.mark.asyncio
+    async def test_connection_error_attempt_is_info_and_exhaustion_is_error(self) -> None:
+        """A refused connection is one retried attempt (INFO); only exhaustion is an ERROR."""
+        container = _make_container()
+        logger = container.logger.return_value
+        mock_config_service = container.config_service()
+        mock_config_service.get_config = AsyncMock(
+            return_value={"connectors": {"endpoint": "http://conn:8088"}}
+        )
+
+        mock_session = MagicMock()
+        mock_session.get = MagicMock(side_effect=aiohttp.ClientError("connect failed"))
+        mock_session_cm = MagicMock()
+        mock_session_cm.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session_cm.__aexit__ = AsyncMock(return_value=False)
+
+        expected = "Connection error during connector service health check: connect failed"
+
+        with (
+            patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
+            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
+            patch("app.health.health.HealthCheckConfig", _SmallRetry),
+        ):
+            with pytest.raises(Exception, match="Connection error during connector service"):
+                await Health.health_check_connector_service(container)
+
+        info_messages = [call.args[0] for call in logger.info.call_args_list]
+        assert info_messages.count(expected) == 2
+        logger.warning.assert_not_called()
+        logger.error.assert_called_once_with(expected)
+
+    @pytest.mark.asyncio
+    async def test_non_200_answer_keeps_warning(self) -> None:
+        """A connector that answers with a non-200 status is still a WARNING per attempt."""
+        container = _make_container()
+        logger = container.logger.return_value
+        mock_config_service = container.config_service()
+        mock_config_service.get_config = AsyncMock(
+            return_value={"connectors": {"endpoint": "http://conn:8088"}}
+        )
+
+        mock_session_cm = _mock_aiohttp_session(
+            response_status=503, response_text="Service Unavailable"
+        )
+
+        with (
+            patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
+            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
+            patch("app.health.health.HealthCheckConfig", _OneRetry),
+        ):
+            with pytest.raises(Exception, match="health check failed with status 503"):
+                await Health.health_check_connector_service(container)
+
+        logger.warning.assert_called_once_with(
+            "Connector service health check failed with status 503: Service Unavailable"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +389,21 @@ class TestHealthCheckArango:
         )
 
     @pytest.mark.asyncio
+    async def test_asks_through_the_apps_database(self) -> None:
+        container = _make_container()
+        container.config_service().get_config = AsyncMock(
+            return_value={"username": "pipeshub_app", "password": "pw", "db": "es"}
+        )
+        mock_client = MagicMock()
+        mock_client.db.return_value.version.return_value = "3.12.4"
+        container.arango_client = AsyncMock(return_value=mock_client)
+
+        with patch.dict(os.environ, {"DATA_STORE": "arangodb"}):
+            await Health.health_check_arango(container)
+
+        mock_client.db.assert_called_once_with("es", username="pipeshub_app", password="pw")
+
+    @pytest.mark.asyncio
     async def test_raises_on_connection_failure(self):
         container = _make_container()
         mock_config_service = container.config_service()
@@ -362,6 +435,37 @@ class TestHealthCheckArango:
         env.pop("DATA_STORE", None)
         with patch.dict(os.environ, env, clear=True):
             await Health.health_check_arango(container)
+
+
+class TestArangoServerVersion:
+    """The app's own ArangoDB login has no access to _system, so the version is asked through its database."""
+
+    @staticmethod
+    def _client(*answers: object) -> MagicMock:
+        client = MagicMock()
+        client.db.return_value.version.side_effect = list(answers)
+        return client
+
+    @staticmethod
+    def _error(code: int) -> ServerVersionError:
+        return ServerVersionError(MagicMock(status_code=code, error_code=0, error_message="x"), MagicMock())
+
+    def test_its_database(self) -> None:
+        client = self._client("3.12.4")
+        assert arango_server_version(client, {"username": "u", "password": "p", "db": "es"}) == "3.12.4"
+        assert [c.args[0] for c in client.db.call_args_list] == ["es"]
+
+    def test_system_before_the_database_exists(self) -> None:
+        client = self._client(self._error(404), "3.12.4")
+        assert arango_server_version(client, {"username": "root", "password": "p", "db": "es"}) == "3.12.4"
+        assert [c.args[0] for c in client.db.call_args_list] == ["es", "_system"]
+
+    @pytest.mark.parametrize("code", [401, 503])
+    def test_a_refusal_is_not_retried_on_system(self, code: int) -> None:
+        client = self._client(self._error(code))
+        with pytest.raises(ServerVersionError):
+            arango_server_version(client, {"username": "u", "password": "p", "db": "es"})
+        assert [c.args[0] for c in client.db.call_args_list] == ["es"]
 
 
 # ---------------------------------------------------------------------------

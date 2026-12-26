@@ -12,6 +12,7 @@ from app.connectors.core.base.token_service.token_refresh_service import (
     CredentialRemovedError,
     TokenRefreshService,
 )
+from tests.support.config_double import bridge_cas
 
 MODULE = "app.connectors.core.base.token_service.token_refresh_service"
 KEY = "/services/connectors/c1/config"
@@ -27,6 +28,7 @@ def _service(saved: dict | None = None, apps: list | None = None) -> TokenRefres
     kv.get_config = AsyncMock(return_value=saved)
     kv.set_config = AsyncMock(return_value=True)
     kv.delete_config = AsyncMock(return_value=True)
+    bridge_cas(kv)  # the save is a compare-and-set (update_config), through set_config
     graph = MagicMock()
     graph.get_document = AsyncMock(side_effect=list(apps) if apps is not None else None, return_value={"id": "c1"})
     return TokenRefreshService(kv, graph)
@@ -41,7 +43,8 @@ class TestGuardedPersist:
             await svc._persist_refreshed_credentials("c1", KEY, _token(), SAVED["credentials"])
 
         svc.configuration_service.set_config.assert_not_awaited()
-        svc.configuration_service.get_config.assert_awaited_with(KEY, use_cache=False, raise_on_error=True)
+        read = svc.configuration_service.get_config.await_args  # read fresh, and a failed read raises
+        assert read.args[0] == KEY and read.kwargs["use_cache"] is False and read.kwargs["raise_on_error"] is True
 
     @pytest.mark.parametrize("app", [None, {"id": "c1", "status": "DELETING"}], ids=["gone", "deleting"])
     @pytest.mark.asyncio

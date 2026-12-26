@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
@@ -24,6 +25,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     RECORD_SCOPED_ENTITY_CACHE_KEY,
     load_entity_access_context,
     merge_filter_groups,
+    remember_trail_groups,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
@@ -49,23 +51,30 @@ from app.agents.actions.knowledge_graph.ops.people_args import with_people_claus
 from app.agents.actions.knowledge_graph.ops.results import (
     compose_result_tail,
     dedupe_append_final_results,
+    dedupe_append_tool_records,
     tool_output,
 )
-from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    KnowledgeScope,
+    ids_by_turn_filters,
+    search_scope,
+)
 from app.agents.actions.knowledge_graph.ops.search_budget import (
     response_format_error,
     run_response_format,
     search_budget,
 )
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
+from app.config.configuration_service import STORE_FAILURES
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.core.org_context import spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -119,7 +128,7 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     merge_into_records_map,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_admission import admission_from_state
 from app.utils.pattern_match import (
     PatternMatchCoverage,
@@ -460,11 +469,23 @@ def unresolved_entity_ids(state: "ChatState", entity_ids: list[str] | None) -> l
     ]
 
 
+def _with_gap(incomplete: str | None, answer: dict[str, Any]) -> str | None:
+    """``incomplete`` joined with what ``answer`` could not search: its ``searchIncomplete``, and storage loss read from
+    the structured flag (an answer keeps one ``searchIncomplete``, which may name another gap)."""
+    gap = incomplete or answer.get("searchIncomplete") or None
+    if answer.get(degraded_notice.STORAGE_INCOMPLETE_FLAG) is True and not (gap or "").startswith(
+        degraded_notice.STORAGE_INCOMPLETE_MESSAGE,
+    ):
+        gap = f"{degraded_notice.STORAGE_INCOMPLETE_MESSAGE} {gap}" if gap else degraded_notice.STORAGE_INCOMPLETE_MESSAGE
+    return gap
+
+
 def _entity_notes(
     *,
     unknown_entity_ids: list[str],
     filter_dropped: bool,
     record_scope_applied: bool,
+    filter_search_gap: str | None = None,
     scope_truncated: bool,
     entities_skipped: int = 0,
     selection_named: bool = False,
@@ -479,10 +500,18 @@ def _entity_notes(
         scope_left = (
             " The record group/subcategory/person/organization scope still applies." if record_scope_applied else ""
         )
-        notes.append(
-            "Note: nothing matched inside the requested department/category/topic/"
-            f"language, so these results are NOT limited to it.{scope_left}"
-        )
+        if filter_search_gap:
+            # That search was incomplete: "nothing matched" is not known, and the model must not read it so.
+            notes.append(
+                "Note: the search inside the requested department/category/topic/language found nothing, but it was "
+                f"incomplete ({filter_search_gap.rstrip('.')}), so a match inside it may still exist. These results are "
+                f"NOT limited to it.{scope_left}"
+            )
+        else:
+            notes.append(
+                "Note: nothing matched inside the requested department/category/topic/"
+                f"language, so these results are NOT limited to it.{scope_left}"
+            )
     if scope_truncated:
         notes.append(
             "Note: the requested record group/subcategory/person/organization has more records than one "
@@ -1093,6 +1122,8 @@ async def _execute_search(
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
                 evidence_for=query,
+                # A hosted rerank keeps one search's count and a fan-out has one per source: no such plan is asked for.
+                **({"hosted_rerank": False} if fan_out_sources else {}),
             )
             if isinstance(result, dict) and result.get("evidencePlan") is not None:
                 evidence_plan = result["evidencePlan"]
@@ -1161,6 +1192,8 @@ async def _execute_search(
                 error_message = "Retrieval service unavailable"
 
                 for raw in raw_results:
+                    if isinstance(raw, STORE_FAILURES):
+                        raise raw
                     if isinstance(raw, Exception):
                         logger_instance.warning("Per-source search failed: %s", raw, exc_info=raw)
                         failed += 1
@@ -1175,10 +1208,11 @@ async def _execute_search(
                         error_message = raw.get("message", error_message)
                         continue
                     any_success = True
-                    incomplete = incomplete or raw.get("searchIncomplete") or None
+                    incomplete = _with_gap(incomplete, raw)
+                    hits = raw.get("searchResults", [])
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
-                        results=raw.get("searchResults", []),
+                        results=hits,
                     ))
                     attempt_map.update(raw.get("virtual_to_record_map", {}))
 
@@ -1205,11 +1239,13 @@ async def _execute_search(
                     "status_code": status_code,
                     "message": results.get("message", "Retrieval service unavailable"),
                 })
-            incomplete = results.get("searchIncomplete") or None
+            incomplete = _with_gap(None, results)
             _keep_gaps()
             return results.get("searchResults", []), results.get("virtual_to_record_map", {}), None
 
         entity_filter_dropped = False
+        # What kept the entity-filtered search from being a full negative, when its retry's results are shown instead.
+        entity_search_gap: str | None = None
 
         def _search_without_dates(entity_fg: dict[str, list[str]]) -> asyncio.Task[Any]:
             """The same search without its dates, with the entity filter of the
@@ -1244,6 +1280,7 @@ async def _execute_search(
             # Only the name-based filter is dropped — record-scoped entities
             # are already permission-checked record membership, so an empty
             # one must still report "no results" instead of broadening.
+            first_gaps = (failed_sources, search_incomplete)
             fallback_results, fallback_map, fallback_error = await _attempt(
                 {}, virtual_record_ids_from_tool,
             )
@@ -1253,11 +1290,20 @@ async def _execute_search(
             if fallback_results:
                 search_results, virtual_to_record_map = fallback_results, fallback_map
                 entity_filter_dropped = True
+                first_failed, first_incomplete = first_gaps
+                entity_search_gap = "; ".join(filter(None, (
+                    f"{first_failed} of the sources you named could not be searched" if first_failed else None,
+                    first_incomplete,
+                ))) or None
                 if outside_dates_task is not None:
                     # The results shown dropped the entity filter, so the
                     # search without dates drops it too.
                     await cancel_task_if_running(outside_dates_task)
                     outside_dates_task = _search_without_dates({})
+            else:
+                # The answer reported is still the first attempt's, so are its gaps: storage it could not read
+                # keeps "nothing found" from being said.
+                failed_sources, search_incomplete = first_gaps
 
         raw_pattern_records: list[dict[str, Any]] = []
         if pattern_match_task is not None:
@@ -1305,7 +1351,7 @@ async def _execute_search(
             user_id=user_id,
             config_service=config_service,
             connection_sources=connection_sources_of(agent_filters),
-            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
         ).build(
             search_results,
             virtual_to_record_map,
@@ -1314,6 +1360,9 @@ async def _execute_search(
             max_units=None if per_source_fan_out else adjusted_limit,
             evidence=evidence_plan,
         )
+        if knowledge.storage_incomplete and not search_incomplete:
+            # A record of the page could not be read for the answer: the model is told, as for a partial page.
+            search_incomplete = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
         ranked = code_first(knowledge.ranked, virtual_to_record_map)
         reaches_repository = ranked is not knowledge.ranked
         knowledge.ranked = ranked
@@ -1353,14 +1402,14 @@ async def _execute_search(
                     await keep_record_text_inside_connection(
                         [r for r in grep_records if isinstance(r, dict) and "block_containers" in r],
                         graph_provider, user_id, org_id, limit_sources,
-                        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+                        admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
                     )
                     graph_docs = [r for r in grep_records if isinstance(r, dict) and "block_containers" not in r]
                     await keep_graph_docs_inside_connection(graph_docs, graph_provider, user_id, org_id, limit_sources)
                     await attach_connector_instance_names(graph_provider, graph_docs, limit_sources)
             except Exception as exc:
                 logger_instance.warning(
-                    "Pattern match merge failed, continuing with semantic results only: %s", exc,
+                    "Pattern match merge failed, continuing with semantic results only: %s", error_text(exc),
                 )
 
         # Grep hits can all be dropped by the merge (permissions, time range);
@@ -1384,6 +1433,11 @@ async def _execute_search(
             )
             knowledge.ranked = passage_cap.units
 
+        # A grep-only record's header is rendered from its graph document, in the hint below.
+        await prepare_shown_fields(
+            record for entry in pm_record_entries
+            if isinstance(record := virtual_record_id_to_result.get(entry.get("virtual_record_id", "")), dict)
+        )
         has_semantic_blocks = bool(knowledge.ranked)
         grep_only_full, grep_only_brief, grep_only_unlisted = pm_record_entries, [], 0
         # With no passages to make room for, every grep-only record keeps its metadata.
@@ -1420,7 +1474,7 @@ async def _execute_search(
                 )
             except Exception as exc:
                 # The semantic answer above is complete without the hint.
-                logger_instance.warning("Pattern match hint failed, omitting it: %s", exc)
+                logger_instance.warning("Pattern match hint failed, omitting it: %s", error_text(exc))
                 return [], coverage_note
             return ([*entries, *grep_only_brief] if hint else []), hint + coverage_note
 
@@ -1436,6 +1490,7 @@ async def _execute_search(
             unknown_entity_ids=unknown_entity_ids,
             selection_named=selection_named,
             filter_dropped=entity_filter_dropped,
+            filter_search_gap=entity_search_gap,
             record_scope_applied=bool(virtual_record_ids_from_tool),
             scope_truncated=entity_scope_truncated,
             entities_skipped=entities_skipped,
@@ -1534,19 +1589,13 @@ async def _execute_search(
         if not isinstance(live_virtual_map, dict):
             live_virtual_map = state["virtual_record_id_to_result"] = {}
         merge_into_records_map(live_virtual_map, shown_records)
-        existing_tool_records = state.get("tool_records")
-        if not isinstance(existing_tool_records, list):
-            existing_tool_records = []
-        existing_ids = {r.get("_id") for r in existing_tool_records if isinstance(r, dict)}
-        state["tool_records"] = existing_tool_records + [
-            r for r in shown_records.values()
-            if not (isinstance(r, dict) and r.get("_id") in existing_ids)
-        ]
+        state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(shown_records.values()))
         state["fetch_coverage"] = result_frame.coverage
         state["fetch_plan"] = result_frame.plan
 
         _note_provenance(state, final_results, shown_records, raw_pattern_records)
         remember_shown_results(state, [*final_results, *pm_shown], shown_records)
+        remember_trail_groups(state, [*final_results, *pm_shown], shown_records)
         if targeted:
             remember_shown(state, final_results)
         text = (
@@ -1574,9 +1623,12 @@ async def _execute_search(
                 text += f"\n\n{pending_lines(still_indexing)}"
         return tool_output(text + outside_dates_text, rendered.images, state)
 
+    except STORE_FAILURES as exc:
+        # Every search would fail the same way, each after the store's read timeout: the turn fails now.
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger
-        logger_instance.error("knowledgegraph__search error: %s", exc, exc_info=True)
+        logger_instance.error("knowledgegraph__search error: %s", error_text(exc), exc_info=True)
         return json.dumps({"status": "error", "message": f"Search error: {exc}"})
     finally:
         # No-op once awaited; stops the grep + LLM call when semantic search fails.

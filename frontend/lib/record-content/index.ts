@@ -35,6 +35,11 @@ export function openRecordContent(recordId: string, variant: Variant, grant?: Gr
   return cache().acquire(recordId, variant, grant);
 }
 
+/** True when opening with this grant would reuse a retained copy with no request. Does not spend the grant. */
+export function hasReusableRecordContent(recordId: string, variant: Variant, grant?: Grant): boolean {
+  return cache().hasReusable(recordId, variant, grant);
+}
+
 /** A refusal (403, 404, 409) from the details call or the stream: no variant of the record stays. */
 export function evictRecordContent(recordId: string): void {
   if (getOrgIdFromToken() && getUserIdFromToken()) cache().evictRecord(recordId);

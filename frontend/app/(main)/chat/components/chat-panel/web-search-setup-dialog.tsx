@@ -38,7 +38,7 @@ export function WebSearchSetupDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Content maxWidth="420px" data-testid="web-search-setup-dialog">
-        <Dialog.Title size="4">{copy.title}</Dialog.Title>
+        <Dialog.Title>{copy.title}</Dialog.Title>
         <Dialog.Description size="2" color="gray">
           {copy.body}
         </Dialog.Description>

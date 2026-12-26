@@ -23,6 +23,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
 from app.agents.agent_loop.skills.builtin_seeder import BuiltinSkillSeeder
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.agent_loop.skills.resource_blobs import SkillResourcesDamaged
+from tests.support.skill_stores import delete_keeping_history
 from tests.unit.agents.adapter.test_skills_graph_store import (
     _SKILL_MD,
     FakeGraphProvider,
@@ -175,7 +176,8 @@ class TestFailedCommits:
 
         async def landed_then_deleted(*args: object, **kwargs: object) -> bool:
             assert await landed(*args, **kwargs)  # type: ignore[arg-type]
-            assert await _store(graph).delete_skill(_NAME)  # archives the version that names the files
+            # archives the version that names the files, and leaves it (as a delete whose cleanup failed)
+            assert await delete_keeping_history(_store(graph), _NAME)
             raise TimeoutError("reply lost")
 
         with patch.object(graph, "create_node_if_absent", landed_then_deleted), pytest.raises(TimeoutError):

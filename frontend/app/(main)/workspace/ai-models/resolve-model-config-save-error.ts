@@ -2,6 +2,7 @@
 
 import type { TFunction } from 'i18next';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { storedSettingsErrorMessageKey } from '@/lib/api/stored-settings-error';
 import { apiErrorBody } from '@/lib/api/caught-api-error';
 import { aiModeCodeOf } from './ai-mode-types';
 
@@ -19,6 +20,8 @@ export function extractErrorCode(value: unknown, depth = 0): string | undefined 
 }
 
 export function resolveModelConfigSaveError(err: unknown, t: TFunction): string {
+  const stored = storedSettingsErrorMessageKey(err);
+  if (stored) return t(stored);
   if (isProcessedError(err)) {
     const fromDetails = extractErrorCode(err.details);
     const fromAxiosBody = extractErrorCode(

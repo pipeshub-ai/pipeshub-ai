@@ -595,7 +595,7 @@ class TestGetRecordFromStorage:
             await storage.get_record_from_storage("vr-1", "org", _LOOKUP)
         storage._record_from_signed_url.assert_awaited_once()
         storage._fetch_record_envelope.assert_not_awaited()
-        storage.logger.warning.assert_called()
+        storage.logger.warning.assert_not_called()
         storage.logger.exception.assert_not_called()
 
     async def test_other_cached_url_failures_still_re_sign(self) -> None:
@@ -605,7 +605,7 @@ class TestGetRecordFromStorage:
             assert await storage.get_record_from_storage("vr-1", "org", _LOOKUP) == {"a": 1}
         storage._fetch_record_envelope.assert_awaited_once()
 
-    async def test_over_the_ceiling_is_a_warning_not_a_traceback(
+    async def test_over_the_ceiling_is_raised_typed_without_a_log_line(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(bs_mod._MAX_DECODED_BYTES_ENV, "600")
@@ -614,9 +614,10 @@ class TestGetRecordFromStorage:
             StoredRecordTooLargeError
         ):
             await storage.get_record_from_storage("vr-big", "org", _LOOKUP)
+        # Raised typed: the caller logs the outcome once (index.end), so this layer writes nothing at WARNING or above.
         storage.logger.exception.assert_not_called()
-        (args, _), = storage.logger.warning.call_args_list
-        assert "vr-big" in args
+        storage.logger.warning.assert_not_called()
+        storage.logger.error.assert_not_called()
 
 
 class TestStoredSizeGatesTheDownload:

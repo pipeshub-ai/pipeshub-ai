@@ -32,3 +32,16 @@ def test_a_filtered_listing_echoes_the_author_ids_as_sent() -> None:
 
 def test_an_empty_author_list_sent_is_echoed() -> None:
     assert AppliedFilters(authorIds=[]).model_dump()["authorIds"] == []
+
+
+def test_an_unfiltered_listing_has_no_modifier_ids_key() -> None:
+    assert "modifierIds" not in AppliedFilters(q="x").model_dump()
+    applied = json.loads(FiltersInfo(applied=AppliedFilters(authorIds=["u-1"])).model_dump_json(by_alias=True))["applied"]
+    assert "modifierIds" not in applied
+
+
+def test_a_filtered_listing_echoes_the_modifier_ids_as_sent() -> None:
+    sent = ["u-2", "p-1"]
+    applied = json.loads(FiltersInfo(applied=AppliedFilters(modifierIds=sent)).model_dump_json(by_alias=True))["applied"]
+    assert applied["modifierIds"] == sent
+    assert [k for k in applied if k != "modifierIds"] == MAIN_KEYS

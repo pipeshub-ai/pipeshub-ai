@@ -149,7 +149,7 @@ async def test_same_bytes_update_side_effects() -> None:
     assert world.parses == 0
     world.processor.indexing_pipeline.sync_vector_membership.assert_awaited_once_with(VRID)
     # Unforced: only the redrive that keeps a stage's pause budget. A forced one is not used.
-    world.ingress.redrive_unchanged.assert_awaited_once_with(VRID, content_revision(NEW), world.state)
+    world.ingress.redrive_unchanged.assert_awaited_once_with(VRID, content_revision(NEW), world.state, record_events=False)
     world.ingress.redrive.assert_not_awaited()
     # Nothing of the record is written: statuses and `reason` stay as they were.
     world.graph.update_node.assert_not_awaited()
@@ -158,6 +158,15 @@ async def test_same_bytes_update_side_effects() -> None:
     assert world.state["reason"] == "an earlier failure"
     world.ep._release_abandoned_vrid.assert_not_awaited()
     assert noted == [("rec-1", 1_700_000_000_000)]
+
+
+@pytest.mark.asyncio
+async def test_a_same_bytes_update_that_asks_for_its_outcome_redrives_with_the_flag() -> None:
+    world = _World(node={"contentRev": content_revision(NEW), "parsingStatus": "COMPLETED"})
+    world.state["md5Checksum"] = _md5(world, NEW)
+    await world.run(world.event(NEW, recordEvents=True))
+    assert world.parses == 0
+    assert world.ingress.redrive_unchanged.await_args.kwargs == {"record_events": True}
 
 
 @pytest.mark.asyncio

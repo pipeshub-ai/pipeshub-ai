@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
 
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => '/workspace/general',
 }));
@@ -76,15 +77,15 @@ function renderSidebar() {
   );
 }
 
-describe('WorkspaceSidebar — Your Skills (Beta, flag-gated)', () => {
-  it('shows "Your Skills" with a Beta badge when ENABLE_SKILLS is on', () => {
+describe('WorkspaceSidebar — Your Skills (flag-gated)', () => {
+  it('shows "Your Skills" without a Beta badge when ENABLE_SKILLS is on', () => {
     userState = { profile: { isAdmin: false } };
     flagsState = { flags: { ENABLE_SKILLS: true } };
 
     renderSidebar();
 
     expect(screen.getByText(YOUR_SKILLS_LABEL)).toBeTruthy();
-    expect(screen.getByText(BETA_LABEL)).toBeTruthy();
+    expect(screen.queryByText(BETA_LABEL)).toBeNull();
   });
 
   it('shows "Your Skills" by default before flags load (defaults to enabled)', () => {

@@ -25,6 +25,7 @@ on:
     paths:
       - 'deployment/neo4j/**'
       - 'backend/python/app/services/graph_db/**'
+      - 'backend/python/app/**/graph_db/**'                         # a provider elsewhere that overrides these methods and hands them values
       - 'backend/python/app/modules/named_entities/graph_ops.py'   # scanned by the vocabulary job, outside graph_db
       - 'backend/python/app/config/constants/**'                   # the constants and mappings its proofs rest on
       - 'backend/python/tests/support/query_vocabulary.*'

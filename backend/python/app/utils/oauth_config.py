@@ -8,13 +8,18 @@ from urllib.parse import quote, urlparse
 
 from yarl import URL
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthStoreUnavailableError,
 )
 from app.connectors.core.constants import AuthFieldKeys
 from app.connectors.sources.web.address_guard import is_allowed_host
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     FetchError,
@@ -345,6 +350,9 @@ def register_oauth_url_rule(connector_type: str, rule: OAuthUrlRule) -> None:
     _OAUTH_URL_RULES[connector_type.replace(" ", "").lower()] = rule
 
 
+# Where an OAuth app's requests go. Every request carries the client secret.
+OAUTH_DESTINATION_KEYS = ("tokenUrl", "authorizeUrl", "instanceUrl")
+_OAUTH_SECRET_KEYS = ("clientSecret", "client_secret", "clientsecret")
 CREDENTIAL_REENTRY_MESSAGE = "Enter the credentials again to use this new endpoint."
 
 # Setting names (any case) that choose which server a saved secret is sent to.
@@ -393,6 +401,26 @@ def destination_changed(incoming: Any, existing: Any) -> bool:  # noqa: ANN401
         return normalize(incoming) != normalize(existing)
     except ValueError:
         return True
+
+
+def _filled(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def reuses_secret_for_new_destination(
+    incoming: dict[str, Any], saved: dict[str, Any], defaults: dict[str, Any] | None = None,
+) -> bool:
+    """True when ``saved`` has a client secret that ``incoming`` does not type again while
+    it changes any setting that picks where the app's requests go (see ``is_destination_field``).
+    Every spelling of the secret saved with a value must be typed again under that same spelling. ``incoming`` must not carry masked
+    placeholders. A blank saved address is compared with the provider's ``defaults``."""
+    kept = [k for k in _OAUTH_SECRET_KEYS if _filled(saved.get(k))]
+    if not kept or all(_filled(incoming.get(k)) for k in kept):
+        return False
+    return any(
+        is_destination_field(key) and address_moved(value, saved.get(key), (defaults or {}).get(key))
+        for key, value in incoming.items()
+    )
 
 
 def address_moved(value: Any, stored: Any, default: Any = None) -> bool:  # noqa: ANN401
@@ -538,6 +566,28 @@ def _check_salesforce_destinations(connector_type: str, settings: dict[str, Any]
             or not all(_DNS_LABEL.match(label) for label in host.split("."))
         ):
             raise ValueError(_salesforce_destination_error(key))
+
+
+def kept_secret_follows_new_address(
+    sent: dict[str, Any],
+    stored: dict[str, Any] | None,
+    secret_fields: frozenset[str] | set[str],
+    fields: list[Any] | None = None,
+) -> bool:
+    """True when a save leaves a stored secret in place (``sent`` has no value for it) while
+    it moves a destination setting. ``sent`` must have had masked secrets removed; ``fields``
+    are the schema's field definitions (their URL types and defaults count)."""
+    stored = stored or {}
+    kept = any(_filled(stored.get(k)) and k not in sent for k in secret_fields)
+    if not kept:
+        return False
+    declared = [f for f in fields or [] if isinstance(f, dict) and f.get("name")]
+    named = {f["name"] for f in declared if is_destination_field(f["name"], f.get("fieldType"))}
+    defaults = schema_field_defaults(declared)
+    return any(
+        (key in named or is_destination_field(key)) and address_moved(value, stored.get(key), defaults.get(key))
+        for key, value in sent.items()
+    )
 
 
 def check_oauth_url_settings(connector_type: str, settings: dict[str, Any] | None) -> None:
@@ -759,6 +809,8 @@ async def fetch_toolset_oauth_config_by_id(
             logger.warning("Requested toolset OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching toolset OAuth config")
@@ -838,6 +890,8 @@ async def fetch_oauth_config_by_id(
             logger.warning("Requested OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching OAuth config")
@@ -889,24 +943,53 @@ async def oauth_app_public_only(
         config_service=config_service,
         logger=logger,
     )
-    return app is None or oauth_app_owner(app) is not None
+    if app is None or oauth_app_owner(app) is not None:
+        return True
+    # The org app vouches only for its own server: a typed instance URL elsewhere is the person's.
+    typed = str(auth_config.get("instanceUrl") or "").strip()
+    app_url = str((app.get("config") or {}).get("instanceUrl") or "").strip()
+    return bool(typed) and (_url_origin(typed) is None or _url_origin(typed) != _url_origin(app_url))
+
+
+def _url_origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of ``url``; None for one that parsers may read differently
+    (a backslash, user info, whitespace) or that has no host or a bad port."""
+    if "\\" in url or any(c.isspace() or ord(c) < 0x20 for c in url):
+        return None
+    parts = urlparse(url)
+    if parts.username is not None or parts.password is not None or not parts.hostname:
+        return None
+    try:
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme.lower())
+    except ValueError:
+        return None
+    if port is None:
+        return None
+    return parts.scheme.lower(), parts.hostname.lower().removesuffix("."), port
 
 
 async def remove_personal_oauth_apps(config_service: ConfigurationService, org_id: str, user_id: str) -> int:
     """Remove a deleted user's personal OAuth apps of every connector type. Returns how many went."""
     removed = 0
     for key in await config_service.list_keys_in_directory(OAUTH_APPS_PREFIX):
-        # A failed read must fail the cleanup, not read as a type with no apps.
-        apps = await config_service.get_config(key, default=[], use_cache=False, raise_on_error=True)
-        if not isinstance(apps, list):
-            continue
-        kept = [
-            app for app in apps
-            if not (isinstance(app, dict) and app.get("orgId") == org_id and oauth_app_owner(app) == user_id)
-        ]
-        if len(kept) == len(apps):
-            continue
-        if not await config_service.set_config(key, kept):
+        dropped = 0
+
+        # One compare-and-set: an app another request adds meanwhile is kept, and a list that
+        # cannot be read raises instead of reading as a type with no apps.
+        def drop_theirs(apps: Any) -> Any:  # noqa: ANN401
+            nonlocal dropped
+            dropped = 0  # per attempt: a retry after a lost write must not keep the earlier attempt's count
+            if not isinstance(apps, list):
+                return NO_CHANGE
+            kept = [
+                app for app in apps
+                if not (isinstance(app, dict) and app.get("orgId") == org_id and oauth_app_owner(app) == user_id)
+            ]
+            dropped = len(apps) - len(kept)
+            return kept if dropped else NO_CHANGE
+
+        # False with nothing dropped: the list holds none of theirs.
+        if not await update_config_changed(config_service, key, drop_theirs, default=[]) and dropped:
             raise RuntimeError(f"Could not save {key} without the deleted user's OAuth apps")
-        removed += len(apps) - len(kept)
+        removed += dropped
     return removed

@@ -95,7 +95,8 @@ async def test_a_failed_read_that_lost_to_another_writer_is_still_transient(text
 
 
 async def test_a_purge_lock_refusal_is_still_transient() -> None:
-    provider = _arango(begin_transaction=AsyncMock(side_effect=Exception(LOCK_TIMEOUT)))
+    # ``has_collection`` is asked for each edge collection a build adds.
+    provider = _arango(begin_transaction=AsyncMock(side_effect=Exception(LOCK_TIMEOUT)), has_collection=AsyncMock(return_value=True))
     error = await _raised(provider._begin_purge_transaction(read=[], write=[], exclusive=["records"]), GraphLockUnavailableError)
 
     assert provider.is_transient_error(error) is True

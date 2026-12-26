@@ -362,6 +362,12 @@ class World:
             return self._create_command(ADMIN)
         if key == "fresh_org_command":
             return self._org_command()
+        if key == "fresh_edited_org_command":
+            name = self._org_command()
+            self._json(ADMIN, "PUT", f"{_SKILLS}/{name}", "Changing a shared /command once", json={
+                "description": "Changed once by the conditional-admin tests.", "body": "Say hello again.",
+                "invocation": {"user": True, "model": False}})
+            return name
         if key == "fresh_publication":
             return self._publish(self.value("published_kb"))
         if key in ("fresh_mcp", "fresh_personal_mcp"):

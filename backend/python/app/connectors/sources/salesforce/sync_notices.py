@@ -85,6 +85,57 @@ def stopped_sync_notice(error: BaseException) -> Notice:
     )
 
 
+def stops_the_run(error: BaseException) -> bool:
+    """Whether a failed step must end the sync rather than let the next object type run.
+
+    Only an answer from Salesforce about one query is that query's own: a refused sign-in,
+    a spent API allowance or a missing API permission fails every later request too, and
+    anything that is not a Salesforce answer (the store, a bug, a request that got no answer)
+    is not the object's fault."""
+    answer = salesforce_error(error)
+    # No status: the request never got Salesforce's answer (the connection, a token that could
+    # not be renewed, a body that could not be read). Nothing says the object was the cause.
+    if answer is None or answer.status is None:
+        return True
+    mapped_401 = isinstance(error, HTTPException) and error.status_code == HttpStatusCode.CONFLICT.value
+    return (
+        mapped_401
+        or answer.status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value)
+        or answer.error_code in ("invalid_grant", "REQUEST_LIMIT_EXCEEDED")
+    )
+
+
+def object_unread(what: str, error_class: str, status: int | None) -> str:
+    """One object type this sync could not read; no Salesforce text, which can quote the query."""
+    answer = f"HTTP {status}" if status else "no answer"
+    return (
+        f"Salesforce {what} could not be read ({error_class}, {answer}). What was synced before is "
+        "kept, and the next sync reads them again."
+    )
+
+
+def object_waits(what: str, parents: list[str]) -> str:
+    return (
+        f"Salesforce {what} was not synced this time because {', '.join(parents)} could not be read; "
+        "the next sync reads it."
+    )
+
+
+def fields_left_out(sobject: str, fields: list[str]) -> str:
+    return (
+        f"The connected Salesforce user cannot read these {sobject} fields, so they were left out: "
+        f"{', '.join(sorted(fields))}. Give the user field-level access to sync them."
+    )
+
+
+def fields_needed(sobject: str, fields: list[str]) -> str:
+    return (
+        f"The connected Salesforce user cannot read these {sobject} fields, which the connector needs "
+        f"to place each {sobject} and decide who can read it: {', '.join(sorted(fields))}. No {sobject} "
+        "was synced; give the user field-level access to them."
+    )
+
+
 def unreadable_list(what: str) -> str:
     return f"The list of Salesforce {what} could not be read, so the access that depends on it was left as it was."
 

@@ -48,7 +48,10 @@ import { ClaimedRun } from '../domain/execution';
 import { workerRun } from '../domain/steering';
 import { RunInputSeal } from '../application/run-input-seal';
 import { claimingWorker } from '../domain/worker-compat';
-import { advertisedNodeCapabilities } from '../domain/node-capabilities';
+import {
+  advertisedNodeCapabilities,
+  claimCapabilities,
+} from '../domain/node-capabilities';
 import type { NodeCapabilities } from '../contracts/generated/core/node-capabilities';
 import { priorityClassOf, type PriorityClass } from '../domain/priority-class';
 
@@ -297,7 +300,10 @@ export class AgentHarnessInternalController {
         ...claimed,
         run: workerRun(claimed.run),
         attemptToken,
-        nodeCapabilities: this.nodeCapabilities,
+        nodeCapabilities: claimCapabilities(
+          this.nodeCapabilities,
+          await this.executions.resolvedNotesSafe(),
+        ),
         priorityClass: priorityClassOf(claimed.run),
         // WP-64: items skipped anywhere in the run's tree; a worker reads only its own stream.
         skippedConnects: await this.executions.treeSkippedConnects(claimed.run),

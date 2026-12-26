@@ -6,6 +6,7 @@ backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py collects t
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -352,6 +353,59 @@ class TestTriggersAndOwners(LintCase):
                 self.workflow(f"on: [{trigger}]\npermissions: {{}}\njobs: {{}}\n")
                 self.assertOnly("WF-TRIGGER")
 
+    PRT = "name: Sign-off\non: [pull_request_target]\npermissions: {}\njobs: {}\n"
+    EXCUSE = '{"exceptions": [{"rule": "WF-TRIGGER", "workflow": "prt.yml", "job": "*", "reason": "reads commit metadata only"}]}'
+    PRT_SHA256 = hashlib.sha256(PRT.encode("utf-8")).hexdigest()
+
+    def pins(self, digest: str) -> None:
+        self.write(".github/workflow-trust-pins.json", json.dumps({"privileged": {"prt.yml": digest}}))
+
+    def test_sec_d_12_pull_request_target_is_excused_per_workflow_while_pinned(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.assertOnly("WF-TRIGGER")
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        self.assertIn("not signed off", self.assertOnly("WF-TRIGGER")[0].message)
+        self.pins(self.PRT_SHA256)
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_pin_whose_digest_is_not_the_files_does_not_excuse(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        for digest in ("0" * 64, hashlib.sha256(b"an earlier version").hexdigest(), "not-a-digest"):
+            with self.subTest(digest=digest):
+                self.pins(digest)
+                self.assertIn("not signed off", self.assertOnly("WF-TRIGGER")[0].message)
+        self.pins(self.PRT_SHA256.upper())
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_trigger_exception_without_a_reason_does_not_excuse(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.pins(self.PRT_SHA256)
+        for reason in ("", "   ", None):
+            with self.subTest(reason=reason):
+                self.write("contracts/supply-chain/workflow-exceptions.json", json.dumps({"exceptions": [
+                    {"rule": "WF-TRIGGER", "workflow": "prt.yml", "job": "*", "reason": reason}]}))
+                self.assertIn("no reason", self.assertOnly("WF-TRIGGER")[0].message)
+
+    def test_sec_d_12_a_copys_own_exceptions_file_is_read(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.write("contracts/supply-chain/extra/workflow-exceptions.json", self.EXCUSE)
+        self.pins(self.PRT_SHA256)
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_trigger_exception_that_excuses_nothing_fails(self) -> None:
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        self.pins(self.PRT_SHA256)
+        self.workflow("on: [pull_request]\npermissions: {}\njobs: {}\n", "prt.yml")
+        self.assertIn("needs no excuse", self.assertOnly("WF-TRIGGER")[0].message)
+
+    def test_sec_d_12_a_comment_trigger_cannot_be_excused(self) -> None:
+        comment = "on: [issue_comment]\npermissions: {}\njobs: {}\n"
+        self.workflow(comment, "prt.yml")
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        self.pins(hashlib.sha256(comment.encode("utf-8")).hexdigest())  # reason and pin both hold: the trigger alone is refused
+        self.assertIn("runs with secrets", self.assertOnly("WF-TRIGGER")[0].message)
+
     def test_sec_d_12_workflow_run_may_follow_only_a_workflow_a_pr_cannot_start(self) -> None:
         self.workflow("name: Release\non:\n  push:\n    tags: ['v*']\npermissions: {}\njobs: {}\n", "rel.yml")
         self.workflow("on:\n  workflow_run:\n    workflows: [Release, CI]\n    types: [completed]\npermissions: {}\n"
@@ -368,6 +422,10 @@ class TestTriggersAndOwners(LintCase):
         found = self.assertOnly("WF-OWNERS")
         self.assertEqual(sorted(f.message for f in found),
                          ["/contracts/supply-chain/ has no owner", "/deployment/ has no owner"])
+
+    def test_sec_d_12_the_security_gate_rules_pins_and_exceptions_need_an_owner(self) -> None:
+        # scripts/security/ decides the security-gate check (rules, tool pins, accepted chart findings).
+        self.assertIn("/scripts/security/", wl.OWNED_PATHS)
 
 
 class TestThisRepository(unittest.TestCase):

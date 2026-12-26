@@ -735,7 +735,10 @@ async def run_agent_loop_stream(
     # of the run (turns, tools, pattern-match wait, finish) for the turn's
     # end line. Same flag, so off together; the counts are kept either way.
     run_timer = RunTimer(enabled=bool(stage_timer is not None and stage_timer.enabled))
-    run_timing = AgentRunTiming(run_timer, run_id=run_id, model=model_name, mode=query_info.get("chatMode"))
+    run_timing = AgentRunTiming(
+        run_timer, run_id=run_id, model=model_name, mode=query_info.get("chatMode"),
+        kind="agent", user=user_info, provider=llm_provider,
+    )
     # Whether the run is a service-account agent's: the token's flag or the agent record's (`service_agent`).
     org_wide = bool(query_info.get("is_service_account") or query_info.get("service_agent"))
 
@@ -892,7 +895,10 @@ async def run_chat_stream(
     if cancellation_registry is not None:
         await cancellation_registry.register(run_id, cancellation_token, run_owner)
     run_timer = RunTimer()
-    run_timing = AgentRunTiming(run_timer, run_id=run_id, model=model_name, mode=query_info.get("chatMode"))
+    run_timing = AgentRunTiming(
+        run_timer, run_id=run_id, model=model_name, mode=query_info.get("chatMode"),
+        kind="chat", user=user_info, provider=llm_provider,
+    )
 
     try:
         setup = await prepare_chat_state(

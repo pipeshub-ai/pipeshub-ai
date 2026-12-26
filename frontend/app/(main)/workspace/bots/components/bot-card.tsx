@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Flex, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import type { BotType } from '../types';
@@ -125,48 +125,23 @@ export function BotCard({ name, botType, agentName, onManage }: BotCardProps) {
 // ========================================
 
 function ManageButton({ onClick }: { onClick: () => void }) {
-  const isMobile = useIsMobile();
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
+  const isMobile = useIsMobile();
 
   return (
-    <button
+    <Button
       type="button"
+      size="2"
+      variant="soft"
+      color="gray"
       onClick={(e) => {
         e.stopPropagation();
         onClick();
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: '1px solid var(--accent-a6)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 'var(--space-2)',
-        width: '100%',
-        height: isMobile ? 44 : 'var(--space-6)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--accent-a4)' : 'var(--accent-a3)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
+      style={{ width: '100%', height: isMobile ? 44 : undefined }}
     >
-      <MaterialIcon name="settings" size={16} color="var(--accent-11)" />
-      <span
-        style={{
-          fontSize: 14,
-          fontWeight: 500,
-          lineHeight: '20px',
-          color: 'var(--accent-11)',
-        }}
-      >
-        {t('workspace.actions.cta.manage')}
-      </span>
-    </button>
+      <MaterialIcon name="settings" size={16} color="currentColor" />
+      {t('workspace.actions.cta.manage')}
+    </Button>
   );
 }

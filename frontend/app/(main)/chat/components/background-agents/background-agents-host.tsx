@@ -97,7 +97,9 @@ export function BackgroundAgentsHost({ isMobile, open = true }: { isMobile: bool
   useEffect(() => {
     if (isMobile) return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && paneRef.current?.contains(document.activeElement)) dismiss();
+      if (e.key !== 'Escape' || !paneRef.current?.contains(document.activeElement)) return;
+      e.preventDefault();
+      dismiss();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

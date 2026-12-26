@@ -2,6 +2,7 @@ import { Readable } from 'stream';
 import { Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
 import { GatewayTimeoutError } from '../../../libs/errors/http.errors';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import {
   IAIModel,
   IAIResponse,
@@ -29,7 +30,10 @@ import {
   LiveCitationMetadata,
   TurnStreamExtension,
 } from '../services/conversation/turn/turn-extension';
-import { conversationExtensions } from '../services/conversation/conversation-extensions';
+import {
+  conversationExtensions,
+  extensionRelays,
+} from '../services/conversation/conversation-extensions';
 import { trackRun } from './active-runs';
 import {
   AGUIEventType,
@@ -143,6 +147,12 @@ export const STOPPED_FRAME = runErrorFrame(
 /** This process is shutting down: the run stopped and its partial answer was saved. */
 export const SHUTDOWN_FRAME = runErrorFrame(
   'PipesHub is restarting. Your answer so far was saved.',
+  'abort',
+);
+
+/** This process is shutting down during a regeneration: the answer it was to replace stays. */
+export const REGENERATE_SHUTDOWN_FRAME = runErrorFrame(
+  CHAT_ERROR_MESSAGES.interrupted,
   'abort',
 );
 
@@ -757,9 +767,7 @@ export class TurnStreamPump {
   private saved?: { answer: Frame; citations: CitationDto[] };
   private live?: LiveAnswer;
   /** Decides what of each AI-backend frame the browser gets. */
-  private readonly relay = new StreamRelay(
-    (name) => conversationExtensions().turns.toolCardFor(name) !== undefined,
-  );
+  private readonly relay = new StreamRelay(extensionRelays);
 
   constructor(private readonly o: TurnStreamOptions) {
     this.live = o.extension?.liveAnswer?.(o.run, o.conversation);
@@ -1285,12 +1293,16 @@ export class TurnStreamPump {
       }
       cause = inner;
     }
-    // The end line already reported the failure; a second failure, marking it, is said here.
+    // The end line already reported the failure; a second failure, marking it, is said here, at its class's level: a
+    // chat deleted while the answer streamed refuses this write too, and that is not our fault.
     if (cause !== error) {
-      logger.error('Failed to mark the unsaved answer as failed', {
-        conversationId: conversation._id,
-        error: cause,
-      });
+      logger[levelFor(classifyError(cause))](
+        'Failed to mark the unsaved answer as failed',
+        {
+          conversationId: conversation._id,
+          error: cause,
+        },
+      );
     }
     return {
       outcome: 'failed',

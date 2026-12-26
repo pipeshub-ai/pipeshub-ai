@@ -27,6 +27,7 @@ import {
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import {
@@ -43,6 +44,7 @@ import { openTurnSse, TurnStreamPump } from '../utils/turn-stream';
 import {
   conversationForViewer,
   extractModelInfo,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   RunReservation,
@@ -207,6 +209,11 @@ export const followUpStream = (
           },
           project: context.project,
           guestAgent: responder.respondingAgentKey !== undefined,
+          measurementFrames:
+            body.includeRetrievalContext === true &&
+            (await mayReceiveMeasurementFrames(
+              'user' in req ? req.user : undefined,
+            )),
         },
       );
       if (turn.conversation.projectId) {
@@ -230,14 +237,19 @@ export const followUpStream = (
         body: { ...aiRequest.payload, protocol: AGUI_PROTOCOL },
       };
 
-      const stream = await streamRun.open(() =>
-        startAIStream(
-          aiCommandOptions,
-          responder.target.kind === 'agent'
-            ? 'Add Message Agent Stream'
-            : 'Add Message Stream',
-          upstreamAbort.signal,
+      const stream = await aliveDuring(
+        streamRun.open(() =>
+          startAIStream(
+            aiCommandOptions,
+            responder.target.kind === 'agent'
+              ? 'Add Message Agent Stream'
+              : 'Add Message Stream',
+            upstreamAbort.signal,
+          ),
         ),
+        turn.conversation._id,
+        reservation?.runId,
+        gate.lease,
       );
       if (!stream) {
         // The lost-lease or abandon path already ended the turn.

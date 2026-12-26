@@ -26,6 +26,7 @@ from app.services.resource_governor.policy import (
     start_rate_limiter_params,
 )
 from app.services.resource_governor.yield_signal import YieldState
+from tests.support.service_tokens import SecretsConfig
 
 
 class ScriptedProbe:
@@ -378,7 +379,7 @@ class TestDownstreamFeedbackWiring:
                 clock=ManualClock(),
             )
             heavy, light = governor.limit(Pool.INDEX_HEAVY), governor.limit(Pool.INDEX_LIGHT)
-            docling = RefusingDocling(service_url="http://docling.invalid:8081", retry_delay=0.0)
+            docling = RefusingDocling(service_url="http://docling.invalid:8081", retry_delay=0.0, config_service=SecretsConfig())
             with pytest.raises(DoclingUnavailableError):
                 await docling.parse_pdf("report.pdf", b"%PDF-1.7")
             await governor._sample_once()

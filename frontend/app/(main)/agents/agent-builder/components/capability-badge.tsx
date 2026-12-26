@@ -3,7 +3,8 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { workspacePageLinks } from '@/config';
 import { ControlPlaneApi, type GrantableItem } from '../../../workspace/harness-ui/control-plane-api';
@@ -75,17 +76,19 @@ export function CapabilityBadge({ item }: { item: GrantableItem | undefined }) {
   if (badge === null) return null;
   const label = t(`agentBuilder.capability.${badge.key}`);
   return (
-    <Flex align="center" gap="1" data-capability-state={badge.key} style={{ padding: '0 8px 4px 36px', minWidth: 0 }}>
-      <Text size="1" aria-hidden style={{ color: 'var(--amber-11)' }}>
-        ●
-      </Text>
+    <Flex align="center" gap="1" data-capability-state={badge.key} style={{ padding: '0 8px 4px 36px', minWidth: 0, color: 'var(--amber-11)' }}>
+      <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, backgroundColor: 'currentColor' }} />
       {badge.href === null ? (
         <Text size="1" style={{ color: 'var(--amber-11)' }}>
           {label}
         </Text>
       ) : (
-        <Link href={badge.href} style={{ fontSize: 12, color: 'var(--amber-11)' }}>
-          {label} →
+        <Link
+          href={badge.href}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 12, color: 'var(--amber-11)' }}
+        >
+          {label}
+          <MaterialIcon name="arrow_forward" size={14} color="var(--amber-11)" />
         </Link>
       )}
     </Flex>

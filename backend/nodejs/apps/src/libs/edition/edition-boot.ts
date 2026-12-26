@@ -6,6 +6,7 @@ import { noopSeatGuard, type SeatGuard } from './seat-guard';
 import { noopSignInGate, type SignInGate } from './sign-in-gate';
 import type { AppConfig } from '../../modules/tokens_manager/config/config';
 import type { ConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
+import type { StorageReplicaProblemReader } from '../../modules/storage/utils/replicas';
 import type {
   JanitorDeps,
   JanitorKv,
@@ -42,6 +43,12 @@ export interface EditionBoot {
   seatGuard: SeatGuard;
   /** Which sign-in methods are held back now; app.ts installs it at start-up. */
   signInGate: SignInGate;
+  /**
+   * How the local-storage replica check reads the saved storage settings, when they are kept elsewhere than the one
+   * `/services/storage` key. app.ts installs it before the storage container starts, so the start-up log and /health
+   * use the same reader; absent, the shared default (`configuredLocalStorageReplicaProblem`).
+   */
+  storageReplicaProblemReader?: StorageReplicaProblemReader;
   /** The edition's consent and decision pages: never framed, like the sign-in pages (UNFRAMEABLE_PAGE_PATHS). */
   unframeablePaths: string[];
   initialize(

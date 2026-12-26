@@ -96,6 +96,31 @@ def _statements(parents: Sequence[str], degrees: dict[str, int], page: int, most
         yield group, False
 
 
+async def read_pages(
+    read_page: Callable[[str, int], Awaitable[Read]], page: int, take: Callable[[Read], Awaitable[None] | None], *,
+    done: Callable[[], bool] | None = None,
+) -> None:
+    """Every page of one read in ascending node id, each after the last id of the page before, handed to ``take`` (awaited when
+    it returns an awaitable); a page the store refuses for memory is read again in smaller pages. Stops early once ``done()``."""
+    after = ""
+    while True:
+        try:
+            got = await read_page(after, page)
+        except StatementTooLarge:
+            if page <= 1:
+                raise
+            page = max(1, page // 2)  # the same rows, in smaller pages
+            continue
+        taken = take(got)
+        if taken is not None:
+            await taken
+        if got.count < page or (done is not None and done()):
+            return
+        if got.last <= after:  # a cursor that does not move would read the same page for ever
+            raise RuntimeError(f"the page after {after!r} ended at {got.last!r}: the cursor did not advance")
+        after = got.last
+
+
 async def walk_inheritance(
     seeds: Iterable[str],
     read_nodes: ReadNodes,
@@ -127,21 +152,7 @@ async def walk_inheritance(
         take(await read_nodes(chunk), degrees)
 
     async def read_paged(parent: str, degree: int, page: int, below: dict[str, int]) -> None:
-        after = ""
-        while True:
-            try:
-                got = await read_children([parent], after, page)
-            except StatementTooLarge:
-                if page <= 1:
-                    raise
-                page = max(1, page // 2)  # the same children, in smaller pages
-                continue
-            take(got, below)
-            if got.count < page:
-                return
-            if got.last <= after:  # a cursor that does not move would read the same page for ever
-                raise RuntimeError(f"the page of children after {after!r} ended at {got.last!r}: the cursor did not advance")
-            after = got.last
+        await read_pages(lambda after, size: read_children([parent], after, size), page, lambda got: take(got, below))
 
     async def read_group(parents: Sequence[str], below: dict[str, int]) -> None:
         try:

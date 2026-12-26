@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useTranslation } from 'react-i18next';
 import { GroupLabel } from '@/app/components/harness-jobs';
 import { isLive } from '@/lib/harness-jobs/job-status';
@@ -61,10 +62,7 @@ export function RequestJobsView({
 
   if (view === 'loading') {
     return (
-      <Flex align="center" gap="2" style={{ color: 'var(--gray-11)', padding: 'var(--space-2)' }}>
-        <Spinner size="1" />
-        <Text size="1">{t('backgroundAgents.requestLoading')}</Text>
-      </Flex>
+      <ListSkeleton variant="text" statusLabel={t('backgroundAgents.requestLoading')} style={{ padding: 'var(--space-2)' }} />
     );
   }
   if (view === 'missing') {

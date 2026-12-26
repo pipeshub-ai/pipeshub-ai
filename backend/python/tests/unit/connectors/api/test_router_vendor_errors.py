@@ -4,7 +4,7 @@ answers what the stream routes answer for it, instead of 400 "verify your creden
 Expected answers are the stream mapping's, written out by hand (not computed with it):
   source 401, dead refresh token  -> 409 "... Reconnect it ..."   (never a 401: that is about the caller's own session)
   source 429 (+ Retry-After)      -> 429 + the same Retry-After
-  source 5xx, unreachable host    -> 502 "Could not reach <connector>"
+  source 5xx, unreachable host    -> 502 "Could not reach <connector>" (400 from the toggle: whoever turns it on set the address)
   source timeout                  -> 504
   source 403                      -> 403 about the account the connector uses (409 on the indexer's cold stream)
 Item-worded answers (404, 422) and unclassified failures keep the route's generic 500.
@@ -331,8 +331,12 @@ def _toggle_request() -> MagicMock:
 
 @pytest.mark.parametrize(
     ("case", "exc", "status", "text", "retry_after"),
-    [VENDOR_FAILURES[0], VENDOR_FAILURES[2], VENDOR_FAILURES[4], VENDOR_FAILURES[5], VENDOR_FAILURES[8]],
-    ids=["vendor-401", "refresh-token-dead", "vendor-429", "vendor-503", "vendor-403"],
+    [
+        VENDOR_FAILURES[0], VENDOR_FAILURES[2], VENDOR_FAILURES[4], VENDOR_FAILURES[8],
+        # Not the build's 502: that reads as a fault of PipesHub, and its words are replaced on the way out.
+        ("unreachable", _unreachable(), 400, "Could not reach Confluence. Check the address in the connector's settings", None),
+    ],
+    ids=["vendor-401", "refresh-token-dead", "vendor-429", "vendor-403", "unreachable"],
 )
 async def test_toggle_on_answers_the_source_failure_and_turns_nothing_on(
     case: str, exc: BaseException, status: int, text: str, retry_after: str | None,

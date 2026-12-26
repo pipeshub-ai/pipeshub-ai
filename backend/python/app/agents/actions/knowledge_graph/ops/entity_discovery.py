@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
     remember_entities,
@@ -51,6 +52,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchHits,
     EntitySearchTimedOut,
+    admit,
     admitted_node_ids,
     search_entities_for_user,
 )
@@ -459,7 +461,8 @@ async def execute_search_entities(
         1, min(top_k if top_k is not None else _DEFAULT_TOP_K, _MAX_TOP_K)
     )
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold every record a hit or a preview shows, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
         search_deadline = time.monotonic() + SEARCH_DEADLINE_SECONDS
         hits = await search_entities_for_user(
             entity_vector_store,
@@ -534,6 +537,8 @@ async def execute_search_entities(
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
     _mark_more(payload, [*cut, *others.cut])
+    if note := dates_note(context):
+        payload["datesNote"] = note
     return True, json.dumps(payload)
 
 
@@ -568,7 +573,7 @@ async def _search_many(
     for q, answer in zip(asked, raw):
         if isinstance(answer, Exception):
             # One query failing must not lose the others' results.
-            logger.warning("search_entities: query %r failed", q, exc_info=answer)
+            logger.warning("search_entities: a query of %d characters failed (%s)", len(q), type(answer).__name__)
             answers.append((False, _error("Entity search failed — try again.")))
         elif isinstance(answer, BaseException):
             raise answer
@@ -647,7 +652,10 @@ async def _kind_details(
     if not ids or not graph_provider.serves("get_record_query_rows"):
         return {}
     try:
-        rows = await graph_provider.get_record_query_rows(context.org_id, record_ids=ids, pushdown={})
+        proof = await admit(graph_provider, context, ids)
+        rows = await graph_provider.get_record_query_rows(
+            context.org_id, admitted=proof, pushdown={},
+        ) if proof.ids else []
         container_ids = sorted({str(r["recordGroupId"]) for r in rows or [] if r.get("recordGroupId")})
         admitted = await admitted_node_ids(graph_provider, context, container_ids) if container_ids else frozenset()
         groups = await graph_provider.get_nodes_by_field_in(

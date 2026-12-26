@@ -12,6 +12,7 @@ import pytest
 from app.services.messaging import membership as m
 
 NOW = 1_700_000_000_000
+CLEAN = m.UntaggedMembers(live=[], including_idle=[])
 
 
 def _entry(checked_at: int = NOW, untagged: list[str] | None = None) -> dict[str, Any]:
@@ -173,13 +174,16 @@ class TestChecks:
             {"name": "old-stopped", "pending": 0, "idle": old},
         ])
 
-        assert await m.redis_untagged(redis, {"g": ["s"]}) == ["old-busy", "old-parked"]
+        assert await m.redis_untagged(redis, {"g": ["s"]}) == m.UntaggedMembers(
+            live=["old-busy", "old-parked"], including_idle=["old-busy", "old-parked", "old-stopped"],
+        )
+        redis.xinfo_consumers.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_stream_without_the_group_has_no_members(self) -> None:
         redis = MagicMock()
         redis.xinfo_consumers = AsyncMock(side_effect=RuntimeError("NOGROUP No such consumer group"))
-        assert await m.redis_untagged(redis, {"g": ["s"]}) == []
+        assert await m.redis_untagged(redis, {"g": ["s"]}) == CLEAN
 
     def test_a_postgres_indexing_consumer_registers_its_group_and_claims_under_the_tag(self) -> None:
         from app.services.messaging.config import RedisStreamsConfig
@@ -217,7 +221,7 @@ class TestPublisher:
     async def test_a_process_with_no_registered_group_publishes_nothing_rather_than_all_clear(self) -> None:
         """QA-05cb-7."""
         puts: list = []
-        check = AsyncMock(return_value=[])
+        check = AsyncMock(return_value=CLEAN)
         publisher = m.MembershipPublisher(
             logging.getLogger("t"), check, self._put_into(puts), holder="h1", now_ms=lambda: NOW, groups=lambda: {},
         )
@@ -236,15 +240,18 @@ class TestPublisher:
     @pytest.mark.asyncio
     async def test_it_writes_the_holders_own_key_with_a_ttl_and_the_check_start_time(self) -> None:
         puts: list = []
-        await self._publisher(AsyncMock(return_value=["b", "a", "a"]), puts).publish_once()
+        found = m.UntaggedMembers(live=["b", "a", "a"], including_idle=["c", "b", "a", "a"])
+        await self._publisher(AsyncMock(return_value=found), puts).publish_once()
 
-        assert puts == [(f"{m.MEMBERSHIP_DIRECTORY}h1", {"checkedAt": NOW, "untagged": ["a", "b"], "groupsChecked": ["g"], "groupsExpected": ["g"]}, 300)]
+        assert puts == [(f"{m.MEMBERSHIP_DIRECTORY}h1", {
+            "checkedAt": NOW, "untagged": ["a", "b"], "groupsChecked": ["g"], "groupsExpected": ["g"], "untaggedAny": ["a", "b", "c"],
+        }, 300)]
 
     @pytest.mark.asyncio
     async def test_a_failed_check_or_a_non_leader_writes_nothing(self) -> None:
         puts: list = []
         assert await self._publisher(AsyncMock(side_effect=RuntimeError("down")), puts).publish_once() is None
-        assert await self._publisher(AsyncMock(return_value=[]), puts, is_leader=AsyncMock(return_value=False)).publish_once() is None
+        assert await self._publisher(AsyncMock(return_value=CLEAN), puts, is_leader=AsyncMock(return_value=False)).publish_once() is None
         assert puts == []
 
     @pytest.mark.asyncio
@@ -257,7 +264,7 @@ class TestPublisher:
             stamps.append(entry["checkedAt"])
 
         publisher = m.MembershipPublisher(
-            logging.getLogger("t"), AsyncMock(return_value=[]), put, now_ms=lambda: clock["now"], groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
+            logging.getLogger("t"), AsyncMock(return_value=CLEAN), put, now_ms=lambda: clock["now"], groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
         )
         slow_sweep = asyncio.create_task(asyncio.sleep(0.3))
         task = asyncio.create_task(publisher.run(period_seconds=0.02))
@@ -283,7 +290,7 @@ class TestPublisherFailures:
             raise RuntimeError("the membership entry was not stored")
 
         publisher = m.MembershipPublisher(
-            logging.getLogger("t"), AsyncMock(return_value=[]), put, now_ms=lambda: NOW, groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
+            logging.getLogger("t"), AsyncMock(return_value=CLEAN), put, now_ms=lambda: NOW, groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
         )
         with caplog.at_level(logging.WARNING, logger="t"):
             task = asyncio.create_task(publisher.run(period_seconds=0.01))
@@ -351,7 +358,12 @@ class TestExpectedGroups:
             admin = MagicMock()
             admin.start, admin.close = AsyncMock(), AsyncMock()
             admin.describe_consumer_groups = AsyncMock(side_effect=described)
-            return lambda groups: m.kafka_untagged(lambda: admin, list(groups))
+
+            async def check(groups: dict[str, list[str]]) -> m.UntaggedMembers:
+                names = await m.kafka_untagged(lambda: admin, list(groups))
+                return m.UntaggedMembers(live=names, including_idle=names)
+
+            return check
         redis = MagicMock()
         consumers = {"record-events": [{"name": "records/sp4-1", "pending": 0, "idle": 0}],
                      "pipeline-classify": [{"name": "old-stage", "pending": 1, "idle": 0}]}
@@ -378,7 +390,7 @@ class TestExpectedGroups:
     async def test_nothing_is_published_before_the_expected_groups_are_declared(self) -> None:
         m.register_group("records_consumer_group", ["record-events"])
         puts: list = []
-        check = AsyncMock(return_value=[])
+        check = AsyncMock(return_value=CLEAN)
         publisher = m.MembershipPublisher(logging.getLogger("t"), check, TestPublisher._put_into(puts), holder="h1", now_ms=lambda: NOW)
 
         assert await publisher.publish_once() is None
@@ -473,7 +485,7 @@ class TestStreamDiscovery:
 
                 return gen()
 
-        async def check(groups: dict[str, list[str]]) -> list[str]:
+        async def check(groups: dict[str, list[str]]) -> m.UntaggedMembers:
             return await m.redis_untagged(Refusing(), await m.redis_group_streams(Refusing(), groups))
 
         puts: list = []
@@ -491,9 +503,9 @@ class TestSlowCheck:
         clock = {"now": NOW}
         puts: list = []
 
-        async def slow_check(groups: dict[str, list[str]]) -> list[str]:
+        async def slow_check(groups: dict[str, list[str]]) -> m.UntaggedMembers:
             clock["now"] += int(m.CHECK_PERIOD_SECONDS * 1000) + 1_000
-            return []
+            return CLEAN
 
         publisher = m.MembershipPublisher(
             logging.getLogger("slow"), slow_check, TestPublisher._put_into(puts), holder="h1",
@@ -509,9 +521,9 @@ class TestSlowCheck:
     async def test_a_check_within_the_period_says_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
         clock = {"now": NOW}
 
-        async def check(groups: dict[str, list[str]]) -> list[str]:
+        async def check(groups: dict[str, list[str]]) -> m.UntaggedMembers:
             clock["now"] += 1_000
-            return []
+            return CLEAN
 
         publisher = m.MembershipPublisher(
             logging.getLogger("quick"), check, TestPublisher._put_into([]), holder="h1",
@@ -521,15 +533,3 @@ class TestSlowCheck:
             await publisher.publish_once()
 
         assert not any("check took" in r.message for r in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_a_failure_of_the_idle_inclusive_check_alone_still_publishes_without_untagged_any() -> None:
-    """The idle-inclusive result is then unmeasured (absent), which the strict verdict reads as stale."""
-    puts: list = []
-    publisher = TestPublisher._publisher(AsyncMock(return_value=[]), puts, check_any=AsyncMock(side_effect=RuntimeError("down")))
-
-    await publisher.publish_once()
-
-    assert len(puts) == 1 and "untaggedAny" not in puts[0][1]
-    assert not m.evaluate_strict([puts[0][1]], NOW).ok

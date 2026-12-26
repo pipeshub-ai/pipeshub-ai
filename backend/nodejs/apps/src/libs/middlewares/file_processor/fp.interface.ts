@@ -24,8 +24,9 @@ export interface FileProcessorConfiguration {
    */
   partialUpload?: boolean;
   /**
-   * Partial-upload only: reject a file with no bytes (reason `EMPTY_FILE`) instead of
-   * accepting a record with nothing to read or index. Defaults to false.
+   * Reject a file with no bytes instead of accepting a record with nothing to read or
+   * index: per file (reason `EMPTY_FILE`) in partial uploads, else the whole request.
+   * Defaults to false.
    */
   rejectEmptyFiles?: boolean;
   /**

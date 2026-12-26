@@ -617,6 +617,35 @@ for (const bin of pgBins()) {
         );
       });
 
+      it("says whose turn it is when the chat loop stored it for someone but the owner, and nothing for the owner", async () => {
+        const org = hexOrg(),
+          owner = hexOrg(),
+          other = hexOrg();
+        const sessionId = await newSession(org, owner);
+        await transactAs(
+          (tx) =>
+            repo().appendMessages(
+              sessionId,
+              org,
+              [
+                { messageType: 'user_query', content: 'a', authorUserId: owner },
+                { messageType: 'bot_response', content: 'b', requestedBy: owner },
+                { messageType: 'user_query', content: 'c', authorUserId: other },
+                { messageType: 'bot_response', content: 'd', requestedBy: other },
+              ] as never,
+              tx,
+            ),
+          org,
+        );
+        const read = await transactAs(
+          (tx) => history.read({ orgId: org, sessionId }, tx),
+          org,
+        );
+        expect(
+          read.messages.map((m) => m.turns[0]!['sender'] ?? null),
+        ).to.deep.equal([null, null, `p_${other}`, `p_${other}`]);
+      });
+
       it('the session authority: binding, stream access and placement follow the owner, the shares and the pin', async () => {
         const org = hexOrg(),
           owner = hexOrg(),
@@ -648,9 +677,9 @@ for (const bin of pgBins()) {
           audience: 'owner',
           title: 'A question',
         });
+        // The stream gives the chat's title to its owner alone (a reader may not see the question it was made from).
         expect(await sessions.findStreamAccess(scope(reader))).to.deep.equal({
           audience: 'shared',
-          title: 'A question',
         });
         expect(await sessions.findStreamAccess(scope(stranger))).to.equal(null);
         expect(await sessions.placement(scope(writer))).to.deep.equal({
@@ -681,6 +710,25 @@ for (const bin of pgBins()) {
           accounted: { lastSeq: 0, ledger: EMPTY_LEDGER },
         });
         expect(await bind(owner, 'owner')).to.deep.include({ ownerId: owner });
+
+        // Handed over: its owner was not its first, so its workspace and earlier turns are told apart from theirs.
+        expect(
+          await conversations.transferOwners(org, [sessionId], owner, stranger),
+        ).to.deep.equal([sessionId]);
+        expect(await bind(stranger, 'owner')).to.deep.include({
+          ownerId: stranger,
+          shared: true,
+          takenOver: true,
+        });
+        expect(
+          await sessions.findStreamAccess(scope(stranger)),
+        ).to.deep.include({ audience: 'owner', takenOver: true });
+        await conversations.transferOwners(org, [sessionId], stranger, owner);
+        expect(await bind(owner, 'owner')).to.not.have.property('takenOver');
+        expect(await sessions.findStreamAccess(scope(owner))).to.deep.equal({
+          audience: 'owner',
+          title: 'A question',
+        });
 
         // A legacy pin is never taken over; a deleted session binds nothing.
         const legacy = await newSession(org, owner);
@@ -1281,10 +1329,11 @@ for (const bin of pgBins()) {
           expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: failing.runId });
         });
 
-        it('a run without them writes its rows as before', async () => {
+        it("a run without them writes no host's fields; only its answer gets the maker's", async () => {
           const org = hexOrg();
           const owner = hexOrg();
-          setHostAnswerFields(() => ({ authorUserId: hexOrg() }));
+          const answered = hexOrg();
+          setHostAnswerFields(() => ({ authorUserId: answered }));
           const sessionId = await newSession(org, owner);
           runs = 0;
           await transactAs(
@@ -1308,10 +1357,11 @@ for (const bin of pgBins()) {
           const rows = await rowsOf(org, sessionId);
           expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
           for (const row of rows) {
-            for (const key of ['requestedBy', 'inReplyTo', 'authorUserId']) {
+            for (const key of ['requestedBy', 'inReplyTo']) {
               expect(row[key] ?? null, key).to.equal(null);
             }
           }
+          expect(rows.map((row) => row['authorUserId'] ?? null)).to.deep.equal([null, answered, null]);
         });
       });
     },

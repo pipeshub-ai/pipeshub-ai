@@ -3,7 +3,6 @@ import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
-import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -30,7 +29,7 @@ import {
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { keepsTypedOnly } from '../../../../modules/agent-harness/domain/commands';
+import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -67,6 +66,7 @@ import type { TurnRole } from '../../../../modules/agent-harness/domain/session-
 import {
   MAX_OWN_RUNS,
   projectHistoryTurns,
+  writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
@@ -470,29 +470,17 @@ export class PgRunAdmissionStore
         tx,
       );
       if (asked === null) throw notLastAnswer();
-      // The stored question, never the browser's copy of it.
-      turn = { ...asked, chatMode: command.input.model.chatMode };
-      input = {
-        ...command.input,
-        // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
-        query:
-          keepsTypedOnly(asked.command) &&
-          command.regenerate.query !== undefined
-            ? command.regenerate.query
-            : asked.query,
-        attachments: asked.attachments,
-        ...(asked.command !== undefined ? { command: asked.command } : {}),
-        ...(asked.appliedFilters !== undefined
-          ? {
-              appliedFilters: asked.appliedFilters,
-            }
-          : {}),
-      };
+      ({ turn, input } = turnAskedAgain(
+        command,
+        asked,
+        (binding as SessionBinding).ownerId,
+      ));
     }
     if (command.sessionId !== null) {
       // History is captured in the admission's unit, before the new user message is appended: the worker receives
       // the authoritative transcript and never trusts a browser-supplied history array.
-      const ref = { orgId: command.orgId, sessionId };
+      const { ownerId } = binding as SessionBinding;
+      const ref = { orgId: command.orgId, sessionId, ownerId };
       const history = await this.history.read(ref, tx, accounted);
       previousConversations = withoutSandboxCommands(
         history.messages.flatMap((m) => m.turns),
@@ -503,6 +491,11 @@ export class PgRunAdmissionStore
         role,
         binding as SessionBinding,
         sessionCounter?.actors ?? [],
+        writtenByOthers(
+          history.messages.flatMap((m) => m.turns),
+          command.actorId,
+          ownerId,
+        ),
       );
       if (audience !== null && command.pinnedHistory === undefined) {
         previousConversations = projectHistoryTurns(
@@ -612,12 +605,12 @@ export class PgRunAdmissionStore
       run.input.previousConversations = previousConversations;
     }
     // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
-    const memory = memoryPin(
-      command.memory,
+    const shared =
       audience !== null ||
-        binding?.readByOthers === true ||
-        command.pinnedHistory !== undefined,
-    );
+      binding?.readByOthers === true ||
+      command.pinnedHistory !== undefined;
+    const memory =
+      (shared ? command.memory?.shared : command.memory?.personal) ?? null;
     const requires = withPinnedHistory(
       withAnswersOnlyHistory(
         rootRunRequirements(
@@ -788,6 +781,34 @@ export class PgRunAdmissionStore
       : { payloadHash: row.payload_hash, result: decodeDoc(row.result) };
   }
 
+  async releaseClaimHold(run: HarnessRun): Promise<boolean> {
+    return inOrgTransaction(run.orgId, async (tx, k) => {
+      const now = await this.time.now(k);
+      const { rowCount } = await k.query(
+        `/* pipeshub:harness.runs_release_claim_hold */ UPDATE harness.runs
+          SET doc = jsonb_set(jsonb_set(doc, '{notBefore}', to_jsonb($3::double precision)), '{revision}', to_jsonb($4::bigint + 1))
+          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $4 AND not_before > $3`,
+        [run.orgId, run.runId, now, run.revision],
+      );
+      if (rowCount !== 1) return false;
+      if (run.profile === 'dispatched') {
+        await this.dispatches.enqueue(
+          [
+            {
+              orgId: run.orgId,
+              commandId: `${run.runId}:claim-hold-released`,
+              runId: run.runId,
+              kind: 'run_ready',
+              createdAt: now,
+            },
+          ],
+          tx,
+        );
+      }
+      return true;
+    });
+  }
+
   private async storeReceipt(
     k: PgKernelTx,
     command: AdmitRunCommand,
@@ -838,11 +859,14 @@ export class PgRunAdmissionStore
     role: TurnRole,
     binding: SessionBinding,
     actors: readonly string[],
+    othersWrote: boolean,
   ): Promise<RunAudience | null> {
     const context = {
       ownerId: binding.ownerId,
       shared: binding.shared,
+      ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
+      othersWrote,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;
     const { rows } = await k.query<{ run_id: string }>(
@@ -899,7 +923,8 @@ export class PgRunAdmissionStore
           runId: command.runId,
           behindRunId: activeRun.runId,
           status: 'pending',
-          command: structuredClone(command),
+          // A next turn is held, if at all, when its own admission runs.
+          command: structuredClone({ ...command, claimHoldMs: undefined }),
           createdAt: now,
         }),
         rowRegion(),

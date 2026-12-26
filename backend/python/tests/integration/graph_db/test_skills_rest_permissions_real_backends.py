@@ -6,7 +6,8 @@ The real skills router runs with the real `fetch_caller_role`, which asks a fake
 versions} x {custom skill, seeded builtin, skill stored as builtin before builtins were reserved}
 is checked against the rule, and a refusal must leave the stored skill unchanged. The admin
 role cannot be supplied by headers, query, body or frontmatter, and a Node that is down
-leaves only the creator's own actions: an action that needs the admin role is a 503 and changes nothing.
+leaves only the creator's own actions: an action that needs the admin role (a builtin's) is a 503 and
+changes nothing.
 
 Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD,
 ARANGO_IT_URL, ARANGO_IT_PASSWORD. SKILLS_IT_NODE_PORT moves the fake Node (default 20231).
@@ -157,21 +158,18 @@ OPS = ["edit", "resource", "rollback", "disable", "delete", "versions"]
 
 
 def expected(actor: str, kind: str, op: str) -> int:
+    visible = actor == "creator" or (kind == "seeded" and actor != "other_org_admin")
     if op == "versions":
-        return 200  # an invisible skill answers 200 with an empty list (checked below), never another user's revisions
+        return 200 if visible else 404  # a skill the caller cannot see is not found, as any other read of it
     if actor == "other_org_admin":
         return 404
     if kind == "seeded":
-        if op == "versions":
-            return 200
         if op == "disable" and actor == "admin":
             return 200
         return 403
     if actor == "creator":
         return 200
-    if actor == "member":
-        return 404
-    return 200 if op in ("disable", "delete") else 404  # admin on a member's skill
+    return 404  # a member, or an admin: neither has access to a member's skill unless it is shared with them
 
 
 async def test_route_matrix(provider, node) -> None:
@@ -191,9 +189,6 @@ async def test_route_matrix(provider, node) -> None:
                 rows += 1
                 if r.status_code != want:
                     mismatches.append((actor, kind, op, want, r.status_code, r.text[:100]))
-                visible = actor == "creator" or (kind == "seeded" and actor != "other_org_admin")
-                if op == "versions" and not visible and r.json() != {"versions": []}:
-                    mismatches.append((actor, kind, op, "empty", r.text[:100]))
                 if r.status_code >= 400 and after != before:
                     mismatches.append((actor, kind, op, "unchanged", "CHANGED"))
         assert not mismatches
@@ -234,5 +229,6 @@ async def test_node_down_fails_closed(provider) -> None:
         r3 = (await c.delete("/api/v1/skills/it-legacy", headers=h)).status_code
         unchanged = [await provider.get_document(key, "agentSkills") for key in keys] == before
         r4 = (await c.post("/api/v1/skills/it-custom/disable", headers={"Authorization": "Bearer tok-a"})).status_code
-    # The administrator's actions need their role, which Node cannot give: "try again", not "no", and nothing changes.
-    assert (r1, r2, r3, r4, unchanged) == (503, 503, 503, 200, True)
+    # Only the builtin needs the admin role, which Node cannot give: "try again". The admin has no access to the
+    # member's skills, which the graph alone decides (404). Nothing changes.
+    assert (r1, r2, r3, r4, unchanged) == (404, 503, 404, 200, True)

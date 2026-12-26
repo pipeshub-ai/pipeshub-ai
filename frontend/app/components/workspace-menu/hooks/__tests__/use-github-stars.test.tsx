@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 
-vi.mock('@/lib/branding', () => ({ useBrand: () => ({ githubUrl: 'https://github.com/acme/widgets' }) }));
+const brand: { githubUrl: string | null; loaded: boolean } = { githubUrl: null, loaded: true };
+vi.mock('@/lib/branding', () => ({ useBrand: () => brand }));
 
 const API = 'https://api.github.com/repos/acme/widgets';
 const FAILED_KEY = `pipeshub:github-stars:v2:${API}:failed`;
@@ -15,6 +16,8 @@ async function loadHook() {
 }
 
 beforeEach(() => {
+  brand.githubUrl = 'https://github.com/acme/widgets';
+  brand.loaded = true;
   backing.clear();
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
@@ -71,5 +74,34 @@ describe('useGitHubStars', () => {
 
     await waitFor(() => expect(result.current).toBe('12'));
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask GitHub before the brand has loaded, then asks once it has', async () => {
+    brand.loaded = false;
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ stargazers_count: 3700 }) });
+    const useGitHubStars = await loadHook();
+
+    const { result, rerender } = renderHook(() => useGitHubStars());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    brand.loaded = true;
+    rerender();
+    await waitFor(() => expect(result.current).toBe('3.7k'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never asks GitHub when the loaded brand has no GitHub link', async () => {
+    brand.loaded = false;
+    const useGitHubStars = await loadHook();
+
+    const { result, rerender } = renderHook(() => useGitHubStars());
+    brand.githubUrl = null;
+    brand.loaded = true;
+    rerender();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current).toBeNull();
   });
 });

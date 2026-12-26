@@ -277,6 +277,8 @@ export interface TurnExtension {
   }): Promise<AIServiceResponse<unknown> | null>;
   /** The tool name a custom AI-backend event is stored under as a `tool_call` card; undefined, it is not stored. */
   toolCardFor(eventName: string): string | undefined;
+  /** Custom AI-backend events the asker's client acts on besides the shared list: forwarded to the asker's stream as they come. */
+  readonly relayedCustomEvents: ReadonlySet<string>;
   /** The stream relay's questions for this request. */
   streamFor(
     req: AuthenticatedUserRequest,

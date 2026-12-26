@@ -32,6 +32,12 @@ describe('All Records listing refusals', () => {
     expect([quiet(error(422)), quiet(error(503)), quiet(error(500))]).toEqual([true, true, false]);
   });
 
+  it.each([{}, { quietRefusals: true }])('a 404 is told by the page, in its own words (%o)', async (options) => {
+    await KnowledgeHubApi.loadFolderData('app', 'a1', {}, options);
+    const quiet = suppress();
+    expect([quiet(error(404)), quiet(error(500))]).toEqual([true, false]);
+  });
+
   it('does not ask a 503 again itself: the table counts it down on screen', async () => {
     get.mockReset();
     get.mockRejectedValue(error(503));
@@ -96,5 +102,18 @@ describe('Collections and sidebar listings answered 503', () => {
     get.mockRejectedValue(error(500));
     await expect(KnowledgeHubApi.loadFolderData('app', 'a1', {})).rejects.toMatchObject({ statusCode: 500 });
     expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('A background status refresh of a listing', () => {
+  beforeEach(() => {
+    get.mockReset();
+  });
+
+  it('shows no error toast and does not ask a 503 again itself: its caller asks later', async () => {
+    get.mockRejectedValue(error(503));
+    await expect(KnowledgeHubApi.loadFolderData('app', 'a1', {}, { background: true })).rejects.toMatchObject({ statusCode: 503 });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][1].suppressErrorToast).toBe(true);
   });
 });

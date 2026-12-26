@@ -46,7 +46,7 @@ _ROWS = [
 
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org")))
+    monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", time_range=None)))
     monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
     page = AsyncMock(return_value=EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_cursor=None))

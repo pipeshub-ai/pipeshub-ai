@@ -50,6 +50,8 @@ from app.modules.parsers.parse_pool import (
 from app.modules.parsers.parse_pool import shutdown_parse_pool
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
+    enable_recycled_conversions,
+    recycled_local_docling,
     shutdown_docling_pool,
 )
 from app.modules.parsers.pdf.docling_processor import (
@@ -64,6 +66,7 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from app.modules.parsers.pdf.table_hybrid_flow import shutdown_shadow
 from app.modules.parsers.pptx.ppt_parser import PPTParser
 from app.modules.parsers.sql.sql_table_parser import SQLTableParser
 from app.modules.parsers.sql.sql_view_parser import SQLViewParser
@@ -74,6 +77,9 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
+from app.services.paid_calls.paths import path_stats
+from app.services.paid_calls.pod_mode import pod_mode
+from app.services.paid_calls.tripwire import in_process_paid_calls, install_for_pod_mode
 from app.services.parsing.drain import (
     CANCEL_CLEANUP_WAIT_S,
     UNWIND_JOIN_SECONDS,
@@ -83,6 +89,7 @@ from app.services.parsing.drain import (
 )
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
+from app.services.parsing.pod_memory_wiring import build_pod_memory_guard
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
 from app.services.parsing.providers.local_docling_parser import LocalDoclingParser
 from app.services.parsing.providers.ocr_parser import OCRParser
@@ -97,6 +104,7 @@ from app.services.parsing.shutdown_gate import (
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.lanes import lanes_health
+from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
 from app.services.resource_governor.probe import (
     effective_cpu_count,
     effective_cpu_source,
@@ -149,7 +157,8 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Shared parser instances
     # ----------------------------------------------------------------
     docling_client = DoclingClient(
-        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081")
+        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081"),
+        config_service=config_service,
     )
     docling_processor = DoclingProcessor(logger=app_logger, config=config_service)
     
@@ -199,7 +208,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Same flag as the in-process indexing path (app/events/events.py).
     use_pdfplumber = os.environ.get("ENABLE_PDFPLUMBER_PROCESSOR", "false").lower() == "true"
     if use_pdfplumber:
-        smart_pdf_default = SmartPDFParser(pdfplumber_parser, default_ocr_parser)
+        smart_pdf_default = SmartPDFParser(pdfplumber_parser, default_ocr_parser, primary_route=PDF_ROUTE_POOL)
     else:
         smart_pdf_default = SmartPDFParser(
             docling_svc_parser, default_ocr_parser, large_pdf_parser=pdfplumber_parser
@@ -293,7 +302,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # ----------------------------------------------------------------
     # Images
     # ----------------------------------------------------------------
-    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "heic", "heif"):
+    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "gif", "bmp", "tiff", "tif", "heic", "heif"):
         registry.register(fmt, ParserProvider.DEFAULT, image_parser)
 
     # ----------------------------------------------------------------
@@ -326,6 +335,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Table summaries made while parsing follow the org's AI mode.
     install_indexing_gate(config_service)
 
+    app_logger.info("Paid-call pod mode: %s", pod_mode().value)   # an unknown podMode stops the start, here
+
+    enable_recycled_conversions(recycled_local_docling())
     app.state.parser_registry = _build_registry(config_service, app_logger)
 
     # ------------------------------------------------------------------
@@ -345,6 +357,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ),
     )
     app.state.governor = governor
+    app.state.pod_memory = await build_pod_memory_guard(governor, worker_count=worker_count, logger=app_logger)
     governor_task = asyncio.create_task(governor.run())
     # Both leaf modules run a worker-process OOM-kill (BrokenProcessPool)
     # straight into the governor's fast incident path instead of only the
@@ -371,7 +384,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     fleet_registry = await bind_service_fleet(config_service, app_logger)
 
     app_logger.info(
-        "✅ Parsing Service started — %d formats registered | "
+        "Parsing Service started — %d formats registered | "
         "heavy_parse_ceiling=%d light_parse_ceiling=%d (worker_count=%d) | thread_pool_size=%d | "
         "LOCAL_DOCLING_PARSE_WORKERS=%s | PDF_RASTER_WORKERS=%s | PARSING_UVICORN_WORKERS=%s",
         len(app.state.parser_registry.list_all_formats()),
@@ -384,9 +397,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         os.getenv("PARSING_UVICORN_WORKERS", "1"),
     )
 
+    # Last, after everything that sets the gateway and the fleet breaker up: in a remotePaidCore pod the paid entry points
+    # now raise unless a record fell back to this process's own route (``paid_calls.tripwire``).
+    install_for_pod_mode()
+
     yield
 
-    app_logger.info("🔄 Parsing Service shutting down")
+    app_logger.info("Parsing Service shutting down")
     # A parse cut at the drain deadline may still be flushing its manifest through the stores closed below.
     await join_unwinding_parses(UNWIND_JOIN_SECONDS)
     bind_fleet_redis(None)
@@ -396,6 +413,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Cleared first, or the next submit in this process starts a new pool.
     set_parse_pool_governor(None)
     shutdown_parse_pool()
+    await shutdown_shadow()
     shutdown_docling_pool()
     governor.stop()
     governor_task.cancel()
@@ -414,9 +432,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-ps")
 
 app = FastAPI(
     title="PipesHub Parsing Service",
@@ -476,7 +491,9 @@ def _start_health_section(name: str, fn: Callable[..., Any], *args: object) -> a
 
 
 def _gateway_stats() -> dict:
-    return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
+    # A read of counters, not a paid call: the tripwire of a remotePaidCore pod is lifted for it.
+    with in_process_paid_calls():
+        return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
 
 
 async def _gather_health_sections(jobs: dict[str, asyncio.Future | None]) -> dict[str, tuple[bool, Any]]:
@@ -523,6 +540,9 @@ async def health_check() -> JSONResponse:
         },
     }
     governor: ResourceGovernor | None = getattr(app.state, "governor", None)
+    pod_memory = getattr(app.state, "pod_memory", None)
+    if pod_memory is not None:
+        content["pod_memory"] = pod_memory.stats()
     # Every section reads in a thread of the health executor, and all share one deadline: a held governor lock or
     # a slow statistic cannot hold the event loop, and cannot hold this answer past the startup probe's timeout.
     jobs: dict[str, asyncio.Future | None] = {
@@ -560,6 +580,7 @@ async def health_check() -> JSONResponse:
             governor_value if not governor_ok else parse_value, level=logging.WARNING, include_error_text=False,
         )
         content["admission"] = {"error": "unavailable"}
+    content["paid_calls"] = {"pod_mode": pod_mode().value, "records_by_path": path_stats()}
     # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
     ok, value = results["gateway"]
     if ok:
@@ -651,7 +672,7 @@ def run(host: str | None = None, port: int | None = None, workers: int | None = 
     # files; log it ourselves so it shows up wherever parsing_main's logger
     # is configured to write (see app/utils/logger.py).
     logger.info(
-        "🚀 Parsing Service listening on %s:%d (workers=%d, reload=%s)",
+        "Parsing Service listening on %s:%d (workers=%d, reload=%s)",
         host, port, workers, reload,
     )
     uvicorn.run(

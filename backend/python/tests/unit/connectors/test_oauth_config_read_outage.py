@@ -13,7 +13,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.connectors.core.base.token_service import oauth_service
 from app.connectors.core.base.token_service.token_refresh_service import (
@@ -116,7 +119,7 @@ async def test_start_refuses_and_writes_nothing_when_the_read_fails(
     kv.fail_reads[path] = {1}
     refusal = await _refusal(_provider(config, path).start_authorization())
     assert kv.saved(path) == saved
-    assert isinstance(refusal, oauth_service.OAuthStoreUnavailableError)
+    assert isinstance(refusal, ConfigStoreUnavailable)
 
 
 async def test_start_with_nothing_saved_starts_fresh(kv: FlakyKV, config: ConfigurationService) -> None:
@@ -208,4 +211,4 @@ async def test_revoke_refuses_and_writes_nothing_when_the_read_fails(kv: FlakyKV
     kv.fail_reads[CONNECTOR_PATH] = {1}
     refusal = await _refusal(_provider(config, CONNECTOR_PATH).revoke_token())
     assert kv.saved(CONNECTOR_PATH) == SAVED
-    assert isinstance(refusal, oauth_service.OAuthStoreUnavailableError)
+    assert isinstance(refusal, ConfigStoreUnavailable)

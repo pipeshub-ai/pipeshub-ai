@@ -28,8 +28,10 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import ssl
@@ -53,6 +55,7 @@ SERVICE_AUTHORIZATION_HEADER = "x-service-authorization"
 _SERVICE_TOKEN_TTL = timedelta(minutes=5)
 
 Role = Literal["admin", "member"]
+Kind = Literal["person", "service"]
 
 
 def normalize_auth_role(role: object) -> Role:
@@ -77,10 +80,16 @@ class CallerRole:
     # is False when Node sent none (an OAuth app's token), and the claim then stands.
     knowledge_limit: dict[str, object] | None = None
     knowledge_limit_given: bool = False
+    # Whether the credentials belong to a person or a service account, as stored now.
+    kind: Kind = "person"
 
     @property
     def is_admin(self) -> bool:
         return self.status is CallerRoleStatus.VALID and self.role == "admin"
+
+    @property
+    def is_service_account(self) -> bool:
+        return self.status is CallerRoleStatus.VALID and self.kind == "service"
 
 
 _UNKNOWN = CallerRole(CallerRoleStatus.UNKNOWN)
@@ -96,6 +105,8 @@ async def nodejs_endpoint(config_service: ConfigurationService) -> str:
             "object",
             await config_service.get_config(config_node_constants.ENDPOINTS.value, use_cache=False),
         )
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "Could not read service endpoints (%s); using the default Node endpoint",
@@ -130,6 +141,9 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
             "object",
             await config_service.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True),
         )
+    except SecretUnavailable:
+        # Stored but unreadable (a wrong SECRET_KEY) is not "no secret": the caller gets 503.
+        raise
     except Exception as exc:
         logger.warning("Could not read the service secret (%s)", type(exc).__name__)
         return {}
@@ -175,7 +189,7 @@ async def fetch_caller_role(
         return _UNKNOWN
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=ssl_context) as client:
-            response = await client.get(url, headers=headers)
+            response = await client.get(url, headers=inject_request_headers(headers))
     except httpx.HTTPError as exc:
         logger.warning("Caller role lookup failed: %s", type(exc).__name__)
         return _UNKNOWN
@@ -192,8 +206,9 @@ async def fetch_caller_role(
         logger.warning("Caller role lookup returned a non-JSON body")
         return _UNKNOWN
     role = normalize_auth_role(_str_field(body, "role"))
+    kind: Kind = "service" if _str_field(body, "kind") == "service" else "person"
     if not isinstance(body, dict) or KNOWLEDGE_LIMIT_FIELD not in body:
-        return CallerRole(CallerRoleStatus.VALID, role)
+        return CallerRole(CallerRoleStatus.VALID, role, kind=kind)
     limit = body[KNOWLEDGE_LIMIT_FIELD]
     if limit is not None and not isinstance(limit, dict):
         # Read as "no limit", a malformed answer would widen the token to everything.
@@ -202,6 +217,7 @@ async def fetch_caller_role(
     return CallerRole(
         CallerRoleStatus.VALID,
         role,
+        kind=kind,
         knowledge_limit=cast("dict[str, object] | None", limit),
         knowledge_limit_given=True,
     )
@@ -225,7 +241,7 @@ async def fetch_own_identity(
     )
     url = f"{await nodejs_endpoint(config_service)}{path}"
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=_ssl_context()) as client:
-        response = await client.get(url, headers={"authorization": f"Bearer {token}"})
+        response = await client.get(url, headers=inject_request_headers({"authorization": f"Bearer {token}"}))
     if response.status_code == HttpStatusCode.NOT_FOUND.value:
         return None
     response.raise_for_status()

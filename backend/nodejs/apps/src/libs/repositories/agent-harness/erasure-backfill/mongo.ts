@@ -56,6 +56,10 @@ const toMarker = (document: ErasureBackfillMarkerDocument): BackfillMarker => ({
   operator: document.operator,
   completedAt: document.completedAt,
   erased: document.erased,
+  // Absent on markers written before it was counted: kept absent, as stored.
+  ...(document.erasedWithFailures == null
+    ? {}
+    : { erasedWithFailures: document.erasedWithFailures }),
   withdrawn: document.withdrawn,
   skipped: document.skipped,
 });

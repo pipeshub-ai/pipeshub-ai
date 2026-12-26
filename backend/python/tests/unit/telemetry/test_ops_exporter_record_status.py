@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.telemetry import ops_exporter as ox
+from app.plugins.telemetry import ops_exporter as ox
 from tests.unit.telemetry.test_ops_exporter import _FakeGovernor, _text
 
 if TYPE_CHECKING:

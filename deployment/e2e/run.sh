@@ -264,18 +264,31 @@ compose() {
 sandbox_runtime_env() {
   local profiles="${E2E_ACP_PROFILES:-unsigned}"
   case "${E2E_SANDBOX_RUNTIME:-auto}" in
-    auto) printf 'E2E_SANDBOX_RUNTIME=auto\nE2E_ENGINES_WITHOUT_GVISOR=%s\nE2E_WITHHOLD_RUNTIMES=\n' \
-      "${E2E_ENGINES_WITHOUT_GVISOR:-true}" ;;
+    auto) printf 'E2E_SANDBOX_RUNTIME=auto\nE2E_ENGINES_WITHOUT_GVISOR=%s\nE2E_WITHHOLD_RUNTIMES=\nE2E_RUNSC_RELEASE=%s\n' \
+      "${E2E_ENGINES_WITHOUT_GVISOR:-true}" "$(daemon_runsc_release)" ;;
     runsc)
-      docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
+      docker info --format '{{json .Runtimes}}' | grep '"runsc"' >/dev/null \
         || die "E2E_SANDBOX_RUNTIME=runsc: this Docker daemon has no runsc (deployment/docker-compose/GVISOR.md)"
       # The production floor reads the ACP profiles as a production install does: signed, never unsigned.
       profiles=signed
-      printf 'E2E_SANDBOX_RUNTIME=runsc\nE2E_ENGINES_WITHOUT_GVISOR=false\nE2E_WITHHOLD_RUNTIMES=\n' ;;
-    runc) printf 'E2E_SANDBOX_RUNTIME=runc\nE2E_ENGINES_WITHOUT_GVISOR=true\nE2E_WITHHOLD_RUNTIMES=runsc\n' ;;
+      printf 'E2E_SANDBOX_RUNTIME=runsc\nE2E_ENGINES_WITHOUT_GVISOR=false\nE2E_WITHHOLD_RUNTIMES=\nE2E_RUNSC_RELEASE=%s\n' \
+        "$(daemon_runsc_release)" ;;
+    runc) printf 'E2E_SANDBOX_RUNTIME=runc\nE2E_ENGINES_WITHOUT_GVISOR=true\nE2E_WITHHOLD_RUNTIMES=runsc\nE2E_RUNSC_RELEASE=\n' ;;
     *) die "E2E_SANDBOX_RUNTIME=${E2E_SANDBOX_RUNTIME} is not auto, runc or runsc" ;;
   esac
   acp_profiles_env "$profiles"
+}
+
+# The release of the runsc the daemon registers (YYYYMMDD.N), as install.sh records it for the broker: Docker does not
+# report a runtime's version, and the engine floor refuses a gVisor of an unknown release. Empty without one.
+daemon_runsc_release() {
+  local path
+  path="$(docker info --format '{{json .Runtimes}}' 2>/dev/null | sed -n 's/.*"runsc":{[^{}]*"path":"\([^"]*\)".*/\1/p')" || true
+  [[ -n "$path" ]] || return 0
+  # Docker takes a runtime's path as an executable name too, found on PATH.
+  [[ "$path" == */* ]] || path="$(command -v -- "$path" 2>/dev/null)" || return 0
+  [[ -x "$path" ]] || return 0
+  { "$path" --version 2>/dev/null || true; } | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | sed -n 1p
 }
 
 # R32-TRUST (ADR-SEC-01 D7): how the stack's services trust the ACP agent profiles, as the env file's lines. signed:
@@ -326,7 +339,7 @@ stack_profile_env() {
   esac
 }
 
-envv() { grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2-; }
+envv() { grep -E "^$1=" "$ENV_FILE" | sed -n 1p | cut -d= -f2-; }
 
 # Sets one line of the env file, replacing it or adding it (a stack from before the line existed).
 set_envv() {
@@ -342,7 +355,7 @@ set_envv() {
 # initialised without it, so a new value would lock the stack out of its own data. The cohesion test
 # test_e2e_rebuild_backfills_generated_keys.py holds every generated value of the env file to one of the two lists.
 BACKFILLED_KEYS=(E2E_LLM_CONTROL:16 EGRESS_PROXY_COMPONENT_KEY:32 SANDBOX_BROKER_COMPONENT_KEY:32 DOCKER_PROXY_TOKEN:32
-  DOCKER_PROXY_BROKER_TOKEN:32 JWT_SECRET:32 SCOPED_JWT_SECRET:32 COOKIE_SECRET:32 REDIS_PASSWORD:32 KAFKA_PASSWORD:24)
+  DOCKER_PROXY_BROKER_TOKEN:32 PIPESHUB_SETUP_TOKEN:16 JWT_SECRET:32 SCOPED_JWT_SECRET:32 COOKIE_SECRET:32 REDIS_PASSWORD:32 KAFKA_PASSWORD:24)
 NOT_BACKFILLED_KEYS=(E2E_LLM_KEY E2E_ADMIN_PASSWORD NEO4J_PASSWORD ARANGO_PASSWORD QDRANT_API_KEY E2E_JIRA_TOKEN
   PG_ADMIN_PASSWORD PG_MIGRATE_PASSWORD PG_NODE_PASSWORD PG_JOBS_PASSWORD MONGO_PASSWORD)
 backfill_env() {
@@ -498,7 +511,7 @@ container_port() {
   # The port the shared container listens on inside (pxh-mongo-rs publishes the same number). Empty when it has only
   # the default port (CI's plain mongo container): under pipefail a grep that matches nothing would end the run silently.
   docker inspect --format '{{range $p, $_ := .NetworkSettings.Ports}}{{$p}} {{end}}' "$1" \
-    | tr ' ' '\n' | { grep -v -e '^$' -e "^$2/" || true; } | head -1 | cut -d/ -f1
+    | tr ' ' '\n' | { grep -v -e '^$' -e "^$2/" || true; } | sed -n 1p | cut -d/ -f1
 }
 
 prepare() {
@@ -583,7 +596,7 @@ prepare() {
     mongo_uri="mongodb://mongodb:27017/"
     replica_set=false
   else
-    if docker exec "$MONGO_CONTAINER" mongosh --quiet --port "$mongo_port" --eval 'db.getMongo().getDBNames().join("\n")' | grep -qx "$mongo_db"; then
+    if docker exec "$MONGO_CONTAINER" mongosh --quiet --port "$mongo_port" --eval 'db.getMongo().getDBNames().join("\n")' | grep -x "$mongo_db" >/dev/null; then
       die "Mongo database $mongo_db already exists"
     fi
     echo "$mongo_db" >"$WORK/mongo-db"
@@ -615,6 +628,7 @@ E2E_EGRESS_SUBNETS=${E2E_EGRESS_SUBNETS:-10.231.0.0/16}
 E2E_FAULT=${E2E_FAULT:-}
 E2E_ADMIN_EMAIL=${E2E_ADMIN_EMAIL_WANT:-e2e-admin-$RUN@e2etest.pipeshub.local}
 E2E_ADMIN_PASSWORD=E2e-$(rand 10)!1a
+PIPESHUB_SETUP_TOKEN=$(rand 16)
 SECRET_KEY=$secret
 # ADR-KEY-02: the sandbox-plane components' own keys (install.sh generates them the same way).
 EGRESS_PROXY_COMPONENT_KEY=$(rand 32)
@@ -863,7 +877,7 @@ wait_worker() {
   while (( SECONDS - start < timeout )); do
     if grep -q '"worker.started"\|worker.started' "$WORK/logs/worker.log" 2>/dev/null; then
       if [[ "$(envv E2E_ENGINE_RUNS)" != "true" ]] \
-        || grep 'worker.capabilities' "$WORK/logs/worker.log" | tail -1 | grep -q executor_engine; then
+        || grep 'worker.capabilities' "$WORK/logs/worker.log" | tail -1 | grep executor_engine >/dev/null; then
         return 0
       fi
     fi
@@ -910,7 +924,7 @@ own_blob_volume() {
   local old="${1:-}" volume="${PROJECT}_pipeshub_root_local" helper
   helper=(docker run --rm -i --label "$OWNER_LABEL" --label "$RUN_LABEL_KEY=$RUN" -v "$volume:/v")
   own_app_volumes
-  if [[ -n "$old" ]] && ! docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$old" | grep -qw /tmp/.local; then
+  if [[ -n "$old" ]] && ! docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$old" | grep -w /tmp/.local >/dev/null; then
     say "copying the blobs the old container kept outside the volume onto it"
     docker cp "$old:/tmp/.local/." - | "${helper[@]}" --user "$(envv E2E_UID):$(envv E2E_GID)" python:3.12-slim \
       tar -x -C /v
@@ -1080,6 +1094,7 @@ seed() {
   E2E_API="http://127.0.0.1:$(envv E2E_APP_PORT)" \
   E2E_ADMIN_EMAIL="$(envv E2E_ADMIN_EMAIL)" E2E_ADMIN_PASSWORD="$(envv E2E_ADMIN_PASSWORD)" \
   E2E_LLM_KEY="$(envv E2E_LLM_KEY)" E2E_STATE="$SEED_STATE" E2E_MONGO="$(envv E2E_MONGO)" \
+  PIPESHUB_SETUP_TOKEN="$(envv PIPESHUB_SETUP_TOKEN)" \
   E2E_ENGINE="$(envv E2E_ENGINE)" \
   E2E_SEED_EMBEDDING="$([[ "$(envv E2E_HUMAN)" == "1" ]] && echo 0 || echo 1)" \
     python3 "$HERE/seed.py" "$@"

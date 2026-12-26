@@ -80,7 +80,7 @@ class E2BCodingSandbox(CodingSandboxBackend):
         api_key: str | None = None,
         template: str = "base",
         e2b_timeout: int = 300,
-        allow_internet_access: bool = True,
+        allow_internet_access: bool = False,
         package_allowlist: list[str] | None = None,
         package_denylist: list[str] | None = None,
         context: SandboxContext | None = None,
@@ -108,7 +108,7 @@ class E2BCodingSandbox(CodingSandboxBackend):
         api_key: str | None = None,
         template: str = "base",
         e2b_timeout: int = 300,
-        allow_internet_access: bool = True,
+        allow_internet_access: bool = False,
         context: SandboxContext | None = None,
         created_at: float | None = None,
     ) -> "E2BCodingSandbox":
@@ -183,7 +183,7 @@ class E2BCodingSandbox(CodingSandboxBackend):
 
     @classmethod
     def describe_capabilities(
-        cls, *, allow_internet_access: bool = True, e2b_timeout: int = 300,
+        cls, *, allow_internet_access: bool = False, e2b_timeout: int = 300,
     ) -> SandboxCapabilities:
         """See `LocalCodingSandbox.describe_capabilities`."""
         return SandboxCapabilities(

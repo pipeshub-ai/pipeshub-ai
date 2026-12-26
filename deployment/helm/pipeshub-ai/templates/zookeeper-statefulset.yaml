@@ -1,4 +1,4 @@
-{{- if eq .Values.messageBroker.type "kafka" }}
+{{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -64,6 +64,9 @@ spec:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: zookeeper
     spec:
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:
@@ -102,6 +105,7 @@ spec:
               value: "60"
             - name: ZOOKEEPER_SERVER_ID
               value: "1"
+            {{- include "pipeshub-ai.jvmHeapEnv" (dict "opts" .Values.zookeeper.heapOpts "limit" (dig "limits" "memory" "" (.Values.zookeeper.resources | default dict)) "what" "zookeeper") | nindent 12 }}
           command:
             - bash
             - -ec

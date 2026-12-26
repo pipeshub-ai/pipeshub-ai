@@ -15,21 +15,25 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 5
+REGISTRY_VERSION: Final = 8
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
     "markdown": 5,
     # The line-based source types a repository reads as line spans: refused before, taken whole now.
     **dict.fromkeys(("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"), 5),
+    # A signed envelope: refused before, now judged as the file it holds (`inside_envelope`).
+    "p7m": 6,
+    # Cython, read with the Python grammar.
+    **dict.fromkeys(("pyx", "pxd"), 7),
 }
 TEXT_PLAIN_MIME: Final = "text/plain"
 LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
@@ -138,6 +142,9 @@ class FileType:
     # A repository file of this type read as its own lines is packed by line in the vector store (``source_text``):
     # data, where per-line points cost ~1 GB a repository. Prose-like markup keeps a point per line for exact lookups.
     packs_source_lines: bool = False
+    # A signed wrapper around another file (CAdES .p7m). It is no type of its own to the gate or the dispatch: both
+    # judge the file it holds, which the rest of its name names (`inside_envelope`).
+    envelope: bool = False
 
     @property
     def indexable(self) -> bool:
@@ -194,6 +201,9 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     "image/jpg": _roles("gate", "parse", "ext_hint"),
     "image/webp": _GPT_X,
     "image/svg+xml": _GPT_X,
+    "image/gif": _GPT_X,
+    "image/bmp": _GPT_X,
+    "image/tiff": _GPT_X,
     "image/heic": _PARSE,
     "image/heif": _PARSE,
     "application/epub+zip": _roles("gate", "parse"),
@@ -310,14 +320,24 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
-def requeue_extensions_since(version: int) -> frozenset[str] | None:
-    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+class RequeueScope(NamedTuple):
+    """What a re-queue from an older registry version looks at: the records the gate judges by an extension an existing
+    type gained since, and the records it reads as a type made indexable or routed since (by extension or by mime). A
+    refused record of any other type is as it was, and stays so."""
 
-    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
-    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
-    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
-        return None
-    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+    extensions: frozenset[str]
+    type_keys: frozenset[str]
+
+    def covers(self, judged_extension: object, type_key: str | None) -> bool:
+        return str(judged_extension or "").lstrip(".").lower() in self.extensions or type_key in self.type_keys
+
+
+def requeue_scope_since(version: int) -> RequeueScope:
+    """The ``RequeueScope`` of a re-queue from registry *version*."""
+    return RequeueScope(
+        extensions=frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version),
+        type_keys=frozenset(ft.key for ft in FILE_TYPES if max(ft.since, ft.route_since) > version),
+    )
 
 
 def _offer(**kw: object) -> FileType:
@@ -335,10 +355,11 @@ def _code(key: str, mimes: tuple[str, ...] = (), *, extensions: tuple[str, ...] 
     )
 
 
-def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True) -> FileType:
+def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True,
+             extensions: tuple[str, ...] | None = None) -> FileType:
     """A grammar the code parser has; the gate takes it by extension only."""
     return _offer(
-        key=key, format="code", extensions=(key,), mimes=mimes, grammar=True, repo_code=repo_code,
+        key=key, format="code", extensions=extensions or (key,), mimes=mimes, grammar=True, repo_code=repo_code,
         route=Route.CODE, since=2,
     )
 
@@ -478,6 +499,16 @@ FILE_TYPES: tuple[FileType, ...] = (
                   "application/xml-svg"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
            file_mime_map=True, upload=True),
+    # Read as PNG (``ImageParser.parse_image``): vision models refuse these media types. A TIFF gives one image per frame.
+    _offer(key="gif", format="gif", extensions=("gif",), mimes=("image/gif",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
+    _offer(key="bmp", format="bmp", extensions=("bmp",), mimes=("image/bmp",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
+    _offer(key="tiff", format="tiff", extensions=("tiff", "tif"), mimes=("image/tiff",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
     FileType(key="heic", format="heic", extensions=("heic",), mimes=("image/heic",),
              filter=FilterRole.OFFER_LEGACY, preview=True, legacy_parser=True, file_mime_map=True,
              upload=True),
@@ -517,7 +548,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _code("dart", ("application/dart",)),
     _code("sh", ("application/x-sh", "text/x-sh", "text/x-shellscript"), extensions=("sh", "bash"),
           fmt="txt"),
-    _grammar("pyi"),
+    _grammar("pyi", extensions=("pyi", "pyx", "pxd")),
     _grammar("mts", repo_code=False),
     _grammar("cts", repo_code=False),
     _grammar("scala", ("text/x-scala",)),
@@ -660,10 +691,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("jpm", "image/jpm"),
     _stored("jxl", "image/jxl"),
     _stored("jxs", "image/jxs"),
-    FileType(key="gif", extensions=("gif",), mimes=("image/gif",), file_mime_map=True, upload=True),
-    _stored("bmp", "image/bmp"),
     _stored("ico", "image/x-icon"),
-    _stored("tiff", "image/tiff"),
     _stored("psd", "image/vnd.adobe.photoshop"),
     _stored("avif", "image/avif"),
     _stored("jxr", "image/jxr"),
@@ -672,6 +700,8 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("odp", "application/vnd.oasis.opendocument.presentation"),
     FileType(key="xml", extensions=("xml",), mimes=("application/xml",), file_mime_map=True, upload=True,
              upload_mime="text/xml", plain_text=True),
+    FileType(key="p7m", extensions=("p7m",), mimes=("application/pkcs7-mime", "application/x-pkcs7-mime"),
+             upload=True, envelope=True),
     _stored("appmdx", alias="application/mdx"),
     _stored("zst", "application/zstd"),
     _stored("cab", "application/vnd.ms-cab-compressed"),
@@ -1330,7 +1360,9 @@ def classifies(record_name: object) -> bool:
     """Whether the LLM classifies a record's content: not for a .log/.cfg, whose cost is bounded
     to its embeddings."""
     name = record_name if isinstance(record_name, str) else ""
-    return not is_bounded_text(name.rsplit(".", 1)[-1] if "." in name else None)
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    held = inside_envelope(extension, name)  # a signed server.log.p7m is still a .log
+    return not is_bounded_text(held[0] if held is not None else extension)
 
 
 def is_bounded_text(extension: object) -> bool:
@@ -1353,6 +1385,36 @@ class GateDecision:
     # which the gate did not judge. None for anything else. It is the gate's judgement, not always
     # the reader the dispatch picks, so the dispatch uses it only where its own labels name none.
     route: Dispatch | None = None
+    # The extension of the signed envelope the record is, when it is one: everything else here is about the file it
+    # holds. The re-queue's scope is by this extension, the one that was refused before.
+    envelope: str | None = None
+
+
+def _envelope_extension(extension: object, record_name: object) -> str | None:
+    """The record's extension (its own, else its name's) when that is a signed envelope's, lower case."""
+    name = record_name if isinstance(record_name, str) else ""
+    own = extension if isinstance(extension, str) and extension not in ("", "unknown") else name.rpartition(".")[2]
+    wrapper = by_extension(own)
+    return normalize_extension(own) if wrapper is not None and wrapper.envelope else None
+
+
+def inside_envelope(extension: object, record_name: object) -> tuple[str, str] | None:
+    """The ``(extension, mime)`` of the file a signed envelope holds, or None when the labels name no envelope.
+
+    What a .p7m holds is named by the rest of its name: ``contract.pdf.p7m`` holds a PDF, and so does an upload
+    stored as ``contract.pdf`` with the extension ``p7m``. The record's own mime describes the envelope, so the held
+    type's is given. A name that says nothing more answers ``("unknown", "unknown")``.
+    """
+    name = record_name if isinstance(record_name, str) else ""
+    if _envelope_extension(extension, name) is None:
+        return None
+    while (ft := by_extension(name.rpartition(".")[2])) is not None and ft.envelope and "." in name:
+        name = name.rpartition(".")[0]
+    if "." not in name:
+        return "unknown", "unknown"
+    held_ext = normalize_extension(name.rpartition(".")[2])
+    held = by_extension(held_ext)
+    return held_ext, (held.canonical_mime if held is not None else None) or "unknown"
 
 
 def gate_decision(
@@ -1372,8 +1434,20 @@ def gate_decision(
     trusted (repository walkers default it to text/plain), so it is judged on the extension of its
     name alone. A type in *disabled* (judged by the reader the dispatch picks), or a .log/.cfg
     larger than the hard limit (judged by its extension, whatever reads it), is refused before
-    anything is downloaded.
+    anything is downloaded. A signed envelope (.p7m) is judged as the file its name says it holds.
     """
+    held = None if is_code_file else inside_envelope(extension, record_name)
+    if held is not None:
+        envelope = _envelope_extension(extension, record_name)
+        if held[0] == "unknown":
+            # shortcut: an envelope is read only when its name says what it holds; sniff the content after the
+            # download if files named plain `x.p7m` turn out to be common.
+            return GateDecision(False, envelope, None, "type", envelope=envelope)
+        decision = gate_decision(
+            mime=held[1], extension=held[0], record_name=None, is_code_file=False, code_file_extension=None,
+            size_bytes=size_bytes, disabled=disabled,
+        )
+        return replace(decision, envelope=envelope)
     # The size rule follows the file's name when the record has no extension of its own (an
     # event may carry an empty one); the reader is the dispatch's, judged below.
     unlabelled = extension is None or extension in ("", "unknown")

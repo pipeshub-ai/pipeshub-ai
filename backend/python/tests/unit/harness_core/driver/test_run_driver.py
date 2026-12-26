@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from harness_core.driver import (
 )
 from harness_core.kernel.durable import ToolExecution
 from harness_core.kernel.durable.capability import CAPABILITY_RECHECK_S
+from harness_core.kernel.durable.driver import MAX_ATTEMPTS
 from harness_core.sandbox.errors import (
     IsolationUnavailable,
     PolicyUnenforceable,
@@ -122,6 +124,26 @@ async def test_citestream_the_run_streams_through_the_sink_its_runtime_wraps() -
     assert done.status == "completed"
     assert sent, "the model's text streamed"
     assert wrapped == sent
+
+
+async def test_a_failure_after_the_runtime_is_built_still_closes_it() -> None:
+    """Building the kernel on the runtime can fail (here its live sink wrapper): the runtime the assembler built, with its
+    processes and sandboxes, is still closed once."""
+    world = World()
+    world.admit()
+    _, port = scripted(reply("hello"))
+
+    class _Bus:
+        async def publish(self, frame: LiveFrame) -> None:
+            pass
+
+    def refuses(inner: LiveSinkPort) -> LiveSinkPort:
+        raise RuntimeError("the live sink refused the run")
+
+    assembler = _Assembler(world, port, live=refuses)
+    with pytest.raises(RuntimeError, match="live sink refused"):
+        _ = await _driver(world, assembler, live=_Bus()).run_claimed(await world.claim())
+    assert assembler.closed == 1
 
 
 async def test_l4_7_a_close_that_raises_keeps_the_settled_disposition(
@@ -271,6 +293,25 @@ async def test_a_failing_build_is_released_and_quarantined_at_the_attempt_cap() 
     assert world.journal.status(RUN) == "quarantined"
     (event,) = world.events("run.quarantined")
     assert event.data == {"attempts": 3, "lastErrorType": "assembly_failed"}
+
+
+@pytest.mark.parametrize(
+    ("attempt", "status"),
+    [(MAX_ATTEMPTS - 1, "released"), (MAX_ATTEMPTS, "quarantined"), (MAX_ATTEMPTS + 1, "quarantined")],
+)
+async def test_a_failing_build_is_quarantined_on_the_attempt_that_uses_the_last_try(attempt: int, status: str) -> None:
+    """The loop kernel's cap, applied after the attempt: the ``MAX_ATTEMPTS``-th failed build quarantines at once,
+    where the kernel would quarantine the claim after it, so no run gets an extra try (``attempts_exhausted``)."""
+    world = World()
+    world.admit()
+    for _ in range(attempt - 1):
+        dead = await world.journal.claim(RUN, worker_id="dead")
+        assert dead is not None
+        world.expire()
+    claim = await world.claim()
+    assert claim.attempt == attempt
+    driver = _driver(world, _Assembler(world, fail=ConnectionError("graph down")))
+    assert (await driver.run_claimed(claim)).status == status
 
 
 async def test_drain_reaches_a_running_attempt() -> None:
@@ -568,3 +609,30 @@ def test_ks7_a_second_loop_kernel_is_refused() -> None:
     world = World()
     with pytest.raises(ValueError, match="two kernels"):
         _ = _driver(world, _Assembler(world), kernels={"loop": RecordingKernel()})
+
+
+async def test_the_runtime_s_note_resolver_reaches_the_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MEM-V2 V1.5: the standing note's resolver the host assembled is the kernel's ``notes``."""
+    from harness_core.driver import run_driver
+
+    world = World()
+    world.admit()
+    _, port = scripted(reply("hello"))
+    resolver = object()
+    seen: list[object] = []
+    kernel_class = run_driver.DurableKernel
+
+    def recording(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        seen.append(kwargs.get("notes"))
+        kwargs["notes"] = None
+        return kernel_class(*args, **kwargs)
+
+    monkeypatch.setattr(run_driver, "DurableKernel", recording)
+
+    class _Noted(_Assembler):
+        async def build(self, claim: Claim) -> AssembledRuntime:
+            built = await super().build(claim)
+            return dataclasses.replace(built, notes=resolver)  # type: ignore[arg-type]
+
+    assert (await _driver(world, _Noted(world, port)).run_claimed(await world.claim())).status == "completed"
+    assert seen == [resolver]

@@ -11,7 +11,7 @@
  */
 import { Logger } from '../services/logger.service';
 import { jsonDiff } from './json-compare';
-import { docstoreMetrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 export const shadowEnabled = (): boolean =>
   (process.env.DOC_STORE ?? '').trim().toLowerCase() === 'shadow';
@@ -124,7 +124,6 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findContentCandidates',
   'findDetail',
   'hasGrantRowsSince',
-  'liveSessionIdsOfProject',
   'hasRemovedAccount',
   'isAllowed',
   'list',
@@ -139,11 +138,16 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listEraseDue',
   'listUndeactivated',
   'getProgress',
+  'getVerifications',
+  'listVerifications',
   'pageOlderThan',
   'newestLiveIds',
+  'lastActive',
   'pageForRetention',
   'listUndatedDeleted',
   'listArchivedAgentGroups',
+  'listAgentSessionsInProjects',
+  'findAgentSessionInProject',
   'listConversations',
   'listConversationUnion',
   'listArtifactMarkerContents',
@@ -155,6 +159,8 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listCitedRecordIds',
   'listReadRecordIds',
   'listRedactedRecordIds',
+  'listUnfinishedRedactions',
+  'redactionsSince',
   'listPurgeable',
   'listPurgeDue',
   'listRevocationOwed',
@@ -162,7 +168,9 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listErasureRequests',
   'listForOrg',
   'listIdleSessions',
+  'listOwnedChatsHolding',
   'listOwnedForHandover',
+  'listTakenFrom',
   'listSessionIdsAfter',
   'listForksOf',
   'listStaleBranches',
@@ -177,12 +185,13 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listEnvelopes',
   'listEvents',
   'listExpiredTemporary',
+  'listIdleRuns',
   'listFieldsByIds',
   'listFor',
   'listForApprover',
   'listForRelocate',
   'listInOrg',
-  'listLiveAccessForClientPage',
+  'listAccessForClientPage',
   'listLiveAccessForUser',
   'listLiveAuthConfigs',
   'listLiveByEmail',
@@ -352,7 +361,7 @@ async function shadowRead(
   cfg: ShadowConfig,
 ): Promise<void> {
   const count = (result: string): void => {
-    docstoreMetrics.shadowReads.inc({ repo, result });
+    emitPlatformEvent('docstore.shadow_read.compared', { repo, result });
   };
   const onPg = async (): Promise<unknown> => {
     const impl = pg();

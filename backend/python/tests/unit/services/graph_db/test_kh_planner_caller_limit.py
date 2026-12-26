@@ -7,6 +7,7 @@ so the check answers or fails closed in time. A request without a limit keeps th
 
 import asyncio
 import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,10 +24,15 @@ class HeldClient:
     def __init__(self) -> None:
         self.release = asyncio.Event()
         self.calls: list[dict] = []
+        self.cancelled = 0
 
     async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
         self.calls.append({"query": query, "txn_id": txn_id, **kw})
-        await self.release.wait()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
         return [{"n": len(self.calls)}]
 
 
@@ -46,7 +52,51 @@ async def test_a_check_plans_a_cold_statement_under_its_own_limit() -> None:
 
     await p._kh_query(STATEMENT, timeout=2.0)
 
-    assert [call.get("timeout") for call in client.calls] == [2.0]
+    planning, read = [call.get("timeout") for call in client.calls]
+    assert planning == 2.0
+    assert 0 < read < 2.0  # what the planning left of the limit: the two together stay within it
+
+
+@pytest.mark.asyncio
+async def test_a_check_whose_limit_went_on_the_planning_sends_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+
+    class Client(HeldClient):
+        async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+            now[0] += 2.5  # the planning takes longer than the limit
+            return await super().execute_query(query, parameters, txn_id, **kw)
+
+    client = Client()
+    client.release.set()
+    p = provider(client)
+    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    with pytest.raises(KnowledgeHubListingBusy) as busy:
+        await p._kh_query(STATEMENT, timeout=2.0)
+    assert busy.value.timed_out
+    assert ["EXPLAIN" in call["query"] for call in client.calls] == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_check_is_answered_at_its_limit_whatever_its_client_call_is_waiting_for() -> None:
+    # The client gives its limit to the server only: a wait for a pooled connection or a retry can outlast it.
+    client = HeldClient()
+    p = provider(client)
+
+    with pytest.raises(KnowledgeHubListingBusy) as busy:  # held while it plans
+        await settle(p._kh_query(STATEMENT, timeout=0.05))
+    assert busy.value.timed_out
+    [planning] = p._kh_plans()[0].values()
+    assert not planning.done()  # the planning goes on for the next check
+
+    client.release.set()
+    await settle(planning)
+    client.release.clear()
+    with pytest.raises(KnowledgeHubListingBusy) as busy:  # held while it reads
+        await settle(p._kh_query(STATEMENT, timeout=0.05))
+    assert busy.value.timed_out
+    assert ["EXPLAIN" in call["query"] for call in client.calls] == [True, False]
+    assert client.cancelled == 1  # the read nobody waits for any more
 
 
 @pytest.mark.asyncio
@@ -68,7 +118,7 @@ async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(
     assert client.calls[0]["timeout"] == Neo4jProvider._KH_QUERY_TIMEOUT_S
     await p._kh_query(STATEMENT, timeout=2.0)
     assert client.calls[-1]["timeout"] == 2.0
-    assert len(client.calls) == 2
+    assert len(client.calls) == 3  # one planning, two reads
 
 
 @pytest.mark.asyncio
@@ -91,4 +141,4 @@ async def test_a_listing_without_a_limit_keeps_the_planner_defaults() -> None:
     await p._kh_query(STATEMENT)
     await p._kh_query(STATEMENT)
 
-    assert [call["timeout"] for call in client.calls] == [Neo4jProvider._KH_QUERY_TIMEOUT_S] * 2
+    assert [call["timeout"] for call in client.calls] == [Neo4jProvider._KH_QUERY_TIMEOUT_S] * 3

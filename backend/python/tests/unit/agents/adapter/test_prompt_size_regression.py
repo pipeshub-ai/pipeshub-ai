@@ -113,7 +113,9 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_service_tools": 14_600,
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
-    "service_only":          8_750,
+    # 8,732 on main. The "Today (UTC): <date>" line a request that gives no time
+    # gets, as these fixtures do, adds 25 chars: 8,757.
+    "service_only":          8_800,
     "lazy_with_pinned":     16_000,
     "kb_with_full_record":  15_100,
     # Code knowledge graph fixtures: these carry the gated "Navigating Code"
@@ -168,7 +170,8 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "composed_agents":      12_050,
     "service_only":          6_150,
     "lazy_with_pinned":     13_100,
-    "kb_with_full_record":  12_250,
+    # 12,276 with the search-again rule and the citation link rule.
+    "kb_with_full_record":  12_400,
     # Both measured 11,894 on main (no worked traces, same gated section) → ~4%;
     # 12,467 with the find_records_by_person routing line → ~3%.
     "lazy_with_bound_codegraph":      12_850,

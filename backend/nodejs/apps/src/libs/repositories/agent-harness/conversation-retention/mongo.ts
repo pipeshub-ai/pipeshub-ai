@@ -1,4 +1,5 @@
-import { asMongoSession } from '../durable-transaction/mongo';
+import { asMongoTx } from '../durable-transaction/mongo';
+import { getConversationRepository } from '../../conversation';
 import type { Tx } from '../../uow';
 import { ClientSession, Types } from 'mongoose';
 import { principalRefFor } from '../../../../modules/agent-harness/domain/run-spec';
@@ -42,21 +43,14 @@ export class HarnessConversationRetention implements ConversationRetention<Tx> {
     before: number,
     txHandle: Tx | ClientSession,
   ): Promise<boolean> {
-    const tx = asMongoSession(txHandle);
-    if (!Types.ObjectId.isValid(sessionId) || !Types.ObjectId.isValid(orgId)) {
-      return false;
-    }
-    const expired = await ChatSession.updateOne(
-      {
-        _id: new Types.ObjectId(sessionId),
-        orgId: new Types.ObjectId(orgId),
-        isDeleted: false,
-        lastActivityAt: { $lt: before },
-      },
-      { $set: { isDeleted: true, erasureRequestedAt: Date.now() } },
-      { session: tx },
+    // Through the repository, as on PostgreSQL: the expiry's change row is written in the same transaction.
+    return getConversationRepository().expireIdleSession(
+      orgId,
+      sessionId,
+      before,
+      Date.now(),
+      asMongoTx(txHandle),
     );
-    return expired.modifiedCount === 1;
   }
 
   async awaitingErasure(

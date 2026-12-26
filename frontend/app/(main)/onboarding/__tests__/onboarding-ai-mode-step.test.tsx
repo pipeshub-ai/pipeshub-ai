@@ -27,7 +27,12 @@ vi.mock('../api', () => ({
 }));
 // The page reads the mode through the real cached hook; only the HTTP read is stubbed.
 const getStatus = vi.hoisted(() => vi.fn());
-vi.mock('@/app/(main)/workspace/ai-models/api', () => ({ AiModeApi: { getStatus } }));
+const getAllModels = vi.hoisted(() => vi.fn());
+vi.mock('@/app/(main)/workspace/ai-models/api', async (original) => ({
+  AI_MODEL_KEYS: (await original<typeof import('@/app/(main)/workspace/ai-models/api')>()).AI_MODEL_KEYS,
+  AiModeApi: { getStatus },
+  AIModelsApi: { getAllModels },
+}));
 
 vi.mock('../components', () => ({
   OnboardingHeader: () => null,
@@ -51,6 +56,7 @@ beforeEach(() => {
   replace.mockReset();
   push.mockReset();
   getStatus.mockReset();
+  getAllModels.mockReset().mockResolvedValue({ status: 'success', models: {} });
   clearSessionCache();
   search = 'step=ai-mode';
   useAuthStore.setState({ isHydrated: true, isAuthenticated: true });
@@ -127,5 +133,27 @@ describe('OnboardingPage AI mode step', () => {
     // A model saved in an earlier step refreshes the model-config reads, this one included.
     await act(async () => revalidateSwrNamespace(SWR_NS.aiModelConfig));
     await waitFor(() => expect(screen.getByTestId('step-tabs').textContent).toBe('ai-model,embedding-model,ai-mode,storage'));
+  });
+});
+
+describe('OnboardingPage reloaded on the storage step', () => {
+  beforeEach(() => {
+    search = 'step=storage';
+    getStatus.mockResolvedValue(offers(false));
+  });
+
+  it('counts the saved models, so the setup can be finished', async () => {
+    getAllModels.mockResolvedValue({ status: 'success', models: { llm: [{ modelKey: 'k1', provider: 'openAI' }] } });
+    render(<Theme><OnboardingPage /></Theme>);
+
+    await waitFor(() => expect(useOnboardingStore.getState().completedStepIds).toEqual(['ai-model']));
+  });
+
+  it('without a saved AI model the step stays open', async () => {
+    render(<Theme><OnboardingPage /></Theme>);
+
+    await waitFor(() => expect(getAllModels).toHaveBeenCalled());
+    expect(await screen.findByTestId('step-tabs')).toBeTruthy();
+    expect(useOnboardingStore.getState().completedStepIds).toEqual([]);
   });
 });

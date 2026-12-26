@@ -3,17 +3,26 @@ payloads shaped as Linear's GraphQL API returns them for the sync's queries."""
 
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.sources.linear.connector import cycle_name, linear_calendar_date_ms
-from app.models.entities import DeliveryStatus, Status
+from app.config.constants.arangodb import RecordRelations
+from app.connectors.core.registry.filters import Filter, FilterCollection
+from app.connectors.sources.linear.connector import (
+    ProjectRefreshIncompleteError,
+    cycle_name,
+    linear_calendar_date_ms,
+)
+from app.connectors.sources.linear.cycles import cycle_external_id
+from app.models.entities import DeliveryStatus, RecordType, Status
 from app.models.work_state import StateCategory
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
 from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
     _make_connector,
+    _team_rg,
 )
 
 
@@ -87,6 +96,16 @@ def _issue(**overrides) -> dict:
 
 def _project(**overrides) -> dict:
     return {**PROJECT, **overrides}
+
+
+_PROJECT_REF = {"id": "p-9", "createdAt": "2026-08-01T10:00:00.000Z", "updatedAt": "2026-10-01T10:00:00.000Z",
+                "trashed": None}
+
+
+def _created_after(iso: str) -> FilterCollection:
+    return FilterCollection(filters=[
+        Filter(key="created", type="datetime", operator="is_after", value={"start": _ms(iso), "end": None}),
+    ])
 
 
 class TestIssueWorkStatus:
@@ -164,6 +183,311 @@ class TestIssueWorkStatus:
     def test_a_fractional_estimate_is_kept(self) -> None:
         ticket = _make_connector()._transform_issue_to_ticket_record(_issue(estimate=0.5), "team-1", None)
         assert ticket.story_points == 0.5
+
+    def test_the_cycle_names_its_iteration_record(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(), "team-1", None)
+
+        assert ticket.iteration_ids == [cycle_external_id("cy-14")]
+        assert ticket.to_arango_record()["iterationIds"] == [cycle_external_id("cy-14")]
+
+    def test_an_issue_in_no_cycle_names_no_iteration_record(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(cycle=None), "team-1", None)
+        assert ticket.iteration_ids == []
+
+    def test_the_issue_links_to_its_project(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert [(r.external_record_id, r.record_type, r.relation_type) for r in ticket.related_external_records] == [
+            ("p-9", RecordType.PROJECT, RecordRelations.LINKED_TO),
+        ]
+
+    def test_a_project_the_date_filters_leave_out_gets_no_link(self) -> None:
+        """Issues sync before projects; a link to a project the project sync skips would leave a placeholder
+        PROJECT that no sync fills."""
+        connector = _make_connector()
+        connector.sync_filters = _created_after("2026-09-01T00:00:00.000Z")
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert ticket.related_external_records == []
+
+    def test_a_project_the_date_filters_keep_is_linked(self) -> None:
+        connector = _make_connector()
+        connector.sync_filters = _created_after("2026-07-01T00:00:00.000Z")
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert [r.external_record_id for r in ticket.related_external_records] == ["p-9"]
+
+    def test_a_trashed_project_gets_no_link(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(
+            _issue(project={**_PROJECT_REF, "trashed": True}), "team-1", None)
+        assert ticket.related_external_records == []
+
+    def test_an_issue_in_no_project_links_to_none(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(project=None), "team-1", None)
+        assert ticket.related_external_records == []
+
+    def test_a_project_on_the_modified_after_bound_gets_no_link(self) -> None:
+        """The project listing asks for updatedAt strictly after the bound, so it never stores this project; a
+        link to it would leave a placeholder PROJECT that no sync fills."""
+        connector = _make_connector()
+        connector.sync_filters = _dated("modified", start=_PROJECT_REF["updatedAt"])
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert ticket.related_external_records == []
+
+
+def _dated(key: str, start: str | None = None, end: str | None = None) -> FilterCollection:
+    return FilterCollection(filters=[Filter(
+        key=key, type="datetime", operator="is_between",
+        value={"start": _ms(start) if start else None, "end": _ms(end) if end else None},
+    )])
+
+
+class TestDateBoundsMatchTheListing:
+    def test_a_date_on_a_bound_is_kept_by_the_check_exactly_when_linear_lists_it(self) -> None:
+        """The in-process check decides what an issue may link to; the listing decides what is stored. A date on a
+        bound must get the same answer from both, for every filter and side."""
+        on_bound = "2026-10-01T10:00:00.000Z"
+        stamp = _ms(on_bound)
+        comparators = {"gt": stamp > stamp, "gte": stamp >= stamp, "lt": stamp < stamp, "lte": stamp <= stamp}
+        disagreements = []
+        for key, field in (("modified", "updatedAt"), ("created", "createdAt")):
+            for side in ("start", "end"):
+                connector = _make_connector()
+                connector.sync_filters = _dated(key, **{side: on_bound})
+                listing: dict = {}
+                connector._apply_date_filters_to_linear_filter(listing)
+                [(comparator, sent)] = listing[field].items()
+                assert sent == on_bound
+                kept = connector._dates_in_scope(
+                    stamp if key == "created" else None, stamp if key == "modified" else None)
+                if kept != comparators[comparator]:
+                    disagreements.append((key, side, comparator, kept))
+
+        assert disagreements == []
+
+
+class TestIssueCheckpoint:
+    @pytest.mark.asyncio
+    async def test_a_team_checkpointed_before_issues_named_their_cycle_is_listed_in_full_once(self) -> None:
+        """Placing an issue in its cycle or linking it to its project does not advance its updatedAt, so issues
+        stored under the old checkpoint get neither until a full listing reads them again."""
+        connector = _make_connector()
+        connector.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1_700_000_000_000}
+        connector._team_has_changes = AsyncMock(return_value=True)
+        since: list = []
+
+        async def listing(**kwargs: object) -> AsyncIterator[list]:
+            since.append(kwargs["last_sync_time"])
+            yield []
+
+        connector._fetch_issues_for_team_batch = listing
+
+        full, failed = await connector._sync_issues_for_teams([(_team_rg(), [])])
+        again, _ = await connector._sync_issues_for_teams([(_team_rg(), [])])
+
+        assert (full, failed) == ({"team-1"}, [])
+        assert again == set()
+        assert since[0] is None and since[1] is not None
+
+
+class _StoredProjects:
+    """The records of one connector as the processor holds them, written and removed through it."""
+
+    def __init__(self, connector, *, listed: set[str], write_failures: int = 0) -> None:
+        self.records: dict[str, MagicMock] = {"p-9": MagicMock(
+            id="node-p-9", record_type=RecordType.PROJECT, external_record_id="p-9", is_placeholder=True)}
+        self._write_failures = write_failures
+        processor = connector.data_entities_processor
+        processor.get_placeholder_records = AsyncMock(
+            side_effect=lambda _cid: [r for r in self.records.values() if r.is_placeholder])
+        processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: self.records.get(external_record_id))
+        processor.on_new_records = AsyncMock(side_effect=self._write)
+        connector._reconciler.run_projects = AsyncMock(return_value=(0, {pid: {"id": pid} for pid in listed}, {}))
+        connector._remover.remove_record = AsyncMock(
+            side_effect=lambda record: self.records.pop(record.external_record_id))
+        connector._project_to_records = AsyncMock(side_effect=lambda project_id, _scope: [(MagicMock(
+            external_record_id=project_id, is_placeholder=False, source_created_at=_ms("2026-08-01T10:00:00.000Z"),
+            source_updated_at=_ms("2026-10-01T10:00:00.000Z")), [])])
+
+    async def _write(self, records: list) -> None:
+        if self._write_failures:
+            self._write_failures -= 1
+            raise RuntimeError("write failed")
+        for record, _ in records:
+            self.records[record.external_record_id] = record
+
+
+class TestProjectStubs:
+    """An issue links to its project before the project sync stores it. Whatever happens to the project sync,
+    the next sync leaves no PROJECT placeholder behind: it stores the project or removes the placeholder."""
+
+    @pytest.mark.asyncio
+    async def test_a_listed_project_left_as_a_placeholder_is_stored(self) -> None:
+        connector = _make_connector()
+        world = _StoredProjects(connector, listed={"p-9"})
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert world.records["p-9"].is_placeholder is False
+        connector._remover.remove_record.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_placeholder_for_a_project_linear_no_longer_lists_is_removed(self) -> None:
+        connector = _make_connector()
+        world = _StoredProjects(connector, listed=set())
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert "p-9" not in world.records
+
+    @pytest.mark.asyncio
+    async def test_a_placeholder_for_a_project_the_date_filters_now_leave_out_is_removed(self) -> None:
+        connector = _make_connector()
+        connector.sync_filters = _created_after("2026-09-01T00:00:00.000Z")
+        world = _StoredProjects(connector, listed={"p-9"})
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert "p-9" not in world.records
+
+    @pytest.mark.asyncio
+    async def test_a_project_whose_write_failed_keeps_its_placeholder_until_a_later_sync_stores_it(self) -> None:
+        connector = _make_connector()
+        world = _StoredProjects(connector, listed={"p-9"}, write_failures=1)
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+        kept = world.records["p-9"].is_placeholder
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert kept is True
+        assert world.records["p-9"].is_placeholder is False
+        connector._remover.remove_record.assert_not_awaited()
+
+
+def _projects_world(connector, *, listed: set[str], fail_writes: int = 0) -> list[str]:
+    """A stored project whose stamp matches what Linear lists, so only the pending mark makes the sync re-read it.
+    Returns the ids of the projects written."""
+    written: list[str] = []
+    stored = MagicMock(external_record_id="p-1", external_revision_id="rev:s:g", is_placeholder=False)
+    connector._reconciler.run_projects = AsyncMock(return_value=(0, {pid: {"id": pid} for pid in listed}, {"p-1": stored}))
+    connector._project_children_stamp = lambda _project: "s"
+    connector._project_grants_stamp = lambda _project, _teams: "g"
+    connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[])
+    connector._project_to_records = AsyncMock(side_effect=lambda project_id, _scope: [
+        (MagicMock(external_record_id=project_id, source_created_at=None, source_updated_at=None), [])])
+    failures = [fail_writes]
+
+    async def write(records: list) -> None:
+        if failures[0]:
+            failures[0] -= 1
+            raise RuntimeError("the second slice failed after the project committed")
+        written.extend(r.external_record_id for r, _ in records)
+
+    connector.data_entities_processor.on_new_records = AsyncMock(side_effect=write)
+    return written
+
+
+def _next_sync(connector) -> None:
+    connector._pending_projects = None
+    connector._refreshed_project_ids = set()
+
+
+class TestPartlyWrittenProjects:
+    """The processor commits a project with its revision stamp before its links, documents and files. A write that
+    fails part way must leave the project to be read again, though its stamp says it is current."""
+
+    @pytest.mark.asyncio
+    async def test_a_project_whose_write_failed_part_way_is_read_again_until_it_is_written_whole(self) -> None:
+        connector = _make_connector()
+        written = _projects_world(connector, listed={"p-1"}, fail_writes=1)
+
+        with pytest.raises(ProjectRefreshIncompleteError):
+            await connector._refresh_projects(["p-1"], {"team-1"})
+        _next_sync(connector)
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+        _next_sync(connector)
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert written == ["p-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_pending_project_linear_no_longer_lists_is_forgotten(self) -> None:
+        connector = _make_connector()
+        connector.projects_sync_point.store["projects-pending-write"] = {"ids": ["p-1", "p-gone"]}
+        written = _projects_world(connector, listed={"p-1"})
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert written == ["p-1"]
+        assert connector.projects_sync_point.store["projects-pending-write"] == {"ids": []}
+
+
+class TestOneFailingProjectStopsNoOther:
+    """A pending project is retried on every sync. If its write keeps failing, the projects after it in the refresh must
+    still be stored: one may be losing a team's grants, and only this refresh removes them."""
+
+    @staticmethod
+    def _world(connector) -> list[str]:
+        written: list[str] = []
+        current = MagicMock(external_record_id="p-1", external_revision_id="rev:s:g", is_placeholder=False)
+        regranted = MagicMock(external_record_id="p-2", external_revision_id="rev:s:old-grants", is_placeholder=False)
+        connector.projects_sync_point.store["projects-pending-write"] = {"ids": ["p-1"]}
+        connector._reconciler.run_projects = AsyncMock(
+            return_value=(0, {"p-1": {"id": "p-1"}, "p-2": {"id": "p-2"}}, {"p-1": current, "p-2": regranted}))
+        connector._project_children_stamp = lambda _project: "s"
+        connector._project_grants_stamp = lambda _project, _teams: "g"
+        connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[])
+        connector._project_to_records = AsyncMock(side_effect=lambda project_id, _scope: [
+            (MagicMock(external_record_id=project_id, source_created_at=None, source_updated_at=None), [])])
+
+        async def write(records: list) -> None:
+            if records[0][0].external_record_id == "p-1":
+                raise RuntimeError("the second slice fails on every sync")
+            written.extend(r.external_record_id for r, _ in records)
+
+        connector.data_entities_processor.on_new_records = AsyncMock(side_effect=write)
+        return written
+
+    @pytest.mark.asyncio
+    async def test_a_project_that_keeps_failing_does_not_hold_back_a_later_projects_grants(self) -> None:
+        connector = _make_connector()
+        written = self._world(connector)
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+        _next_sync(connector)
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert written == ["p-2", "p-2"]          # stored on both syncs, though p-1 failed before it each time
+        assert connector.projects_sync_point.store["projects-pending-write"] == {"ids": ["p-1"]}
+
+    @pytest.mark.asyncio
+    async def test_the_projects_left_unrefreshed_are_reported(self) -> None:
+        connector = _make_connector()
+        self._world(connector)
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        connector.notify.assert_awaited_once()
+        assert "1 Linear project(s)" in connector.notify.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_stub_whose_store_failed_keeps_its_placeholder_while_the_others_are_refreshed(self) -> None:
+        connector = _make_connector()
+        written = self._world(connector)
+        stub = MagicMock(record_type=RecordType.PROJECT, external_record_id="p-1", is_placeholder=True)
+        connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stub)
+        connector._remover.remove_record = AsyncMock()
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert "p-2" in written
+        connector._remover.remove_record.assert_not_awaited()
 
 
 class TestProjectWorkStatus:
@@ -264,7 +588,7 @@ class TestQueriesAskForTheFields:
     def test_issue_fragments(self, fragment) -> None:
         text = " ".join(LinearGraphQLOperations.FRAGMENTS[fragment].split())
         for field in ("estimate", "dueDate", "completedAt", "canceledAt", "cycle { id name number }",
-                      "projectMilestone { id name }", "labels("):
+                      "projectMilestone { id name }", "project { id createdAt updatedAt trashed }", "labels("):
             assert field in text, field
 
 

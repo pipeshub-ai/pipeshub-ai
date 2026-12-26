@@ -136,7 +136,7 @@ function QueueRow({ item, text, paired, rowTags, boxHasText, onEdit, onRemove, o
           <Text size="1" color="red" role="alert" style={{ flex: '1 1 12rem', minWidth: 0 }}>
             {item.failed}
           </Text>
-          <Button size="1" variant="soft" onClick={onRetry}>
+          <Button size="1" variant="soft" color="gray" onClick={onRetry}>
             {t('chat.queue.retry')}
           </Button>
         </Flex>

@@ -246,3 +246,55 @@ def test_all_role_without_a_delay_says_nothing(tmp_path: pathlib.Path) -> None:
     delay, log = _spawn_parsing_delay(tmp_path, None, None)
     assert delay == "0"
     assert "is ignored" not in log
+
+
+def _preload_seen(tmp_path: pathlib.Path, env: dict[str, str]) -> list[str]:
+    """The ``DOCLING_PRELOAD_MODELS`` value each started Python module saw (``-`` when unset)."""
+    app = tmp_path / "app"
+    (app / "python").mkdir(parents=True)
+    (app / "backend").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    stub = bin_dir / "python"
+    stub.write_text(
+        f'#!/bin/bash\ncase "$*" in *app.capacity*) exit 0 ;; esac\n'
+        f'echo "$* preload=${{DOCLING_PRELOAD_MODELS:--}}" >> {calls}\nexec sleep 60\n'
+    )
+    stub.chmod(0o755)
+    node = bin_dir / "node"
+    node.write_text(f'#!/bin/bash\necho "node $* preload=${{DOCLING_PRELOAD_MODELS:--}}" >> {calls}\nexec sleep 60\n')
+    node.chmod(0o755)
+    curl = bin_dir / "curl"
+    curl.write_text("#!/bin/bash\nexit 0\n")
+    curl.chmod(0o755)
+    script = tmp_path / "process_monitor.sh"
+    script.write_text(SCRIPT.read_text().replace("/app/", f"{app}/"))
+    proc = subprocess.Popen(
+        ["bash", str(script)],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "CHECK_INTERVAL": "1", "STARTUP_POLL_SECONDS": "1", **env},
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    time.sleep(4)
+    if proc.poll() is None:
+        proc.terminate()
+    proc.communicate(timeout=20)
+    return [line for line in calls.read_text().splitlines() if "app.docling_main" in line] if calls.exists() else []
+
+
+def test_the_parsing_role_preloads_docling_models(tmp_path: pathlib.Path) -> None:
+    seen = _preload_seen(tmp_path, {"PIPESHUB_ROLE": "parsing"})
+    assert seen and all(line.endswith("preload=true") for line in seen), seen
+
+
+def test_an_explicit_false_is_kept_in_the_parsing_role(tmp_path: pathlib.Path) -> None:
+    seen = _preload_seen(tmp_path, {"PIPESHUB_ROLE": "parsing", "DOCLING_PRELOAD_MODELS": "false"})
+    assert seen and all(line.endswith("preload=false") for line in seen), seen
+
+
+def test_the_full_application_leaves_the_preload_off() -> None:
+    text = SCRIPT.read_text()
+    assert text.count("DOCLING_PRELOAD_MODELS") == 2
+    assert 'export LOCAL_DOCLING_RECYCLED="${LOCAL_DOCLING_RECYCLED:-true}"' in text  # the comment-free export line and its default, nowhere else
+    role = text[text.index("run_parsing_role() {"):text.index("case \"$PIPESHUB_ROLE\" in")]
+    assert 'export DOCLING_PRELOAD_MODELS="${DOCLING_PRELOAD_MODELS:-true}"' in role

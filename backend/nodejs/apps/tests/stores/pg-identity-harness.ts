@@ -142,7 +142,7 @@ export const USER_SPEC: Spec = {
     'getLive', 'getForEdit', 'getEmail', 'getAny', 'getAuthSnapshot', 'getRoleSnapshot', 'getLiveFields', 'getByIdOrEmail', 'getOldestId', 'getLiveByEmail',
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
     'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
-    'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
+    'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'releaseRemovedAddress', 'setDisabledByEmailDomain',
     'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
@@ -159,6 +159,7 @@ export const ACTIVITY_SPEC: Spec = {
   latestSessionEnding: { org: 1 },
   latestPasswordChange: { org: 1 },
   listSessionEndingPage: { org: 0 },
+  lastActive: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),

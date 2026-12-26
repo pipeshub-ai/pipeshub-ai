@@ -1,7 +1,10 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
-import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
+import {
+  getOAuthTokenRepository,
+  OWNER_REMOVED,
+} from '../../../libs/repositories/oauth-token';
 import {
   getProjectRepository,
   type ProjectDto,
@@ -65,7 +68,7 @@ export async function revokeUserAccess(
   // Through the repository, not OAuthTokenService: that service is registered only once the OAuth provider is up,
   // and a removal must not go through without this.
   const tokens = getOAuthTokenRepository();
-  await tokens.revokeAllForUser(userId);
+  await tokens.revokeAllForUser(userId, OWNER_REMOVED);
   await tokens.revokeAgentRegistrationsForUser(userId);
   await tokens.deleteUnusedCodesForUser(userId);
 
@@ -117,12 +120,16 @@ export async function handOverUserApps(
   if (heirUserId) await apps.transferCreatedBy(orgId, userId, heirUserId);
 }
 
-/** The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. */
+/**
+ * The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. No transfer
+ * starts once `signal` has aborted.
+ */
 export async function transferProjects(
   orgId: string,
   userId: string,
   heirUserId: string,
   onlyIds?: string[],
+  signal?: AbortSignal,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
   return getProjectRepository().transferOwner(
@@ -130,6 +137,7 @@ export async function transferProjects(
     userId,
     heirUserId,
     onlyIds,
+    signal,
   );
 }
 
@@ -162,17 +170,27 @@ export const isSharedProject = (
 /**
  * A delete with `deleteData`, at the purge: the shared projects the person still owns go to the heir, the private
  * ones are deleted (their chats with them; the project purge takes them after its grace window). Returns the counts.
+ * Once `signal` aborts no further project write starts.
  */
 export async function settleProjectsForDataDelete(
   orgId: string,
   userId: string,
   heirUserId: string,
+  signal?: AbortSignal,
 ): Promise<{ transferred: number; deleted: number }> {
   const owned = await ownedProjects(orgId, userId);
   const shared = owned.filter(isSharedProject).map((p) => p._id);
-  const transferred = await transferProjects(orgId, userId, heirUserId, shared);
+  signal?.throwIfAborted();
+  const transferred = await transferProjects(
+    orgId,
+    userId,
+    heirUserId,
+    shared,
+    signal,
+  );
   let deleted = 0;
   for (const p of owned.filter((x) => !isSharedProject(x))) {
+    signal?.throwIfAborted();
     if (await ProjectService.markDeletedFor(orgId, p._id, userId)) deleted += 1;
   }
   return { transferred: transferred.length, deleted };
@@ -239,6 +257,33 @@ export async function giveBackProjects(
     userId,
     ids,
   );
+}
+
+/**
+ * A removal that failed after the projects had moved: while the account is still there they are its own again. Kept by
+ * the heir, a second try would find nothing to hand over, and a later restore nothing to give back. Never throws: the
+ * caller is answering the failure that came first.
+ */
+export async function undoHandOver(
+  orgId: string,
+  userId: string,
+  handOver: Awaited<ReturnType<typeof deactivateUser>>,
+): Promise<void> {
+  const { heirUserId, ...moved } = handOver;
+  if (!heirUserId || moved.handedOverProjects.length === 0) return;
+  try {
+    const user = await getUserRepository().getAny(orgId, userId);
+    if (!user || user.isDeleted) return;
+    await giveBackProjects(orgId, userId, { ...moved, heirUserId });
+  } catch (error) {
+    Logger.getInstance().error('Projects of a failed removal not given back', {
+      orgId,
+      userId,
+      heirUserId,
+      projectIds: moved.handedOverProjects,
+      error,
+    });
+  }
 }
 
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */

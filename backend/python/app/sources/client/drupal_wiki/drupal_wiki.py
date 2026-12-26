@@ -11,6 +11,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import error_text
 from app.utils.url_fetcher import vetted_addresses
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -300,7 +301,7 @@ class DrupalWikiClient(IClient):
 
             return cls(DrupalWikiRESTClientViaToken(base_url, api_token, resilience=resilience))
         except Exception as e:
-            logger.error(f"Failed to build Drupal Wiki client from services: {e}")
+            logger.error(f"Failed to build Drupal Wiki client from services: {error_text(e)}")
             raise
 
     @classmethod
@@ -352,7 +353,7 @@ class DrupalWikiClient(IClient):
             logger.info("Created Drupal Wiki client from toolset config (auth type: API_TOKEN)")
             return cls(client)
         except Exception as e:
-            logger.error(f"Failed to build Drupal Wiki client from toolset: {e}")
+            logger.error(f"Failed to build Drupal Wiki client from toolset: {error_text(e)}")
             raise ValueError(f"Failed to create Drupal Wiki client: {e}") from e
 
     @staticmethod
@@ -364,7 +365,7 @@ class DrupalWikiClient(IClient):
         try:
             config = await config_service.get_config(f"/services/connectors/{connector_instance_id}/config")
         except Exception as e:
-            logger.error(f"Failed to get Drupal Wiki connector config: {e}")
+            logger.error(f"Failed to get Drupal Wiki connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get Drupal Wiki connector configuration for instance {connector_instance_id}"
             ) from e

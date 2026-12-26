@@ -7,8 +7,10 @@
 import { expect } from 'chai';
 import express from 'express';
 import { Container } from 'inversify';
+import { spawnSync } from 'node:child_process';
 import { AddressInfo } from 'node:net';
 import { Server } from 'node:http';
+import { join } from 'node:path';
 import sinon from 'sinon';
 import { InMemoryCodingEnginePreferences } from '../../../src/modules/agent-harness/adapters/in-memory-coding-engine-preferences';
 import { CodingEngineService } from '../../../src/modules/agent-harness/application/coding-engine-service';
@@ -344,6 +346,32 @@ describe('ENGINE-SETUP: the operator readiness route and its CLI', () => {
       fresh: true,
     });
     expect(parseArgs(['--org', 'org_1-a'])?.orgId).to.equal('org_1-a');
+  });
+
+  it('ESR-8: run as a command, its log goes to stderr: stdout is only the answer', function () {
+    this.timeout(110_000);
+    const app = join(__dirname, '..', '..', '..');
+    // No store answers here: the command logs that, prints no answer and exits 3.
+    const run = spawnSync(
+      process.execPath,
+      ['-r', 'ts-node/register', 'src/scripts/engine-readiness.ts', '--json'],
+      {
+        cwd: app,
+        encoding: 'utf8',
+        timeout: 100_000,
+        env: {
+          PATH: process.env.PATH,
+          TS_NODE_TRANSPILE_ONLY: 'true',
+          TS_NODE_PROJECT: join(app, 'tsconfig.json'),
+          SECRET_KEY: 'c4f1a97be2d8356071fe',
+          REDIS_HOST: '127.0.0.1',
+          REDIS_PORT: '1',
+        },
+      },
+    );
+    expect(run.status, run.stderr).to.equal(3);
+    expect(run.stderr).to.contain('Connecting to key-value store');
+    expect(run.stdout).to.equal('');
   });
 
   it('ESR-5: asks fresh by default, on loopback unless the listener has its own address', () => {

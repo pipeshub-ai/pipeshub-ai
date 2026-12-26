@@ -25,6 +25,12 @@ export interface ScheduledTurnMark {
   title: string;
   /** An ask in the turn waits for the person until then (D4). */
   deadlineAt: number;
+  /**
+   * The runner asked the agent authority, as the schedule's owner, whether this firing's agent may run (and, when
+   * pinned, whether the pin is the latest). The chat route then does not ask again: a second answer, after the
+   * firer's lease and pin decisions, could refuse or allow a firing the runner already decided.
+   */
+  agentChecked?: true;
 }
 
 export interface ClassicTurnRequest {
@@ -141,6 +147,10 @@ export function classicTurnBody(
       ? { reasoningEffort: model.reasoningEffort }
       : {}),
     ...(input.tools !== undefined ? { tools: [...input.tools] } : {}),
+    // A schedule saved with Actions off keeps its toolsets and MCP servers out of every firing.
+    ...(input.agentCapabilities?.actions === false
+      ? { agentCapabilities: { actions: false } }
+      : {}),
   };
 }
 
@@ -247,8 +257,9 @@ export class ClassicScheduleRunner implements ScheduleRunner {
   readonly kind = 'classic' as const;
 
   /**
-   * `agents`: the agent authority, asked for the version a classic turn would run. Classic chat runs an agent's
-   * latest published version only, so a schedule pinned to another (OWD-14) is refused rather than run on it.
+   * `agents`: the agent authority, asked before every agent firing whether its owner may still run the agent, and for
+   * the version a classic turn would run. Classic chat runs an agent's latest published version only, so a schedule
+   * pinned to another (OWD-14) is refused rather than run on it.
    */
   constructor(
     private readonly turns: ClassicTurns,
@@ -263,15 +274,14 @@ export class ClassicScheduleRunner implements ScheduleRunner {
    * what lets one start through. A start that finds that conversation, before or because its create was refused,
    * answers it, and the watch reads whether it is still running or ended.
    */
-  /** Why a pinned agent version cannot run here; null when it can (unpinned, or the pin is the latest). */
-  private async pinRefusal(
+  /**
+   * Why the firing's agent cannot run here; null when it can (the owner may run it, and it is unpinned or the pin is
+   * the latest). Asked once per start, before the turn, so the firer settles a refusal through its own lease.
+   */
+  private async agentRefusal(
     request: ScheduleRunRequest,
   ): Promise<string | null> {
-    if (
-      request.agentKey === undefined ||
-      request.agentVersion === undefined ||
-      this.agents === undefined
-    ) {
+    if (request.agentKey === undefined || this.agents === undefined) {
       return null;
     }
     const latest = await this.agents.authorizeRun({
@@ -281,6 +291,7 @@ export class ClassicScheduleRunner implements ScheduleRunner {
       authorization: request.authorization,
     });
     if (latest === null) return 'agent_forbidden';
+    if (request.agentVersion === undefined) return null;
     return latest.definitionVersion === request.agentVersion
       ? null
       : 'agent_version_not_latest';
@@ -304,8 +315,8 @@ export class ClassicScheduleRunner implements ScheduleRunner {
     ) {
       return started();
     }
-    const pin = await this.pinRefusal(request);
-    if (pin !== null) return { kind: 'refused', reason: pin };
+    const refusal = await this.agentRefusal(request);
+    if (refusal !== null) return { kind: 'refused', reason: refusal };
     const turn = await this.turns.start({
       authorization: request.authorization,
       ...(request.agentKey !== undefined ? { agentKey: request.agentKey } : {}),
@@ -316,6 +327,9 @@ export class ClassicScheduleRunner implements ScheduleRunner {
         conversationId,
         title: request.scheduleName,
         deadlineAt: request.deadlineAt,
+        ...(request.agentKey !== undefined && this.agents !== undefined
+          ? { agentChecked: true as const }
+          : {}),
       },
       ...(request.ended !== undefined ? { ended: request.ended } : {}),
     });

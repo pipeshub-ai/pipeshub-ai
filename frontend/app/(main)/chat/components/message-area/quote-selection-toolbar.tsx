@@ -95,7 +95,9 @@ export function QuoteSelectionLayer({ enabled, canQuote, children }: QuoteSelect
       hide();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') hide();
+      if (event.key !== 'Escape') return;
+      if (toolbarRef.current) event.preventDefault();
+      hide();
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === 'Escape') return;

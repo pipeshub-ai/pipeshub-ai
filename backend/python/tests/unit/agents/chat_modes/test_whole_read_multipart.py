@@ -3,6 +3,7 @@ in the first call, not dropped for the fetch hint: the fetch already counted the
 
 from __future__ import annotations
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -52,3 +53,11 @@ async def test_a_text_read_is_placed_as_before() -> None:
     context, goal = await _read("Section 1\nThe whole document.")
     assert "The whole document." in goal.attachment_text and context.attachment_image_blocks == []
     assert goal.constraints == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["index_not_ready"])
+async def test_a_record_not_ready_to_read_leaves_the_hint_not_a_read(status: str) -> None:
+    """Its typed answer names the record, not its text: placed as a read, the model would think the file was read."""
+    _, goal = await _read(json.dumps({"status": status, "records": [{"recordId": "rec-a"}], "message": "m"}))
+    assert goal.attachment_text == WHOLE_DOCUMENT_HINT and WHOLE_READ_NOTE not in goal.attachment_text

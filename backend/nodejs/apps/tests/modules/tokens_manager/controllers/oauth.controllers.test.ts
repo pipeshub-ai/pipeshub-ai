@@ -74,6 +74,32 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
     })
   })
 
+  describe('replaceUnreadable on an OAuth app save', () => {
+    for (const [name, make, params] of [
+      ['create', createOAuthConfig, { connectorType: 'jira' }],
+      ['update', updateOAuthConfig, { connectorType: 'jira', configId: 'c1' }],
+    ] as const) {
+      it(`${name} forwards the flag to the connector service, and only the boolean true`, async () => {
+        sinon.stub(connectorControllers, 'isUserAdmin').resolves(true)
+        const command = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: {} })
+        sinon.stub(connectorUtils, 'handleConnectorResponse')
+        const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+        for (const flag of [true, 'true']) {
+          const req: any = {
+            user: { userId: 'user-1' },
+            params,
+            query: {},
+            headers: {},
+            body: { oauthInstanceName: 'App', config: { clientSecret: 's' }, replaceUnreadable: flag },
+          }
+          await make(mockAppConfig)(req, res, sinon.stub() as never)
+        }
+        expect(command.firstCall.args[3]).to.deep.include({ replaceUnreadable: true })
+        expect(command.secondCall.args[3]).to.not.have.property('replaceUnreadable')
+      })
+    }
+  })
+
   describe('createOAuthConfig', () => {
     it('should call next with error when connectorType is missing', async () => {
       const handler = createOAuthConfig(mockAppConfig)

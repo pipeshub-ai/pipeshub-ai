@@ -25,6 +25,7 @@ import aiohttp
 
 from app.agent_loop_lib.tools.base import ParameterType, ToolParameter
 from app.agents.actions.util.blob_staging import DEFAULT_MAX_STAGE_BYTES
+from app.modules.retrieval.selection_scope import connection_sources_of
 from app.services.artifact_registry.models import Actor, artifact_owner
 from app.services.record_content import (
     AttachmentFailure,
@@ -37,6 +38,7 @@ from app.services.record_content import (
     ResolvedRecordContent,
 )
 from app.utils.error_class import is_stamped, log_failure
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.record_access import knowledge_user_id_of
 
 logger = logging.getLogger(__name__)
@@ -223,6 +225,7 @@ async def resolve_attachments(
         graph_provider=graph_provider,
         config_service=config_service,
         artifact_registry=artifact_registry,
+        connection_sources=connection_sources_of(state.get("filters")),
     )
 
     per_ref_max = max_single_bytes or max_total_bytes
@@ -258,7 +261,7 @@ async def resolve_attachments(
                 logger.exception("Unexpected error resolving attachment ref=%r", ref)
                 return AttachmentFailure(ref=ref, error=f"Unexpected error: {exc}", error_type=type(exc).__name__)
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as session:
         results = await asyncio.gather(
             *(_resolve_one(r, session) for r in unique_refs),
             return_exceptions=False,

@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
+
 AI_MODELS = "/services/aiModels"
 PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
 
@@ -71,7 +73,16 @@ class ModeConfig:
             listener(key)
         return True
 
-    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
-        # edition.save_config_record replaces a record through update_config in a build whose store refuses a
-        # set_config overwrite; it goes through set_config here, so a test that refuses set_config refuses it too.
-        return await self.set_config(key, mutate(self.values.get(key)), **kwargs)
+    async def update_config(self, key: str, mutate: Any, *, default: Any = None, **kwargs: Any) -> bool:  # noqa: ANN401
+        # edition.save_config_record replaces a record through update_config; it goes through set_config here, with the
+        # caller's options, so a test that refuses or watches set_config sees the save too.
+        from app.config.configuration_service import NO_CHANGE
+
+        current = self.values.get(key)
+        changed = mutate(default if current is None else current)
+        return True if changed is NO_CHANGE else await self.set_config(key, changed, **kwargs)
+
+
+bridge_cas_class(ModeConfig)
+
+

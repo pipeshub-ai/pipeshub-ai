@@ -4,6 +4,7 @@ import { useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import type { RecentError } from '@/lib/support/recent-errors';
 import type { SupportRow } from '../types';
 
@@ -11,7 +12,7 @@ const DETAILS_ID = 'support-sent-details';
 
 const cell: CSSProperties = {
   padding: '8px 12px',
-  fontSize: 13,
+  fontSize: 14,
   textAlign: 'left',
   verticalAlign: 'top',
 };
@@ -42,7 +43,7 @@ export function DetailsTable({
     <Flex direction="column" gap="3">
       <Flex align="start" gap="2">
         <MaterialIcon name="verified_user" size={16} color="var(--accent-11)" style={{ marginTop: 2 }} />
-        <Text as="p" style={{ margin: 0, flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: 'var(--slate-11)' }}>
+        <Text as="p" style={{ margin: 0, flex: 1, minWidth: 0, fontSize: 14, lineHeight: '20px', color: 'var(--slate-11)' }}>
           {summary}
         </Text>
         <button
@@ -58,7 +59,7 @@ export function DetailsTable({
             background: 'transparent',
             cursor: 'pointer',
             font: 'inherit',
-            fontSize: 13,
+            fontSize: 14,
             lineHeight: '20px',
             fontWeight: 600,
             color: 'var(--accent-11)',
@@ -67,7 +68,7 @@ export function DetailsTable({
           {expanded ? t('support.details.hideDetails') : t('support.details.viewDetails')}
         </button>
       </Flex>
-      {expanded && (
+      <Fold open={expanded}>
         <Box
           id={DETAILS_ID}
           style={{
@@ -131,7 +132,7 @@ export function DetailsTable({
             </tbody>
           </table>
         </Box>
-      )}
+      </Fold>
     </Flex>
   );
 }

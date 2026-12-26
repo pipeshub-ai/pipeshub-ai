@@ -181,7 +181,7 @@ class TestSdkClients:
     async def test_minio_names_are_checked_by_the_session_resolver(self) -> None:
         from app.sources.client.minio.minio import MinIORESTClientViaAccessKey
 
-        client = MinIORESTClientViaAccessKey("key", "secret", endpoint_url="https://minio.corp:9000")
+        client = MinIORESTClientViaAccessKey("key", "secret", endpoint_url="https://minio.corp:9000", public_only=False)
         with patch("socket.getaddrinfo", _dns({"minio.corp": "10.1.2.3"})), patch.object(
             client, "get_session",
         ) as get_session:

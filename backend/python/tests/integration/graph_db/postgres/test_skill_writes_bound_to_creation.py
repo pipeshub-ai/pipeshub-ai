@@ -16,6 +16,7 @@ import pytest
 from tests.integration.graph_db.test_skill_writes_bound_to_creation_real_backends import (
     manager_delete_cases,
     race_cases,
+    run_admin_refused,
     run_case,
     run_manager_delete,
     run_stale_binding_delete,
@@ -43,6 +44,11 @@ async def test_a_held_write_leaves_the_skill_created_again_alone(
 ) -> None:
     with org_ctx(org):
         await run_case(pg_provider, org, monkeypatch, case, same_millisecond=same_millisecond, hold_at=hold_at)
+
+
+async def test_an_admin_cannot_write_a_members_skill(pg_provider, org, org_ctx) -> None:
+    with org_ctx(org):
+        await run_admin_refused(pg_provider, org)
 
 
 @manager_delete_cases

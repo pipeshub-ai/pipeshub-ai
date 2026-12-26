@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "Build me the sales report",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",

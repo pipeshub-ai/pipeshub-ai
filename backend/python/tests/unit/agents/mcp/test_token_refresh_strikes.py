@@ -43,7 +43,6 @@ from app.connectors.core.base.token_service import (
     mcp_token_refresh_service as svc_module,
 )
 from app.utils import logging_fields
-from app.utils import request_context as rc
 from app.utils.structured_logging import DefaultLoggingProvider
 from tests.support.refresh_log_fakes import (
     SEEDED_RT,
@@ -133,7 +132,6 @@ class Clock:
 def clock(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Clock:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
-    monkeypatch.setattr(rc, "_service_suffix", "")
     caplog.set_level(logging.DEBUG)
     c = Clock()
     monkeypatch.setattr(token_refresh, "get_epoch_timestamp_in_ms", c)
@@ -496,6 +494,10 @@ class _CredWriteFails(FakeConfigService):
     def __init__(self, data: dict[str, Any], outcome: object) -> None:
         super().__init__(data)
         self.outcome = outcome
+
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        """The write the code under test makes; it answers what this double's ``set_config`` answers."""
+        return await self.set_config(key, mutate(await self.get_config(key, default=None)), **kwargs)
 
     async def set_config(self, key: str, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         if key != CRED:

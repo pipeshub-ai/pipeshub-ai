@@ -99,6 +99,7 @@ GROWING = {
     "upper_case_list_mutated": 'LABELS = ["A"]\n\ndef register(x):\n    LABELS.append(x)\n\ndef f():\n    return f"MATCH (n:{LABELS[0]}) RETURN n"\n',
     "upper_case_rebound": 'LABEL = "A"\n\ndef set_label(x):\n    global LABEL\n    LABEL = x\n\ndef f():\n    return f"MATCH (n:{LABEL}) RETURN n"\n',
     "upper_case_bound_twice": 'LABEL = "A"\nLABEL = input()\n\ndef f():\n    return f"MATCH (n:{LABEL}) RETURN n"\n',
+    "aliased_import_of_an_unknown_constant": 'from nowhere import NO_SUCH_CONSTANT_ANYWHERE as _LABEL\n\ndef f():\n    return f"MATCH (n:{_LABEL}) RETURN n"\n',
     "upper_case_unknown": 'def f():\n    return f"MATCH (n:{SOMETHING_UNDEFINED_ANYWHERE}) RETURN n"\n',
     "template_var_format": 'Q = "MATCH (r) WHERE r.id = \'{}\' RETURN r"\n\ndef f(user_id):\n    return Q.format(user_id)\n',
     "template_var_percent": 'Q2 = "MATCH (r) WHERE r.id = \'%s\' RETURN r"\n\ndef f(user_id):\n    return Q2 % user_id\n',
@@ -107,6 +108,37 @@ GROWING = {
     "pragma_with_an_empty_reason": 'def f(user_id):\n    # vocabulary: closed ()\n    return f"MATCH (r) WHERE r.id = {user_id} RETURN r"\n',
     "augmented": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    depth += extra\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
     "self_defined": 'def f(x):\n    y = y + x\n    return f"MATCH (n:{y}) RETURN n"\n',
+    "an_override_whose_caller_passes_a_value": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n\n'
+        'def g(user_id):\n    return B().f(user_id)\n'),
+    "an_override_taking_the_parameter_in_another_place": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, other, label):\n        return super().f(label)\n\n'
+        'def g(user_id):\n    return B().f("Record", user_id)\n'),
+    "a_function_of_the_same_name_that_no_code_calls": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class Route:\n    def f(self, label):\n        return A().f(label)\n'),
+    "an_override_with_its_own_default": (
+        'class A:\n    def f(self, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label=input()):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_with_its_own_keyword_default": (
+        'class A:\n    def f(self, *, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, *, label=input()):\n        return super().f(label=label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_default_named_in_its_class": (
+        'LABEL = "Record"\n\n'
+        'class A:\n    def f(self, label=LABEL):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    LABEL = input()\n\n    def f(self, label=LABEL):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "only_an_override_hands_it_on": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n'),
+    "an_override_rewriting_the_parameter": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label, extra):\n        label = extra\n        return super().f(label)\n\n'
+        'def g(user_id):\n    return B().f("Record", user_id)\n'),
 }
 
 CLOSED = {
@@ -119,6 +151,7 @@ CLOSED = {
     "unpacking_a_closed_table": 'TABLE = {"a": ("Record", "n.id")}\n\ndef f(kind):\n    label, order = TABLE[kind]\n    return f"MATCH (n:{label}) RETURN n ORDER BY {order}"\n',
     "iterating_a_closed_table": 'TABLE = {"a": ("m", "d")}\n\ndef f():\n    return [f"MATCH (n:{label}) SET n.{field} = 1" for _stage, (label, field) in TABLE.items()]\n',
     "aug_in_a_loop_over_a_closed_set": 'def f():\n    s = ""\n    for label in ("A", "B", "C"):\n        s += ":" + label\n    return f"MATCH (n{s}) RETURN n"\n',
+    "aliased_import_of_a_constant_bound_once": 'from app.services.graph_db.deletion_log import DELETION_LOG_NEO4J_LABEL as _LABEL\n\ndef f():\n    return f"MATCH (n:{_LABEL}) RETURN n"\n',
     "constant_bound_once": 'LABELS = ("A", "B")\n\ndef f(i):\n    return f"MATCH (n:{LABELS[i]}) RETURN n"\n',
     "list_append_of_closed_text": 'def f(flag):\n    parts = []\n    if flag:\n        parts.append("n.a = 1")\n    parts.append("n.b = 2")\n    return f"MATCH (n) WHERE {\' AND \'.join(parts)} RETURN n"\n',
     "template_var_with_closed_values": 'Q = "MATCH (n:{label}) RETURN n"\n\ndef f():\n    return Q.format(label="Record")\n',
@@ -126,6 +159,14 @@ CLOSED = {
     "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
     "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
     "an_explained_pragma": 'def f(label):\n    # vocabulary: closed (a label from the schema, checked by the validator)\n    return f"MATCH (n:{label}) RETURN n"\n',
+    "an_override_with_the_same_default": (
+        'class A:\n    def f(self, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label="Record"):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_hands_its_parameter_on": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f("Record")\n'),
 }
 
 
@@ -154,6 +195,29 @@ def test_get_records_by_status_pages_with_parameters() -> None:
         if fn in query_vocabulary.OPEN_FOR_NQ and query_vocabulary.PAGING.search(before)
     ]
     assert not open_sites, open_sites
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection", ["Records`) DETACH DELETE (n", "nosuchcollection", ""])
+async def test_a_compare_and_set_on_an_unknown_collection_sends_no_statement(collection: str) -> None:
+    """The collection becomes a label in the statement text, so only a collection of the store's own map reaches it."""
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider.client = MagicMock()
+    provider.client.execute_query = AsyncMock(return_value=[])
+    with pytest.raises(ValueError, match="unknown collection"):
+        await provider.get_nodes_to_compare_and_set(collection, ["k"])
+    with pytest.raises(ValueError, match="unknown collection"):
+        await provider.compare_and_set_nodes(collection, "attrRev", [("k", {"x": 1}, 1)])
+    provider.client.execute_query.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_compare_and_set_on_a_known_collection_names_its_label() -> None:
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider.client = MagicMock()
+    provider.client.execute_query = AsyncMock(return_value=[])
+    await provider.get_nodes_to_compare_and_set("records", ["k"])
+    assert "MATCH (n:`Record`" in provider.client.execute_query.await_args.args[0]
 
 
 def test_clamp_hops_has_a_closed_range() -> None:

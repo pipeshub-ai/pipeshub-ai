@@ -56,6 +56,7 @@ const {
   dropQueuedFor,
   editQueued,
   heldSendsOf,
+  keepHeldQuestion,
   keepHeldSends,
   queueOf,
   queueSend,
@@ -172,21 +173,40 @@ describe('the queue', () => {
   });
 });
 
+describe('a question the setup card lets go of', () => {
+  it('waits first in line with its files and sources, even when the queue is full', () => {
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    for (let i = 0; i < MAX_QUEUED_SENDS; i += 1) queueSend(slotId, { query: `q ${i}` });
+
+    const attachments = [{ recordId: 'r-1' }] as never;
+    keepHeldQuestion({ slotId, question: 'held', attachments, mentionIds: ['kb-1'] });
+
+    expect(queueOf(slot(slotId))).toHaveLength(MAX_QUEUED_SENDS + 1);
+    expect(queueOf(slot(slotId))[0]).toMatchObject({ query: 'held', attachments, mentionIds: ['kb-1'] });
+    expect(queueOf(slot(slotId))[0].failed).toBeTruthy();
+    keepHeldSends('conv-1', queueOf(slot(slotId)));
+    expect(heldSendsOf('conv-1')).toHaveLength(MAX_QUEUED_SENDS + 1);
+  });
+});
+
 describe('sending what waits', () => {
   it('sends the next question only once the answer ahead of it has ended, one at a time, in order', () => {
     const slotId = streamingChat();
-    queueSend(slotId, { query: 'first', attachments: [FILE] });
+    queueSend(slotId, { query: 'first', attachments: [FILE], requestExtras: { extraField: ['a'] } });
     queueSend(slotId, { query: 'second' });
     renderHook(() => useSendWhenFree(slotId));
     expect(streamed.calls).toHaveLength(0);
 
     act(() => answerEnds(slotId));
     expect(streamed.calls.map((c) => c.query)).toEqual(['first']);
-    expect(streamed.calls[0].request).toEqual({ query: 'first', attachments: [FILE] });
+    // It goes out with the request fields it was queued with, whatever the chat shown has by then.
+    expect(streamed.calls[0].request).toEqual({ query: 'first', attachments: [FILE], requestExtras: { extraField: ['a'] } });
     expect(queries(slotId)).toEqual(['second']);
 
     act(() => answerEnds(slotId));
     expect(streamed.calls.map((c) => c.query)).toEqual(['first', 'second']);
+    // One queued without them reads them when it goes, as before.
+    expect(streamed.calls[1].request).not.toHaveProperty('requestExtras');
     expect(queueOf(slot(slotId))).toEqual([]);
   });
 

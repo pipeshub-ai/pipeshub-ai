@@ -125,6 +125,10 @@ run shell "installer unit tests" \
   'exists deployment/docker-compose/tests/installer_test.sh' \
   bash deployment/docker-compose/tests/installer_test.sh
 
+run shell "oldest supported Docker Compose reads the compose files" \
+  'exists deployment/docker-compose/tests/compose_floor_test.sh && COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh --available' \
+  env COMPOSE_FLOOR_DOWNLOAD=0 bash deployment/docker-compose/tests/compose_floor_test.sh
+
 run shell "fault soak guard tests" \
   'exists deployment/docker-compose/tests/pg_fault_soak_guard_test.sh' \
   bash deployment/docker-compose/tests/pg_fault_soak_guard_test.sh
@@ -153,9 +157,33 @@ run shell "eks install profile tests" \
   'exists deployment/helm/tests/aws_install_profile_test.sh' \
   bash deployment/helm/tests/aws_install_profile_test.sh
 
+run shell "kind setup keeps data tests" \
+  'exists deployment/helm/tests/kind_setup_data_test.sh' \
+  bash deployment/helm/tests/kind_setup_data_test.sh
+
+run shell "eks deploy safety tests" \
+  'exists deployment/helm/tests/test_eks_deploy_safety.py' \
+  python3 -m unittest discover -s deployment/helm/tests -p test_eks_deploy_safety.py
+
 run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh
+
+run shell "platform template tests" \
+  'exists deployment/platforms/tests/test_platform_templates.py && have python3 && python3 -c "import yaml" || { echo "needs python3 with PyYAML"; false; }' \
+  python3 -B -m unittest discover -s deployment/platforms/tests
+
+run shell "document-store move script tests" \
+  'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
+  bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
+
+run shell "schema upgrade callers stop the app first" \
+  'exists deployment/docker-compose/tests/migrate_callers_test.sh' \
+  bash deployment/docker-compose/tests/migrate_callers_test.sh
+
+run shell "document-store move script tests (bash 3.2, as on macOS)" \
+  '[[ -n "${BASH32:-}" && -x "${BASH32:-}" ]] || { echo "set BASH32 to a bash 3.2 binary to run"; false; }' \
+  env BASH_UNDER_TEST="${BASH32:-}" bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
 
 run shell "native launcher tests" \
   'have node && node -e "const [a,b]=process.versions.node.split(\".\").map(Number); process.exit(a>24||(a===24&&b>=12)?0:1)" || { echo "needs Node 24.12 or later"; false; }' \
@@ -173,8 +201,9 @@ run shell "omnigent helper tests" \
 PY="${PYTHON:-python3}"
 # Standard library only (python3 -I): the guard's own tests, then what is not committed yet. CI runs it over a
 # pull request's commits (.github/workflows/edition-guard.yml).
+# A tree that has its own guard says so in scripts/edition_guard.skip (first line: why); this one is then not applicable.
 run python "edition guard" \
-  'exists scripts/edition_guard.py && have python3' \
+  'exists scripts/edition_guard.py && have python3 && { [[ ! -e scripts/edition_guard.skip ]] || { head -n 1 scripts/edition_guard.skip; false; }; }' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_edition_guard.py' && python3 -I scripts/edition_guard.py --worktree"
 
 # R31-JOURNEY (ADR-TEST-01): every feasible feature x path x shape cell covered or tracked, every named test real;
@@ -182,6 +211,11 @@ run python "edition guard" \
 run python "journey registry coverage" \
   'exists scripts/journey_matrix.py && have python3' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_journey_matrix.py' && python3 -I scripts/journey_matrix.py --check && python3 -I scripts/owner_shape.py --check"
+
+# The security gate's own logic (scripts/security/gate.py): pinned downloads, hash checks, the part verdicts.
+run python "security gate" \
+  'exists scripts/security/gate.py && have python3' \
+  bash -c "python3 -I -m unittest discover -s scripts/security -p 'test_*.py'"
 
 run python "python unit tests" \
   "exists backend/python/tests/unit && have $PY && has_pytest $PY" \
@@ -195,12 +229,27 @@ run python "golden agent evals" \
   "exists backend/python/tests/evals && have $PY && has_pytest $PY" \
   bash -c "cd backend/python && $PY -m pytest tests/evals -q --disable-warnings"
 
+# The --ignore list is the one the CI integration job uses (a cohesion test keeps the two equal): the ignored
+# directories need a database, a cluster or a model server and fail on purpose without one.
 run python "python service tests (no infra)" \
   "exists backend/python/tests/integration && have $PY && has_pytest $PY" \
   bash -c "cd backend/python && $PY -m pytest tests/integration \
       --ignore=tests/integration/redis_cluster \
+      --ignore=tests/integration/pg_runtime \
+      --ignore=tests/integration/coordination \
+      --ignore=tests/integration/db \
+      --ignore=tests/integration/pg_fault \
+      --ignore=tests/integration/graph_db/postgres \
       --ignore=tests/integration/skills/test_npm_import_live.py \
+      --ignore=tests/integration/ai_mode/test_local_llama_live.py \
+      --ignore=tests/integration/spend \
       -q --disable-warnings --timeout=300"
+
+# The load-test harness's own tests. A suite of its own: it needs pytest, not the service suites' pytest-timeout.
+# The Docker cases (-m docker) run only with LT_SOAK_LIVE=1 in CI's loadtest-tests job, never here.
+run python "load-test harness tests" \
+  'exists loadtest/tests && have $PY && "$PY" -c "import pytest, requests"' \
+  bash -c "cd loadtest && $PY -m pytest tests -m 'not docker' -q"
 
 # ── frontend ─────────────────────────────────────────────────────────────────
 run frontend "locale parity" \

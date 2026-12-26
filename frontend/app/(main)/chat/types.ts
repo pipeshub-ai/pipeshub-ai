@@ -13,6 +13,8 @@ import type {
   NotApprovableReason,
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
+import type { ChatStreamErrorInfo } from './stream-error';
+import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -345,6 +347,19 @@ export interface ChatKnowledgeFilters {
   recordsExact?: string[];
   /** "Answer only from" people: AND across clauses, OR inside one. */
   people?: PeopleFilterClause[];
+  /**
+   * The turn's date bounds. They are not part of the `filters` object on the wire: the payload builders in
+   * `api.ts` send them as top-level siblings of `filters`, so they travel with it through every request path.
+   */
+  dates?: TurnDates;
+}
+
+/** A turn's bounds on the source's own created / last-modified date: `YYYY-MM-DD`, as `/search` takes them. */
+export interface TurnDates {
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 /** The roles the composer's filters use. The server accepts more (OpenAPI `PeopleFilterClause`). */
@@ -379,6 +394,8 @@ export interface CollectionMeta {
   mimeType?: string | null;
   /** The place lookup was refused: deleted, or not readable by this user. */
   unavailable?: boolean;
+  /** When this tab learnt it can't be opened: only a project read started later lifts that. */
+  refusedAt?: number;
 }
 
 export interface AppliedFilterNode {
@@ -390,6 +407,15 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /** Named with @ and also part of the chat's own selection, which a reopened chat goes on with. */
+  picked?: boolean;
+  /**
+   * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
+   * An empty name without this flag means the check could not answer.
+   */
+  unavailable?: boolean;
+  /** The source was deleted since the question was asked. */
+  deleted?: boolean;
 }
 
 export interface AppliedFilters {
@@ -398,11 +424,18 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
    * anyone but the message's sender.
    */
   people?: AppliedPeopleClause[];
+  /** The date bounds the turn was sent with, for replay (same names as the request fields). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 export interface AppliedPeopleClause {
@@ -411,8 +444,9 @@ export interface AppliedPeopleClause {
   labels: string[];
 }
 
-/** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
-export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKnowledgeFilters {
+/** Shallow copy for stream/search payloads (keeps a stable object shape for callers), of what can be searched. */
+export function buildAssistantApiFilters(selection: ChatKnowledgeFilters): ChatKnowledgeFilters {
+  const filters = openSources(selection);
   return {
     apps: [...(filters.apps ?? [])],
     kb: [...(filters.kb ?? [])],
@@ -445,6 +479,8 @@ export interface ChatCollectionAttachment {
 export interface AgentCapabilities {
   internalSearch: boolean;
   webSearch: boolean;
+  /** The agent's attached actions (toolsets and MCP servers) for this chat; absent means on. The server enforces it. */
+  actions?: boolean;
 }
 
 /** Default capabilities — both search modes enabled. */
@@ -1384,7 +1420,7 @@ export interface SandboxCommandRequest {
   modelProvider?: string;
   modelFriendlyName?: string;
   tools?: string[];
-  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean };
+  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean; actions?: boolean };
 }
 
 /** What `/sandbox` shows (SLASH3 §3.6): composed by the server without starting a sandbox. */
@@ -1607,6 +1643,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
+  answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
   /**
    * `engine_task`: a durable engine run's progress lines (`frames`), the card a
@@ -1655,6 +1693,8 @@ export interface MessagePart {
   writeBy?: string;
   finishBy?: string;
   content?: string;
+  /** Set by this client on an answer the run gave before it took a message: the sources its numbers name, live. */
+  citations?: SSEChunkCitation[];
   /** `user_input`: the message's number in its run. */
   messageSeq?: number;
   /** `user_input`: `false` when the run ended without taking it. */
@@ -1788,6 +1828,7 @@ export interface MessagePart {
    * `TEXT_MESSAGE_END` alone does NOT settle the part — at that point it's
    * still ambiguous whether narration (tool call/reasoning follows) or the
    * final answer (`RUN_FINISHED` follows) is next.
+   * A `reasoning` part is `settled` at `REASONING_MESSAGE_END`.
    */
   settled?: boolean;
 }
@@ -1852,6 +1893,8 @@ export interface ConversationMessage {
   runOutcome?: unknown;
   /** ANSWER-CONTRACT-FU-2: the subject was not found; read by `notFoundOf`. */
   notFound?: unknown;
+  /** The answer was removed because a record it used was deleted (its text, citations and follow-ups are gone); read by `sourceRemovedOf`. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
   /**
@@ -1996,6 +2039,10 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** With `projectId`: who can read the new chat, when its author chose; unset takes the project's setting. */
+  projectVisibility?: 'private' | 'project';
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
   /**
    * `durable`: the default chat's Agent mode asks for the harness (ASSIST1).
    * `legacy`: the "New agent harness" switch is off (CTL-7). The server
@@ -2023,6 +2070,11 @@ export interface StreamChatRequest {
   toolApproval?: ToolApprovalAnswer;
   /** Compare mode only: asks the server for a `turn_started` event once the question is saved. */
   compareTurn?: true;
+  /**
+   * The fields the build adds to the body (`requestExtrasOf`), fixed when the question was asked. Unset: read when the
+   * body is built, from what the composer shows then.
+   */
+  requestExtras?: Record<string, unknown>;
 }
 
 export type ToolApprovalDecision = 'allow' | 'deny';
@@ -2198,6 +2250,22 @@ export interface ChatSlot {
    * source of truth and this field is not sent on follow-ups.
    */
   projectId: string | null;
+  /**
+   * The project the conversation is in, as its last history load, a check, a move made in this tab, or starting it
+   * here says: null for none, absent until then. The chat page shows a chat in its project's view only from this, and
+   * only in the open it was learnt in (`conversationProjectOpen`); never from the address alone.
+   */
+  conversationProjectId?: string | null;
+  /**
+   * The open (`useChatOpen`) in which `conversationProjectId` was asked or learnt. Any later open of the chat (it may
+   * have moved since, elsewhere) learns it again before the project's view is drawn.
+   */
+  conversationProjectOpen?: number;
+  /**
+   * The open in which reading where the conversation is failed (its history or a check): the plain view shows in it
+   * at once, without waiting for an answer that will not come.
+   */
+  conversationProjectFailedOpen?: number;
   /** True until the server assigns a real convId. */
   isTemp: boolean;
   /**
@@ -2205,6 +2273,15 @@ export interface ChatSlot {
    * Not the same as `isTemp` (which only means the server has not assigned an id yet).
    */
   isTemporaryChat: boolean;
+  /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
+  temporaryChatDeleted?: boolean;
+  /** The first question of a chat waits for what it needs (the model list) before it is sent. */
+  sendPending?: boolean;
+  /**
+   * A temporary chat opened by its address, not started here: marked as one, and deleted only by its close button.
+   * Leaving it deletes nothing, because it may still be open in the tab that started it.
+   */
+  openedTemporaryChat?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */
@@ -2218,6 +2295,8 @@ export interface ChatSlot {
   hasLoaded: boolean;
   /** Set while loading its history fails; a load that succeeds clears it. */
   failedLoad?: FailedLoad | null;
+  /** The server refused its history (gone, or not this person's), so it is not tried again. */
+  loadRefused?: boolean;
   /**
    * The loaded conversation was still `Inprogress` on the server — a run that kept going after this
    * tab's connection dropped (refresh, closed tab). Drives `startRemoteRunPoll`.
@@ -2270,6 +2349,8 @@ export interface ChatSlot {
    */
   activeExpandedMessageId: string | null;
   regenerateMessageId: string | null;
+  /** The last regenerate failed and the old answer is back: said under that answer, until the next run or another chat. */
+  regenerateFailure?: { messageId: string; text: string; streamError?: ChatStreamErrorInfo; retry: () => void } | null;
   /** Assistant row this run is writing into. A resume can be an older card. */
   streamingAssistantId: string | null;
   pendingCollections: ChatCollectionAttachment[];
@@ -2408,7 +2489,17 @@ export interface QueuedSend {
   failed?: string;
   /** Sources the question names with `@`: they scope it when it goes. */
   mentionIds?: string[];
+  /**
+   * The fields the build added to requests when it was queued (`requestExtrasOf`, read by the caller of `queueSend`):
+   * it goes out with them, not with the ones of the chat shown when its turn comes. Absent: read when it is sent.
+   */
+  requestExtras?: Record<string, unknown>;
+  /** What was chosen for a question the setup card held: it goes out with it. */
+  turn?: TurnOptions;
 }
+
+/** The request fields the composer clears once a message is sent. */
+export type TurnOptions = Pick<StreamChatRequest, 'gates' | 'codingEngine' | 'repository'>;
 
 // ── Search types ──────────────────────────────────────────────────────
 
@@ -2422,6 +2513,10 @@ export interface SearchRequest {
   filters: Partial<ChatKnowledgeFilters>;
   /** false: not saved to search history (a refinement of a search already there). */
   saveHistory?: boolean;
+  /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
+  projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
 }
 
 /** A person named on a result, worked out by the server for the reader. */
@@ -2486,12 +2581,15 @@ export interface SearchResultItem {
 export interface UnindexedMatch {
   recordId: string;
   recordName: string;
+  /** The app's name as the reader sees it (an instance may be renamed); `connectorId` names the app itself. */
   connector?: string | null;
+  connectorId?: string | null;
   note?: string;
 }
 
 export interface SearchResponse {
-  searchId: string;
+  /** Absent when nothing was saved: `saveHistory: false`, or a name-only answer storage left incomplete. */
+  searchId?: string;
   searchResponse: {
     searchResults: SearchResultItem[];
     /** The search store answered with less than its full search (e.g. it was busy). */

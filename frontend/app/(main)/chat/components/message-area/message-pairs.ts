@@ -64,6 +64,8 @@ export interface MessagePair {
   budgetScope?: BudgetScope;
   /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact (its final part may be a live one). */
   notFound?: unknown;
+  /** The saved answer was removed because a record it used was deleted. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: the saved message's "could not do" fact. */
   limits?: unknown;
   /** The server's error code and details when this reply is a failed run (live turns only). */
@@ -101,6 +103,7 @@ type AssistantCustom = {
   truncatedBy?: CutShortReason;
   budgetScope?: BudgetScope;
   notFound?: unknown;
+  sourceRemoved?: boolean;
   limits?: unknown;
   streamError?: ChatStreamErrorInfo;
   copied?: boolean;
@@ -289,6 +292,7 @@ export function buildMessagePairs(
         truncatedBy: metadata?.truncatedBy,
         budgetScope: metadata?.budgetScope,
         notFound: metadata?.notFound,
+        sourceRemoved: metadata?.sourceRemoved,
         limits: metadata?.limits,
         streamError: metadata?.streamError,
         answerHidden: metadata?.answerHidden,
@@ -343,6 +347,14 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  * The user message that asks a failed turn again, with its attachments and knowledge scope: the scope it was sent with
  * (`resendFilters`, folders, records and groups included), not what the composer has selected since.
  */
+/** A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts). */
+export function allProjectSourcesOff(
+  slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
+  appliedFilters: MessagePair['appliedFilters'],
+): boolean {
+  return Boolean(slot?.projectId && !slot.threadAgentId && appliedFilters && !hasAnyFilter(appliedFilters));
+}
+
 export function retryTurnMessage(turn: RetryTurn) {
   // Reloaded turns carry only `appliedFilters`; the send path reads `collections`.
   const collections: ChatCollectionAttachment[] = turn.collections?.length

@@ -18,7 +18,8 @@ import { ScopeValidatorService } from '../../../../src/modules/oauth_provider/se
 import type { z } from 'zod'
 import type { authorizeConsentSchema } from '../../../../src/modules/oauth_provider/validators/oauth.validators'
 import type { TokenRequest } from '../../../../src/modules/oauth_provider/types/oauth.types'
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
 import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
 import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 
@@ -61,6 +62,8 @@ const basic = (clientId: string, secret: string): string =>
   `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`
 
 describe('OAuthProviderController', () => {
+  useTelemetryPlugin()
+
   let controller: OAuthProviderController
   let mockLogger: any
   let mockOAuthAppService: any

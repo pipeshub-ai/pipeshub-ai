@@ -5,6 +5,9 @@ through ``_run_under_app_lock``, whatever their grants: with none it only forwar
 every caller (classification, named entities, sync) landed in one ``_run_under_app_lock`` bucket, which read as app-lock contention (linux
 scale run: 13,372 slow calls in that bucket). ArangoDB's edge writers reach theirs through ``_retry_clashes`` and
 ``_retry_write_conflicts``, which only forward too.
+
+The knowledge hub's reads are named the same way: they reach the client through ``_kh_query``, ``_kh_run``, ``_kh_timed`` and
+``_kh_until_deadline``, and named after the last one every slow listing statement landed in one bucket.
 """
 import itertools
 import logging
@@ -18,6 +21,7 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils import db_query_log
 from app.utils import graph_call_metrics as gcm
+from app.utils.request_deadline import deadline_after
 from tests.support.graph_call_overhead import clean_graph_metrics  # noqa: F401 (a fixture)
 
 SKIP = (__name__,)
@@ -117,6 +121,27 @@ async def test_a_batch_committing_write_is_named_after_its_method_through_the_re
         await provider.heal_taxonomy_alias_nodes()
     assert _names() == ["neo4j_provider.Neo4jProvider.heal_taxonomy_alias_nodes"]
     assert _slow_callers(caplog) == ["neo4j_provider.Neo4jProvider.heal_taxonomy_alias_nodes"]
+
+
+@pytest.mark.parametrize(("deadline_s", "transaction"), [(30, None), (None, None), (None, "txn-1")],
+                         ids=["under-a-deadline", "no-deadline", "in-a-transaction"])
+async def test_a_knowledge_hub_read_is_named_after_the_method_that_built_it(
+    provider, caplog: pytest.LogCaptureFixture, deadline_s: float | None, transaction: str | None,
+) -> None:
+    provider._KH_SERVER_CHECK_S = 0      # no read of the server's start time beside the statements
+
+    async def read_both() -> None:
+        await provider._kh_v3_chain_top_candidates("app-1", ["r1"], transaction)
+        await provider._kh_v3_chain_top_groups("app-1", "org-1", ["r1"], None, transaction)
+
+    await read_both()      # outside a transaction a statement's first run makes its plan, in a task of its own
+    caplog.clear()
+    gcm.reset()
+    with caplog.at_level(logging.WARNING, logger=provider.logger.name), deadline_after(deadline_s):
+        await read_both()
+    builders = ["neo4j_provider.Neo4jProvider._kh_v3_chain_top_candidates", "neo4j_provider.Neo4jProvider._kh_v3_chain_top_groups"]
+    assert _names() == builders
+    assert _slow_callers(caplog) == builders
 
 
 @pytest.mark.parametrize("method", ["batch_create_edges", "create_edges_if_absent"])

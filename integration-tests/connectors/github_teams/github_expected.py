@@ -44,6 +44,7 @@ from app.models.entities import (
     Status,
     TicketRecord,
 )
+from app.models.work_state import state_category_of
 from app.modules.parsers.code_parser.file_role import classify_file_role
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -203,6 +204,7 @@ class GitHubExpected:
         item_type = _item_type(issue.get("type"))
         if parent_external_record_id and not item_type:
             item_type = ItemType.SUBTASK.value
+        status = _issue_status(issue)
 
         return TicketRecord(
             id="", org_id="",
@@ -222,11 +224,13 @@ class GitHubExpected:
             source_updated_at=updated_ms,
             inherit_permissions=True,
             preview_renderable=False,
-            status=_issue_status(issue),
+            status=status,
+            state_category=state_category_of(status),
             resolved_at=epoch_ms(issue.get("closed_at")),
             priority=_issue_priority(issue.get("issue_field_values")),
             type=item_type,
             labels=[_label_name(x) for x in (issue.get("labels") or [])],
+            milestone=_milestone_title(issue),
             assignee=primary.get("login") if primary else None,
             assignee_source_id=[str(a["id"]) for a in assignees if a.get("id") is not None],
             assignee_email=primary_email,
@@ -266,6 +270,7 @@ class GitHubExpected:
 
         merged_by = pr.get("merged_by")
         mergeable = pr.get("mergeable")
+        status = _pr_status(pr)
 
         return PullRequestRecord(
             id="", org_id="",
@@ -289,10 +294,12 @@ class GitHubExpected:
             closed_at=epoch_ms(pr.get("closed_at")),
             inherit_permissions=True,
             preview_renderable=False,
-            status=_pr_status(pr),
+            status=status,
+            state_category=state_category_of(status),
             mergeable=None if from_listing or mergeable is None else str(mergeable),
             merged_by=None if from_listing or not isinstance(merged_by, dict) else merged_by.get("login"),
             labels=[_label_name(x) for x in (pr.get("labels") or [])],
+            milestone=_milestone_title(pr),
             assignee=[a["login"] for a in assignees],
             assignee_email=[
                 emails[str(a["id"])] for a in assignees
@@ -430,6 +437,11 @@ def _pr_status(pr: dict[str, Any]) -> str:
     if (pr.get("state") or "").lower() == "closed":
         return Status.CANCELLED.value
     return Status.OPEN.value
+
+
+def _milestone_title(item: dict[str, Any]) -> Optional[str]:
+    """The milestone an issue or pull request names, by its title."""
+    return ((item.get("milestone") or {}).get("title") or "").strip() or None
 
 
 def _issue_priority(field_values: Any) -> Optional[str]:

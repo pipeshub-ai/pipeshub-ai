@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import type { SemanticSearchRepository } from '../../../src/libs/repositories/semantic-search';
 import type { NewSearchHit } from '../../../src/libs/repositories/semantic-search';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { unverified, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface SemanticSearchFixture {
@@ -17,6 +18,10 @@ export interface SemanticSearchFixture {
   countHits(ids: string[]): Promise<number>;
   /** Moves a search's creation time (to test date ranges and ordering). */
   setCreatedAt(searchId: string, at: Date): Promise<void>;
+  /** The same store's citation verification rows (CIT-3b: they go with their citations); absent for a shadow pair. */
+  verifications?: CitationVerificationWriter;
+  /** True when a failed unit of work rolls back (replica set, PostgreSQL). */
+  transactional?: boolean;
 }
 
 export function describeSemanticSearchContract(fx: SemanticSearchFixture): void {
@@ -277,16 +282,15 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
   });
 
   describe('setSharing', () => {
-    it('stores the sharing fields and returns the row as it was before', async () => {
+    it('stores the sharing fields and returns the row after the change', async () => {
       const s = await make(org, alice);
-      const before = await asOrg(org, () => repo.setSharing(s._id, {
+      const returned = await asOrg(org, () => repo.setSharing(s._id, {
         isShared: true,
         shareLink: 'https://x/api/v1/search/' + s._id,
         sharedWith: [{ userId: bob, accessLevel: 'write' }],
       }));
-      expect(before!.isShared).to.equal(false);
-      expect(before!.sharedWith).to.deep.equal([]);
       const after = await repo.findVisible(org, alice, s._id);
+      expect(returned).to.deep.equal(after);
       expect(after!.isShared).to.equal(true);
       expect(after!.shareLink).to.equal('https://x/api/v1/search/' + s._id);
       expect(after!.sharedWith.map((m) => [m.userId, m.accessLevel])).to.deep.equal([[bob, 'write']]);
@@ -295,9 +299,9 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     it('can switch sharing off and keep the old link out of the update when none is given', async () => {
       const s = await make(org, alice);
       await asOrg(org, () => repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
-      const prev = await asOrg(org, () => repo.setSharing(s._id, { isShared: false, sharedWith: [] }));
-      expect(prev!.sharedWith).to.have.length(1);
-      expect(prev!.shareLink).to.equal('l');
+      const returned = await asOrg(org, () => repo.setSharing(s._id, { isShared: false, sharedWith: [] }));
+      expect(returned!.sharedWith).to.deep.equal([]);
+      expect(returned!.shareLink).to.equal('l');
       const now = await repo.findVisible(org, alice, s._id);
       expect(now!.isShared).to.equal(false);
       expect(now!.sharedWith).to.deep.equal([]);
@@ -366,15 +370,16 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
   describe('archive and unarchive', () => {
     it('archives, then unarchives only archived rows the viewer can see', async () => {
       const s = await make(org, alice);
-      const prev = await asOrg(org, () => repo.archive(s._id, alice));
-      expect(prev!.isArchived).to.equal(false);
+      const returned = await asOrg(org, () => repo.archive(s._id, alice));
+      expect(returned!.isArchived).to.equal(true);
       const archived = await repo.findVisible(org, alice, s._id, { archived: true });
       expect(archived!.isArchived).to.equal(true);
+      expect(returned!.updatedAt).to.deep.equal(archived!.updatedAt);
       expect(archived!.archivedBy).to.equal(alice);
       expect(await repo.unarchive(org, bob, s._id)).to.equal(null);
       expect(await repo.unarchive(fx.newId(), alice, s._id)).to.equal(null);
-      const was = await repo.unarchive(org, alice, s._id);
-      expect(was!.isArchived).to.equal(true);
+      const restored = await repo.unarchive(org, alice, s._id);
+      expect(restored!.isArchived).to.equal(false);
       const back = await repo.findVisible(org, alice, s._id);
       expect(back!.isArchived).to.equal(false);
       expect(back!.archivedBy ?? null).to.equal(null);
@@ -423,6 +428,42 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       const b = await make(org, alice);
       await repo.delete(org, alice, a._id);
       expect(await fx.countHits(b.citationIds as string[])).to.equal(2);
+    });
+
+    it('QA-CIT3b-4: delete drops the rows in the caller\'s unit: a unit that fails keeps the hits and their rows', async function () {
+      const v = fx.verifications;
+      if (!v || !fx.transactional) return this.skip();
+      const s = await make(org, alice);
+      const hitIds = s.citationIds as string[];
+      for (const id of hitIds)
+        expect(await v.recordVerification(org, { citationId: id, status: 'verified', verifiedRevision: null, checks: [], policy: { mode: 'on_event', maxAgeMs: null } }, unverified(id, 'on_event'))).to.equal(true);
+      let failed: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          await repo.delete(org, alice, s._id, undefined, tx);
+          throw new Error('the caller fails after the delete');
+        }, { org });
+      } catch (error) {
+        failed = error;
+      }
+      expect(failed).to.be.instanceOf(Error);
+      expect(await fx.countHits(hitIds)).to.equal(2);
+      expect([...(await v.getVerifications(org, hitIds)).keys()].sort()).to.deep.equal([...hitIds].sort());
+    });
+
+    it('CIT-3b: delete and deleteVisible take the verification rows of the hits they delete', async function () {
+      const v = fx.verifications;
+      if (!v) return this.skip();
+      const a = await make(org, alice);
+      const b = await make(org, alice);
+      const kept = await make(org, bob);
+      const all = [a, b, kept].flatMap((s) => s.citationIds as string[]);
+      for (const id of all)
+        expect(await v.recordVerification(org, { citationId: id, status: 'verified', verifiedRevision: null, checks: [], policy: { mode: 'on_event', maxAgeMs: null } }, unverified(id, 'on_event'))).to.equal(true);
+      await repo.delete(org, alice, a._id);
+      expect([...(await v.getVerifications(org, all)).keys()].sort()).to.deep.equal([...(b.citationIds as string[]), ...(kept.citationIds as string[])].sort());
+      await repo.deleteVisible(org, alice, {});
+      expect([...(await v.getVerifications(org, all)).keys()].sort()).to.deep.equal([...(kept.citationIds as string[])].sort());
     });
 
     it('works inside a unit of work', async () => {

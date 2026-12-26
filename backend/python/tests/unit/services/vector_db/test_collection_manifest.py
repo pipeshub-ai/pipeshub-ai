@@ -20,6 +20,7 @@ from app.services.vector_db.collection_manifest import (
     ManagedCollection,
     ManifestConflictError,
 )
+from tests.support.config_double import bridge_cas
 
 
 class FakeKV:
@@ -69,6 +70,7 @@ class FakeKV:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
         svc.delete_config = AsyncMock(side_effect=delete_config)
         svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
@@ -380,6 +382,20 @@ class TestEarlierWholeMapValue:
         assert kv.names() == {"a", "b"}
 
 
+def _held_listing(kv: FakeKV) -> tuple[MagicMock, asyncio.Event, asyncio.Event]:
+    """A config service whose key listing says it started, then waits to be released."""
+    svc, entered, release = kv.as_config_service(), asyncio.Event(), asyncio.Event()
+    listing = svc.list_keys_in_directory.side_effect
+
+    async def held(directory: str) -> list[str]:
+        entered.set()
+        await release.wait()
+        return await listing(directory)
+
+    svc.list_keys_in_directory.side_effect = held
+    return svc, entered, release
+
+
 class TestFreshness:
     @pytest.mark.asyncio
     async def test_cached_read_does_not_hit_the_store_again(self):
@@ -391,6 +407,53 @@ class TestFreshness:
         await store.list()
 
         assert kv.reads == reads_after_first
+
+    @pytest.mark.asyncio
+    async def test_readers_that_miss_together_share_one_listing(self) -> None:
+        """A listing scans the whole keyspace; when the cache expires under load each request must not run its own."""
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        svc, entered, release = _held_listing(kv)
+        store = CollectionManifestStore(svc, MagicMock())
+
+        readers = [asyncio.create_task(store.list()) for _ in range(20)]
+        await entered.wait()
+        release.set()
+        lists = await asyncio.gather(*readers)
+
+        assert svc.list_keys_in_directory.await_count == 1
+        assert all([e.name for e in found] == ["records"] for found in lists)
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_reader_never_joins_a_listing_already_running(self) -> None:
+        svc, entered, release = _held_listing(FakeKV())
+        store = CollectionManifestStore(svc, MagicMock())
+
+        running = asyncio.create_task(store.list())
+        await entered.wait()
+        fresh = asyncio.create_task(store.list(fresh=True))
+        release.set()
+        await asyncio.gather(running, fresh)
+
+        assert svc.list_keys_in_directory.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_reader_leaves_the_shared_listing_to_the_others(self) -> None:
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        svc, entered, release = _held_listing(kv)
+        store = CollectionManifestStore(svc, MagicMock())
+        first = asyncio.create_task(store.list())
+        await entered.wait()
+        second = asyncio.create_task(store.list())
+
+        assert first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+
+        assert [e.name for e in await second] == ["records"]
+        assert svc.list_keys_in_directory.await_count == 1
 
     @pytest.mark.asyncio
     async def test_fresh_read_bypasses_the_cache(self):
@@ -576,6 +639,7 @@ class TestReadModifyWriteNeverClobbers:
         kv = self._seeded()
         svc = kv.as_config_service()
         svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(svc)
         store = CollectionManifestStore(svc, MagicMock())
 
         await store.record(_entry("c"))  # the first entry is created, not written over

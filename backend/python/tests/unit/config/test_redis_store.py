@@ -1346,6 +1346,45 @@ class TestPubsubUsesADedicatedProviderConnection:
         pubsub_client.aclose.assert_awaited()
 
 
+class TestAReconnectedSubscriptionResyncsThisProcess:
+    """Messages published while no connection is subscribed are lost, so each subscribe after the first tells
+    this process's callback to drop everything; it does not publish, which would flush every other process too."""
+
+    @pytest.mark.asyncio
+    async def test_each_resubscribe_after_the_first_calls_back_clear_all_and_publishes_nothing(self) -> None:
+        store = _make_store()
+        connections = iter([
+            [{"type": "subscribe", "data": 1}, {"type": "message", "data": b"k1"}, ConnectionError("lost")],
+            [{"type": "subscribe", "data": 1}, {"type": "message", "data": b"k2"}, ConnectionError("lost")],
+            [{"type": "subscribe", "data": 1}, None],
+        ])
+
+        def make_pubsub() -> AsyncMock:
+            events = next(connections)
+            pubsub = AsyncMock()
+
+            async def _listen() -> AsyncIterator[dict]:
+                for event in events:
+                    if event is None:
+                        store._is_closing = True
+                        return
+                    if isinstance(event, Exception):
+                        raise event
+                    yield event
+
+            pubsub.listen = _listen
+            return pubsub
+
+        store._mock_client.pubsub = MagicMock(side_effect=make_pubsub)
+        seen: list[str] = []
+        with patch("app.config.providers.redis.redis_store.asyncio.sleep", new_callable=AsyncMock):
+            task = await store.subscribe_cache_invalidation(seen.append)
+            await asyncio.wait_for(task, timeout=2)
+
+        assert seen == ["k1", "__CLEAR_ALL__", "k2", "__CLEAR_ALL__"]
+        store._mock_client.publish.assert_not_called()
+
+
 # ============================================================================
 # Failures are raised, not logged: the caller that handles one logs it once
 # ============================================================================

@@ -5,6 +5,7 @@ import NextLink from 'next/link';
 import { Box, Button, Flex, IconButton, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { formatBytes } from '../../activity';
 import { useBuiltinResults, type BuiltinResult, type BuiltinRow } from '../../builtin-results';
@@ -195,7 +196,9 @@ export function FilesBody({ result, row, rowKey }: { result: FilesResult; row: B
             }}
           >
             <Text size="1" weight={line.folder ? 'bold' : 'regular'} style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-              {line.folder ? '▾ ' : ''}
+              {line.folder ? (
+                <MaterialIcon name="expand_more" size={14} color="var(--gray-11)" style={{ verticalAlign: 'text-bottom' }} />
+              ) : null}
               {line.path === undefined && !line.folder ? t('slashCommands.result.files.more', { label: line.label }) : line.label}
               {line.hidden ? (
                 <Text size="1" color="gray"> · {t('slashCommands.result.files.hidden')}</Text>
@@ -307,7 +310,7 @@ function Preview({ result, row, rowKey }: { result: OpenResult; row: BuiltinRow;
       <Box style={frame}>{bar(t('slashCommands.result.open.binary', { path, size }))}</Box>
     );
   }
-  if (text === null) return <Text size="1" color="gray">{t('slashCommands.result.loading')}</Text>;
+  if (text === null) return <ListSkeleton variant="text" count={4} statusLabel={t('slashCommands.result.loading')} />;
   if (/\.csv$/i.test(path)) {
     const { rows, more } = csvRows(text, OPEN_CSV_ROWS);
     return (

@@ -50,10 +50,10 @@ from app.utils.logging_fields import log_event
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
     from pathlib import Path
 
-    from app.connectors.core.base.content_cache.types import RepoKey
+    from app.connectors.core.base.content_cache.types import Budget, RepoKey
     from app.connectors.sources.github_teams.git_sync import GitSync, _Run
     from app.sources.external.github.github_async import GhObject
 
@@ -70,13 +70,15 @@ _FIRST_BYTE_S_PER_KB: Final = 4e-6  # the server enumerates every commit and tre
 _RATE_KEY: Final = "history_bps"
 
 
-def log_args(head_sha: str) -> list[str]:
+def log_args(head_sha: str, date_format: str = "%at", merge_flag: Sequence[str] = ("--diff-merges=c",)) -> list[str]:
     """The walk: every commit reachable from the head, newest first, with the paths it changed. ``--no-renames``: a renamed
     file starts again at its new name, as in GitHub's ``history(path:)``. ``--diff-merges=c``: a merge shows a path only when
-    it differs from every parent (a file a merge itself brings in). No mailmap: a blobless history has no blob to read it from."""
+    it differs from every parent (a file a merge itself brings in). No mailmap: a blobless history has no blob to read it from.
+    ``date_format`` and ``merge_flag`` are the host's (``GitHost.date_format``, ``GitHost.merge_flag``): GitHub dates a file by
+    the author time and counts a path a merge changes only when it differs from every parent."""
     return [
         *git_cli.config_args((("log.mailmap", "false"),)),
-        "log", "--no-renames", "-z", "--format=%x01%at", "--name-status", "--diff-merges=c", head_sha,
+        "log", "--no-renames", "-z", f"--format=%x01{date_format}", "--name-status", *merge_flag, head_sha,
     ]
 
 
@@ -140,6 +142,7 @@ class CommitHistory:
         self._walked: dict[RepoKey, str] = {}  # the head whose history dates each repository's backfill has written
         self._failed: dict[RepoKey, list[int]] = {}  # [backfills still skipped, failed fetches in a row]
         self._busy: set[Path] = set()  # the histories ``commit_dates`` is using: never yielded for space meanwhile
+        self.outcome: dict[RepoKey, git_cli.GitFailure] = {}  # why the last ``commit_dates`` of a repository gave None, if it did
 
     async def commit_dates(self, repo: GhObject, head_sha: str, paths: Collection[str]) -> dict[str, tuple[int, int]] | None:
         """``{path: (created_ms, updated_ms)}`` of the ``paths`` the history of ``head_sha`` changed: the author dates of the
@@ -150,14 +153,21 @@ class CommitHistory:
         if not _SHA_RE.fullmatch(head_sha) or not paths or not await git.enabled():
             return None
         key = git.key_of(repo.id)
-        if self._walked.get(key) == head_sha or self._skipped(key):
+        self.outcome.pop(key, None)
+        if self._walked.get(key) == head_sha:
             return None
-        size_kb = getattr(repo, "size", None)
-        if not isinstance(size_kb, (int, float)) or isinstance(size_kb, bool) or size_kb <= 0:
-            log_event(logger, "github.commit_history.skipped", reason="size_unknown")
+        if self._skipped(key):
+            self.outcome[key] = git_cli.GitFailure("other", "skipped")
+            return None
+        lease = await git._lease(key)
+        if lease is None:
             return None
         history = layout.history_dir(git.cache_root, key)
-        run, watchdog = git._start(key)
+        try:
+            run, watchdog = git._start(key)
+        except BaseException:
+            lease.release()
+            raise
         ticket: str | None = None
         self._busy.add(history)
         try:
@@ -166,34 +176,66 @@ class CommitHistory:
             fetch = synced != head_sha
             held = await asyncio.to_thread(tree_size, history)
             budget = git._measure()
+            size_kb = self._size_kb(repo, key, budget)
+            if size_kb is None:
+                log_event(logger, self._event("skipped"), reason="size_unknown")
+                self.outcome[key] = git_cli.GitFailure("other", "size_unknown")
+                return None
             if fetch:
                 need = size_kb * _BYTES_PER_KB - held
                 if need > budget.disk_bytes:
-                    log_event(logger, "github.commit_history.skipped", reason="disk", need_bytes=int(need), budget_bytes=budget.disk_bytes)
+                    log_event(logger, self._event("skipped"), reason="disk", need_bytes=int(need), budget_bytes=budget.disk_bytes)
+                    self.outcome[key] = git_cli.GitFailure("disk", "budget")
                     return None
             # a fetch into an existing history brings only the commits since its head: the full prior is for a first fetch
             whole = fetch and synced is None
-            expected = int(size_kb * max(_WALK_ANON_BYTES_PER_KB, _FETCH_ANON_BYTES_PER_KB if whole else 0.0))
+            expected = self._expected_anon(size_kb, held, whole=whole)
             ticket = git.ledger.admit(expected, available=budget.mem_anon_bytes + budget.mem_committed)
             if ticket is None:
-                log_event(logger, "github.commit_history.skipped", reason="memory", need_bytes=expected)
+                log_event(logger, self._event("skipped"), reason="memory", need_bytes=expected)
+                self.outcome[key] = git_cli.GitFailure("memory", "budget")
                 return None
             if fetch and not await self._fetch(repo, key, head_sha, size_kb, run, ticket):
                 return None
             await git._gate(run, watchdog)
             dates = await self._walk(history, head_sha, paths, run, ticket)
         except FetchStopped:
+            self.outcome[key] = git_cli.GitFailure("other", "stopped")
             return None
         except Exception as exc:  # fail closed: the API dates what the history could not
-            error_class.log_failure(logger, "github.commit_history.failed", exc, level=logging.WARNING, include_error_text=False)
+            self.outcome[key] = git_cli.GitFailure("other", type(exc).__name__)
+            error_class.log_failure(logger, self._event("failed"), exc, level=logging.WARNING, include_error_text=False)
             return None
         finally:
             self._busy.discard(history)
             if ticket is not None:
                 git.ledger.release(ticket)
             git._finish(run)
-        log_event(logger, "github.commit_history.walked", paths=len(paths), dated=len(dates))
+            lease.release()
+        log_event(logger, self._event("walked"), paths=len(paths), dated=len(dates))
         return dates
+
+    def _size_kb(self, repo: GhObject, key: RepoKey, budget: Budget) -> float | None:
+        """The repository's size in KB as its host reports it, which prices the fetch; None when it is not known (no history is
+        fetched then). A host with a different size source overrides this."""
+        size_kb = getattr(repo, "size", None)
+        if not isinstance(size_kb, (int, float)) or isinstance(size_kb, bool) or size_kb <= 0:
+            return None
+        return float(size_kb)
+
+    event_prefix = "github.commit_history"  # the log events of this history; a host with its own name overrides it
+
+    def _event(self, name: str) -> str:
+        return f"{self.event_prefix}.{name}"
+
+    def _expected_anon(self, size_kb: float, held: int, *, whole: bool) -> int:
+        """The anonymous memory the fetch and the walk are admitted for, in bytes. ``held``: what ``history.git`` holds now (bytes).
+        A fetch into an existing history brings only the commits since its head: the full prior is for a first fetch."""
+        return int(size_kb * max(_WALK_ANON_BYTES_PER_KB, _FETCH_ANON_BYTES_PER_KB if whole else 0.0))
+
+    def _fold(self, sightings: Iterable[tuple[int | None, bytes]], paths: Collection[str]) -> dict[str, tuple[int, int]]:
+        """What the walk's sightings say about each path (a host with its own path matching overrides this)."""
+        return fold_dates(sightings, paths)
 
     def mark_walked(self, repo: GhObject, head_sha: str) -> None:
         """The backfill has written every date the walk at ``head_sha`` gave: the next backfill at the same head does not walk
@@ -263,15 +305,17 @@ class CommitHistory:
                 git.git_bin, remote.url, lambda: git._remote(repo).token, git.cache_root / ".git-home",
                 ca_file=git.ca_file, on_spawn=spawned, fsize_bytes=lambda: git._measure().disk_bytes,
                 limits=lambda: self._limits(key, size_kb), observer=observed.append, depth=None, kind="history", sample_memory=True,
+                user=git.host.basic_user, classify=git.host.classify, refresh_token=git.host.refresh_token, resolve=remote.resolve,
             )
             result = await runner(work, head_sha, stop=run)
             if result.failure is not None or result.filter_ignored:
                 failure = result.failure or git_cli.GitFailure("filter_ignored")
+                self.outcome[key] = failure
                 if run.reason() is None:
                     # only our own stop (the connector deleted or stopped: the watchdog kills the group) is not the fetch's
                     # fault; it is told by the run, not the signal, which an OOM kill sends too
                     self._note_failure(key)
-                log_event(logger, "github.commit_history.fetch_failed", level=logging.WARNING, kind=failure.kind, detail=failure.detail)
+                log_event(logger, self._event("fetch_failed"), level=logging.WARNING, kind=failure.kind, detail=failure.detail)
                 return False
             if not (history / "HEAD").is_file():
                 await self._local(history, "init", "--bare", "--quiet", "--object-format=sha1", str(history))
@@ -282,7 +326,7 @@ class CommitHistory:
             # A new sync cancels the backfill. A fetch longer than the gap between two syncs would start again from nothing
             # every time; counted as a failure, it is tried at growing spacing (and longer limits) instead.
             self._note_failure(key)
-            log_event(logger, "github.commit_history.fetch_failed", level=logging.WARNING, kind="cancelled")
+            log_event(logger, self._event("fetch_failed"), level=logging.WARNING, kind="cancelled")
             if adopt is not None:
                 await asyncio.wait({adopt})  # the packs being moved: the staging copy is removed only after
                 if not adopt.cancelled():
@@ -303,7 +347,7 @@ class CommitHistory:
 
     def _learn(self, fetch: FetchObservation) -> None:
         log_event(
-            logger, "github.commit_history.fetched", bytes_received=fetch.bytes_received, elapsed_s=round(fetch.elapsed_s, 1),
+            logger, self._event("fetched"), bytes_received=fetch.bytes_received, elapsed_s=round(fetch.elapsed_s, 1),
             first_byte_s=round(fetch.first_progress_s, 1) if fetch.first_progress_s is not None else None,
             peak_anon_bytes=fetch.peak_anon_bytes,
         )
@@ -329,7 +373,7 @@ class CommitHistory:
             self._git.ledger.attach(ticket, pid)
 
         def walk() -> Iterator[dict[str, tuple[int, int]]]:
-            yield fold_dates(self._reads.stream(history, log_args(head_sha), iter_log_paths, on_spawn=spawned), paths)
+            yield self._fold(self._reads.stream(history, log_args(head_sha, self._git.host.date_format, self._git.host.merge_flag), iter_log_paths, on_spawn=spawned), paths)
 
         try:
             async with contextlib.aclosing(off_loop(walk(), kill=self._reads.kill)) as results:

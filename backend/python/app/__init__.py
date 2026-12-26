@@ -24,3 +24,13 @@ apply_store_umbrella()
 warnings.filterwarnings(
     "ignore", message=".*HMAC key.*below.*minimum recommended"
 )
+
+# snowflake-connector-python bundles its own copy of requests, whose import-time
+# check does not accept the chardet this project pins; it warns and carries on, and
+# the copy uses chardet only to guess a text encoding. Scoped to the bundled copy by
+# module, so the same notice from the real `requests` package is still shown.
+warnings.filterwarnings(
+    "ignore",
+    message=".*doesn't match a supported version",
+    module=r"snowflake\.connector\.vendored\.requests$",
+)

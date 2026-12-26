@@ -11,6 +11,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillFormatError,
     SkillValidator,
 )
+from app.utils.error_class import error_text
 
 """Parses SKILL.md files per the agentskills.io spec
 (https://agentskills.io/specification) — the same format used by
@@ -86,7 +87,9 @@ def render_skill_md(skill: Skill) -> str:
     `patch`/`deprecate`/`rollback`), rather than each store re-implementing
     the same two-line YAML dump."""
     frontmatter_yaml = yaml.safe_dump(skill.metadata.to_frontmatter_dict(), sort_keys=False)
-    return f"---\n{frontmatter_yaml}---\n\n{skill.body.strip()}\n"
+    # Leading blank lines go, not a first line's indent: `    code` is a code block (`parse_skill_md` strips "\n" alone).
+    text = skill.body.lstrip("\n").rstrip()
+    return f"---\n{frontmatter_yaml}---\n\n{text}\n"
 
 
 def _should_ignore_resource(rel_path: str) -> bool:
@@ -142,7 +145,7 @@ def read_resources(skill_dir: str, listing: dict[str, list[str]]) -> dict[str, s
                     data = f.read()
                 contents[rel] = data.decode("utf-8")
             except (OSError, UnicodeDecodeError) as e:
-                logger.warning("Skipping unreadable/binary resource %s: %s", full, e)
+                logger.warning("Skipping unreadable/binary resource %s: %s", full, error_text(e))
     return contents
 
 
@@ -222,5 +225,5 @@ def load_skills_from_dir(root: str, *, max_category_depth: int = 2) -> list[Skil
         try:
             skills.append(load_skill_file(skill_path, category=category, subcategory=subcategory))
         except (SkillFormatError, OSError) as e:
-            logger.warning("Skipping invalid skill at %s: %s", skill_path, e)
+            logger.warning("Skipping invalid skill at %s: %s", skill_path, error_text(e))
     return skills

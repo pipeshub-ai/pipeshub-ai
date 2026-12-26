@@ -64,6 +64,24 @@ async def memo(key: Hashable, compute: Callable[[], Awaitable[Any]]) -> Any:  # 
     return await asyncio.shield(task)
 
 
+class _NotKept(Exception):
+    def __init__(self, answer: Any) -> None:  # noqa: ANN401
+        self.answer = answer
+
+
+async def memo_if(key: Hashable, compute: Callable[[], Awaitable[Any]], keep: Callable[[Any], bool]) -> Any:  # noqa: ANN401
+    """``memo`` for an answer that is only worth keeping sometimes: one ``keep`` refuses goes to the callers waiting on it and is asked again next time."""
+    async def answer() -> Any:  # noqa: ANN401
+        got = await compute()
+        if not keep(got):
+            raise _NotKept(got)
+        return got
+    try:
+        return await memo(key, answer)
+    except _NotKept as e:
+        return e.answer
+
+
 async def memo_each(
     namespace: Hashable,
     keys: Iterable[Hashable],

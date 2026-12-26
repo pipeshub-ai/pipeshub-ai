@@ -70,7 +70,7 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <Dialog.Content style={{ maxWidth: '28rem', width: '100%', padding: 'var(--space-5)' }}>
-        <Dialog.Title size="4">{t('chat.projects.editDialog.title')}</Dialog.Title>
+        <Dialog.Title>{t('chat.projects.editDialog.title')}</Dialog.Title>
         <Flex direction="column" gap="3">
           <LabeledField
             id={nameId}
@@ -115,7 +115,7 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
             />
           </LabeledField>
           <Flex gap="2" justify="end" mt="2">
-            <Button type="button" variant="soft" color="gray" onClick={() => onOpenChange(false)} disabled={saving}>
+            <Button type="button" variant="outline" color="gray" onClick={() => onOpenChange(false)} disabled={saving}>
               {t('action.cancel')}
             </Button>
             <LoadingButton

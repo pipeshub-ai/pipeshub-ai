@@ -117,6 +117,8 @@ frontend/playwright*.config.ts
 # Misc
 **/.env*
 **/secrets/
+# Source modules named "secrets" are code, not credentials.
+!backend/nodejs/apps/src/**/libs/secrets/
 **/*.log
 **/*.bak
 **/*.tmp

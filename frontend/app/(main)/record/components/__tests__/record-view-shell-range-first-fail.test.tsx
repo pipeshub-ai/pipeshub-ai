@@ -19,10 +19,10 @@ vi.mock('@/lib/electron/in-app-back', () => ({ canGoBackInApp: () => false }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ back: vi.fn(), push: vi.fn() }) }));
 vi.mock('@/app/components/theme-provider', () => ({ useThemeAppearance: () => ({ appearance: 'light' }) }));
-const rendered = vi.hoisted(() => [] as Array<{ rangeTransport?: unknown; fileUrl: string }>);
+const rendered = vi.hoisted(() => [] as Array<{ rangeSource?: unknown; fileUrl: string }>);
 vi.mock('@/app/components/file-preview/renderers/file-preview-renderer', () => ({
-  FilePreviewRenderer: (props: { rangeTransport?: unknown; fileUrl: string }) => {
-    rendered.push({ rangeTransport: props.rangeTransport, fileUrl: props.fileUrl });
+  FilePreviewRenderer: (props: { rangeSource?: unknown; fileUrl: string }) => {
+    rendered.push({ rangeSource: props.rangeSource, fileUrl: props.fileUrl });
     return <div data-testid="preview" />;
   },
 }));
@@ -119,6 +119,37 @@ describe('the first range request fails', () => {
       expect(view.container.textContent ?? '').not.toContain(message);
     },
   );
+
+  it('leaving the page while a first range that will fail is in flight: no retry and no whole-file load', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/record-content/pdf-range-transport')>('@/lib/record-content/pdf-range-transport');
+    const { openRecordRange } = await import('@/lib/record-content/pdf-range-transport');
+    let ranges = 0;
+    let fail!: () => void;
+    const failing = new Promise<never>((_, reject) => {
+      fail = () => reject(new Error('Network Error'));
+    });
+    let settled!: Promise<unknown>;
+    vi.mocked(openRecordRange).mockImplementationOnce((o) => {
+      rangeOpen.calls += 1;
+      // The page's own options (its `cancelled` among them) with a server that fails.
+      settled = actual.openRecordRange({
+        ...o,
+        fetcher: async () => {
+          ranges += 1;
+          return await failing;
+        },
+      });
+      return settled as ReturnType<typeof openRecordRange>;
+    });
+    const view = mount();
+    await waitFor(() => expect(ranges).toBe(1));
+    view.unmount();
+    fail();
+    await settled.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, actual.RECORD_RANGE_RETRY_DELAY_MS + 50));
+    expect(ranges).toBe(1);
+    expect(calls).toEqual([]);
+  });
 
   it('shows the error when the whole-file load fails too', async () => {
     const { openRecordRange } = await import('@/lib/record-content/pdf-range-transport');

@@ -21,7 +21,9 @@ from app.core.org_context import for_org
 from app.services.chat_attachments.erasure import AttachmentEraser
 from app.services.chat_attachments.uploads import AWAITING_SEND_FIELD
 from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.error_class import error_text
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -59,13 +61,18 @@ class NodeCarriedLookup:
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    url, json={"recordIds": record_ids}, headers={"Authorization": f"Bearer {token}"},
+                    url, json={"recordIds": record_ids}, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
                 )
         except httpx.HTTPError as exc:
             raise CarriedLookupError(type(exc).__name__) from exc
         if response.status_code != 200:
             raise CarriedLookupError(f"status {response.status_code}")
-        carried = response.json().get("carried")
+        # An answer that is not JSON (a proxy's HTML page) or not an object is no answer either.
+        try:
+            answer = response.json()
+        except ValueError as exc:
+            raise CarriedLookupError("unreadable answer") from exc
+        carried = answer.get("carried") if isinstance(answer, dict) else None
         if not isinstance(carried, list):
             raise CarriedLookupError("malformed answer")
         return {str(record_id) for record_id in carried}
@@ -149,7 +156,7 @@ class ChatAbandonedUploadsTask:
                     carried = await self._lookup(ctx)(org_id, list(candidates))
                 except CarriedLookupError as exc:
                     ctx.logger.warning("Janitor %s: Node did not answer for org %s (%s); nothing erased",
-                                       self.name, org_id, exc)
+                                       self.name, org_id, error_text(exc))
                     result.failed = len(candidates)
                     result.cursor = {"orgs": orgs, "index": index, "after": after}
                     return result

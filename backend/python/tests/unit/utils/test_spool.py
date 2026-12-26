@@ -87,6 +87,48 @@ def test_live_file_never_trimmed(root) -> None:
     spool.close()
 
 
+def test_replaced_content_keeps_the_file_its_handle_and_the_accounting(root) -> None:
+    spool = sp.RecordSpool(root)
+    handle = spool.open_handle(10)
+    handle.write(b"0123456789")
+    handle.close_writer()
+    handle.replace_content(b"abc")
+    assert (Path(handle.path).read_bytes(), handle.size) == (b"abc", 3)
+    with pytest.raises(ValueError, match="larger"):
+        handle.replace_content(b"longer than it was")
+    handle.release()
+    assert (spool.reserved_bytes, spool._written) == (0, 0)
+    with pytest.raises(sp.SpoolUnavailable):
+        handle.replace_content(b"")
+    assert not os.path.exists(handle.path)  # a released file is not made again
+    spool.close()
+
+
+def test_a_release_during_a_replacement_gives_the_accounting_back_once(root, monkeypatch) -> None:
+    """A cancelled record's handler releases the handle while the replacing thread still runs."""
+    spool = sp.RecordSpool(root)
+    held, other = spool.open_handle(10), spool.open_handle(10)
+    for handle in (held, other):
+        handle.write(b"0123456789")
+    real_open = open
+
+    def opened_then_released(*args: object, **kwargs: object):  # noqa: ANN202
+        """The release lands once the file is open and before the handle's size is the new one: the moment a
+        release that did not wait would give back the old size, and the replacement would take the shrink off again."""
+        monkeypatch.setattr(sp, "open", real_open, raising=False)
+        opened = real_open(*args, **kwargs)
+        held.release()
+        return opened
+
+    monkeypatch.setattr(sp, "open", opened_then_released, raising=False)
+    held.replace_content(b"abc")
+    assert (spool.reserved_bytes, spool._written) == (10, 10)  # what `other` still holds, no more and no less
+    assert not os.path.exists(held.path)
+    other.release()
+    assert (spool.reserved_bytes, spool._written) == (0, 0)
+    spool.close()
+
+
 def test_no_lockless_run(root, monkeypatch) -> None:
     import fcntl
 

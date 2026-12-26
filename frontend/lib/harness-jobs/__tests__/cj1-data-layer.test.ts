@@ -75,7 +75,7 @@ describe('the job lists’ keys and their refresh', () => {
 });
 
 describe('the Needs you count and list (D7)', () => {
-  it('takes the first count quietly, then re-reads the lists only when waiting changes', () => {
+  it('takes the first count quietly, then re-reads the lists only when waiting or working changes', () => {
     takeCounts(counts(2));
     expect(useInboxStore.getState().counts.waiting).toBe(2);
     expect(mutate).not.toHaveBeenCalled();
@@ -85,6 +85,11 @@ describe('the Needs you count and list (D7)', () => {
 
     takeCounts(counts(1));
     expect(mutate).toHaveBeenCalledTimes(2);
+
+    // A job started or ended: the open Jobs page follows it.
+    takeCounts({ ...counts(1), working: 2 });
+    expect(mutate).toHaveBeenCalledTimes(4);
+    expect(feed).not.toHaveBeenCalled();
   });
 
   it('reads the asks only (filter=waiting) when the page opens, and again on a push that changes the count', async () => {

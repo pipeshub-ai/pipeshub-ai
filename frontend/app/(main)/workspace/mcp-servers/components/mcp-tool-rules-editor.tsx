@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, SegmentedControl, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -204,7 +205,7 @@ function Groups({
         return (
           <Flex key={group.id} direction="column" gap="1" data-testid={`tool-group-${group.id}`}>
             <Flex align="baseline" gap="2" mb="1">
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-12)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--gray-12)' }}>
                 {t(
                   toolsUnknown && group.id === 'notOffered'
                     ? 'workspace.mcpServers.toolRules.group.byName'
@@ -283,9 +284,7 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
 
   if (editor.loading) {
     return (
-      <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('workspace.mcpServers.toolRules.loading')}
-      </Text>
+      <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.toolRules.loading')} />
     );
   }
   if (editor.loadError) {

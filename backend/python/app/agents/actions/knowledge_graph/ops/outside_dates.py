@@ -34,7 +34,6 @@ when records were written, so a write-up after the span is left out of it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 
 from app.models.source_dates import (
@@ -44,6 +43,7 @@ from app.models.source_dates import (
 )
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.utils.env_utils import enabled_unless_off
+from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
     import logging
@@ -233,7 +233,7 @@ def pick_outside_dates(
 
 
 def _day(ms: int | None) -> str | None:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d") if ms else None
+    return utc_day(ms) if ms else None
 
 
 def record_dates_label(record: dict[str, Any]) -> str:

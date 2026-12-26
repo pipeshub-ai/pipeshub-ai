@@ -21,6 +21,7 @@ from app.sources.external.common.atlassian import (
     resolve_preferred_site_with_fallback,
 )
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import error_text
 from app.utils.oauth_config import fetch_toolset_oauth_config_by_id
 
 
@@ -255,6 +256,8 @@ class JiraClient(IClient):
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
         connector_type: str = "Jira",
+        *,
+        public_only: bool = True,
     ) -> "JiraClient":
         """Build JiraClient using configuration service
         Args:
@@ -264,6 +267,9 @@ class JiraClient(IClient):
             connector_type: Registry name of the calling connector. Selects which
                 ``/services/oauth/<type>`` list the shared OAuth app is read from —
                 a Cloud Personal instance's app id is not in the workspace Jira list.
+            public_only: Send requests to public addresses only. The default is strict: a
+                caller that builds a client for a team connector passes
+                ``public_only_for_scope(scope)`` (see ``app.connectors.core.address_policy``)
         Returns:
             JiraClient instance
         """
@@ -367,6 +373,8 @@ class JiraClient(IClient):
         else:
             raise ValueError(f"Invalid auth type: {auth_type}")
 
+        if public_only:
+            client.require_public_addresses()
         jira_client = cls(client)
         jira_client.site_url = (site_url or "").rstrip("/") or None
         return jira_client
@@ -394,7 +402,7 @@ class JiraClient(IClient):
                 f"/services/connectors/{connector_instance_id}/config", raise_on_error=True
             )
         except Exception as e:
-            logger.error(f"Failed to get Jira connector config: {e}")
+            logger.error(f"Failed to get Jira connector config: {error_text(e)}")
             raise JiraConfigUnavailableError(
                 f"Failed to get Jira connector configuration for instance {connector_instance_id}"
             ) from e
@@ -563,5 +571,5 @@ class JiraClient(IClient):
         except ClientConfigError:
             raise
         except Exception as e:
-            logger.error(f"Failed to build Jira client from toolset: {e}")
+            logger.error(f"Failed to build Jira client from toolset: {error_text(e)}")
             raise ValueError(f"Failed to create Jira client: {str(e)}") from e

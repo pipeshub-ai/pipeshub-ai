@@ -3991,19 +3991,24 @@ class TestAbandonedVridReleaseIsAwaited:
         assert not [t for t in asyncio.all_tasks() - before if "abandoned" in t.get_name()]
 
     @pytest.mark.asyncio
-    async def test_a_failing_release_is_logged_and_does_not_fail_the_event(self, caplog: pytest.LogCaptureFixture) -> None:
+    @pytest.mark.parametrize(("error", "error_class", "level"), [
+        (RuntimeError("storage down SENTINEL-path"), "internal", logging.ERROR),
+        # The orphan sweep retries the release: an outage is not an alert.
+        (ConnectionError("storage down SENTINEL-path"), "unavailable", logging.WARNING),
+    ])
+    async def test_a_failing_release_is_logged_and_does_not_fail_the_event(
+        self, caplog: pytest.LogCaptureFixture, error: Exception, error_class: str, level: int,
+    ) -> None:
         ep, _, processor, _ = _make_event_processor()
         ep.logger = logging.getLogger("release-abandoned-test")
-        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(
-            side_effect=RuntimeError("storage down SENTINEL-path")
-        )
+        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(side_effect=error)
 
         with caplog.at_level(logging.WARNING, logger="release-abandoned-test"):
             await ep._release_abandoned_vrid("org-1", "v-old")
 
         processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "v-old")
         # Once, as a text-free failure line: the error's own text (a path, a name) is not in the log.
-        failure_line(caplog.records, "index.abandoned_release_failed", "internal", logging.ERROR, "SENTINEL-path")
+        failure_line(caplog.records, "index.abandoned_release_failed", error_class, level, "SENTINEL-path")
 
 
 class TestMetadataFileSkipNote:

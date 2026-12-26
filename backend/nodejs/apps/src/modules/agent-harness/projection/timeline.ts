@@ -278,6 +278,8 @@ export interface AnswerRecord {
   notFound?: NotFoundView;
   /** R32REPO-FU-1: what the run tried and could not do; the web chat words it, the answer starts with `line`. */
   limits?: CouldNotDoView;
+  /** The answer used a deleted record and was removed whole; the web chat words it. */
+  sourceRemoved?: true;
 }
 
 /**
@@ -2076,7 +2078,15 @@ function answerRecord(data: Record<string, unknown>): AnswerRecord {
     ...budgetScopeField(data),
     ...notFoundOf(data),
     ...couldNotDoOf(data),
+    ...sourceRemovedOf(data),
   };
+}
+
+/** A redaction's flag on the answer, only in a shape this build words. */
+function sourceRemovedOf(data: Record<string, unknown>): {
+  sourceRemoved?: true;
+} {
+  return data['sourceRemoved'] === true ? { sourceRemoved: true } : {};
 }
 
 /** The answer's typed "could not do" fact (R32REPO-FU-1); items this build cannot word are dropped, and with none

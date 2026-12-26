@@ -321,6 +321,15 @@ export interface ExecutionStore {
    */
   unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]>;
   /**
+   * Runs still held for their admitted-history check: queued, never attempted, with a `notBefore` at least
+   * `minHoldMs` past their admission (a hold, never a real wait), admitted `ageMs` or more ago (DB time), oldest first.
+   */
+  heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]>;
+  /**
    * Inline runs still queued `tClaimMs` after they became claimable become
    * dispatched, with a `run_ready` wake hint. Returns runs promoted.
    */

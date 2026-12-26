@@ -63,6 +63,7 @@
   "invalid": [
     {
       "why": "more than 3 entries",
+      "server_only": true,
       "tool": "search",
       "arguments": {
         "query": "x",

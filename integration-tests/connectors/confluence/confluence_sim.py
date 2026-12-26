@@ -319,3 +319,17 @@ class Inbox:
         problem = self.mismatch(new, count, context)
         assert problem is None, problem
         return new
+
+    async def expect_first_sync(self, count: int, context: str) -> list[dict[str, Any]]:
+        """``expect`` for a connector's first sync, which also tells the person who set it up, once,
+        that they see what the connector's account sees. Returns the other ``count`` notices."""
+        new = await self.arrived(count + 1)
+        account = os.environ["CONFLUENCE_TEST_EMAIL"].strip()
+        told = [n for n in new if n["title"] == f"{self.prefix} You see what the connector's account sees"
+                and f"what {account} can see" in n["message"]]
+        assert len(told) == 1, (f"{context}: expected one notice that the creator sees what {account} sees, "
+                                f"got {len(told)} among {[(n['title'], n['message'][:400]) for n in new]}")
+        others = [n for n in new if n is not told[0]]
+        problem = self.mismatch(others, count, context)
+        assert problem is None, problem
+        return others

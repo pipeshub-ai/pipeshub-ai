@@ -205,10 +205,9 @@ describe('EV-15 the chat timeline of a 10,000-event run', () => {
     expect(screen.queryByText('Step 9998 done.')).toBeNull();
   });
 
-  it('VR-11: a group of 10,000 consecutive calls, opened, renders a bounded number of cards', () => {
+  it('VR-11: 10,000 consecutive calls render a bounded number of rows', () => {
     const parts = Array.from({ length: 10_000 }, (_, i) => tool(i));
     render(h(Theme, null, h(Scroller, null, h(AgentActivityTimeline, { parts }))));
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
     const group = document.querySelector('[data-virtualized="true"]');
     expect(group).not.toBeNull();
     expect(group!.querySelectorAll('[data-vrow]').length).toBeLessThanOrEqual(MAX_ROWS);

@@ -46,6 +46,7 @@
       "messageType": "user_query",
       "content": "What is the refund policy?",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-5",
       "createdAt": "<timestamp>",

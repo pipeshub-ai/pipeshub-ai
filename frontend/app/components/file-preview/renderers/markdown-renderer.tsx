@@ -225,7 +225,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
         backgroundColor: 'var(--slate-2)',
         padding: 'var(--space-4)',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
         style={{
@@ -269,7 +269,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               inline ? (
                 <code style={{ backgroundColor: 'var(--slate-3)', padding: '2px 6px', borderRadius: 'var(--radius-1)', fontFamily: 'monospace', fontSize: '14px' }} {...props} />
               ) : (
-                <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} />
+                <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
               ),
             ul: ({ node: _node, ...props }) => (
               <ul style={{ marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
@@ -281,7 +281,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
             ),
             table: ({ node: _node, ...props }) => (
-              <div style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
+              <div className="keep-scrollbar" style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--slate-6)' }} {...props} />
               </div>
             ),
@@ -301,7 +301,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               />
             ),
             pre: ({ node: _node, ...props }) => (
-              <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} />
+              <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} className="keep-scrollbar" />
             ),
           }}
         >

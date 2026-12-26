@@ -32,6 +32,7 @@ import {
 } from '../../../src/modules/agent-harness/domain/engine-profiles';
 import { HarnessModelAccessRefusedError } from '../../../src/modules/agent-harness/domain/errors';
 import type { EngineAvailability } from '../../../src/modules/agent-harness/ports/engine-availability';
+import { GVISOR_MIN_RELEASE } from '../../../src/modules/agent-harness/domain/engine-isolation';
 import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { testControlPlane } from '../control-plane/support/in-memory';
 import { FakeEngineCeilings } from './support/org-policy-fakes';
@@ -391,7 +392,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('a re-check that skips the cache', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE } }),
         { status: 200 },
       );
 
@@ -478,7 +479,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('the broker client behind fresh', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE } }),
         { status: 200 },
       );
     const client = (fetchImpl: sinon.SinonStub) =>
@@ -666,6 +667,57 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
           setup.checks.some((c) => c.reasonCode !== undefined),
           String(sandboxMode),
         ).to.equal(false);
+      }
+    });
+
+    /** The broker client with no broker address on this server. */
+    const unaddressed = (
+      endpoint: () => Promise<string | null> = async () => null,
+    ) =>
+      new HttpEngineAvailability(
+        endpoint,
+        async () => 'worker-credential',
+        sinon.stub().rejects(new Error('nothing to ask')),
+      );
+
+    it('ES-33: no broker address on this server is no_sandbox_broker with the guide, not a check to run again', async () => {
+      for (const sandboxMode of ['docker', undefined]) {
+        const setup = await setupOf({
+          sandboxMode,
+          availability: unaddressed(),
+          workers: ['chat'],
+        });
+        expect(check(setup, 'engine_sandbox')).to.deep.equal({
+          id: 'engine_sandbox',
+          state: 'action_needed',
+          reasonCode: 'no_sandbox_broker',
+          fix: {
+            kind: 'doc_link',
+            value: `${ADMIN_GUIDE_URL}#turning-the-harness-on`,
+          },
+        });
+        for (const id of ['engine_runs', 'isolation', 'images'] as const) {
+          expect(check(setup, id).reasonCode, id).to.equal(
+            'needs_engine_sandbox',
+          );
+        }
+        expect(setup.ready).to.equal(false);
+      }
+    });
+
+    it('ES-34: an address that cannot be read, or a worker that runs engines all the same, stays unknown', async () => {
+      const unread = await setupOf({
+        availability: unaddressed(() =>
+          Promise.reject(new Error('store unreadable')),
+        ),
+        workers: ['chat'],
+      });
+      const running = await setupOf({ availability: unaddressed() });
+      for (const setup of [unread, running]) {
+        expect(check(setup, 'engine_sandbox')).to.deep.equal({
+          id: 'engine_sandbox',
+          state: 'unknown',
+        });
       }
     });
 

@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from dependency_injector import containers, providers
 
+from app import platform_events
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -27,9 +28,6 @@ from app.migrations.dangling_team_edges_migration import (
     run_dangling_team_edges_migration,
 )
 from app.migrations.departments_migration import run_departments_migration
-from app.migrations.service_account_kind_migration import (
-    run_service_account_kind_migration,
-)
 from app.migrations.folder_mime_type_migration import run_folder_mime_type_migration
 from app.migrations.hierarchy_backfill_migration import run_hierarchy_backfill_migration
 from app.migrations.kb_apps_migration import run_kb_apps_migration
@@ -40,7 +38,12 @@ from app.migrations.kh_listing_state_migration import (
 from app.migrations.local_repo_browse_migration import run_local_repo_browse_migration
 from app.migrations.node_relation_migration import run_node_relation_migration
 from app.migrations.record_link_migration import run_record_link_migration
-from app.migrations.redundant_group_edges_migration import run_redundant_group_edges_migration
+from app.migrations.redundant_group_edges_migration import (
+    run_redundant_group_edges_migration,
+)
+from app.migrations.service_account_kind_migration import (
+    run_service_account_kind_migration,
+)
 from app.modules.agents.chat_extension import get_chat_extension
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -48,9 +51,10 @@ from app.services.messaging.config import Topic
 from app.services.notification.notification_service import (
     NotificationService,
 )
-from app.telemetry.modules.activity_metrics import record_service_activity
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils import error_class
 from app.utils.logger import create_logger
+from app.utils.error_class import error_text
 
 # Startup tries of ensure_schema, a second apart and then two, for a store that is briefly unavailable.
 _SCHEMA_TRIES = 3
@@ -182,13 +186,13 @@ async def _migrated(
     try:
         result = await run(logger=logger, **kwargs)
     except Exception as e:
-        logger.error(f"❌ {name} migration error: {e}")
+        logger.error(f"{name} migration error: {error_text(e)}")
         return False
     if not result.get("success"):
-        logger.error(f"❌ {name} migration failed: {result.get('error')}")
+        logger.error(f"{name} migration failed: {result.get('error')}")
         return False
     if not result.get("skipped"):
-        logger.info(f"✅ {name} migration completed: {result}")
+        logger.info(f"{name} migration completed: {result}")
     return True
 
 
@@ -219,7 +223,7 @@ async def _kh_graph_migrations(
         ]
     else:
         # The backfill would hang collection roots from the old KB groups the KB apps migration removes.
-        logger.warning("⚠️ Hierarchy backfill deferred until the KB apps migration succeeds")
+        logger.warning("Hierarchy backfill deferred until the KB apps migration succeeds")
     done: set = set()
     delay = KH_MIGRATION_RETRY_SECONDS
     while True:
@@ -268,7 +272,7 @@ async def _kh_listing_background(
         try:
             await for_each_org(graph_provider, "kh_scope_keeper", restamp, logger)
         except Exception as e:
-            logger.error(f"❌ Knowledge hub scope keeper failed: {e}")
+            logger.error(f"Knowledge hub scope keeper failed: {error_text(e)}")
         await asyncio.sleep(KH_SCOPE_KEEPER_SECONDS)
 
 
@@ -332,11 +336,11 @@ async def _kh_plan_keeper(
             if warm_plans:
                 await service.warm_browse_plans()
         except Exception as e:
-            logger.warning(f"Knowledge hub plan keeper failed: {e}")
+            logger.warning(f"Knowledge hub plan keeper failed: {error_text(e)}")
         try:
             await graph_provider.kh_refresh_plans()
         except Exception as e:
-            logger.warning(f"Knowledge hub plan refresh failed: {e}")
+            logger.warning(f"Knowledge hub plan refresh failed: {error_text(e)}")
         await asyncio.sleep(every)
 
 
@@ -362,7 +366,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
     logger = container.logger()
     config_service = container.config_service()
 
-    logger.info("🚀 Initializing application resources")
+    logger.info("Initializing application resources")
     try:
         get_chat_extension().install(container)
         await Health.system_health_check(container)
@@ -371,7 +375,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             data_store = await container.data_store()
             if not data_store:
                 raise Exception("Failed to initialize data store")
-            logger.info("✅ Container initialized (secondary process, bootstrap skipped)")
+            logger.info("Container initialized (secondary process, bootstrap skipped)")
             return True
 
         # Only one process does the one-time work. Without this every uvicorn
@@ -383,7 +387,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                 data_store = await container.data_store()
                 if not data_store:
                     raise Exception("Failed to initialize data store")
-                logger.info("✅ Container initialized (bootstrap done by another process)")
+                logger.info("Container initialized (bootstrap done by another process)")
                 return True
 
             # Write deployment config to KV store so Node.js can read it
@@ -397,22 +401,24 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                 await config_service.set_config(
                     config_node_constants.DEPLOYMENT.value, existing_deployment
                 )
-                logger.info(f"✅ Deployment config written to KV store (dataStoreType={data_store_type})")
+                logger.info(f"Deployment config written to KV store (dataStoreType={data_store_type})")
+            except SecretUnavailable:
+                raise
             except Exception as e:
-                logger.warning(f"⚠️ Failed to write deployment config to KV store: {e}")
+                logger.warning(f"Failed to write deployment config to KV store: {error_text(e)}")
 
             logger.info("Ensuring graph database provider is initialized")
             data_store = await container.data_store()
             if not data_store:
                 raise Exception("Failed to initialize data store")
-            logger.info("✅ Data store initialized")
+            logger.info("Data store initialized")
 
             # Rename the hierarchy edge before schema init, not after it like the
             # migrations below: schema init would otherwise create an empty
             # nodeRelations collection on a deployment whose edges still live under
             # the old name, and the app would read the empty one.
             try:
-                logger.info("🔄 Running node relation migration...")
+                logger.info("Running node relation migration...")
 
                 node_relation_result = await run_node_relation_migration(
                     graph_provider=data_store.graph_provider,
@@ -422,10 +428,10 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
 
                 if node_relation_result.get("success"):
                     if node_relation_result.get("skipped"):
-                        logger.info("✅ Node relation migration already completed")
+                        logger.info("Node relation migration already completed")
                     else:
                         logger.info(
-                            f"✅ Node relation migration completed: "
+                            f"Node relation migration completed: "
                             f"{node_relation_result.get('migrated', 0)} edge(s) migrated"
                         )
                 else:
@@ -436,7 +442,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                 # Fatal, unlike the migrations below: continuing into ensure_schema()
                 # would serve a graph with no hierarchy. Failing here leaves the
                 # data intact for the next attempt.
-                logger.error(f"❌ Node relation migration error: {e}")
+                logger.error(f"Node relation migration error: {error_text(e)}")
                 raise
 
             # Schema init: collections, graph, departments seed
@@ -444,7 +450,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             # refuses the apps schema refuses every sync's start, and each refused sync says so on its connector (`run_sync_task`).
             for attempt in range(_SCHEMA_TRIES):
                 if await data_store.graph_provider.ensure_schema():
-                    logger.info("✅ Schema ensured")
+                    logger.info("Schema ensured")
                     break
                 if attempt + 1 < _SCHEMA_TRIES:
                     await asyncio.sleep(attempt + 1)
@@ -454,7 +460,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     "the apps collection's schema: until it is applied, every sync stops at its start. Check that the database "
                     "user may update collection properties, then restart the connector service.", _SCHEMA_TRIES,
                 )
-                record_service_activity("connector_service", "graph_schema_not_ensured", status="failed")
+                platform_events.emit("graph.schema.not_ensured")
 
             # Apps from before connector instances carried an orgId get one, or the
             # org filters on Apps drop them. Not fatal: the next startup retries.
@@ -465,11 +471,11 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     logger=logger,
                 )
                 if not org_result.get("success"):
-                    logger.error(f"❌ App orgId migration failed: {org_result.get('error')}")
+                    logger.error(f"App orgId migration failed: {org_result.get('error')}")
                 elif not org_result.get("skipped"):
-                    logger.info(f"✅ App orgId migration stamped {org_result.get('backfilled', 0)} App(s)")
+                    logger.info(f"App orgId migration stamped {org_result.get('backfilled', 0)} App(s)")
             except Exception as e:
-                logger.error(f"❌ App orgId migration error: {e}")
+                logger.error(f"App orgId migration error: {error_text(e)}")
 
             # User nodes that predate `kind` get it from the list the user
             # management service stages, which is the only place that knows
@@ -483,21 +489,21 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                 )
                 if not kind_result.get("success"):
                     logger.error(
-                        f"❌ Service-account kind migration failed: {kind_result.get('error')}"
+                        f"Service-account kind migration failed: {kind_result.get('error')}"
                     )
                 elif not kind_result.get("skipped"):
                     logger.info(
-                        f"✅ Service-account kind migration marked {kind_result.get('stamped', 0)} user node(s)"
+                        f"Service-account kind migration marked {kind_result.get('stamped', 0)} user node(s)"
                     )
             except Exception as e:
-                logger.error(f"❌ Service-account kind migration error: {e}")
+                logger.error(f"Service-account kind migration error: {error_text(e)}")
 
-            logger.info("✅ Container initialization completed successfully")
+            logger.info("Container initialization completed successfully")
 
 
             # Run All Team migration (DB-agnostic, runs for both ArangoDB and Neo4j)
             try:
-                logger.info("🔄 Running All team migration...")
+                logger.info("Running All team migration...")
             
                 migration_result = await run_all_team_migration(
                     graph_provider=data_store.graph_provider,
@@ -507,26 +513,26 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             
                 if migration_result.get("success"):
                     if migration_result.get("skipped"):
-                        logger.info("✅ All team migration already completed")
+                        logger.info("All team migration already completed")
                     else:
                         orgs_processed = migration_result.get("orgs_processed", 0)
                         teams_created = migration_result.get("teams_created", 0)
                         logger.info(
-                            f"✅ All team migration completed: "
+                            f"All team migration completed: "
                             f"{orgs_processed} orgs processed, {teams_created} All teams ensured"
                         )
                 else:
                     error_msg = migration_result.get("error", "Unknown error")
-                    logger.error(f"❌ All team migration failed: {error_msg}")
+                    logger.error(f"All team migration failed: {error_msg}")
             except Exception as e:
-                logger.error(f"❌ All team migration error: {e}")
+                logger.error(f"All team migration error: {error_text(e)}")
 
             try:
                 await get_chat_extension().run_startup_migrations(
                     data_store.graph_provider, config_service, logger,
                 )
             except Exception as e:
-                logger.error(f"Edition startup migrations error: {e}")
+                logger.error(f"Edition startup migrations error: {error_text(e)}")
 
             # Run KB apps migration (legacy recordGroup-based KBs -> per-KB app
             # instances). Must run after the graph provider/schema are ready;
@@ -534,7 +540,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             # so newly-migrated KB apps get a KnowledgeBaseConnector instance
             # registered on the same boot that migrates them.
             try:
-                logger.info("🔄 Running KB apps migration...")
+                logger.info("Running KB apps migration...")
 
                 kb_migration_result = await run_kb_apps_migration(
                     graph_provider=data_store.graph_provider,
@@ -544,20 +550,20 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
 
                 if kb_migration_result.get("success"):
                     if kb_migration_result.get("skipped"):
-                        logger.info("✅ KB apps migration already completed")
+                        logger.info("KB apps migration already completed")
                     else:
                         orgs_processed = kb_migration_result.get("orgs_processed", 0)
                         kbs_migrated = kb_migration_result.get("kbs_migrated", 0)
                         logger.info(
-                            f"✅ KB apps migration completed: "
+                            f"KB apps migration completed: "
                             f"{orgs_processed} orgs processed, {kbs_migrated} KB(s) migrated"
                         )
                 else:
                     error_msg = kb_migration_result.get("error", "Unknown error")
-                    logger.error(f"❌ KB apps migration failed: {error_msg}")
+                    logger.error(f"KB apps migration failed: {error_msg}")
                 kb_apps_done = bool(kb_migration_result.get("success"))
             except Exception as e:
-                logger.error(f"❌ KB apps migration error: {e}")
+                logger.error(f"KB apps migration error: {error_text(e)}")
                 kb_apps_done = False
 
             # No sync of this process has started yet, so a knowledge hub scope still
@@ -566,7 +572,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             try:
                 await data_store.graph_provider.kh_scope_reset_syncing()
             except Exception as e:
-                logger.error(f"❌ Knowledge hub scope reset failed: {e}")
+                logger.error(f"Knowledge hub scope reset failed: {error_text(e)}")
 
             _kh_scope_tasks.add(asyncio.get_running_loop().create_task(
                 _kh_listing_background(
@@ -581,5 +587,5 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
             return True
 
     except Exception as e:
-        logger.error(f"❌ Container initialization failed: {str(e)}")
+        logger.error(f"Container initialization failed: {error_text(e)}")
         raise

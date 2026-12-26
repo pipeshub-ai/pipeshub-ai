@@ -96,7 +96,7 @@ async def test_a_failed_write_keeps_the_previous_edges(graph, index_file) -> Non
     empty graph during every build, and after a failed write until the next (R-8)."""
     await _good_build(graph, index_file)
 
-    async def _fail(edges, transaction=None) -> bool:
+    async def _fail(edges, transaction=None, **_) -> bool:
         raise ConnectionError("graph unavailable")
     graph.batch_upsert_node_relations = _fail
 

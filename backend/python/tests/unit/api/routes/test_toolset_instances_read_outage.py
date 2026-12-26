@@ -119,17 +119,18 @@ async def test_a_delete_whose_save_fails_keeps_the_instance_listed(kv: FlakyKV, 
 async def test_a_delete_whose_write_fails_keeps_the_instance_listed(
     kv: FlakyKV, config: ConfigurationService,
 ) -> None:
-    real_create = kv.create_key
+    real_cas = kv.compare_and_set
 
-    async def refuse_list_write(key: str, value: Any, overwrite: bool = True, ttl: int | None = None) -> bool:  # noqa: ANN401
+    async def refuse_list_write(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         if key == INSTANCES:
             raise ConnectionError("kv down")
-        return await real_create(key, value, overwrite, ttl)
+        return await real_cas(key, *args, **kwargs)
 
-    kv.create_key = refuse_list_write  # type: ignore[method-assign]
+    kv.compare_and_set = refuse_list_write  # type: ignore[method-assign]
     with _admin_of_org_a():
         refusal = await _refusal(_delete(config))
-    assert isinstance(refusal, HTTPException) and refusal.status_code == 500
+    # The list is written by compare-and-set: a write the store did not take is a 503, sent again.
+    assert isinstance(refusal, HTTPException) and refusal.status_code == 503
     assert _ids(kv) == ["a-1", "a-2", "b-1"], "the instance stays listed, so the delete can be sent again"
     assert kv.saved(SIGN_IN) is None, "its sign-ins go before the list is saved"
 

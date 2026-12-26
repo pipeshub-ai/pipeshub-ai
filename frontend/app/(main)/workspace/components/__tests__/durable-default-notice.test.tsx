@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 import { apiClient } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
-import { DurableDefaultNotice, LABS_SETTINGS_CHANGED } from '../durable-default-notice';
+import { DURABLE_NOTICE_DISMISSED_KEY, DurableDefaultNotice, LABS_SETTINGS_CHANGED } from '../durable-default-notice';
 
 vi.mock('@/lib/api', () => ({
   apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
@@ -46,6 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.clearAllMocks();
 });
 
@@ -89,7 +90,21 @@ describe('DurableDefaultNotice (BETA)', () => {
     window.removeEventListener(LABS_SETTINGS_CHANGED, changed);
     cleanup();
     show();
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    // Remembered in this browser, so the reload does not even ask the server.
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('durable-default-notice')).toBeNull();
+  });
+
+  it('stays closed after a reload once dismissed here, even if the server still answers pending', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('workspace.labs.durableNotice.dismiss') }));
+    await waitFor(() => expect(screen.queryByTestId('durable-default-notice')).toBeNull());
+    expect(window.localStorage.getItem(DURABLE_NOTICE_DISMISSED_KEY)).toBe('1');
+    cleanup();
+    notice = 'pending';
+    get.mockClear();
+    show();
+    expect(get).not.toHaveBeenCalled();
     expect(screen.queryByTestId('durable-default-notice')).toBeNull();
   });
 
@@ -99,6 +114,7 @@ describe('DurableDefaultNotice (BETA)', () => {
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('workspace.labs.durableNotice.dismiss') }));
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByTestId('durable-default-notice')).toBeTruthy();
+    expect(window.localStorage.getItem(DURABLE_NOTICE_DISMISSED_KEY)).toBeNull();
   });
 
   it('stays hidden once an admin chose in Labs', async () => {

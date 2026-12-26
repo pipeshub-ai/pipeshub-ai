@@ -6,6 +6,7 @@ import pytest
 
 from app.agents.chat_modes.evidence import (
     accept_turn_citations,
+    accepted_turn_citations,
     passages_from_units,
     render_doc,
 )
@@ -124,12 +125,56 @@ class TestCitationsInAnAnswer:
         assert (kept, removed) == (0, 2)
         assert target not in text
 
+    @pytest.mark.parametrize("loose", [
+        str.upper, lambda ref: ref.replace("ref", "ref "), lambda ref: ref.replace("ref", "ref_"), lambda ref: f"#{ref}",
+    ])
+    def test_a_link_to_a_loosely_written_id_of_this_turn_is_kept(self, loose) -> None:
+        mapper, ref = self._mapper()
+        text, kept, removed = accept_turn_citations(f"Every 14 days [fonte]({loose(ref)}).", mapper)
+        assert (text, kept, removed) == (f"Every 14 days [fonte]({ref}).", 1, 0)
+
+    @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "출처", "来源", "reference 2"])
+    def test_a_removed_link_whose_words_are_only_a_citation_label_leaves_nothing(self, label: str) -> None:
+        mapper, _ = self._mapper()
+        text, kept, removed = accept_turn_citations(f"Every 14 days [{label}](ref9).", mapper)
+        assert (text, kept, removed) == ("Every 14 days.", 0, 1)
+
     def test_bare_ids_and_urls_outside_the_set_are_removed(self) -> None:
         mapper, ref = self._mapper()
         text, _, _ = accept_turn_citations(
             f"A {ref} B ref9 C [ref9] D https://evil.example.com/x E {_url('rec-1', 3)}", mapper,
         )
         assert text == f"A {ref} B  C  D  E {_url('rec-1', 3)}"
+
+    def test_only_removed_citation_ids_count_as_ids(self) -> None:
+        # The unresolved-citation warning counts these: an ordinary link or URL removed is not a broken citation.
+        mapper, _ = self._mapper()
+        written = ("A [source](ref9) B [x](https://ref8.xyz) C [ref7] D ref6 E https://ref5.xyz "
+                   "F [mail](mailto:a@b.c) G [site](https://example.com) H https://example.com/x")
+        _, kept, removed, removed_refs = accepted_turn_citations(written, mapper)
+        assert (kept, removed, removed_refs) == (0, 8, 5)
+
+    def test_every_id_of_a_grouped_link_counts(self) -> None:
+        mapper, _ = self._mapper()
+        text, _, removed, removed_refs = accepted_turn_citations("A [source](ref8,ref9).", mapper)
+        assert (removed, removed_refs) == (1, 2)
+
+    @pytest.mark.parametrize(("written", "ids"), [
+        ("Fact [source]([ref8]).", 1),            # a wrapped id
+        ('Fact [source]("ref8").', 1),            # a quoted id
+        ("Fact https://ref8.xyz, and more", 1),   # a comma after it
+        ("Fact [source]('ref8').", 1), ("Fact [source](`ref8`).", 1), ("Fact [source]((ref8)).", 1),
+        ("Fact [source]([ref8].)", 1), ("Fact [source](<ref8>.)", 1),
+        ("Fact [source](ref8;ref9).", 2), ("Fact [source]([source](ref8)).", 1),
+        ("Fact [source](ref8,notes).", 0), ("Fact [source](notes,ref8).", 0),  # the normalizer reads no id in these
+        ("Fact [source](ref8!).", 0), ("Fact [source](.ref8).", 0),
+        ("Fact https://ref8.xyz.", 1),            # the full stop ends the sentence, not the URL
+        ("Fact https://ref8.xyz.example now", 0),  # a longer host is not an id
+        ("Fact [source](ref8).", 1),
+    ])
+    def test_a_removed_id_counts_once_in_each_form_the_normalizer_reads(self, written: str, ids: int) -> None:
+        mapper, _ = self._mapper()
+        assert accepted_turn_citations(written, mapper)[3] == ids
 
 
 # A link the model writes from injected document text: none may keep a target outside this turn's evidence.

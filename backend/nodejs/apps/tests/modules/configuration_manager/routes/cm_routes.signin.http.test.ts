@@ -121,6 +121,11 @@ describe('Sign-in settings routes over HTTP with the real AuthMiddleware', funct
     const kv = {
       get: async (k: string) => store.get(k) ?? null,
       set: async (k: string, v: string) => { writes.push(k); store.set(k, v); },
+      // The secret-bearing settings are written by compare-and-set (updateConfig).
+      compareAndSet: async (k: string, expected: string | null, v: string) => {
+        if ((store.get(k) ?? null) !== expected) return false;
+        writes.push(k); store.set(k, v); return true;
+      },
       delete: async (k: string) => { writes.push(`delete ${k}`); store.delete(k); },
     };
 

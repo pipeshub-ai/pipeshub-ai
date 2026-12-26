@@ -457,9 +457,13 @@
             ]
           },
           "description": "The scopes the run's remember tool may propose to; empty: the run proposes nothing."
+        },
+        "unavailable": {
+          "const": true,
+          "description": "The org's memory policy or the person's memory switch could not be read at admission: memory is unavailable for this run, never off. Nothing is recalled or written (recalled and writeScopes are empty); the worker tells the model memory could not be checked and its memory tools answer incomplete (check_unavailable). Requires the worker feature memory_unavailable."
         }
       },
-      "description": "Governed memory (P7.3), pinned by Node at admission when the org's memory policy recalls or grants anything; absent otherwise (today's behaviour). Requires the worker feature governed_memory."
+      "description": "Governed memory (P7.3), pinned by Node at admission when the org's memory policy recalls or grants anything, or when it could not be read (`unavailable`); absent otherwise (today's behaviour). Requires the worker feature governed_memory."
     },
     "resolved": {
       "type": "object",
@@ -600,12 +604,14 @@
         "knowledge_selection",
         "mcp_carried_pins",
         "mcp_first_use",
+        "memory_unavailable",
         "model_fallback",
         "output_locale",
         "pinned_history",
         "region_aware",
         "release_pin",
         "resolved_config",
+        "resolved_notes",
         "run_gates",
         "run_surface",
         "sandbox_command",
@@ -615,6 +621,7 @@
         "steering_references",
         "trace_content",
         "trigger_context",
+        "turn_dates",
         "turn_filters",
         "turn_labels",
         "vendor_signin",

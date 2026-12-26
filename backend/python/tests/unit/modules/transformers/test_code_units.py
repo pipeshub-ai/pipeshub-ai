@@ -1,5 +1,6 @@
 """What of a code block is embedded: filler dropped, nested code once, long symbols split (SC-9)."""
 import asyncio
+import re
 from types import SimpleNamespace
 
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
@@ -54,3 +55,43 @@ def test_a_named_tiny_symbol_is_still_embedded() -> None:
     block = SimpleNamespace(id="b", index=0, data={"text": "x = 1"},
                             code_metadata=SimpleNamespace(qualified_name="variable:x", kind="variable"))
     assert len(_build_code_documents([block], "vr", "org")) == 1
+
+
+def _subtokens(text: str) -> set[str]:
+    """The parser's camelCase / snake_case split, written out here so the test does not lean on the code it checks."""
+    return {t.lower() for t in re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|\d+", text) if len(t) > 2}
+
+
+def test_each_piece_of_a_split_symbol_carries_only_its_own_subtokens(monkeypatch) -> None:
+    monkeypatch.setattr(code_units_module, "UNIT_TOKENS", 64)
+    words = [f"tok{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(60)]  # a word found on one line only
+    body = "\n".join(f"    total_{i} = compute_line_value({i}, {word})" for i, word in enumerate(words))
+    docs = _docs(f"def long_report(factor):\n{body}\n    return total_0\n", "r.py")
+    assert len(docs) > 3
+    for doc in docs:
+        extra = set(doc.metadata[_SPARSE_EXTRA].split())
+        assert extra == _subtokens(doc.page_content), "a piece's keyword text is the subtokens of that piece"
+    for word in words:
+        assert sum(word in d.metadata[_SPARSE_EXTRA].split() for d in docs) == 1, word
+
+
+def test_a_generated_table_keeps_its_keyword_text_in_proportion_to_its_size() -> None:
+    # One initializer of 1,500 rows, each with its own words: a vendor table such as a generated .c file.
+    rows = "\n".join(f'    {{ 0x{i:06X}, "Vendor{i}alpha", "Maker{i}beta Systems{i}gamma Ltd" }},' for i in range(1500))
+    source = f"static const entry_t vendor_table[] = {{\n{rows}\n}};\n"
+    docs = _docs(source, "vendors.c")
+    assert len(docs) > 20
+    text = sum(len(d.page_content) for d in docs)
+    keyword = sum(len(d.metadata.get(_SPARSE_EXTRA) or "") for d in docs)
+    assert keyword <= text, f"keyword text {keyword} for {text} chars of code"
+    assert max(len((d.metadata.get(_SPARSE_EXTRA) or "").split()) for d in docs) < 400
+
+
+def test_a_split_symbol_without_stored_subtokens_gets_none(monkeypatch) -> None:
+    monkeypatch.setattr(code_units_module, "UNIT_TOKENS", 64)
+    blocks = _blocks("def long_report(factor):\n" + "\n".join(f"    total_{i} = compute({i})" for i in range(60)) + "\n", "r.py")
+    for block in blocks:
+        block.data.pop("subtokens", None)
+    docs = _build_code_documents(blocks, "vr", "org", "web/r.py")
+    assert len(docs) > 3
+    assert all(not d.metadata.get(_SPARSE_EXTRA) for d in docs)

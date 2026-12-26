@@ -11,6 +11,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Box, Table, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import type { MessagePart } from '../../types';
 import { looksLikeJson, safeHref, toolResultView, type ToolResultView } from '../../tool-result-view';
@@ -308,7 +309,9 @@ function RawResultToggle({ raw }: { raw: string }) {
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
         {open ? t('chat.toolCard.hideRaw') : t('chat.toolCard.viewRaw')}
       </button>
-      {open && <RawToolPayload raw={raw} />}
+      <Fold open={open}>
+        <RawToolPayload raw={raw} />
+      </Fold>
     </Box>
   );
 }

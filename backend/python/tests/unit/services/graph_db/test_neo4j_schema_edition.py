@@ -78,9 +78,9 @@ async def test_the_log_counts_what_is_in_place_not_what_was_sent() -> None:
 
     assert await p.ensure_schema()
 
-    assert f"✅ 0 of {total} property existence constraints in place" in _infos(p)
+    assert f"0 of {total} property existence constraints in place" in _infos(p)
     unique = len(p._generate_unique_id_constraints())
-    assert f"✅ {unique} of {unique} unique id constraints in place" in _infos(p)
+    assert f"{unique} of {unique} unique id constraints in place" in _infos(p)
 
 
 async def test_a_refused_statement_is_logged_and_the_rest_still_run() -> None:
@@ -94,7 +94,7 @@ async def test_a_refused_statement_is_logged_and_the_rest_still_run() -> None:
 
     sent = [c.args[0] for c in p.client.execute_query.await_args_list]
     assert any("FOR (n:Files)" in q for q in sent)
-    assert "✅ 1 of 2 unique id constraints in place" in _infos(p)
+    assert "1 of 2 unique id constraints in place" in _infos(p)
     level, *_ = p.logger.log.call_args_list[0].args
     assert level == logging.WARNING
 

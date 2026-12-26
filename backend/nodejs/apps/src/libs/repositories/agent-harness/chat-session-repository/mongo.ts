@@ -16,9 +16,17 @@ import {
   createInTransaction,
   transactionWrites,
 } from '../transaction-writes/mongo';
-import { accountedOf, ownedSessionKey } from '../history-source/mongo';
+import { accountedOf } from '../history-source/mongo';
+import { ownedSessionKey } from '../../conversation/durable-rows/mongo';
 import { readByOthers } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
+import { getConversationRepository } from '../../conversation';
+import {
+  HANDED_OVER,
+  wasEverAnothers,
+  wasFirstAnothers,
+  withoutHandOvers,
+} from '../../conversation/chat-files';
 
 const hasValidIds = (scope: SessionExecutionScope): boolean =>
   [scope.sessionId, scope.orgId, scope.actorId].every((value) =>
@@ -29,6 +37,20 @@ const sessionKind = (scope: SessionExecutionScope): Record<string, unknown> =>
   scope.agentKey !== undefined && scope.agentKey.length > 0
     ? { agentKey: scope.agentKey, sessionType: 'agent' }
     : { sessionType: 'chat' };
+
+/** An answer, or an error in its place, is in the session: an unpinned one's loop is chosen (`SessionPlacement.unanswered`). */
+const answered = async (scope: SessionExecutionScope): Promise<boolean> =>
+  (
+    await getConversationRepository().listMessages(scope.sessionId, {
+      orgId: scope.orgId,
+      limit: 1,
+      messageTypes: ['bot_response', 'error'],
+    })
+  ).length > 0;
+
+/** Whether a session read with its owner and metadata was somebody else's first. */
+export const takenOver = (session: { userId?: unknown }): boolean =>
+  wasFirstAnothers(withoutHandOvers(session), String(session.userId));
 
 export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
   async findExecutionBinding(
@@ -65,12 +87,16 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
         { isShared: true, 'sharedWith.userId': scope.actorId },
       ],
     })
-      .select('+sessionType +harnessVersion userId title')
+      .select('+sessionType +harnessVersion userId title metadata')
       .lean();
     if (session === null) return null;
+    const owner = String(session.userId) === scope.actorId;
     return {
-      audience: String(session.userId) === scope.actorId ? 'owner' : 'shared',
-      ...(typeof session.title === 'string' ? { title: session.title } : {}),
+      audience: owner ? 'owner' : 'shared',
+      ...(owner && takenOver(session) ? { takenOver: true } : {}),
+      ...(owner && typeof session.title === 'string'
+        ? { title: session.title }
+        : {}),
     };
   }
 
@@ -96,6 +122,9 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       inProject,
       ...(inProject ? { projectId: String(session.projectId) } : {}),
       durable: session.harnessVersion === 'durable-v1',
+      ...(session.harnessVersion !== undefined || (await answered(scope))
+        ? {}
+        : { unanswered: true }),
     };
   }
 
@@ -171,7 +200,7 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       { returnDocument: 'after', session: tx },
     )
       .select(
-        '+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev',
+        '+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev metadata',
       )
       .lean();
     if (bound === null) return null;
@@ -179,7 +208,15 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
     transactionWrites.own(tx, ownedSessionKey(scope));
     return {
       ownerId: String(bound.userId),
-      shared: bound.isShared === true && (bound.sharedWith ?? []).length > 0,
+      shared:
+        (bound.isShared === true && (bound.sharedWith ?? []).length > 0) ||
+        wasEverAnothers(withoutHandOvers(bound), String(bound.userId)),
+      ...(takenOver(bound) ? { takenOver: true } : {}),
+      ...((bound.metadata as Record<string, unknown> | undefined)?.[
+        HANDED_OVER
+      ] === undefined
+        ? { neverHandedOver: true }
+        : {}),
       readByOthers: readByOthers(bound),
       accounted: accountedOf(bound),
     };

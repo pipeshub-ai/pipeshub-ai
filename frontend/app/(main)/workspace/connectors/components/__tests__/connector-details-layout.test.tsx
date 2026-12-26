@@ -135,7 +135,7 @@ describe('ConnectorDetailsLayout: page states', () => {
 
 describe('ConnectorDetailsLayout: instance status', () => {
   it('shows each instance with its setup status and sync strategy', () => {
-    const instance = makeInstance();
+    const instance = makeInstance({ lastSyncFinishedAtTimestamp: 1_760_000_000_000 });
     renderLayout({
       instances: [instance],
       instanceConfigs: {

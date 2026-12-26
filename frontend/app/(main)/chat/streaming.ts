@@ -13,6 +13,8 @@
  *   silently — no React component subscribes to those fields.
  */
 
+import { recordAsk } from '@/app/(main)/components/getting-started/store';
+import { liveSentCommand, useCommandCatalog } from './commands';
 import { ChatApi, type StreamMessageCallbacks } from './api';
 import { pushRunCost } from './live-run-cost';
 import { approvalStreamCallbacks, seedPendingApprovals } from './approvals';
@@ -27,6 +29,7 @@ import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
 import { stripAnswerMarkers } from './utils/parse-download-markers';
+import { earlierReplies } from './utils/earlier-replies';
 import { debugLog } from './debug-logger';
 import {
   loadHistoricalMessages,
@@ -35,6 +38,7 @@ import {
   prependOlderRows,
   reconcilePendingAfterPrepend,
   threadMatchesRows,
+  ATTACHMENT_ONLY_STREAM_QUERY,
 } from './runtime';
 import {
   answersFor,
@@ -44,15 +48,22 @@ import {
 import { i18n } from '@/lib/i18n';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
-import { showNoModelToast } from './utils/no-model-toast';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { lockedSetupOf, missingSetupOf } from '@/lib/api/setup-required';
+import { mentionedNodes } from '@/app/(main)/chat/utils/node-mentions';
 import {
   useFeatureFlagsStore,
   selectAgentHarnessEnabled,
+  selectAgentHarnessKnown,
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
+import { askedAgainHere } from './utils/check-sources';
+import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
+import { noteDateRefusal } from './utils/date-refusal';
+import { purgeJustClosedChat } from './utils/purge-temporary-chat';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -95,6 +106,7 @@ import {
   StreamDroppedError,
   StreamError,
 } from '@/lib/api/stream-errors';
+import { announceStreamFailure } from '@/lib/api/stream-failures';
 import {
   readAccessNotices,
   type AccessNotice,
@@ -123,6 +135,8 @@ import {
 } from './utils/follow-dropped-run';
 import {
   holdQueue,
+  keepHeldQuestion,
+  queuedItemOf,
   refusedQueuedSend,
   requeueFirst,
 } from './utils/queued-send';
@@ -236,6 +250,12 @@ interface PendingStop {
  * addressed once `conversation_created` arrives.
  */
 const pendingStops = new Map<string, PendingStop>();
+
+/** The person closed this temporary chat before the server named it: deleted now that it has. */
+function deleteIfClosed(slotId: string, convId: string): void {
+  if (!useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
+  void purgeJustClosedChat(convId);
+}
 
 /** The server gave the run its own id: the cancel must name that id, and later lookups use it. */
 function movePendingStop(fromRunId: string | null, toRunId: string): void {
@@ -625,16 +645,25 @@ export function withEditedQuestion(
 export function editWasNotTaken(error: unknown): boolean {
   return (
     error instanceof ChatStreamError ||
-    (error instanceof StreamError && error.status !== undefined)
+    // An ended session stops the request before it goes out.
+    (error instanceof StreamError && (error.status !== undefined || error.kind === 'sessionExpired'))
+  );
+}
+
+/** What a turn that failed says, in the server's words when they are written for a person. */
+function failedTurnText(error: unknown): string {
+  return (
+    refusedTurnText(error as { code?: string }) ??
+    chatExtension.stream.refusalText?.(error) ??
+    failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode)
   );
 }
 
 /**
- * A regenerate or an edit the server turned down leaves the old answer on screen, which says nothing by itself, so the
- * reason goes in a toast, in the server's words. A dropped connection says nothing: the run may still be going there.
- * Nor does a 5xx: it names no reason the asker can use.
+ * An edit the server turned down puts the old question back, which says nothing by itself, so the reason goes in a
+ * toast, in the server's words. A dropped connection says nothing: the run may still be going there.
  */
-function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
+function notifyEditFailed(error: unknown, editLost: boolean): void {
   const refused = error instanceof ChatStreamError || (error instanceof StreamError && error.status !== undefined && error.status < 500);
   const own = refused ? chatExtension.stream.refusalText?.(error) : null;
   const reason = refused ? own ?? error.message : '';
@@ -643,6 +672,7 @@ function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
   const fixedLine = own == null && error instanceof StreamError && error.kind === 'unavailable';
   if (editLost && (!reason || fixedLine)) toast.error(i18n.t('chat.editNotSaved'));
   else if (reason) toast.error(reason);
+  else announceStreamFailure(error);
 }
 
 /**
@@ -805,11 +835,17 @@ function notifyToolApprovalFailed(detail: string): void {
   });
 }
 
+/**
+ * The thread with a failed turn's row. `parts`: what had streamed of it; the answers the run gave before a message it
+ * then took stay with that message, as the stored failure keeps them.
+ */
 function withStreamingErrorMessage(
   currentMessages: ThreadMessageLike[],
   errorText: string,
-  streamError?: ChatStreamErrorInfo
+  streamError?: ChatStreamErrorInfo,
+  parts: MessagePart[] = [],
 ): ThreadMessageLike[] {
+  const answered = earlierReplies(parts);
   const failedMetadata = (metadata?: ThreadMessageLike['metadata']) => ({
     ...metadata,
     custom: {
@@ -817,6 +853,7 @@ function withStreamingErrorMessage(
       failed: true,
       createdAt: new Date().toISOString(),
       ...(streamError ? { streamError } : {}),
+      ...(answered.length > 0 ? { persistedParts: answered } : {}),
     },
   });
   const last = currentMessages[currentMessages.length - 1];
@@ -1202,6 +1239,25 @@ export function mergeById<T>(rows: readonly T[], incoming: readonly T[], key: (r
   ];
 }
 
+/**
+ * The chat's stored rows once `conversation`, a run's final frame, is in. A turn-only frame is merged into the rows
+ * already loaded; an older server sends every row. A row the frame sends again keeps what this tab's stored copy had
+ * and the frame's copy leaves out. In a shared chat the frame's rows carry no place in the thread, and a card answer
+ * that lost its place would be read before its own card the next time the rows are sorted.
+ */
+function rowsWithFrame(
+  loaded: readonly ConversationMessage[] | null | undefined,
+  conversation: ConversationCompleteData,
+): ConversationMessage[] {
+  if (conversation.frame !== 'turn') return conversation.messages;
+  const held = new Map((loaded ?? []).map((m) => [m._id, m]));
+  return mergeById(
+    loaded ?? [],
+    conversation.messages.map((m) => ({ ...held.get(m._id), ...m })),
+    (m) => m._id,
+  );
+}
+
 export async function streamMessageForSlot(
   slotId: string,
   query: string,
@@ -1258,6 +1314,14 @@ export async function streamMessageForSlot(
   const settleSend = (outcome: SendAttempt<true>): boolean => {
     if (sendSettled) return false;
     sendSettled = true;
+    // Here, so every way of asking counts, and a refused one does not. A card answer is not a question.
+    if ('sent' in outcome && !options?.resumeAskUserQuestion && !options?.reuseRowId) {
+      recordAsk(request.appliedFilters, {
+        projectId: slot.projectId,
+        agentId: request.agentId ?? slot.threadAgentId,
+        skill: liveSentCommand(query, useCommandCatalog.getState().commands) !== null,
+      });
+    }
     options?.onSendOutcome?.(outcome);
     return options?.onSendOutcome !== undefined;
   };
@@ -1395,7 +1459,8 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    ...((request.agentId || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                    // A project question asked with every source off keeps its empty scope: the chat goes on with it.
+                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
                       ? { appliedFilters: request.appliedFilters }
                       : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),
@@ -1422,6 +1487,7 @@ export async function streamMessageForSlot(
   store.updateSlot(slotId, {
     isStreaming: true,
     ...chatExtension.stream.startFields(),
+    regenerateFailure: null,
     streamingQuestion,
     streamingContent: '',
     currentStatusMessage: null,
@@ -1434,6 +1500,8 @@ export async function streamMessageForSlot(
     lastDurableRun: null,
     routePending: true,
     streamingAssistantId: pendingAssistantId,
+    // A new project chat's author chose who can read it: its row and label say so from here on.
+    ...(request.projectId && request.projectVisibility ? { projectVisibility: request.projectVisibility } : {}),
     ...session?.startFields,
     threadAgentId: request.agentId ?? slot.threadAgentId ?? null,
     // `request.agentStreamTools` is `undefined` when every tool is
@@ -1601,10 +1669,18 @@ export async function streamMessageForSlot(
           const stopId = typeof stopRaw === 'string' ? stopRaw.trim() : '';
           if (stopId) stop.convId = stopId;
         }
+        const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
+        const earlyId = typeof raw === 'string' ? raw.trim() : '';
+        if (isNewConversation && earlyId) {
+          deleteIfClosed(slotId, earlyId);
+          // Named only after its Stop has settled: kept, so that closing it deletes it and a next question goes on in it.
+          const parked = useChatStore.getState().slots[slotId];
+          if (parked?.isTemporaryChat && !parked.convId && !parked.runId && !parked.isStreaming) {
+            useChatStore.getState().updateSlot(slotId, { convId: earlyId });
+          }
+        }
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (isNewConversation) {
-          const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
-          const earlyId = typeof raw === 'string' ? raw.trim() : '';
           if (earlyId) {
             // Sidebar title comes from the SSE `connected` payload (same value persisted
             // on the conversation row). No extra GET — avoids loading full message history.
@@ -1857,22 +1933,8 @@ export async function streamMessageForSlot(
 
         // SSE placeholder assistant id → persisted Mongo message id after complete.
         const slotBeforeComplete = useChatStore.getState().slots[slotId];
-        // A turn-only frame is merged into the stored rows already loaded; an older server sends every row.
         const turnOnly = data.conversation.frame === 'turn';
-        // A row the frame sends again keeps what this tab's stored copy had and the frame's copy leaves out. In a
-        // shared chat the frame's rows carry no place in the thread, and a card answer that lost its place would be
-        // read before its own card the next time the rows are sorted.
-        const held = new Map((slotBeforeComplete?.rawMessages ?? []).map((m) => [m._id, m]));
-        const rows = turnOnly
-          ? mergeById(
-              slotBeforeComplete?.rawMessages ?? [],
-              data.conversation.messages.map((m) => {
-                const before = held.get(m._id);
-                return before ? { ...before, ...m } : m;
-              }),
-              (m) => m._id,
-            )
-          : data.conversation.messages;
+        const rows = rowsWithFrame(slotBeforeComplete?.rawMessages, data.conversation);
 
         // This device asked the latest question: a later refetch of it must not undo chips removed since (R1).
         noteQuestionsSentHere(slotId, rows, ownQuestionIn(slotId));
@@ -2094,6 +2156,7 @@ export async function streamMessageForSlot(
         // Resolve temp → real convId
         const currentStore = useChatStore.getState();
         if (isNewConversation && newConvId) {
+          if (!slotBeforeComplete?.convId) deleteIfClosed(slotId, newConvId);
           currentStore.resolveSlotConvId(slotId, newConvId);
           if (!slot.isTemporaryChat) {
             currentStore.resolvePendingConversation(
@@ -2156,6 +2219,60 @@ export async function streamMessageForSlot(
         }
         if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
         cancelPendingStatus();
+        // Refused for missing setup before the answer began: the setup card holds the question, the thread stays as it was.
+        const missing = !resumeAskUserQuestion && !reuseRowId ? missingSetupOf(error) : null;
+        if (missing) {
+          // A queued question goes back to its queue, and nothing behind it goes out to be refused too.
+          const queued = queuedItemOf(request);
+          const attachments = request.attachments;
+          const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
+          const { gates, codingEngine, repository } = request;
+          const turn =
+            gates || codingEngine || repository
+              ? { ...(gates ? { gates } : {}), ...(codingEngine ? { codingEngine } : {}), ...(repository ? { repository } : {}) }
+              : undefined;
+          const { held } = useSetupRequiredStore.getState();
+          // The same words with other files or sources are another question.
+          const sameAsHeld =
+            held &&
+            JSON.stringify([held.slotId, held.question, held.attachments ?? [], held.mentionIds ?? [], held.turn ?? {}]) ===
+              JSON.stringify([slotId, query, attachments ?? [], mentionIds, turn ?? {}]);
+          if (held && !sameAsHeld) keepHeldQuestion(held);
+          useSetupRequiredStore.getState().show(
+            missing,
+            queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)
+              ? null
+              : {
+                  slotId,
+                  question: query,
+                  ...(attachments?.length ? { attachments } : {}),
+                  ...(mentionIds.length ? { mentionIds } : {}),
+                  ...(turn ? { turn } : {}),
+                },
+            lockedSetupOf(error),
+          );
+          useChatStore.getState().updateSlot(slotId, {
+            isStreaming: false,
+            streamingContent: '',
+            streamingQuestion: '',
+            currentStatusMessage: null,
+            streamingCitationMaps: null,
+            streamingParts: [],
+            pendingCollections: [],
+            abortController: null,
+            runId: null,
+            stopping: false,
+            durableRun: null,
+            routePending: false,
+            messages: messagesWithPreviousCard,
+          });
+          if (queued) requeueFirst(slotId, queued, i18n.t(`setupRequired.${missing[0]}.title`));
+          // What waits behind would only be refused too, and would take the held question's place.
+          holdQueue(slotId);
+          if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
+          debugLog.flush('stream-setup-required', { slotId });
+          return;
+        }
         if (
           !resumeAskUserQuestion &&
           !reuseRowId &&
@@ -2164,6 +2281,9 @@ export async function streamMessageForSlot(
           debugLog.flush('stream-rejected', { slotId });
           return;
         }
+        // The run's own failure is in the server's logs, unless the connection was lost first. A resumed card's is a toast.
+        const sendFailure = error instanceof ChatStreamError ? lost : error;
+        if (sendFailure && !resumeAskUserQuestion && !reuseRowId) announceStreamFailure(sendFailure);
         // A queued question refused before its answer began goes back to the head of its queue with the reason, and
         // leaves the thread as it was, so it is not shown twice.
         const refused = !resumeAskUserQuestion && !reuseRowId && !isNewConversation ? refusedQueuedSend(request, error) : null;
@@ -2191,16 +2311,16 @@ export async function streamMessageForSlot(
         const slotNow = useChatStore.getState().slots[slotId];
         const pendingNow = slotNow?.pendingAskUserQuestion;
         const currentMessages = slotNow?.messages ?? [];
+        const dateRefusal = noteDateRefusal(slotId, error, request.filters?.dates);
         const err =
-          refusedTurnText(error as { code?: string }) ??
-          chatExtension.stream.refusalText?.(error) ??
-          failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
+          dateRefusal ??
+          failedTurnText(error);
         // Before the chat reads as free, or what waits would go out at once.
         if (cannotRun(streamErrorInfo(error))) holdQueue(slotId);
         // A failed answer to a card leaves the card as it was, to answer again.
         const failedMessages = resumeAskUserQuestion || reuseRowId
           ? currentMessages
-          : withStreamingErrorMessage(currentMessages, err, streamErrorInfo(error) ?? { code: ANSWER_FAILED });
+          : withStreamingErrorMessage(currentMessages, err, streamErrorInfo(error) ?? { code: ANSWER_FAILED }, latestParts);
         // The run's own error frame: the run began, so the server stores its failure. A send refused before it did not.
         if (failedMessages !== currentMessages && error instanceof ChatStreamError) failedRow = failedMessages[failedMessages.length - 1];
         useChatStore.getState().updateSlot(slotId, {
@@ -2301,11 +2421,13 @@ export async function streamMessageForSlot(
     if (!slotIsOnRun(slotId, streamRunId)) return;
 
     console.error('[streaming] Fatal error for slot', slotId, error);
+    if (!resumeAskUserQuestion && !reuseRowId && !useChatStore.getState().slots[slotId]?.stopping) announceStreamFailure(error);
     const cardSays = cardSaysFailure(error);
     const slotNow = useChatStore.getState().slots[slotId];
     const pendingNow = slotNow?.pendingAskUserQuestion;
     const currentMessages = slotNow?.messages ?? [];
     const errorMessage =
+      noteDateRefusal(slotId, error, request.filters?.dates) ??
       chatExtension.stream.refusalText?.(error) ??
       failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
     useChatStore.getState().updateSlot(slotId, {
@@ -2370,6 +2492,23 @@ export async function streamRegenerateForSlot(
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
   const editBoxSlotId = store.activeSlotId ?? slotId;
 
+  // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
+  if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
+    const asked = originalFilters ?? store.settings.filters;
+    if (nothingOpenIn(asked, store.collectionMetaCache)) {
+      const here = await askedAgainHere(asked, slotId);
+      // Asked for twice during the check: the first one is already being answered.
+      if (here && useChatStore.getState().slots[slotId]?.isStreaming) return;
+      if (here && !nothingOpenIn(asked, useChatStore.getState().collectionMetaCache)) {
+        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+      }
+      if (here) sayNothingOpen(originalFilters ? 'question' : 'picked');
+      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      return;
+    }
+    originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
+  }
+
   // Rebuilding the primary answer leaves nothing to compare against.
   discardCompare(slotId);
   const editConvId = slot.convId;
@@ -2399,6 +2538,25 @@ export async function streamRegenerateForSlot(
     if (edit && editWasNotTaken(error)) useChatStore.getState().updateSlot(editBoxSlotId, { composerRestore: edit.query });
   };
 
+  /** Said once the slot is settled. A run that may still be going on the server (`dropped`) has not failed. */
+  const sayFailed = (error: unknown, dropped: boolean): void => {
+    if (edit || dropped) {
+      notifyEditFailed(error, Boolean(edit) && !dropped);
+      return;
+    }
+    // The old answer stays on screen, so the failure is said under it, on its Answer tab.
+    useChatStore.getState().updateSlot(slotId, {
+      activeExpandedMessageId: null,
+      regenerateFailure: {
+        messageId,
+        text: failedTurnText(error),
+        streamError: streamErrorInfo(error),
+        retry: () => void streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, undefined, answers),
+      },
+    });
+    announceStreamFailure(error);
+  };
+
   slot.abortController?.abort();
 
   // Derive the effective agent id early — the slot may not have it yet when
@@ -2421,10 +2579,10 @@ export async function streamRegenerateForSlot(
       console.warn('[streaming] Failed to fetch models for context, proceeding with defaults:', error);
     }
   }
-  if (!resolvedModel) {
-    showNoModelToast();
-    resolvedModel = { modelKey: '', modelName: '', modelFriendlyName: '' };
-  }
+  resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
+  // Closed while the list was on its way.
+  const slotNow = useChatStore.getState().slots[slotId];
+  if (!slotNow || slotNow.temporaryChatDeleted) return;
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -2452,6 +2610,7 @@ export async function streamRegenerateForSlot(
       : {}),
     isStreaming: true,
     ...chatExtension.stream.startFields(),
+    regenerateFailure: null,
     regenerateMessageId: messageId,
     streamingAssistantId: messageId,
     streamingContent: '',
@@ -2825,7 +2984,7 @@ export async function streamRegenerateForSlot(
         stopping: false,
       });
       if (dropped) followRemoteRun(slotId, editConvId);
-      notifyRegenerateFailed(error, Boolean(edit) && !dropped);
+      sayFailed(error, dropped);
       debugLog.flush('regenerate-error', { slotId });
     },
 
@@ -2904,7 +3063,9 @@ export async function streamRegenerateForSlot(
         modelName: resolvedModel.modelName,
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
-        filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        filters: originalFilters ?? buildAssistantApiFilters(withoutClosedSources(store.settings.filters, store.collectionMetaCache)),
+        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
+        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
         ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),
@@ -2955,6 +3116,7 @@ export async function streamRegenerateForSlot(
     if (!aborted) {
       console.error('[streaming] Fatal regenerate error for slot', slotId, error);
     }
+    const stopped = useChatStore.getState().slots[slotId]?.stopping;
     const dropped = turnIsAskedAgain && !aborted && !editWasNotTaken(error);
     if (!aborted) keepRefusedEdit(error);
     useChatStore.getState().updateSlot(slotId, {
@@ -2974,7 +3136,7 @@ export async function streamRegenerateForSlot(
     });
     if (dropped) followRemoteRun(slotId, editConvId);
     // The question is back as it was: say so, or the edit looks taken and nothing happens.
-    if (!aborted) notifyRegenerateFailed(error, Boolean(edit) && !dropped);
+    if (!aborted && !stopped) sayFailed(error, dropped);
     debugLog.flush(aborted ? 'regenerate-aborted' : 'regenerate-fatal-error', { slotId });
   }
 }
@@ -3212,14 +3374,23 @@ function commitStoppedAfterGrace(
     // Already settled (normal RUN_FINISHED, a later error, or a brand-new
     // stream started on this slot in the meantime) — nothing to do.
     if (!cur || !cur.isStreaming || !isSameRun(cur)) return;
-
-    cur.abortController?.abort();
-    useChatStore.getState().updateSlot(slotId, stoppedSlotUpdate(cur));
-    if (cur.isTemp) {
-      useChatStore.getState().clearPendingConversation(slotId);
-    }
-    debugLog.flush('stream-stop-grace-timeout', { slotId });
+    commitStoppedNow(slotId, 'stream-stop-grace-timeout');
   }, graceMs);
+}
+
+/**
+ * Drops the slot's stream now and commits what streamed as a stopped answer, asking the server nothing: Stop's
+ * fallback above, and a chat this person can no longer open, whose run the server no longer serves them.
+ */
+export function commitStoppedNow(slotId: string, reason = 'stream-stopped-locally'): void {
+  const cur = useChatStore.getState().slots[slotId];
+  if (!cur?.isStreaming) return;
+  cur.abortController?.abort();
+  useChatStore.getState().updateSlot(slotId, stoppedSlotUpdate(cur));
+  if (cur.isTemp) {
+    useChatStore.getState().clearPendingConversation(slotId);
+  }
+  debugLog.flush(reason, { slotId });
 }
 
 /**
@@ -3246,7 +3417,10 @@ function commitLegacyStopAfterGrace(slotId: string, cancel: CancelHandle): void 
           return;
         }
         const parked = useChatStore.getState().slots[slotId];
-        if (parked && !parked.isStreaming && !parked.convId && parked.remoteRunInProgress) {
+        if (
+          parked && !parked.isStreaming && parked.remoteRunInProgress
+          && (!parked.convId || parked.convId === lateConvId)
+        ) {
           useChatStore.getState().updateSlot(slotId, { remoteRunInProgress: false });
         }
       });
@@ -3283,6 +3457,32 @@ async function restoreFromTimeline(slotId: string, run: DurableAgentRunHandle): 
   seedPendingApprovals(slotId, [...(timeline.approvals ?? []), ...pendingConnects(timeline.connects)]);
 }
 
+/**
+ * The flags load beside the history and may answer after it, or only on a retry. Waits, without asking again, until
+ * they are known and the slot's chat is the open one. False when there is nothing left to follow: the slot is gone or
+ * writes an answer itself, its history was loaded anew (that load asks for itself), or the run has ended.
+ */
+function untilResumeIsKnown(slotId: string, sessionId: string): Promise<boolean> {
+  const generation = useChatStore.getState().slots[slotId]?.refreshGeneration;
+  return new Promise((resolve) => {
+    const stops: Array<() => void> = [];
+    const check = (): boolean => {
+      const { slots, activeSlotId } = useChatStore.getState();
+      const slot = slots[slotId];
+      const running =
+        slot?.convId === sessionId &&
+        slot.refreshGeneration === generation &&
+        slot.remoteRunInProgress &&
+        !slot.isStreaming;
+      if (running && !(activeSlotId === slotId && selectAgentHarnessKnown(useFeatureFlagsStore.getState()))) return false;
+      stops.forEach((stop) => stop());
+      resolve(running);
+      return true;
+    };
+    if (!check()) stops.push(useFeatureFlagsStore.subscribe(check), useChatStore.subscribe(check));
+  });
+}
+
 export async function resumeActiveDurableRunForSlot(
   slotId: string,
   agentId: string | undefined,
@@ -3290,9 +3490,13 @@ export async function resumeActiveDurableRunForSlot(
   activeRunId: string | null | undefined,
 ): Promise<void> {
   if (!activeRunId) return;
+  if (!selectAgentHarnessKnown(useFeatureFlagsStore.getState()) && !(await untilResumeIsKnown(slotId, sessionId))) return;
   if (!selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) return;
   await followDurableRunInSlot(slotId, agentId, sessionId, activeRunId);
 }
+
+/** The run a reload found going is over: a send is no longer held back for it. */
+const REMOTE_RUN_OVER = { remoteRunInProgress: false, remoteRunId: null, remoteStopRequested: false } as const;
 
 /**
  * Shows a durable run of the slot's conversation as its current turn and follows its stream: a run reattached after
@@ -3402,10 +3606,10 @@ export async function followDurableRunInSlot(
         applyAskUserQuestionSse(slotId, data, pendingAssistantId);
       },
       onComplete: (data) => {
-        const { messages: finalMessages, unansweredAskUserQuestion } = loadHistoricalMessages(
-          data.conversation.messages,
-        );
-        const wasStopped = Boolean(useChatStore.getState().slots[slotId]?.stopping);
+        const followed = useChatStore.getState().slots[slotId];
+        const rows = rowsWithFrame(followed?.rawMessages, data.conversation);
+        const { messages: finalMessages, unansweredAskUserQuestion } = loadHistoricalMessages(rows);
+        const wasStopped = Boolean(followed?.stopping);
         useChatStore.getState().updateSlot(slotId, {
           isStreaming: false,
           stopping: false,
@@ -3419,10 +3623,12 @@ export async function followDurableRunInSlot(
           routePending: false,
           artifacts: [],
           hasLoaded: true,
+          // Still in progress means the chat's next run has started: the status check goes on for that one.
+          ...(data.conversation.status === 'Inprogress' ? {} : REMOTE_RUN_OVER),
           conversationModelInfo: data.conversation.modelInfo,
           // The stored rows too, as a fresh send keeps them: who asked each turn is read from them, so a resumed run's
           // finished answer keeps its asker (the owner's, in a chat shared with the viewer).
-          rawMessages: data.conversation.messages,
+          rawMessages: rows,
           ...(unansweredAskUserQuestion
             ? { pendingAskUserQuestion: unansweredAskUserQuestion }
             : {}),
@@ -3432,11 +3638,22 @@ export async function followDurableRunInSlot(
       },
       onError: (error) => {
         const slot = useChatStore.getState().slots[slotId];
+        // Only the run's own last frame says it failed. After a stream that broke it may still go on, and the status
+        // check decides.
+        const over = error instanceof ChatStreamError ? REMOTE_RUN_OVER : {};
         // After Stop, the grace timer commits the partial answer as stopped.
-        if (!slot || slot.stopping) return;
+        if (!slot || slot.stopping) {
+          if (slot) useChatStore.getState().updateSlot(slotId, over);
+          return;
+        }
         useChatStore.getState().updateSlot(slotId, {
           isStreaming: false,
-          messages: withStreamingErrorMessage(slot.messages, refusedTurnText(error as { code?: string }) ?? error.message, streamErrorInfo(error)),
+          messages: withStreamingErrorMessage(
+            slot.messages,
+            refusedTurnText(error as { code?: string }) ?? error.message,
+            streamErrorInfo(error),
+            slot.streamingParts,
+          ),
           streamingContent: '',
           streamingParts: [],
           streamingCitationMaps: null,
@@ -3444,6 +3661,7 @@ export async function followDurableRunInSlot(
           abortController: null,
           durableRun: null,
           routePending: false,
+          ...over,
         });
       },
       signal: abortController.signal,

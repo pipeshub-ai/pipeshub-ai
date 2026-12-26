@@ -60,7 +60,7 @@ class _Config(Protocol):
         self, key: str, default: object = None, use_cache: bool = False, *, raise_on_error: bool = False  # noqa: FBT001, FBT002
     ) -> object: ...
 
-    async def set_config(self, key: str, value: object) -> bool: ...
+    async def update_config(self, key: str, mutate: Callable[[object], object]) -> bool: ...
 
     async def delete_config(self, key: str) -> bool: ...
 
@@ -271,7 +271,7 @@ class CredentialBindingMigration:
         if last_version(document) == meta.get("importedVersion"):
             return
         current = await self._documents.vault.read_at(path, org, CredentialScope("binding", str(meta.get("binding"))))
-        if current is not None and not await self._config.set_config(source, current.material):
+        if current is not None and not await self._config.update_config(source, lambda _old: current.material):
             raise LedgerUnwritable(f"{source} could not be restored")
 
     async def _copied_digest(self, org: str, candidate: Candidate) -> str | None:
@@ -336,6 +336,10 @@ class CredentialBindingMigration:
 
     async def _ledger(self) -> list[dict[str, str]]:
         stored = await self._config.get_config(LEDGER_PATH, default=None, use_cache=False, raise_on_error=True)
+        return self._ledger_entries(stored)
+
+    @staticmethod
+    def _ledger_entries(stored: object) -> list[dict[str, str]]:
         entries = cast("dict[str, Any]", stored).get("imported") if isinstance(stored, dict) else None
         return [cast("dict[str, str]", e) for e in cast("list[object]", entries or []) if isinstance(e, dict)]
 
@@ -346,8 +350,12 @@ class CredentialBindingMigration:
             return _ledger_org(entry), entry["installation"], entry["owner"]
 
         drop = (remove or set()) | {key(e) for e in add or []}
-        entries = [e for e in await self._ledger() if key(e) not in drop] + list(add or [])
-        if not await self._config.set_config(LEDGER_PATH, {"migration": MIGRATION_ID, "imported": entries}):
+
+        def apply(stored: object) -> object:
+            entries = [e for e in self._ledger_entries(stored) if key(e) not in drop] + list(add or [])
+            return {"migration": MIGRATION_ID, "imported": entries}
+
+        if not await self._config.update_config(LEDGER_PATH, apply):
             raise LedgerUnwritable(f"{LEDGER_PATH} could not be written")
 
 

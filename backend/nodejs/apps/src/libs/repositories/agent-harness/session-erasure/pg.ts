@@ -2,6 +2,7 @@ import type { Tx } from '../../uow';
 import {
   addCounts,
   assertErasureAdvance,
+  finishedErasureStatus,
   ERASURE_STEPS,
   ErasureCounts,
   ErasureJob,
@@ -11,7 +12,9 @@ import {
 } from '../../../../modules/agent-harness/domain/session-erasure';
 import type { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import type {
+  ErasedSession,
   ErasureJobStore,
+  ErasuresKeepingRunText,
   SessionRunLookup,
 } from '../../../../modules/agent-harness/ports/session-erasure';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
@@ -83,7 +86,9 @@ const fence = (job: ErasureJob): unknown[] => [
  * the jobs role's cross-org `FOR UPDATE SKIP LOCKED`, so two sweepers never hold one job; every later write names the
  * attempt and step it claimed in the statement itself.
  */
-export class PgErasureJobStore implements ErasureJobStore<Tx> {
+export class PgErasureJobStore
+  implements ErasureJobStore<Tx>, ErasuresKeepingRunText
+{
   constructor(private readonly time: PgTime = pgServerTime) {}
 
   async enqueue(request: ErasureRequest, tx?: Tx): Promise<boolean> {
@@ -191,11 +196,15 @@ export class PgErasureJobStore implements ErasureJobStore<Tx> {
         const now = await this.time.now(k);
         const patch = {
           step: next,
-          status: next === null ? 'completed' : 'pending',
+          status:
+            next === null
+              ? finishedErasureStatus(addCounts(job.counts, counts))
+              : 'pending',
           counts: addCounts(job.counts, counts),
           failures: 0,
           lastErrorType: null,
           completedAt: next === null ? now : null,
+          ...(job.step === 'journal' ? { runTextErased: true } : {}),
           ...(next === null
             ? { holder: null, leaseExpiresAt: null }
             : { leaseExpiresAt: now + leaseMs }),
@@ -262,6 +271,52 @@ export class PgErasureJobStore implements ErasureJobStore<Tx> {
         );
         const jobs = rows.map((row) => toJob(decodeDoc<StoredJob>(row.doc)));
         return new Map(jobs.map((job) => [job.sessionId, job]));
+      },
+    );
+  }
+
+  keepingRunText(
+    after: ErasedSession | null,
+    limit: number,
+  ): Promise<{ sessions: ErasedSession[]; next: ErasedSession | null }> {
+    return jobsUnitAcrossOrgs(REASON, { write: false }, async (k) => {
+      const { rows } = await k.query<{
+        org_id: string;
+        session_id: string;
+        keeps: boolean;
+      }>(
+        // Bounded by the records read, not by those found: once most are done, finding a full page would read the table.
+        `/* pipeshub:harness.session_erasures_run_text */ SELECT org_id, session_id,
+             status = 'completed' AND NOT doc ? 'runTextErased' AS keeps
+           FROM harness.session_erasures
+          WHERE (org_id, session_id) > ($1::text, $2::text)
+          ORDER BY org_id, session_id LIMIT $3`,
+        [after?.orgId ?? '', after?.sessionId ?? '', limit],
+      );
+      const read = rows.map((row) => ({
+        orgId: row.org_id,
+        sessionId: row.session_id,
+      }));
+      return {
+        sessions: read.filter((_session, i) => rows[i]?.keeps === true),
+        next: read.length < limit ? null : (read[read.length - 1] ?? null),
+      };
+    });
+  }
+
+  runTextErased(orgId: string, sessionId: string): Promise<void> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        await k.query(
+          `/* pipeshub:harness.session_erasures_run_text_erased */ UPDATE harness.session_erasures
+              SET doc = doc || '{"runTextErased": true}'::jsonb
+            WHERE org_id = $1 AND session_id = $2 AND status = 'completed'`,
+          [orgId, sessionId],
+        );
       },
     );
   }

@@ -51,9 +51,10 @@ TICK = 5.0
 
 async def _hold_record(gate, *, land: bool = True, held: list | None = None) -> None:
     """A record that holds a permit, sends its first embedding batch at once (its permit lands, unless told not to) and goes on for a long time."""
-    permit = await gate.acquire(timeout=5.0)
-    if permit is None:
-        return
+    # No deadline: the gate runs on the rig's manual clock, which every tick moves 5 s, so a finite timeout would expire the backlog's waiters
+    # at the first tick and a raised limit would find nobody left to admit. The backlog waits until the test cancels it.
+    permit = await gate.acquire(timeout=None)
+    assert permit is not None  # no deadline: the gate never gives up on a holder
     if held is not None:
         held.append(permit)
     if land:
@@ -294,6 +295,7 @@ async def test_writer_interleavings(rig_factory) -> None:
             assert rig.governor._record.limit(LIGHT) <= max(rig.limit(LIGHT), light), order
         await rig.governor.record_tick()
         assert rig.governor._record.limit(LIGHT) == rig.limit(LIGHT), order
+        rig.close()  # the backlogs never expire: end this permutation's waiters now, not at teardown
 
 
 @pytest.mark.asyncio
@@ -1124,3 +1126,22 @@ async def test_the_records_section_names_a_pool_that_has_no_decision_yet(rig_fac
         adaptive.governor._record.tick_failed()  # the fall back to static
     assert {p["reason"] for p in adaptive.governor.stats()["records"]["pools"].values()} == {"static"}
     assert adaptive.governor.stats()["records"]["mode"] == "static"
+
+
+@pytest.mark.asyncio
+async def test_a_memory_cut_stops_at_what_the_memory_holds_and_logs_what_it_was_decided_on(rig_factory, caplog) -> None:
+    """Long records at half the memory: the room is two records short once, and the limit goes down by those two, not to the floor."""
+    rig = rig_factory(limit_gb=14.0, cpus=8.0, build_gb=0.7)
+    await _warm(rig)
+    await rig.backlog(HEAVY)
+    rig.probe._snapshots = [_snap(7.0, 14.0)]
+    rig.clock.now += 15.0
+    await rig.sample()
+    with caplog.at_level(logging.INFO, logger="test.record_wiring"):
+        for _ in range(24):
+            await rig.tick()
+    held = rig.gates[HEAVY].in_use
+    assert held > rig.limit(HEAVY) >= held - 2 > pressure_floor(HEAVY, 64)
+    line = next(m for r in caplog.records if "record limits changed" in (m := r.getMessage()) and "index_heavy=ledger" in m)
+    for figure in ("in_use=", "room=-", "per_record=", "idle=0.70GiB", "used=7.00GiB"):
+        assert figure in line, line

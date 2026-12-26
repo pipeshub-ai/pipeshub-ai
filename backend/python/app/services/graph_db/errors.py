@@ -44,3 +44,17 @@ def error_text_matches(error: BaseException, pattern: re.Pattern[str]) -> bool:
         return True
     cause = error.__cause__ if isinstance(error, _FIXED_MESSAGE_ERRORS) else None
     return cause is not None and pattern.search(str(cause)) is not None
+
+
+# A write that lost to a concurrent write of the same row: ArangoDB's errorNum 1200, a Neo4j deadlock, a PostgreSQL
+# serialization failure or deadlock (SQLSTATE 40001, 40P01). Sending the same idempotent write again is the remedy.
+_WRITE_CONFLICT_TEXT = re.compile(r'write-write conflict|"errorNum"\s*:\s*1200\b|\[1200\]|DeadlockDetected', re.IGNORECASE)
+_WRITE_CONFLICT_SQLSTATES = frozenset({"40001", "40P01"})
+
+
+def is_write_conflict(error: BaseException) -> bool:
+    """Whether ``error`` is a write-write conflict on any graph store; answers yes or no, so the text never leaves here."""
+    for link in (error, error.__cause__):
+        if link is not None and getattr(link, "sqlstate", None) in _WRITE_CONFLICT_SQLSTATES:
+            return True
+    return error_text_matches(error, _WRITE_CONFLICT_TEXT)

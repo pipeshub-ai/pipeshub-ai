@@ -1,0 +1,17 @@
+query ($fullPath: ID!, $branch: String!, $path: String!, $afterCursor: String!, $recursive: Boolean!) {
+          project(fullPath: $fullPath) {
+            repository {
+              paginatedTree(path: $path, recursive: $recursive, ref: $branch, after: $afterCursor) {
+                nodes {
+                  trees {
+                    nodes { name path sha type }
+                  }
+                  blobs {
+                    nodes { name path sha type }
+                  }
+                }
+                pageInfo { endCursor hasNextPage }
+              }
+            }
+          }
+        }

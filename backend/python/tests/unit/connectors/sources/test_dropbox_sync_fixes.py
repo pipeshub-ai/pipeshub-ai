@@ -1545,8 +1545,10 @@ def personal() -> DropboxIndividualConnector:
     p = conn.data_entities_processor
     p.on_new_app_users = AsyncMock()
     p.withdraw_app_user_access = AsyncMock()
+    p.unlink_authenticator = AsyncMock()
     conn.ensure_creator_user_app_relation = AsyncMock()
-    conn.register_authenticated_source_user = AsyncMock()
+    # Spied, not replaced: it is what links a user who holds the account's address.
+    conn.register_authenticated_source_user = AsyncMock(wraps=conn.register_authenticated_source_user)
     return conn
 
 
@@ -1563,7 +1565,34 @@ class TestPersonalIdentity:
         await personal._grant_creator(account)
 
         personal.data_entities_processor.on_new_app_users.assert_not_awaited()
+        personal.register_authenticated_source_user.assert_not_awaited()
         personal.ensure_creator_user_app_relation.assert_awaited_once()
+        personal.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("dbx-p", stored)
+
+    @pytest.mark.asyncio
+    async def test_a_link_an_earlier_version_made_to_the_account_is_removed(self, personal) -> None:
+        personal._load_creator_email = AsyncMock()
+        personal.creator_email = "creator@x.com"
+        personal.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+        account = SimpleNamespace(email="colleague@x.com", account_id="dbid:1", name=SimpleNamespace(display_name="C"))
+
+        await personal._grant_creator(account)
+
+        personal.data_entities_processor.unlink_authenticator.assert_awaited_once_with("dbx-p")
+
+    @pytest.mark.asyncio
+    async def test_with_no_creator_email_nobody_keeps_the_account(self, personal) -> None:
+        """Unknown creator: every relation goes, rather than the colleague's staying."""
+        personal._load_creator_email = AsyncMock()
+        personal.creator_email = None
+        stored = [AppUser(app_name=Connectors.DROPBOX_PERSONAL, connector_id="dbx-p", source_user_id="dbid:1",
+                          email="colleague@x.com", full_name="C")]
+        personal.data_entities_processor.get_all_app_users = AsyncMock(return_value=stored)
+        account = SimpleNamespace(email="colleague@x.com", account_id="dbid:1", name=SimpleNamespace(display_name="C"))
+
+        await personal._grant_creator(account)
+
+        personal.register_authenticated_source_user.assert_not_awaited()
         personal.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("dbx-p", stored)
 
     @pytest.mark.asyncio

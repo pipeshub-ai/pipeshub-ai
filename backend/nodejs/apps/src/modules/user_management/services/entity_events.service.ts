@@ -101,7 +101,7 @@ export interface UserDeletedEvent {
   orgId: string;
   userId: string;
   email: string;
-  /** Absent (older publishers, service accounts): only the graph user is switched off, as before. */
+  /** Absent (older publishers): only the graph user is switched off, as before. */
   reason?: 'delete' | 'suspend' | 'orgDeleted';
   /** The admin who took over what the person owned (`delete` only). */
   heirUserId?: string | null;
@@ -122,8 +122,12 @@ export interface UserPurgedEvent {
   dryRun: boolean;
   /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
   connectorDeletes?: string[];
+  /** Their chats that are someone else's now: files made in them stay. Absent: not known, so files made in any chat stay. */
+  passedOnChats?: string[];
   /** Delete what only the person reached (knowledge bases, agents, templates, skills) instead of handing it over. */
   deleteData?: boolean;
+  /** Names the request; the answer carries it back, since every request of the person is answered at the same key. */
+  requestedAt: number;
 }
 
 export interface UserUpdatedEvent {

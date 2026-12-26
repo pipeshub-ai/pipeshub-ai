@@ -49,9 +49,14 @@ const renderActions = () =>
     </Theme>,
   );
 
-const hasFeedbackButtons = () =>
-  document.querySelector('[data-icon="thumb_up_off_alt"]') !== null &&
-  document.querySelector('[data-icon="thumb_down_off_alt"]') !== null;
+/** What ⋯ offers, by name: none when the row has no ⋯. */
+const moreItems = () => {
+  const more = screen.queryByTestId('answer-more');
+  if (!more) return [];
+  fireEvent.keyDown(more, { key: 'Enter' });
+  return screen.getAllByRole('menuitem').map((m) => m.textContent);
+};
+const offersRating = (items: Array<string | null>) => items.includes('chat.like') && items.includes('chat.dislike');
 
 afterEach(cleanup);
 
@@ -65,16 +70,18 @@ describe('message actions on a shared agent chat (read-only for recipients)', ()
   it('offers the owner rating and regenerate on their agent chat', () => {
     h.slot.threadAgentId = 'agent-7';
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).toContain('chat.regenerate');
   });
 
   it('offers neither rating nor regenerate to a recipient of an agent chat', () => {
     h.slot.threadAgentId = 'agent-7';
     h.slot.isOwner = false;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(false);
-    expect(screen.queryByLabelText('chat.regenerate')).toBeNull();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(false);
+    expect(items).not.toContain('chat.regenerate');
     expect(screen.queryByLabelText('chat.fork')).toBeNull();
   });
 
@@ -91,15 +98,17 @@ describe('message actions on a shared agent chat (read-only for recipients)', ()
     h.slot.threadAgentId = 'agent-7';
     h.slot.isOwner = null;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).toContain('chat.regenerate');
   });
 
   it('keeps rating for a recipient of a plain chat, which the server allows, but hides regenerate, which it refuses', () => {
     h.slot.isOwner = false;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.queryByLabelText('chat.regenerate')).toBeNull();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).not.toContain('chat.regenerate');
   });
 });
 
@@ -133,6 +142,24 @@ describe('message actions copy answer', () => {
     expect((await screen.findAllByText('chat.copiedAsText')).length).toBeGreaterThan(0);
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("copies a source's link with this server's address in front, and a web link as it is", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    const citationMaps = {
+      citationsOrder: { 1: 'c1', 2: 'c2' },
+      citations: {
+        c1: { recordName: 'handbook.pdf', webUrl: '/record/r-1' },
+        c2: { recordName: 'news.html', webUrl: 'https://example.com/news' },
+      },
+    } as never;
+    render(<Theme><MessageActions content="Economy only. [1][2]" messageId="msg-1" citationMaps={citationMaps} /></Theme>);
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.markdownWithCitations'));
+    expect(writeText).toHaveBeenCalledWith(
+      `Economy only. [handbook](${window.location.origin}/record/r-1)[news](https://example.com/news)`,
+    );
   });
 });
 

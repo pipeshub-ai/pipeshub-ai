@@ -417,6 +417,23 @@ async def test_a_replace_keeps_the_edge_types_it_is_told_to_keep(w: World) -> No
     assert await stored() == []
 
 
+async def test_a_batched_replace_is_the_replace_of_each_record(w: World) -> None:
+    await w.nodes("users", {"_key": "bob"}, {"_key": "ann"})
+    await w.nodes("records", rec("a"), rec("b"), rec("c"))
+    for r in ("a", "b", "c"):
+        await relate(w, ("records", r), ("users", "bob"), "ASSIGNED_TO", origin="INFERRED")
+    await relate(w, ("records", "a"), ("users", "ann"), "SHARED_WITH", origin="INFERRED")
+
+    def edge(r: str, user: str) -> dict:
+        return {"_from": f"records/{r}", "_to": f"users/{user}", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": 2}
+
+    await w.p.replace_records_entity_relations({"a": [edge("a", "ann")], "b": []}, ["users"], "INFERRED", keep_edge_types=["SHARED_WITH"])
+    stored = {r: [(e[1], e[2]) for e in await edges(w, "entityRelations", frm=("records", r))] for r in ("a", "b", "c")}
+    assert stored == {"a": [("users/ann", "OWNED_BY"), ("users/ann", "SHARED_WITH")], "b": [], "c": [("users/bob", "ASSIGNED_TO")]}
+    with pytest.raises(ValueError, match="needs a record"):
+        await w.p.replace_records_entity_relations({}, ["users"], "INFERRED")
+
+
 async def test_a_replace_that_fails_keeps_the_old_links_without_a_transaction(w: World) -> None:
     await w.nodes("users", {"_key": "bob"}, {"_key": "ann"})
     await w.nodes("records", rec("case"))

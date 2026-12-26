@@ -64,7 +64,9 @@ describe('conversation importers: documents become rows', () => {
 
   it('redacted records: keyed <org>/<record> as the store reads them; any other key is refused', () => {
     const d = { _id: `${O}/r1`, orgId: O, recordId: 'r1', at: T }
-    expect(redactedRecordRow(d)).to.deep.equal({ org_id: O, id: `${O}/r1`, record_id: 'r1', at: T })
+    expect(redactedRecordRow(d)).to.deep.equal({ org_id: O, id: `${O}/r1`, record_id: 'r1', at: T, version: null, done_at: null, request: null })
+    // The version its redaction finished at, and when, are copied; absent (unfinished) they stay null.
+    expect(redactedRecordRow({ ...d, version: 2, doneAt: T, request: 'q1' })).to.include({ version: 2, done_at: T, request: 'q1' })
     expect(redactedRecordRow({ ...d, _id: `${U}/r1` })).to.equal(null)
     expect(redactedRecordRow({ ...d, recordId: undefined })).to.equal(null)
   })

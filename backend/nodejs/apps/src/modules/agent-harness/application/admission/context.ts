@@ -5,7 +5,7 @@ import type { RunSurface } from '../../domain/admission';
 import type { AgentRunDefinition } from '../../domain/agent-definition';
 import type { PinnedEngineProfile } from '../../domain/engine-profiles';
 import type { RunInputSnapshot } from '../../domain/execution';
-import type { MemoryAdmission } from '../../domain/memory';
+import type { MemoryPins } from '../../domain/memory';
 import type { PinnedModelAccess } from '../../domain/model-access';
 import type { ExecutorKind, RunVia } from '../../domain/run-spec';
 import type { RunNotice } from '../../domain/execution';
@@ -118,7 +118,7 @@ export interface PolicyContext {
   modelAccess: PinnedModelAccess | null;
   executor: ExecutorKind;
   agentCode: boolean | undefined;
-  memory: MemoryAdmission | undefined;
+  memory: MemoryPins | undefined;
   /** A queued next run decided again as it drains (SS2), not a turn just sent. */
   readonly draining: boolean;
   /** What the control plane resolved the turn's route on (CPD-10): the pin is made on the same facts and snapshot. */

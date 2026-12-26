@@ -5,11 +5,13 @@ import dynamic from 'next/dynamic';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { BrandMark } from '@/config';
+import { LoaderMark } from './loader-mark';
 
 // Lightweight fallback rendered when the Lottie chunk hasn't loaded yet
 // or when it fails to load (e.g. navigation interrupts the download).
-function LogoFallback(props: { style?: React.CSSProperties }) {
-  const style = { width: 48, height: 48, ...props.style };
+// It fills the loader's box, so the logo never changes size as the player arrives.
+function LogoFallback() {
+  const style = { width: '100%', height: '100%' };
   return <BrandMark size={48} style={style} fallback={<img src="/logo/pipes-hub.svg" alt="" style={style} />} />;
 }
 
@@ -37,7 +39,7 @@ const DotLottieReact = dynamic(
 // Catches runtime render errors from the Lottie player (e.g. if a lottie file
 // is corrupt or the player tears down during unmount).
 class LottieErrorBoundary extends React.Component<
-  { children: React.ReactNode; fallbackSize: number },
+  { children: React.ReactNode },
   { hasError: boolean }
 > {
   state = { hasError: false };
@@ -46,7 +48,7 @@ class LottieErrorBoundary extends React.Component<
   }
   render() {
     if (this.state.hasError) {
-      return <LogoFallback style={{ width: this.props.fallbackSize, height: this.props.fallbackSize }} />;
+      return <LogoFallback />;
     }
     return this.props.children;
   }
@@ -120,11 +122,12 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
-function useLottieData(src: string): ArrayBuffer | null | undefined {
+function useLottieData(src: string | null): ArrayBuffer | null | undefined {
   const [data, setData] = React.useState<ArrayBuffer | null | undefined>(undefined);
   React.useEffect(() => {
     let alive = true;
     setData(undefined);
+    if (!src) return;
     void loadLottieData(src).then((loaded) => {
       if (alive) setData(loaded);
     });
@@ -152,22 +155,29 @@ export function LottieLoader({
   const reducedMotion = usePrefersReducedMotion();
   const shownVariant: LottieVariant = reducedMotion ? 'still' : variant;
   const playing = !reducedMotion;
-  const data = useLottieData(LOTTIE_MAP[shownVariant]);
-  const lottie = !data ? (
-    <LogoFallback style={{ width: size, height: size, ...style }} />
-  ) : (
-    <LottieErrorBoundary fallbackSize={size}>
-      <DotLottieReact
-        data={data}
-        loop={playing && loop}
-        autoplay={playing && autoplay}
-        style={{
-          width: size,
-          height: size,
-          ...style,
-        }}
-      />
-    </LottieErrorBoundary>
+  // The loader is drawn in SVG (the same shapes and timing), so it moves from its first frame and every
+  // loader on the page is in step; the player would show a logo first and start from frame 0.
+  const drawn = shownVariant === 'loader';
+  const data = useLottieData(drawn ? null : LOTTIE_MAP[shownVariant]);
+  // One box for every stage (logo, then player), so nothing jumps when the animation arrives
+  const lottie = (
+    <span style={{ display: 'inline-flex', width: size, height: size, flexShrink: 0, ...style }}>
+      {drawn ? (
+        // Fills the box, which a caller may size through `style` instead of `size` (the chat home's 80px mark)
+        <LoaderMark size="100%" />
+      ) : !data ? (
+        <LogoFallback />
+      ) : (
+        <LottieErrorBoundary>
+          <DotLottieReact
+            data={data}
+            loop={playing && loop}
+            autoplay={playing && autoplay}
+            style={{ width: '100%', height: '100%' }}
+          />
+        </LottieErrorBoundary>
+      )}
+    </span>
   );
 
   // Announces only when the caller asks. The listening and thinking marks sit

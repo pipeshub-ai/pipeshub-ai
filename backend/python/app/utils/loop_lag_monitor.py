@@ -251,7 +251,7 @@ class LoopLagMonitor:
         if self._last_warned is not None and now - self._last_warned < self.warn_every:
             return
         self.logger.warning(
-            "⏱ Event loop %s lagged %.2fs (worst %.2fs over %d late wake-up(s) "
+            "Event loop %s lagged %.2fs (worst %.2fs over %d late wake-up(s) "
             "since the last report; threshold %.2fs). Everything on this loop "
             "was stalled that long; look for blocking work, not slow I/O.",
             self.name,
@@ -284,7 +284,7 @@ class LoopLagMonitor:
             else "<loop thread not found>"
         )
         self.logger.warning(
-            "⏱ Event loop %s has not run for %.1fs; it is executing:\n%s",
+            "Event loop %s has not run for %.1fs; it is executing:\n%s",
             self.name,
             silent_for,
             stack,

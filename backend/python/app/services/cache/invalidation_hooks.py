@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
@@ -103,7 +105,7 @@ async def _bump_acl_version(org_id: str | None) -> None:
     try:
         await cache.bump(org_id)
     except Exception as e:  # pragma: no cover - bump already swallows
-        _logger.warning("viewer-scope version bump failed: %s", str(e))
+        _logger.warning("viewer-scope version bump failed: %s", error_text(e))
 
 
 def init_permission_epochs(counters: "EpochCounters") -> None:
@@ -181,7 +183,7 @@ async def notify_connector_sync_completed(connector_id: str, org_id: str | None 
     try:
         await invalidator.on_connector_sync_completed(connector_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_connector_permissions_changed(
@@ -199,7 +201,7 @@ async def notify_connector_permissions_changed(
     try:
         await invalidator.on_connector_permissions_changed(connector_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_connector_slice_committed(connector_ids: Iterable[str | None], org_id: str | None) -> None:
@@ -219,7 +221,7 @@ async def notify_connector_deleted(connector_id: str, org_id: str) -> None:
     try:
         await invalidator.on_connector_deleted(connector_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_principals_changed(org_id: str | None = None, *, user_ids: Iterable[str] = ()) -> None:
@@ -244,7 +246,7 @@ async def notify_kb_records_changed(kb_id: str, org_id: str | None = None, *, sc
     try:
         await invalidator.on_kb_records_changed(kb_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_record_vrid_moved(
@@ -265,7 +267,7 @@ async def notify_record_vrid_moved(
             org_id=org_id,
         )
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_record_indexed(
@@ -286,4 +288,4 @@ async def notify_record_indexed(
             org_id=org_id,
         )
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))

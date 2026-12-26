@@ -7,6 +7,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, waitFor } from '@testing-library/react';
 
+import { rememberReturnTo } from '@/lib/auth/post-sign-in-return';
 import { SAML_WEB_VERIFIER_KEY } from '../../../../../../../lib/auth/saml-web-signin';
 
 const replace = vi.fn();
@@ -68,6 +69,15 @@ describe('SamlSsoSuccessPage (browser sign-in)', () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
     expect(exchangeSamlCode).toHaveBeenCalledWith(undefined);
     expect(setTokens).toHaveBeenCalledWith('at', 'rt');
+  });
+
+  it('goes on to the address the tab remembered before the sign-in', async () => {
+    rememberReturnTo('/chat?conversationId=c1');
+    exchangeSamlCode.mockResolvedValue({ accessToken: 'at', refreshToken: 'rt' });
+
+    await renderPage('');
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/chat?conversationId=c1'));
   });
 
   it('sends the user back to login when the code is rejected', async () => {

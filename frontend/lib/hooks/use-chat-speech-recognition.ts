@@ -1,5 +1,7 @@
 'use client';
 
+import { useCallback, useState } from 'react';
+
 import { isElectron } from '@/lib/electron';
 
 import { useChatSpeechConfig } from './use-chat-speech-config';
@@ -41,9 +43,11 @@ interface UseChatSpeechRecognitionReturn {
    * server STT path, and some browsers do not expose the Web Speech
    * recognizer at all. `'stt-not-configured'` when no provider is set;
    * `'stt-loading'` while the capabilities probe is still in flight;
+   * `'stt-check-failed'` when the probe failed, so whether a provider is set
+   * is not known (the probe is asked again by itself);
    * `null` when voice input is available.
    */
-  unavailableReason: 'stt-not-configured' | 'stt-loading' | null;
+  unavailableReason: 'stt-not-configured' | 'stt-loading' | 'stt-check-failed' | null;
 }
 
 function isBraveBrowser(): boolean {
@@ -71,7 +75,7 @@ function isEdgeBrowser(): boolean {
 export function useChatSpeechRecognition(
   options: UseChatSpeechRecognitionOptions = {}
 ): UseChatSpeechRecognitionReturn {
-  const { hasStt, isLoading } = useChatSpeechConfig();
+  const { hasStt, isLoading, checkFailed } = useChatSpeechConfig();
 
   const browser = useSpeechRecognition(options);
   const server = useServerSpeechRecognition({
@@ -81,8 +85,38 @@ export function useChatSpeechRecognition(
 
   // While the capabilities request is still loading we default to the browser
   // hook so the mic button never locks up waiting on a backend round-trip.
-  const useServer = hasStt && !isLoading;
+  const wantServer = hasStt && !isLoading;
+
+  // The source is chosen when a dictation starts and kept until its transcript
+  // is reset or the next one starts. The capabilities answer can arrive in the
+  // middle of one (late, or on a retry after a failed check); switching then
+  // would leave the browser recognizer running with nothing showing it, or
+  // drop the final words it delivers after Stop.
+  const [started, setStarted] = useState<'browser' | 'server' | null>(null);
+  const useServer = started ? started === 'server' : wantServer && !browser.isListening;
   const active = useServer ? server : browser;
+
+  const browserStart = browser.start;
+  const serverStart = server.start;
+  const start = useCallback(() => {
+    setStarted(wantServer ? 'server' : 'browser');
+    (wantServer ? serverStart : browserStart)();
+  }, [wantServer, serverStart, browserStart]);
+  const activeListening = active.isListening;
+  const browserToggle = browser.toggle;
+  const serverToggle = server.toggle;
+  const toggle = useCallback(() => {
+    // Listening: the source that is running, which stops it. Otherwise the one a new dictation starts with.
+    const next = activeListening ? useServer : wantServer;
+    if (!activeListening) setStarted(next ? 'server' : 'browser');
+    (next ? serverToggle : browserToggle)();
+  }, [activeListening, useServer, wantServer, serverToggle, browserToggle]);
+  const activeReset = active.resetTranscript;
+  const resetTranscript = useCallback(() => {
+    activeReset();
+    // Not while it is still listening: the composer resets between phrases of one dictation.
+    if (!activeListening) setStarted(null);
+  }, [activeReset, activeListening]);
 
   // In Electron the browser path is non-functional regardless of what
   // `window.SpeechRecognition` reports: Chromium ships the API surface,
@@ -92,14 +126,17 @@ export function useChatSpeechRecognition(
   // route instead of the browser recognizer. Some browsers expose no
   // recognizer at all. Surface these cases to the UI so the mic button can be
   // disabled with an explanatory "configure STT" tooltip instead of silently
-  // failing.
+  // failing. A probe that failed is not "no provider": the tooltip then says
+  // the check could not be made, not to configure a model that may be set.
   const requiresServerStt =
     isElectron() || isBraveBrowser() || isEdgeBrowser() || !browser.isSupported;
   const unavailableReason: UseChatSpeechRecognitionReturn['unavailableReason'] =
-    requiresServerStt && !useServer
+    requiresServerStt && !wantServer
       ? isLoading
         ? 'stt-loading'
-        : 'stt-not-configured'
+        : checkFailed
+          ? 'stt-check-failed'
+          : 'stt-not-configured'
       : null;
 
   return {
@@ -107,10 +144,10 @@ export function useChatSpeechRecognition(
     isSupported: unavailableReason ? false : active.isSupported,
     transcript: active.transcript,
     interimTranscript: active.interimTranscript,
-    start: active.start,
+    start,
     stop: active.stop,
-    toggle: active.toggle,
-    resetTranscript: active.resetTranscript,
+    toggle,
+    resetTranscript,
     usingServerStt: useServer,
     unavailableReason,
   };

@@ -6,6 +6,8 @@
  * no engine child for it. The documented dev/test override
  * (PIPESHUB_ENGINES_WITHOUT_GVISOR=true) lowers the floor to hardened runc and
  * the view tells admins (`withoutGvisor`). With runsc offered, gVisor runs.
+ * GV-N9: a runsc below the release floor, inside a known-bad range or of an
+ * unknown release is not gVisor for engines (the December 2026 escape chain).
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -17,10 +19,14 @@ import { HarnessLogger } from '../../../src/modules/agent-harness/application/ha
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import {
   ENGINES_WITHOUT_GVISOR_ENV,
+  engineModes,
   enginesWithoutGvisor,
   GVISOR_INSTALL_GUIDE,
+  GVISOR_MIN_RELEASE,
   GVISOR_REQUIRED_MESSAGE,
+  gvisorReleaseVerdict,
   offersFloor,
+  parseGvisorRelease,
   releaseIsolationFloor,
 } from '../../../src/modules/agent-harness/domain/engine-isolation';
 import { RELEASE_ENGINE_PROFILES, releaseEngineProfiles } from '../../../src/modules/agent-harness/domain/engine-profiles';
@@ -102,7 +108,7 @@ describe('GV-N: coding engines need gVisor on a production install', () => {
     expect((error as HarnessConflictError).code).to.equal('ENGINE_ISOLATION_UNAVAILABLE');
     expect((error as Error).message).to.equal(GVISOR_REQUIRED_MESSAGE);
     expect(GVISOR_REQUIRED_MESSAGE).to.equal(
-      `Coding engines need the gVisor sandbox runtime on this server — install guide: ${GVISOR_INSTALL_GUIDE}`,
+      `Coding engines need the gVisor sandbox runtime, release ${GVISOR_MIN_RELEASE} or later, on this server — install guide: ${GVISOR_INSTALL_GUIDE}`,
     );
     expect((await engines.view(ORG, 'admin-1')).withoutGvisor).to.equal(undefined);
   });
@@ -167,7 +173,10 @@ describe('GV-N: coding engines need gVisor on a production install', () => {
 
   it('GV-N7: the broker health adapter reads the runtimes it offers', async () => {
     const fetchImpl = sinon.stub().resolves(
-      new Response(JSON.stringify({ ok: true, modes: ['docker', 'gvisor'], active: 0, detail: {} }), { status: 200 }),
+      new Response(
+        JSON.stringify({ ok: true, modes: ['docker', 'gvisor'], active: 0, detail: { gvisorRelease: GVISOR_MIN_RELEASE } }),
+        { status: 200 },
+      ),
     );
     const adapter = new HttpEngineAvailability(
       async () => 'http://broker',
@@ -232,6 +241,78 @@ describe('GV-N: coding engines need gVisor on a production install', () => {
       expect((await withFilter(true).view(ORG, 'admin-1')).gvisorSyscallFilter).to.equal(true);
       expect((await withFilter(null).view(ORG, 'admin-1')).gvisorSyscallFilter).to.equal(undefined);
       expect((await withFilter(false, true).view(ORG, 'admin-1')).gvisorSyscallFilter).to.equal(undefined);
+    });
+  });
+
+  describe('GV-N9: the gVisor floor is a release, not only a runtime kind', () => {
+    const health = (detail: Record<string, unknown>) =>
+      new HttpEngineAvailability(
+        async () => 'http://broker',
+        async () => 'c',
+        (async () =>
+          new Response(JSON.stringify({ ok: true, modes: ['docker', 'gvisor'], active: 0, detail: { enginesUnavailable: '', ...detail } }), {
+            status: 200,
+          })) as unknown as typeof fetch,
+      );
+
+    it('reads runsc’s own form and the broker’s, and orders point releases after their date', () => {
+      expect(GVISOR_MIN_RELEASE).to.equal('20261130.0');
+      expect(parseGvisorRelease('release-20261130.0')).to.equal(parseGvisorRelease('20261130'));
+      expect(parseGvisorRelease('20261123.2')! < parseGvisorRelease('20261130.0')!).to.equal(true);
+      expect(parseGvisorRelease('20261130.1')! > parseGvisorRelease('20261130.0')!).to.equal(true);
+      for (const bad of ['', 'latest', '2026113', '20261130.', '20261130.12345', ' release-x', 42, null]) {
+        expect(parseGvisorRelease(bad), String(bad)).to.equal(null);
+      }
+    });
+
+    it('refuses the escape chain’s releases, anything older than the minimum, and an unknown release', () => {
+      for (const release of ['20261019.0', '20261109.0', '20261116.0', '20261123.2', 'release-20261102.0']) {
+        expect(gvisorReleaseVerdict(release), release).to.equal('known_bad');
+      }
+      expect(gvisorReleaseVerdict('20261005.0')).to.equal('below_minimum');
+      expect(gvisorReleaseVerdict('20261012.0')).to.equal('below_minimum');
+      expect(gvisorReleaseVerdict(undefined)).to.equal('unknown');
+      expect(gvisorReleaseVerdict('garbage')).to.equal('unknown');
+      for (const release of ['20261130.0', 'release-20261130.0', '20261207.4']) {
+        expect(gvisorReleaseVerdict(release), release).to.equal('ok');
+      }
+    });
+
+    it('engineModes drops gVisor at a refused release and keeps every other runtime', () => {
+      expect([...engineModes(RUNSC, '20261109.0')]).to.deep.equal(['docker']);
+      expect([...engineModes(RUNSC, undefined)]).to.deep.equal(['docker']);
+      expect(engineModes(RUNSC, '20261130.0')).to.equal(RUNSC);
+      expect(engineModes(RUNC, undefined)).to.equal(RUNC);
+    });
+
+    it('the broker adapter offers engines gVisor only at an admitted release', async () => {
+      expect([...((await health({ gvisorRelease: '20261130.0' }).modes()) ?? [])].sort()).to.deep.equal([
+        'docker',
+        'gvisor',
+      ]);
+      expect([...((await health({ gvisorRelease: '20261109.0' }).modes()) ?? [])]).to.deep.equal(['docker']);
+      expect([...((await health({}).modes()) ?? [])]).to.deep.equal(['docker']);
+    });
+
+    it('production on an affected release: every engine is ENGINE_ISOLATION_UNAVAILABLE; the fixed release runs', async () => {
+      const on = (release: string) =>
+        new CodingEngineService({
+          ceilings: settings,
+          access: testModelAccess(),
+          preferences: new InMemoryCodingEnginePreferences(),
+          transaction: testControlPlane(),
+          availability: health({ gvisorRelease: release }),
+          releases: releaseEngineProfiles(PRODUCTION),
+          withoutGvisor: false,
+          logger,
+        });
+      const affected = await on('20261109.0').engines(ORG);
+      expect(affected.length).to.be.greaterThan(0);
+      expect(affected.every((e) => !e.available && e.reason?.code === 'ENGINE_ISOLATION_UNAVAILABLE')).to.equal(true);
+      const error = await on('20261109.0').setOrgDefault(ORG, 'admin-1', 'codex').catch((e: unknown) => e);
+      expect((error as HarnessConflictError).code).to.equal('ENGINE_ISOLATION_UNAVAILABLE');
+      expect((error as Error).message).to.equal(GVISOR_REQUIRED_MESSAGE);
+      expect((await on('20261130.0').engines(ORG)).every((e) => e.available)).to.equal(true);
     });
   });
 });

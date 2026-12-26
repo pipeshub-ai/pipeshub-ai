@@ -44,6 +44,7 @@ export function RecordPreview({ record, onClose }: { record: PreviewedRecord | n
       name: value.name,
       url: value.url,
       blob: value.blob,
+      rangeSource: value.rangeSource,
       type: value.type,
       size: value.size,
       ...(value.webUrl ? { webUrl: value.webUrl } : {}),

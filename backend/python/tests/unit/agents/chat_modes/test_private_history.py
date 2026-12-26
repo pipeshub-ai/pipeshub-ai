@@ -16,6 +16,11 @@ from app.agents.chat_modes.private_history import (
     turn_message,
 )
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.agents.qna.turn_outcome import (
+    SOURCE_REMOVED,
+    SOURCE_REMOVED_ANSWER,
+    replayed_answer,
+)
 from harness_core.kernel.core.tokens import extract_text
 
 _LINK = "https://app.example.com/record/rec-1/preview#blockIndex=3"
@@ -59,6 +64,27 @@ class TestOnlyQuestionsAndAnswers:
         messages = private_history_messages(rows, history_tokens=None, history_low_tokens=None)
         assert [type(m) for m in messages] == [UserMessage, AssistantMessage, UserMessage, AssistantMessage]
         assert all(extract_text(m) for m in messages)
+
+
+    def test_an_answer_removed_with_its_deleted_file_is_replayed_as_the_removed_marker_only(self) -> None:
+        # Text that still reached here is never replayed: the marker stands for the whole answer.
+        rows = [*_turn("What do the bands say?", "Band 3 starts at", status="source_removed")]
+        messages = private_history_messages(rows, history_tokens=None, history_low_tokens=None)
+        assert _texts(messages) == [("UserMessage", "What do the bands say?"), ("AssistantMessage", SOURCE_REMOVED_ANSWER)]
+
+
+class TestReplayedAnswer:
+    """`replayed_answer`: how an earlier turn that is not a whole answer reads to a model."""
+
+    def test_a_removed_answer_is_the_marker_alone_whatever_content_reached_it(self) -> None:
+        assert replayed_answer("", SOURCE_REMOVED) == SOURCE_REMOVED_ANSWER
+        assert replayed_answer("Band 3 starts at", SOURCE_REMOVED) == SOURCE_REMOVED_ANSWER
+        assert "deleted" in SOURCE_REMOVED_ANSWER and "do not rely on it" in SOURCE_REMOVED_ANSWER
+
+    def test_stopped_and_failed_turns_keep_their_text_then_the_marker(self) -> None:
+        assert replayed_answer("Partial", "stopped") == "Partial\n\n(Stopped by the user.)"
+        assert replayed_answer("", "failed") == "(This turn failed before an answer.)"
+        assert replayed_answer("Whole answer", None) == "Whole answer"
 
 
 class TestLayout:
@@ -211,6 +237,11 @@ class TestOnlyCitationsChange:
     def test_citations_go_with_only_the_blanks_and_separators_between_them(self, answer: str, replayed: str) -> None:
         assert replayable_answer(answer) == replayed
         assert replayable_answer(replayed) == replayed
+
+    @pytest.mark.parametrize("target", ["REF1", "#ref1", "ref_1", "ref 1", "Citation ID: ref1"])
+    def test_a_link_to_a_loosely_written_id_of_an_earlier_turn_keeps_only_its_words(self, target: str) -> None:
+        # Left as it was, this turn's filter would read the target as this turn's ref1, another source.
+        assert replayable_answer(f"See [the guide]({target}) for the cap.") == "See the guide for the cap."
 
     def test_an_unclosed_fence_keeps_the_rest_as_code(self) -> None:
         answer = f"Text [1]({_LINK}).\n```\ncode [1]({_LINK})"

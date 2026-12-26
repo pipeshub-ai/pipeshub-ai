@@ -20,6 +20,7 @@ from app.services.vector_db.strategy import (
     QueryContext,
     RecordContext,
 )
+from tests.support.config_double import bridge_cas
 
 
 def _make_config_service(*, down: bool = False):
@@ -44,6 +45,7 @@ def _make_config_service(*, down: bool = False):
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(svc)
     svc.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in store if k.startswith(d)])
 
     async def delete_config(key, **_):  # noqa: ANN202
@@ -775,6 +777,7 @@ class TestARejectedManifestWriteIsRetried:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
         svc.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in stored if k.startswith(d)])
         return _make_registry(vector_db_service=vdb, config_service=svc), stored, MANIFEST_ENTRY_PREFIX + "records"

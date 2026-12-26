@@ -44,7 +44,7 @@ export function DeleteConfirmationDialog({
       onOpenChange={onOpenChange}
       onConfirm={onConfirm}
       title={t(TITLE_KEY[itemType])}
-      description={t(BODY_KEY[itemType], { name: itemName })}
+      description={`${t(BODY_KEY[itemType], { name: itemName })} ${t('dialog.deleteAnswersNote')}`}
       isDeleting={isDeleting}
     >
       {warningMessage && (

@@ -42,9 +42,8 @@ export const answerText = (page: Page, text: string): Locator => page.getByText(
 /** A settled answer draws its actions (copy, retry); a streaming one does not. */
 export const answerActions = (page: Page): Locator => page.getByTestId('message-actions');
 
-/** The sidebar's Needs you entry, its count and the Jobs entry (classic jobs D6). */
-export const needsYouEntry = (page: Page): Locator => page.getByRole('link', { name: /^Needs you/ });
-export const jobsEntry = (page: Page): Locator => page.getByRole('link', { name: /^Jobs/ });
+/** The sidebar's one entry for the Needs you and Jobs page; it opens on Needs you while something waits. */
+export const tasksEntry = (page: Page): Locator => page.getByRole('link', { name: /^Tasks/ });
 export const needsYouBadge = (page: Page): Locator => page.getByRole('img', { name: /things? needs? you$/ });
 export const badgeName = (count: number): string => (count === 1 ? '1 thing needs you' : `${count} things need you`);
 

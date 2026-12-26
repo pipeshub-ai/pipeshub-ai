@@ -1,7 +1,7 @@
 id: quick-ask-user-question
 description: The request is ambiguous; the agent asks instead of guessing.
 chat_mode: quick
-task: Build me the sales report
+task: Build me the sales report. Don't look anything up, just ask me what you need.
 script:
   turns:
     - reply:

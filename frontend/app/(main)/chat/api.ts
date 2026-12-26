@@ -41,6 +41,7 @@ import {
   AttachmentRef,
   DurableAgentRunHandle,
   type ChatKnowledgeFilters,
+  type TurnDates,
   type PeopleFilterClause,
   type PersonOption,
   CHAT_ATTACHMENT_UPLOAD_TIMEOUT_MS,
@@ -262,6 +263,21 @@ function newIdempotencyKey(): string {
 }
 
 /**
+ * What a run is told of an attached file. The upload's answer says more (how the file was parsed), which the run route
+ * refuses, as it does a null.
+ */
+const RUN_ATTACHMENT_FIELDS = ['recordId', 'recordName', 'mimeType', 'extension', 'virtualRecordId', 'source'] as const;
+
+function runAttachments(attachments: AttachmentRef[]): NonNullable<AgentRunAdmissionInput['attachments']> {
+  return attachments.map(
+    (file) =>
+      Object.fromEntries(
+        RUN_ATTACHMENT_FIELDS.filter((field) => file[field] != null).map((field) => [field, file[field]]),
+      ) as unknown as NonNullable<AgentRunAdmissionInput['attachments']>[number],
+  );
+}
+
+/**
  * The durable admission body for a turn, from the request its stream would
  * send: an agent's filters always carry both lists (none means "no knowledge
  * scope"), a plain chat's only when set, as the legacy bodies do.
@@ -275,12 +291,13 @@ function durableAdmissionInput(
   return {
     query: request.query,
     filters,
+    ...datesPayload(request.filters),
     ...(request.appliedFilters
       ? { appliedFilters: request.appliedFilters as unknown as Record<string, unknown> }
       : {}),
     ...(request.agentStreamTools !== undefined ? { tools: request.agentStreamTools } : {}),
     ...(request.agentCapabilities ? { agentCapabilities: request.agentCapabilities } : {}),
-    ...(request.attachments?.length ? { attachments: request.attachments } : {}),
+    ...(request.attachments?.length ? { attachments: runAttachments(request.attachments) } : {}),
     modelKey: request.modelKey,
     modelName: request.modelName,
     modelFriendlyName: request.modelFriendlyName || request.modelName,
@@ -288,8 +305,13 @@ function durableAdmissionInput(
     chatMode: request.agentId ? streamChatModeToAgentApiChatMode(request.chatMode) : request.chatMode,
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    ...requestExtrasOf(),
+    ...requestExtrasFor(request),
   };
+}
+
+/** The fields the build adds to the body: those fixed with the question, else what the composer shows now. */
+function requestExtrasFor(request: StreamChatRequest): Record<string, unknown> {
+  return request.requestExtras ?? requestExtrasOf();
 }
 
 /** Where a durable turn is admitted: a new session, or the session it continues. */
@@ -456,6 +478,18 @@ function sanitizeFilters(filters: Partial<ChatKnowledgeFilters> | null | undefin
   };
 }
 
+const DATE_KEYS = ['createdAfter', 'createdBefore', 'modifiedAfter', 'modifiedBefore'] as const;
+
+/** The turn's date bounds as top-level request fields; only the ones that hold a date. */
+function datesPayload(filters: Partial<ChatKnowledgeFilters> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of DATE_KEYS) {
+    const v = filters?.dates?.[key];
+    if (typeof v === 'string' && v.trim()) out[key] = v.trim();
+  }
+  return out;
+}
+
 /** The server refuses an empty clause with 400, so a clause with no ids is left out. */
 function sanitizePeopleClauses(clauses: PeopleFilterClause[] | undefined): PeopleFilterClause[] {
   return (clauses ?? [])
@@ -481,12 +515,13 @@ function buildFiltersPayload(
   filters: Partial<ChatKnowledgeFilters> | null | undefined,
 ): Record<string, unknown> {
   const valid = sanitizeFilters(filters);
-  if (!hasAnyTurnFilter(valid)) return {};
-  if (hasAnyFilter(valid)) return { filters: valid };
+  const dates = datesPayload(filters);
+  if (!hasAnyTurnFilter(valid)) return dates;
+  if (hasAnyFilter(valid)) return { filters: valid, ...dates };
   // People with no place picked: empty `apps`/`kb` would read as "no source" (the universal agent then
   // searches nothing), so they are left out and the turn keeps every source, as with no filter at all.
   const { apps: _apps, kb: _kb, ...rest } = valid;
-  return { filters: rest };
+  return { filters: rest, ...dates };
 }
 
 /**
@@ -498,8 +533,8 @@ function buildFiltersPayload(
  */
 function buildAgentFiltersPayload(
   filters: Partial<ChatKnowledgeFilters> | null | undefined,
-): { filters: ChatKnowledgeFilters } {
-  return { filters: sanitizeFilters(filters) };
+): { filters: ChatKnowledgeFilters } & TurnDates {
+  return { filters: sanitizeFilters(filters), ...datesPayload(filters) };
 }
 
 // Chat API endpoints
@@ -1179,7 +1214,7 @@ export const ChatApi = {
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
         ...chatExtension.agentStreamBodyFields(request),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     } else {
       endpoint = request.conversationId
@@ -1195,6 +1230,7 @@ export const ChatApi = {
         modelKey: _modelKey,
         modelName: _modelName,
         modelFriendlyName: _modelFriendlyName,
+        requestExtras: _requestExtras,
         ...rest
       } = request;
       payload = {
@@ -1205,7 +1241,7 @@ export const ChatApi = {
         ...(agentStreamTools !== undefined ? { tools: agentStreamTools } : {}),
         ...buildFiltersPayload(reqFilters),
         ...(reqAttachments?.length ? { attachments: reqAttachments } : {}),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     }
 
@@ -1233,6 +1269,7 @@ export const ChatApi = {
       modelFriendlyName: string;
       chatMode: StreamChatRequest['chatMode'];
       filters: StreamChatRequest['filters'];
+      noSources?: boolean;
       /** Universal agent mode: explicit tool subset (null = all, [] = none). */
       agentStreamTools?: string[];
       agentCapabilities?: StreamChatRequest['agentCapabilities'];
@@ -1279,6 +1316,9 @@ export const ChatApi = {
     }
     if (request.answers) {
       body.answers = request.answers;
+    }
+    if (request.noSources) {
+      body.noSources = true;
     }
     // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
     Object.assign(body, requestExtrasOf());
@@ -1494,16 +1534,6 @@ export const ChatApi = {
     await apiClient.delete(`/api/v1/conversations/${conversationId}/temporary`, {
       suppressErrorToast: true,
     });
-  },
-
-  /** Keepalive DELETE for a hard exit. Refresh no longer uses this. */
-  purgeTemporaryConversationOnExit(conversationId: string, accessToken: string | null): void {
-    if (!accessToken || typeof fetch !== 'function') return;
-    void fetch(`/api/v1/conversations/${conversationId}/temporary`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${accessToken}` },
-      keepalive: true,
-    }).catch(() => undefined);
   },
 
   // Archive a conversation

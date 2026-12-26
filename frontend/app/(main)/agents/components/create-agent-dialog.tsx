@@ -167,23 +167,11 @@ export function CreateAgentDialog({ open, onOpenChange }: CreateAgentDialogProps
   return (
     <>
       <Dialog.Root open={mainDialogOpen} onOpenChange={handleOpenChange}>
-        {mainDialogOpen && (
-          <Box
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(28, 32, 36, 0.5)',
-              zIndex: 999,
-              cursor: 'default',
-            }}
-          />
-        )}
         <Dialog.Content
           style={{
             maxWidth: '28rem',
             width: '100%',
             padding: 'var(--space-5)',
-            zIndex: 1000,
           }}
           onInteractOutside={(e) => e.preventDefault()}
           onEscapeKeyDown={(e) => e.preventDefault()}
@@ -361,7 +349,7 @@ export function CreateAgentDialog({ open, onOpenChange }: CreateAgentDialogProps
             <Flex gap="2" justify="end">
               <Button
                 type="button"
-                variant="soft"
+                variant="outline"
                 color="gray"
                 size="2"
                 onClick={() => onOpenChange(false)}

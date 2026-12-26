@@ -117,7 +117,7 @@ export function RemoveDemoDataDialog({ open, onOpenChange, connectorIds }: Remov
 
         <Flex gap="3" justify="end" mt="5">
           <AlertDialog.Cancel>
-            <Button variant="soft" color="gray" disabled={busy}>
+            <Button variant="outline" color="gray" disabled={busy}>
               {t('demoData.removeDialog.cancel')}
             </Button>
           </AlertDialog.Cancel>

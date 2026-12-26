@@ -1,0 +1,49 @@
+{
+  "_note": "Every default of the soak verdict, in one place. A run can override any key with --thresholds FILE (deep-merged).",
+  "leak": {
+    "warmup_s": 900,
+    "bucket_s": 300,
+    "max_pct_per_h": 5,
+    "max_mb_per_h": 50,
+    "min_abs_mb_per_h": 10,
+    "horizon_h": 24,
+    "min_floors": 6,
+    "min_leak_phase_s": 21600,
+    "min_instances": 5,
+    "instance_floor_s": 150,
+    "pool_min_life_s": 300,
+    "pool_min_rss_mb": 50,
+    "task_scoped": []
+  },
+  "spikes": {
+    "window_s": 600,
+    "k": 6,
+    "rel_floor": 0.25,
+    "min_s": 15,
+    "cpu_abs_floor_pct": 5,
+    "mem_abs_floor_mb": 64
+  },
+  "ceilings": {
+    "memory_pct_of_max": 90,
+    "idle_cpu_pct": 95,
+    "idle_cpu_s": 120,
+    "oom_window_before_s": 300,
+    "oom_window_after_s": 60
+  },
+  "logs": {
+    "max_new_warn_classes": 20,
+    "unparsed_pct": 2.0,
+    "unparsed_note": "provisional: measured from the first real run and amended once a real stack has been measured",
+    "attach_window_s": 1.0,
+    "allow": []
+  },
+  "output": {
+    "max_output_mb": 500,
+    "interval_s": 5,
+    "segment_s": 600,
+    "sample_row_bytes": 330,
+    "container_row_bytes": 420,
+    "processes_per_app_container": 80,
+    "log_budget_mb": 5
+  }
+}

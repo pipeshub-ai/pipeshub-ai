@@ -351,6 +351,10 @@ export const DocumentIdParamsWithVersion = z.object({
       ),
     // Local storage only: the file identity (ETag) the caller verified; a download of any other file identity answers 412.
     ifMatch: z.string().min(1).max(200).optional(),
+    // A link for a browser: the name the file is saved under (always an attachment), and S3/Azure check the object first.
+    // Storage cuts it to DOWNLOAD_NAME_MAX_LENGTH and falls back to the document's name when nothing usable is left,
+    // so this only bounds the input.
+    fileName: z.string().max(1024).optional(),
   }),
 });
 

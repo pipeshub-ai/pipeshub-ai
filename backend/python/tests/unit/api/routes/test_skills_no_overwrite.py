@@ -5,12 +5,10 @@ from __future__ import annotations
 import copy
 import json
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 
-from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes.skills import (
     DeprecateRequest,
     FinalizeImportRequest,
@@ -24,14 +22,13 @@ from app.api.routes.skills import (
     enable_skill,
     finalize_import,
     get_skill,
-    list_org_skills,
     list_skills,
     remove_resource,
     rollback_skill,
     update_skill,
     write_resource,
 )
-from tests.support.bound_org import another_request, bind_test_org
+from tests.support.bound_org import bind_test_org
 from tests.unit.agents.adapter.test_skills_no_overwrite import _ReCreatedBeforeTheWrite
 from tests.unit.api.routes.test_skills_custom_lifecycle import (
     _as_role,
@@ -163,16 +160,21 @@ class TestAMemberCannotStoreABuiltin:
 
 
 class TestAdminModeration:
-    async def test_an_admin_can_disable_enable_and_delete_a_members_skill(self, graph) -> None:
-        req_a = await _first_author(graph)
+    async def test_an_admin_cannot_disable_enable_or_delete_a_members_skill(self, graph) -> None:
+        await _first_author(graph)
         req_admin = _request("user-b", "org-1", graph)
+        before = _state(graph)
 
         with _as_role("admin"):
-            assert (await disable_skill(req_admin, "deploy-runbook")).status_code == 200
-            assert json.loads((await get_skill(req_a, "deploy-runbook")).body)["status"] == "disabled"
-            assert (await enable_skill(req_admin, "deploy-runbook")).status_code == 200
-            assert (await delete_skill(req_admin, "deploy-runbook", detach=False)).status_code == 200
-        assert "org-1_deploy-runbook" not in graph._col("agentSkills")
+            for call in (
+                lambda: disable_skill(req_admin, "deploy-runbook"),
+                lambda: enable_skill(req_admin, "deploy-runbook"),
+                lambda: delete_skill(req_admin, "deploy-runbook", detach=False),
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    await call()
+                assert exc.value.status_code == 404
+        assert _state(graph) == before
 
     async def test_a_member_still_gets_404_for_a_co_workers_skill(self, graph) -> None:
         await _first_author(graph)
@@ -189,14 +191,17 @@ class TestAdminModeration:
                 assert exc.value.status_code == 404
         assert _state(graph) == before
 
-    async def test_an_admin_can_remove_a_skill_a_member_stored_as_a_builtin(self, graph) -> None:
+    async def test_a_skill_a_member_stored_as_a_builtin_is_theirs_to_remove_not_an_admins(self, graph) -> None:
         """Skills stored before the builtin claim was dropped: they say `builtin`, but no seeder wrote them."""
         await finalize_import(_request("user-b", "org-1", graph), FinalizeImportRequest(content=_CLAIMING_MD))
         graph._col("agentSkills")["org-1_imported-skill"]["source"] = "builtin"
 
-        with _as_role("admin"):
-            assert (await disable_skill(_request("user-a", "org-1", graph), "imported-skill")).status_code == 200
-            assert (await delete_skill(_request("user-a", "org-1", graph), "imported-skill", detach=False)).status_code == 200
+        with _as_role("admin"), pytest.raises(HTTPException) as exc:
+            await delete_skill(_request("user-a", "org-1", graph), "imported-skill", detach=False)
+        assert exc.value.status_code == 404
+        with _as_role("member"):
+            assert (await disable_skill(_request("user-b", "org-1", graph), "imported-skill")).status_code == 200
+            assert (await delete_skill(_request("user-b", "org-1", graph), "imported-skill", detach=False)).status_code == 200
         assert "org-1_imported-skill" not in graph._col("agentSkills")
 
     async def test_a_seeded_builtin_still_cannot_be_deleted_even_by_an_admin(self, graph) -> None:
@@ -208,54 +213,18 @@ class TestAdminModeration:
         assert exc.value.status_code == 403
 
 
-class TestAdminListing:
-    async def test_an_admin_lists_every_skill_in_the_org_without_bodies(self, graph) -> None:
-        await _first_author(graph)
-        await finalize_import(_request("user-b", "org-1", graph), FinalizeImportRequest(content=_CLAIMING_MD))
-        graph._col("agentSkills")["org-1_imported-skill"]["source"] = "builtin"
-
-        with _as_role("admin"):
-            body = json.loads((await list_org_skills(_request("user-c", "org-1", graph))).body)
-
-        assert {s["name"] for s in body["skills"]} == {"deploy-runbook", "imported-skill"}
-        assert all("body" not in s for s in body["skills"])
-
-    async def test_a_member_cannot_list_them(self, graph) -> None:
-        await _first_author(graph)
-        with _as_role("member"):
-            with pytest.raises(HTTPException) as exc:
-                await list_org_skills(_request("user-b", "org-1", graph))
-        assert exc.value.status_code == 403
-
-    async def test_no_answer_from_node_about_the_role_is_the_sign_in_503(self, graph) -> None:
-        await _first_author(graph)
-        unknown = AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))
-        with patch("app.api.routes.skills.fetch_caller_role", new=unknown), pytest.raises(HTTPException) as exc:
-            await list_org_skills(_request("user-c", "org-1", graph))
-        assert exc.value.status_code == 503
-
-    async def test_an_admin_sees_only_their_own_org(self, graph) -> None:
-        await _first_author(graph)
-        graph.add_user("user-z", "user-z-key")
-        with _as_role("admin"), another_request("org-2"):
-            body = json.loads((await list_org_skills(_request("user-z", "org-2", graph))).body)
-        assert body["skills"] == []
-
+class TestNoAdminListing:
     async def test_an_unknown_status_or_source_filter_is_a_400_not_a_server_error(self, graph) -> None:
         await _first_author(graph)
         for kwargs in ({"status": "nope"}, {"source": "bogus"}):
-            with _as_role("admin"), pytest.raises(HTTPException) as exc:
-                await list_org_skills(_request("user-c", "org-1", graph), **kwargs)
-            assert exc.value.status_code == 400
             with pytest.raises(HTTPException) as exc:
                 await list_skills(_request("user-b", "org-1", graph), **kwargs)
             assert exc.value.status_code == 400
 
-    async def test_the_listing_route_is_not_shadowed_by_a_skill_name(self) -> None:
+    async def test_there_is_no_route_listing_every_members_skill(self) -> None:
         from app.api.routes.skills import router
 
-        paths = [r.path for r in router.routes if "GET" in getattr(r, "methods", ())]
-        assert paths.index("/admin/skills") < paths.index("/{name}")
+        assert "/admin/skills" not in {r.path for r in router.routes}
 
 
 class _ReCreatedRouteGraph(_ReCreatedBeforeTheWrite, _LifecycleGraphProvider):

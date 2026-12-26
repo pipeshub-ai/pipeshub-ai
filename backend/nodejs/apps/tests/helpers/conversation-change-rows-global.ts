@@ -1,0 +1,36 @@
+/**
+ * Loaded by `.mocharc.yaml`. Every conversation write appends its change row to the outbox in the same transaction
+ * (`libs/repositories/conversation/change-rows/mongo.ts`, `OutboxEvent.insertMany`). A unit test fakes the conversation
+ * models it reads and writes and has no database: without this, that append would wait for a connection that never
+ * comes. With no connection, the rows go to `unitChangeRows` instead; with one (an itest), they go to the store.
+ * A test that stubs `insertMany` itself still wins, and `sinon.restore()` puts this back.
+ *
+ * In the same way a read of message rows asks whether their chats were handed over (`handedOverChats`): with no
+ * connection none was, unless the test stubs that read.
+ */
+import mongoose from 'mongoose';
+import * as handOvers from '../../src/libs/repositories/conversation/hand-overs/mongo';
+import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
+
+/** The change rows unit tests appended since the last `clearUnitChangeRows`, as their envelopes' payloads. */
+export const unitChangeRows: Array<Record<string, unknown>> = [];
+export const clearUnitChangeRows = (): void => {
+  unitChangeRows.length = 0;
+};
+
+const insertMany = OutboxEvent.insertMany.bind(OutboxEvent);
+// Both: some unit tests fake `readyState` alone, and a connection a test opened and closed keeps its database handle.
+const connected = (): boolean => mongoose.connection.readyState === mongoose.ConnectionStates.connected && mongoose.connection.db !== undefined;
+
+OutboxEvent.insertMany = ((docs: unknown, ...rest: unknown[]) => {
+  if (connected()) return (insertMany as (...a: unknown[]) => unknown)(docs, ...rest);
+  for (const doc of Array.isArray(docs) ? docs : [docs]) {
+    const value = (doc as { value?: unknown }).value;
+    unitChangeRows.push(typeof value === 'string' ? (JSON.parse(value) as { payload: Record<string, unknown> }).payload : {});
+  }
+  return Promise.resolve(docs);
+}) as typeof OutboxEvent.insertMany;
+
+const handedOverChats = handOvers.handedOverChats;
+(handOvers as { handedOverChats: typeof handedOverChats }).handedOverChats = (...args) =>
+  connected() ? handedOverChats(...args) : Promise.resolve(new Map());

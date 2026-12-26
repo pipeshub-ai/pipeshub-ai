@@ -37,6 +37,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     matches_visibility,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -777,3 +778,6 @@ class FakeConfigService:
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in (self.path, *self.others) if k.startswith(directory)]
+
+
+bridge_cas_class(FakeConfigService)

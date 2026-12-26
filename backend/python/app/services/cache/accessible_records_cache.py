@@ -50,6 +50,7 @@ from app.services.redis.connection_provider_factory import (
 )
 from app.services.redis.generation import seeded_incr
 from app.services.redis.loop_clients import LoopBoundClients
+from app.utils.error_class import error_text
 from app.utils.loop_local import LoopLocal
 
 if TYPE_CHECKING:
@@ -177,7 +178,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                 await epoch_clients.get().ping()
         except Exception as e:
             logger.warning(
-                "Accessible-records cache unavailable (%s); falling back to live queries", str(e)
+                "Accessible-records cache unavailable (%s); falling back to live queries", error_text(e)
             )
             # `create_client()` hands out caller-owned clients (not the
             # provider's shared one) -- release them ourselves on failure, or
@@ -205,7 +206,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                 cache._bus = bus
                 bus.start()
             except Exception as e:  # create() never raises: no cache is the safe answer
-                logger.warning("Accessible-records cache off: the invalidation channel could not be set up (%s)", e)
+                logger.warning("Accessible-records cache off: the invalidation channel could not be set up (%s)", error_text(e))
                 await clients.aclose()
                 return NoopAccessibleRecordsCache()
             logger.info("Accessible-records cache ready (ttl=%ss, invalidated across processes by NOTIFY)", ttl)
@@ -250,7 +251,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                 try:
                     await one.aclose()
                 except Exception as e:
-                    self.logger.debug("Error closing accessible-records cache: %s", str(e))
+                    self.logger.debug("Error closing accessible-records cache: %s", error_text(e))
 
     def _client(self) -> "RedisClient":
         if self._loop_clients is not None:
@@ -272,6 +273,13 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
 
     def _app_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:capp:{org_id}:{connector_id}"
+
+    def _legacy_app_connector_keys(self, org_id: str, connector_id: str) -> tuple[str, str]:
+        """The keys an app-level connector's map was cached under by earlier versions (its members, then its candidates). Nothing reads
+        them now; invalidation still deletes them, so a worker of an earlier version that runs beside this one never serves a stale one.
+        shortcut: kept for one release, then dropped with the readers it guards against."""
+        prefix = self._namespaced_prefix()
+        return f"{prefix}:capp:m:{org_id}:{connector_id}", f"{prefix}:capp:c:{org_id}:{connector_id}"
 
     def _user_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:cusr:{org_id}:{connector_id}"
@@ -301,6 +309,15 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self._user_connector_key(org_id, connector_id), user_id, loader,
             self._connector_epoch_key(org_id, connector_id),
         )
+
+    async def peek_kb(self, org_id: str, kb_id: str) -> dict[str, str] | None:
+        return await self._read(self._kb_key(org_id, kb_id), None) if self.enabled else None
+
+    async def peek_app_connector(self, org_id: str, connector_id: str) -> dict[str, str] | None:
+        return await self._read(self._app_connector_key(org_id, connector_id), None) if self.enabled else None
+
+    async def peek_user_connector(self, org_id: str, connector_id: str, user_id: str) -> dict[str, str] | None:
+        return await self._read(self._user_connector_key(org_id, connector_id), user_id) if self.enabled else None
 
     async def _get_or_compute(
         self, key: str, field: str | None, loader: Loader, epoch_key: str | None = None
@@ -440,6 +457,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         await self._delete(
             self._connector_epoch_key(org_id, connector_id),
             self._app_connector_key(org_id, connector_id),
+            *self._legacy_app_connector_keys(org_id, connector_id),
             self._user_connector_key(org_id, connector_id),
         )
         await self._publish("c", org_id, connector_id)
@@ -454,7 +472,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         try:
             await self._epoch_client().expire(self._connector_epoch_key(org_id, connector_id), self._ttl)
         except Exception as e:
-            self.logger.warning("Could not set an expiry on the epoch of deleted connector %s: %s", connector_id, str(e))
+            self.logger.warning("Could not set an expiry on the epoch of deleted connector %s: %s", connector_id, error_text(e))
 
     async def mark_connector_changed(self, org_id: str, connector_id: str) -> None:
         """Reject every fill of this connector already in flight, without deleting
@@ -480,7 +498,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self.logger.error(
                 "Could not tell the other processes to drop accessible-records cache entries (%s %s): %s; "
                 "they expire within %ss",
-                kind, scope_id, e, self._ttl,
+                kind, scope_id, error_text(e), self._ttl,
             )
 
     async def _apply_remote(self, kind: str, org_id: str, scope_id: str) -> None:
@@ -497,7 +515,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                     self._user_connector_key(org_id, scope_id),
                 )
         except Exception as e:
-            self.logger.error("Could not apply a cache invalidation from another process: %s", e)
+            self.logger.error("Could not apply a cache invalidation from another process: %s", error_text(e))
             await self._flush_local()
 
     async def _flush_local(self) -> None:
@@ -538,7 +556,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self.logger.warning(
                 "Could not drop accessible-records cache entries %s (%s); retrying in the "
                 "background until it works or they expire in %ss",
-                list(keys), str(e), self._ttl,
+                list(keys), error_text(e), self._ttl,
             )
             return
         # Keys can be left pending by a retry task that was cancelled with its
@@ -632,7 +650,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             try:
                 await self._delete_now(list(pending))
             except Exception as e:
-                self.logger.debug("Accessible-records cache delete retry failed: %s", str(e))
+                self.logger.debug("Accessible-records cache delete retry failed: %s", error_text(e))
                 continue
             with self._pending_lock:
                 for key, expires_at in pending.items():
@@ -741,7 +759,7 @@ class AccessibleRecordsInvalidator:
             self.logger.warning(
                 "Could not invalidate accessible-records cache for connector %s after a "
                 "permission change: %s",
-                connector_id, str(e),
+                connector_id, error_text(e),
             )
 
     def _join_settle_run(
@@ -790,7 +808,7 @@ class AccessibleRecordsInvalidator:
                 except Exception as e:
                     self.logger.warning(
                         "Could not invalidate accessible-records cache for connector %s: %s",
-                        connector_id, str(e),
+                        connector_id, error_text(e),
                     )
         finally:
             with self._settle_lock:
@@ -817,7 +835,7 @@ class AccessibleRecordsInvalidator:
         except Exception as e:
             self.logger.warning(
                 "Could not invalidate accessible-records cache for connector %s: %s",
-                connector_id, str(e),
+                connector_id, error_text(e),
             )
 
     async def on_connector_deleted(self, connector_id: str, org_id: str) -> None:
@@ -826,7 +844,7 @@ class AccessibleRecordsInvalidator:
                 await self.cache.forget_connector(org_id, connector_id)
         except Exception as e:
             self.logger.warning(
-                "Could not drop accessible-records cache for deleted connector %s: %s", connector_id, str(e)
+                "Could not drop accessible-records cache for deleted connector %s: %s", connector_id, error_text(e)
             )
 
     async def on_kb_records_changed(self, kb_id: str, org_id: str | None = None) -> None:
@@ -849,7 +867,7 @@ class AccessibleRecordsInvalidator:
             await self.cache.invalidate_kb(org_id, kb_id)
         except Exception as e:
             self.logger.warning(
-                "Could not invalidate accessible-records cache for KB %s: %s", kb_id, str(e)
+                "Could not invalidate accessible-records cache for KB %s: %s", kb_id, error_text(e)
             )
 
     async def on_record_vrid_moved(
@@ -874,7 +892,7 @@ class AccessibleRecordsInvalidator:
                 if org_id:
                     await self.cache.invalidate_connector(org_id, connector_id)
         except Exception as e:
-            self.logger.warning("Could not invalidate accessible-records cache after a record moved: %s", str(e))
+            self.logger.warning("Could not invalidate accessible-records cache after a record moved: %s", error_text(e))
 
     async def on_record_indexed(
         self,
@@ -911,7 +929,7 @@ class AccessibleRecordsInvalidator:
             await self.cache.invalidate_kb(org_id, kb_id)
         except Exception as e:
             self.logger.warning(
-                "Could not invalidate accessible-records cache after indexing: %s", str(e)
+                "Could not invalidate accessible-records cache after indexing: %s", error_text(e)
             )
 
     async def _on_connector_record_indexed(

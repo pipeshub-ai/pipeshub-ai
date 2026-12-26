@@ -244,8 +244,9 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["create_node_if_absent", "ensure_nodes", "stage_state_create"], "create"),
     **dict.fromkeys(["batch_upsert_nodes", "batch_upsert_records"], "upsert"),
     **dict.fromkeys(["update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "update_knowledge_base", "compare_and_set_record_fields",
-                     "write_attempt_start", "update_nodes_if", "settle_owed_copy"], "update"),
+                     "write_attempt_start", "update_nodes_if", "settle_owed_copy", "compare_and_set_nodes"], "update"),
     "update_node_if_match": "replace",
+    "import_nodes": "replace",
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
     **dict.fromkeys(["batch_update_connector_status", "compare_and_set_indexing_status", "update_indexing_status_for_record_ids",
                      "stage_state_compare_and_set", "soft_delete_records", "restore_records", "record_purge_failure", "retag_push_record",
@@ -253,11 +254,14 @@ CLASSIFICATION: dict[str, str] = {
                      "update_drive_sync_state", "stamp_external_org_parents", "transition_unsupported", "mark_waiting_records"], "targeted"),
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
                      "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
-                     "batch_create_entity_relations", "replace_record_entity_relations"], "edge"),
+                     "batch_create_entity_relations", "replace_record_entity_relations",
+                     "replace_records_entity_relations"], "edge"),
+    "set_connector_declaration": "targeted",     # one string on the app node, validated by the connector before it is written
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
     **dict.fromkeys(["delete_nodes_if", "delete_org_data_page", "delete_edges_of_nodes", "delete_dangling_edges"], "none"),
+    "write_resolved_values": "none",             # the rv column, outside doc, which the schema judges; ResolvedValuesRow checks its names and types
     **dict.fromkeys(["copy_named_entity_mentions", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_orphan_named_entities",
                      "clear_orphan_named_entity_marks", "clear_named_entity_persist_retry"], "none"),
     # taxonomy.py: the taxonomy collections have no schema; the hierarchy edge is built from a timestamp; a move carries the stored edge with a provenance key
@@ -266,6 +270,8 @@ CLASSIFICATION: dict[str, str] = {
     "batch_upsert_app_users": "delegates",       # builds users and edges, then calls batch_upsert_nodes and batch_create_edges
     # the legacy migrations write what is already stored and constants (no caller payload); they validate what they build anyway
     **dict.fromkeys(["migrate_legacy_kb_to_app", "migrate_agent_hub_knowledge", "migrate_legacy_relation_edge"], "none"),
+    # Link facts: digests, tokens and edges the provider derives from what a save already stored.
+    **dict.fromkeys(["replace_record_refs", "attach_link_keys", "set_link_eligibility", "materialise_links", "finish_key_probe"], "none"),
     "migrate_person_to_user": "none",            # moves a person's stored edges onto a user
     # a note on stored permission edges (principal ids the reaper may remove), set on trash and cleared on restore: no caller payload
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),
@@ -276,14 +282,14 @@ CLASSIFICATION: dict[str, str] = {
         "delete_connector_instance", "delete_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges",
         "delete_record_entity_relations",
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",
-        "remove_user_access_to_connector", "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
+        "remove_user_access_to_connector", "remove_grants_on_records_owned_by",
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
-        "update_sync_point_if", "upsert_sync_point",
+        "update_sync_point_if", "upsert_sync_point", "create_sync_point_if_absent",
     ], "none"),
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.
-TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time",   # the due time is a typed argument; the others' fields are constants or typed
+TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time", "set_connector_declaration",   # the due time is a typed argument; the others' fields are constants or typed
               "stage_state_followers_cas",   # its fields come from typed arguments and constants, validated when the copies are written
               "restore_records", "record_purge_failure", "retag_push_record", "claim_push_record", "take_back_kept_record_group",
               "update_kb_permission",      # its role is checked against OWNER/WRITER/READER first and its timestamps are generated
@@ -336,6 +342,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("fields_if_match bad", "update_node_fields_if_match", ("r1", "records", {"indexingStatus": "NOT_A_STATUS"}, {"indexingStatus": "NOT_STARTED"}), {}),
     ("fields_if bad", "update_node_fields_if", ("r1", "records", {"propsVer": "one"}, [Cond("propsVer", "is_null")]), {}),
     ("nodes_if bad member", "update_nodes_if", ("records", {"r1": {"propsVer": 1}, "r2": {"propsVer": "one"}}, [Cond("propsVer", "is_null")]), {}),
+    ("cas bad member", "compare_and_set_nodes", ("records", "attrRev", [("r1", {"propsVer": 1}, 1), ("r2", {"propsVer": "one"}, 1)]), {}),
     ("update_knowledge_base bad", "update_knowledge_base", ("kb1", {"scope": "NOT_A_SCOPE"}), {}),
     ("batch_update_team_member_roles bad", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "NOT_A_ROLE"}], 1), {}),
     ("update_edge bad role", "update_edge", ("users/u1", "records/r1", {"role": "NOT_A_ROLE"}, "permission"), {}),
@@ -379,12 +386,15 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
      ([{"from_id": "a1", "from_collection": "records", "to_id": "b1", "to_collection": "users", "edgeType": "ASSIGNED_TO"}],), {}),
     ("replace_record_entity_relations bad type", "replace_record_entity_relations",
      ("a1", ["users"], "INFERRED", [{"_from": "records/a1", "_to": "users/b1", "edgeType": "NOT_A_TYPE", "createdAtTimestamp": 1}]), {}),
+    ("replace_records_entity_relations bad type", "replace_records_entity_relations",
+     ({"a1": [{"_from": "records/a1", "_to": "users/b1", "edgeType": "NOT_A_TYPE", "createdAtTimestamp": 1}]}, ["users"], "INFERRED"), {}),
 ]
 
 #: payloads the app legitimately writes: (id, method, args, kwargs)
 VALID: list[tuple[str, str, tuple, dict]] = [
     ("intent-only fields", "update_record_fields_for_ids", (["r1"], {"refreshIntentId": "i1", "refreshIntentAtMs": 1}), {}),
     ("create", "create_node_if_absent", ("r1", "records", rec()), {}),
+    ("import", "import_nodes", ([rec("r1")], "records"), {}),
     ("create with nullables", "create_node_if_absent", ("r1", "records", rec(mimeType=None, externalParentId=None, webUrl=None)), {}),
     ("ensure_nodes", "ensure_nodes", ([rec("r1"), rec("r2")], "records"), {}),
     ("stage_state_create no schema match skipped", "stage_state_create", ({"id": "s1", "orgId": ORG, "virtualRecordId": "v", "rev": "1", "stage": "parse", "status": "NOT_STARTED",
@@ -400,6 +410,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("fields_if_match", "update_node_fields_if_match", ("r1", "records", {"indexingStatus": "COMPLETED"}, {"indexingStatus": "NOT_STARTED"}), {}),
     ("fields_if", "update_node_fields_if", ("r1", "records", {"recordProps": {"a": "1"}, "propsVer": 1}, [Cond("propsVer", "is_null")]), {}),
     ("nodes_if", "update_nodes_if", ("records", {"r1": {"purgeAttempts": 0}, "r2": {"purgeAttempts": 0}}, [Cond("isDeleted", "is_true")]), {}),
+    ("cas", "compare_and_set_nodes", ("records", "attrRev", [("r1", {"sourceAttributes": "{}"}, 1)]), {}),
     ("update_knowledge_base", "update_knowledge_base", ("kb1", {"name": "KB", "scope": "personal"}), {}),
     ("batch_update_team_member_roles", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "OWNER"}], 1), {}),
     ("update_edge", "update_edge", ("users/u1", "records/r1", {"role": "WRITER"}, "permission"), {}),
@@ -443,7 +454,15 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("replace_record_entity_relations", "replace_record_entity_relations",
      ("a1", ["users", "organizations"], "INFERRED",
       [{"_from": "records/a1", "_to": "users/b1", "edgeType": "ASSIGNED_TO", "origin": "INFERRED", "createdAtTimestamp": 1}]), {}),
+    ("replace_records_entity_relations", "replace_records_entity_relations",
+     ({"a1": [{"_from": "records/a1", "_to": "users/b1", "edgeType": "ASSIGNED_TO", "origin": "INFERRED", "createdAtTimestamp": 1}]},
+      ["users", "organizations"], "INFERRED"), {}),
     ("stamp_external_org_parents", "stamp_external_org_parents", (ORG,), {}),
+]
+
+# (id, method, args, kwargs) of a writer that returns the invalid document of ``records`` keyed ``r1`` as refused instead of raising
+REFUSED: list[tuple[str, str, tuple, dict]] = [
+    ("import missing required", "import_nodes", ([without(rec("r1"), "recordName")], "records"), {}),
 ]
 
 
@@ -460,7 +479,7 @@ def test_every_payload_writer_has_an_invalid_and_a_valid_case() -> None:
     exempt = {"batch_update_connector_status", "update_indexing_status_for_record_ids", "link_record_to_group", "ensure_team_app_edge",
               "ensure_taxonomy_hierarchy_edge",     # its edge too; and a taxonomy node has no schema to break
               "create_taxonomy_node_if_absent"}
-    assert needing - {m for _, m, _, _ in INVALID} - exempt == set(), "writers with no invalid-payload case"
+    assert needing - {m for _, m, _, _ in INVALID + REFUSED} - exempt == set(), "writers with no invalid-payload case"
     assert needing - {m for _, m, _, _ in VALID} == set(), "writers with no valid-payload case"
     assert {m for _, m, _, _ in INVALID} <= set(CLASSIFICATION)
 
@@ -537,6 +556,17 @@ async def test_indexing_status_for_record_ids_with_a_bad_status_issues_no_statem
     with suppress(SchemaValidationError):
         await h.call("update_indexing_status_for_record_ids", ["r1"], "NOT_A_STATUS")
     assert_nothing_issued(h)
+
+
+# ---- writers that refuse an invalid document instead of raising --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("case", REFUSED, ids=[c[0] for c in REFUSED])
+async def test_an_invalid_document_is_refused_and_issues_no_write(case: tuple) -> None:
+    """A copy reports each invalid document and writes the rest, so the schema error comes back as a refusal, not an exception."""
+    h, method, args, kwargs = _run(case)
+    refused = await h.call(method, *args, **kwargs)
+    assert [(r.collection, r.key) for r in refused] == [("records", "r1")] and "recordName" in refused[0].reason
+    assert h.validated("validate_node") and h.writes == []
 
 
 # ---- rule 3 / create vs upsert: the lazy required check ---------------------------------------------------------------------------------

@@ -33,6 +33,12 @@ class SyncSpec:
     #: it is still owed before it deletes anything (a stop may have landed while
     #: the event waited for the consumers to start).
     boot_resume: bool = False
+    #: Shown in the run history (``SyncTrigger``). Unset, a boot resume reads as
+    #: "resume" and anything else as a follow-up the connector owed itself.
+    trigger: str | None = None
+    #: The boot resume's licence: the claim's token. The consumer redeems it in the claim store before it starts the run, so a
+    #: start whose licence was taken over (its holder stalled) is dropped.
+    resume_licence: str | None = None
 
 
 class SubmitResult(Enum):
@@ -76,10 +82,12 @@ class SyncEventDispatcher:
                         "connectorId": spec.connector_id,
                         "fullSync": spec.full_sync,
                         "origin": "CONNECTOR",
+                        "trigger": spec.trigger or ("resume" if spec.boot_resume else "follow_up"),
                         "createdAtTimestamp": now,
                         "updatedAtTimestamp": now,
                         "sourceCreatedAtTimestamp": now,
                         **({"bootResume": True} if spec.boot_resume else {}),
+                        **({"resumeLicence": spec.resume_licence} if spec.resume_licence else {}),
                     },
                     "timestamp": get_epoch_timestamp_in_ms(),
                 },

@@ -918,7 +918,7 @@ class TestThePeopleScopeReachesTheSearchContext:
         with patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten), \
                 patch(f"{_BUILDER}.enrich_records_with_graph_context", enrich), \
                 patch(f"{_SEARCH}.BlobStorage"), \
-                patch(f"{_SEARCH}.ids_by_turn_people", patched.pop("gate")), \
+                patch(f"{_SEARCH}.ids_by_turn_filters", patched.pop("gate")), \
                 patch(f"{_SEARCH}.keep_record_text_inside_connection", patched.pop("keep", AsyncMock())):
             await execute_search(state, "annual fee")
             await then()

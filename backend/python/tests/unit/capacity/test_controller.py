@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.capacity.baseline import BaselineTracker
 from app.capacity.budget_policy import AdmissionPolicy, Demand, Family, plan_floors
 from app.capacity.controller import ElectedController
 from tests.support import ledger_procs as lp
@@ -173,7 +174,9 @@ def test_a_tick_resumes_persisted_state_and_sums_container_demand(ledger: Path) 
     cells = [handle(ledger, f"cell{i}") for i in range(4)]
     for i, c in enumerate(cells):
         c.publish_demand({"heavy_parse": (2.0 * (i + 1), i, 1, 3), "index_light": (1.0, 0, 5, 9)})
-    controller = ElectedController(cells[3], TICK)  # an idle cell holds the role, the others are loaded
+    # An idle cell holds the role, the others are loaded. The baseline reads no container memory (``None``), so the persisted state is
+    # the compute's own whatever host runs the test.
+    controller = ElectedController(cells[3], TICK, BaselineTracker(cells[3], lambda: None))
     seen = {}
 
     def compute(state: dict | None, demand: object) -> dict:
@@ -187,7 +190,7 @@ def test_a_tick_resumes_persisted_state_and_sums_container_demand(ledger: Path) 
     assert seen["demand"]["index_light"] == (4.0, 0, 20, 36)
     controller.tick(compute)
     assert seen["state"] == {"n": 1}
-    follower = ElectedController(cells[0], TICK)
+    follower = ElectedController(cells[0], TICK, BaselineTracker(cells[0], lambda: None))
     t = follower.tick(compute)
     assert t.role == "follower" and t.state == {"n": 2} and not t.stale
 

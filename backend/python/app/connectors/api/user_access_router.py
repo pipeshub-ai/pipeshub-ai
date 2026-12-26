@@ -28,8 +28,13 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
+from app import platform_events
+from app.api.connection_limit import (
+    connector_page_inside_connection,
+    keep_connector_inside_connection,
+)
 from app.api.middlewares.auth import is_request_admin, require_scopes
-from app.config.configuration_service import delete_config_confirmed
+from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
@@ -85,7 +90,6 @@ from app.core.org_context import OrgContext, bind, current_org_id, spawn_detache
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001 - FastAPI reads the annotation at runtime
 from app.services.janitor.switches import PER_USER_DISCONNECT_DELETE, load_switches
-from app.telemetry.modules.sync_cleanup_metrics import record_per_user_disconnect_delete
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     await_or_503,
@@ -231,14 +235,17 @@ async def list_my_per_user_connectors(
     config_service = _config_service(request)
     out: list[dict[str, Any]] = []
     for connector_type in sorted(_SUPPORTED_TYPES):
-        documents, _ = await await_or_503(graph_provider.get_filtered_connector_instances(
-            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
-            org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, limit=200,
-            is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
-            # every per-user connector, linked or not; a limited one only to whom its limit admits, all of them to an admin
-            apply_access_limit=not is_admin,
-        ))
-        for app in documents:
+        async def read(*, page: int, limit: int, connector_type: str = connector_type) -> dict[str, Any]:
+            documents, total = await await_or_503(graph_provider.get_filtered_connector_instances(
+                collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
+                org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, skip=(page - 1) * limit, limit=limit,
+                is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
+                # every per-user connector, linked or not; a limited one only to whom its limit admits, all of them to an admin
+                apply_access_limit=not is_admin,
+            ))
+            return {"connectors": documents, "pagination": {"hasNext": page * limit < total}}
+
+        for app in (await connector_page_inside_connection(request, read, page=1, limit=200))["connectors"]:
             connector_id = str(app.get("_key") or app.get("id") or "")
             if not connector_id or app.get("type") != connector_type:
                 continue
@@ -257,7 +264,7 @@ async def list_my_per_user_connectors(
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def get_my_connection(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -269,7 +276,7 @@ async def get_my_connection(
 
 @user_access_router.post(
     "/api/v1/connectors/{connector_id}/user-access",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def connect_my_account(
     connector_id: str,
@@ -381,7 +388,7 @@ async def _drop_links(config_service: Any, connector_id: str, user_id: str) -> N
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access/oauth/authorize",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def start_my_sign_in(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -416,10 +423,11 @@ async def _authorization_url(
         url = await provider.start_authorization(owner="user")
     finally:
         await provider.close()
-    session = sign_in_path(connector_id, user_id)
-    stored = await config_service.get_config(session, use_cache=False, keep_in_cache=False, raise_on_error=True)
-    if isinstance(stored, dict):
-        await config_service.set_config(session, {**stored, "startedAt": started_at}, keep_in_cache=False)
+    await config_service.update_config(
+        sign_in_path(connector_id, user_id),
+        lambda stored: {**stored, "startedAt": started_at} if isinstance(stored, dict) else NO_CHANGE,
+        keep_in_cache=False,
+    )
     parts = urlparse(url)
     query = parse_qs(parts.query)
     query["state"] = [_encode_sign_in_state(query["state"][0], connector_id, user_id if link_user else None)]
@@ -535,7 +543,7 @@ async def _complete_user_sign_in(
 
 @user_access_router.delete(
     "/api/v1/connectors/{connector_id}/user-access",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def disconnect_my_account(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -548,7 +556,7 @@ async def disconnect_my_account(
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access/users",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def list_connected_users(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -562,7 +570,7 @@ async def list_connected_users(
 
 @user_access_router.delete(
     "/api/v1/connectors/{connector_id}/user-access/users/{user_id}",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def remove_connected_user(
     connector_id: str, user_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -624,7 +632,9 @@ async def _held_records(graph_provider: IGraphDBProvider, connector_id: str, use
         return [str(r["id"]) for r in await graph_provider.get_user_granted_records(connector_id, user_key) if r.get("id")]
     except Exception:
         logger.warning("per_user_disconnect_delete connector=%s outcome=read_failed", connector_id, exc_info=True)
-        record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "read_failed", 0)
+        platform_events.emit(
+            "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome="read_failed", count=0
+        )
         return []
 
 
@@ -646,10 +656,14 @@ async def _delete_records_only_they_held(
             )
             outcome = "dry_run" if switches["dryRun"] else "deleted"
             logger.info("per_user_disconnect_delete connector=%s records=%d outcome=%s", connector_id, len(gone), outcome)
-            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, outcome, len(gone))
+            platform_events.emit(
+                "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome=outcome, count=len(gone)
+            )
         except Exception:
             logger.warning("per_user_disconnect_delete connector=%s outcome=failed", connector_id, exc_info=True)
-            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "failed", 0)
+            platform_events.emit(
+                "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome="failed", count=0
+            )
 
 
 # ==================== Roster and invites (admin) ====================
@@ -747,7 +761,7 @@ async def _roster(request: Request, graph_provider: IGraphDBProvider, connector_
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access/roster",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def get_roster(
     connector_id: str,
@@ -773,7 +787,7 @@ async def get_roster(
 
 @user_access_router.post(
     "/api/v1/connectors/{connector_id}/user-access/invites",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def send_invites(
     connector_id: str,
@@ -895,7 +909,7 @@ def _notification_service(request: Request) -> Any:  # noqa: ANN401 - the contai
 
 @user_access_router.post(
     "/api/v1/connectors/{connector_id}/user-access/reminders",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def set_my_reminders(
     connector_id: str,

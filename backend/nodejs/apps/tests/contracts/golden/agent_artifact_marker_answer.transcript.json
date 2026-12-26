@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "Export Q3 revenue as CSV",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",

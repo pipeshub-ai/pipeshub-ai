@@ -238,7 +238,7 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
         await page.getByRole('button', { name: /^Open sidebar/ }).click();
       }
       await expect(page.getByTestId('needs-you-badge')).toHaveAccessibleName('3 things need you', { timeout: 30_000 });
-      await expect(page.getByRole('link', { name: /^Jobs/ })).toBeVisible();
+      await expect(page.getByRole('link', { name: /^Tasks/ })).toBeVisible();
       await openRecents(page);
       await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
       await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.words ?? '').toContain('Needs you');

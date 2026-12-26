@@ -28,6 +28,11 @@ import { vendorFailure } from './vendor-failure';
 import { LocalStorageConfig } from '../config/storage.config';
 import { localEtagOf, type ObjectStat } from '../utils/storage-fingerprint';
 import { withDeadline } from '../utils/call-deadline';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../utils/local-mount-name';
 
 /** A local read's fs failure as a StorageError: its text (an absolute path) becomes vendorText, never a log line. */
 const readFailure = (message: string, error: unknown): StorageError =>
@@ -117,6 +122,62 @@ export function fitPathSegment(full: string): string {
   return `${truncateUtf8(full, MAX_FILE_NAME_BYTES - suffix.length)}${suffix}`;
 }
 
+/** The folder that holds local storage mounts, when set; the home directory is used otherwise. */
+export const LOCAL_STORAGE_DIR_ENV = 'PIPESHUB_LOCAL_STORAGE_DIR';
+/** The whitespace stripped from it: ASCII only. JavaScript's trim() also takes U+FEFF, Python's strip() U+0085 and U+001C-U+001F, so each would read another folder. */
+const FOLDER_BLANKS = /^[ \t\n\r\v\f]+|[ \t\n\r\v\f]+$/g;
+
+/**
+ * The folder a local storage mount keeps its files in. With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart sets it
+ * to a folder on the data volume, because HOME there is an emptyDir and its files would go with the pod) it is
+ * `<dir>/<mountName>`; unset or blank, it is under the home directory, by OS. A mount name that is not one folder
+ * name (isValidLocalMountName) is refused. The query service's storage search
+ * (`_resolve_mount_root` in storage_search.py) reads the same files and resolves the same path; both are pinned by
+ * tests/modules/storage/providers/local-mount-path.cases.json. A relative folder is refused: the services that read
+ * it run from different working directories.
+ */
+export function localMountPath(
+  mountName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: () => string = () => os.homedir(),
+): string {
+  if (!isValidLocalMountName(mountName, platform)) {
+    throw markClientSafe(
+      new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+    );
+  }
+  const dir = (env[LOCAL_STORAGE_DIR_ENV] ?? '').replace(FOLDER_BLANKS, '');
+  let base: string;
+  if (dir !== '') {
+    if (!path.isAbsolute(dir)) {
+      throw new StorageConfigurationError(
+        `${LOCAL_STORAGE_DIR_ENV} must be an absolute path`,
+      );
+    }
+    base = dir;
+  } else {
+    switch (platform) {
+      case 'darwin':
+        base = path.join(homeDir(), 'Library');
+        break;
+      case 'win32':
+        base = path.join(homeDir(), 'AppData');
+        break;
+      default: // Linux and others
+        base = path.join(homeDir(), '.local');
+    }
+  }
+  const mountPath = path.join(base, mountName);
+  // Defense in depth: the mount is exactly the named folder inside the base folder, never anywhere else.
+  if (path.relative(base, mountPath) !== mountName) {
+    throw markClientSafe(
+      new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+    );
+  }
+  return mountPath;
+}
+
 @injectable()
 class LocalStorageAdapter implements StorageServiceInterface {
   /** The deadline of one locked section of a key (tests shorten it). */
@@ -147,12 +208,16 @@ class LocalStorageAdapter implements StorageServiceInterface {
         );
       }
 
+      if (!isValidLocalMountName(mountName, process.platform)) {
+        throw markClientSafe(
+          new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+        );
+      }
+
       this.mountName = mountName;
       this.baseUrl = baseUrl;
 
-      // Create a consistent mount path in the user's home directory
-      // This mirrors how sync services like Dropbox typically work
-      this.mountPath = this.createMountPath();
+      this.mountPath = localMountPath(this.mountName);
 
       if (process.env.NODE_ENV == 'development') {
         this.logger.info('Local storage adapter initialized', {
@@ -171,23 +236,6 @@ class LocalStorageAdapter implements StorageServiceInterface {
           ...vendorFailure(error),
         },
       );
-    }
-  }
-
-  /**
-   * Creates a consistent mount path based on the OS
-   */
-  private createMountPath(): string {
-    const homeDir = os.homedir();
-
-    // Handle different OS conventions
-    switch (process.platform) {
-      case 'darwin': // macOS
-        return path.join(homeDir, 'Library', this.mountName);
-      case 'win32': // Windows
-        return path.join(homeDir, 'AppData', this.mountName);
-      default: // Linux and others
-        return path.join(homeDir, '.local', this.mountName);
     }
   }
 
@@ -539,6 +587,12 @@ class LocalStorageAdapter implements StorageServiceInterface {
     } catch (error) {
       if (error instanceof StorageError) {
         throw error;
+      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Gone for good: a 404 is answered at once, where a 500 is tried again.
+        throw new StorageNotFoundError('Stored file not found', {
+          ...vendorFailure(error),
+        });
       }
       throw new StorageDownloadError(
         'Failed to get document from local storage',
@@ -1393,10 +1447,15 @@ class LocalStorageAdapter implements StorageServiceInterface {
 
   private getFileUrl(filePath: string): string {
     // Build the full local filesystem path
-    const fullPath = path.join(this.mountPath, filePath);
+    // The URL's rules follow the platform it names, whatever host runs this.
+    const join =
+      process.platform === 'win32' ? path.win32.join : path.posix.join;
+    const fullPath = join(this.mountPath, filePath);
 
-    // Convert backslashes to forward slashes for URL format
-    const urlPath = fullPath.replace(/\\/g, '/');
+    // Backslashes are path separators only on Windows. On POSIX a backslash is a
+    // literal file-name character: keep it so it is percent-encoded (%5C) below.
+    const urlPath =
+      process.platform === 'win32' ? fullPath.replace(/\\/g, '/') : fullPath;
 
     // Encode each path component to handle #, ?, %, spaces, etc.
     // On Windows, don't encode the drive letter (first component)
@@ -1435,8 +1494,13 @@ class LocalStorageAdapter implements StorageServiceInterface {
         localPath = localPath.replace(/^\//, '');
       }
 
-      // Get the relative path by removing the mount path
-      const relativePath = path.relative(this.mountPath, localPath);
+      // Get the relative path by removing the mount path, with the same
+      // platform's path rules getFileUrl used to build the URL.
+      const relative =
+        process.platform === 'win32'
+          ? path.win32.relative
+          : path.posix.relative;
+      const relativePath = relative(this.mountPath, localPath);
 
       return relativePath;
     } catch {

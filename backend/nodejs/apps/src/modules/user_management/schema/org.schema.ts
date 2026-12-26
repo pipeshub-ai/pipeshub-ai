@@ -13,6 +13,8 @@ export interface OrgEraseProgress {
   attempts?: number;
   zeroCheck?: { at: Date; ok: boolean; residual: Record<string, number> };
   erasedAt?: Date;
+  residualChecks?: number;
+  retryAt?: Date;
 }
 export interface IOrg extends Document {
   slug: string;
@@ -105,6 +107,8 @@ const orgSchema = new Schema<IOrg>(
         attempts: { type: Number },
         zeroCheck: { type: Schema.Types.Mixed },
         erasedAt: { type: Date },
+        residualChecks: { type: Number },
+        retryAt: { type: Date },
       },
       default: undefined,
     },

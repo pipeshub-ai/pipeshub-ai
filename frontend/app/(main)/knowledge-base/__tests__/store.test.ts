@@ -140,6 +140,14 @@ describe('deleting a selection', () => {
     ]);
   });
 
+  it('does not blame permission for an item that failed for another reason', async () => {
+    fakeApi({ [`DELETE ${KB}/record/r1`]: { status: 403 }, [`DELETE ${KB}/record/r2`]: { status: 500 } });
+
+    await store().bulkDeleteSelected(items.slice(0, 2));
+
+    expect(toasts()).toEqual([{ variant: 'error', title: 'Could not delete 2 items', description: 'Not deleted: a.pdf, b.pdf' }]);
+  });
+
   it('reports full success', async () => {
     fakeApi({ [`DELETE ${KB}/record/r1`]: { status: 200 }, [`DELETE ${KB}/record/r2`]: { status: 200 } });
     await store().bulkDeleteSelected(items.slice(0, 2));

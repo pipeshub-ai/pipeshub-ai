@@ -172,13 +172,27 @@ export class OAuthAuthMiddleware {
 
       const token = authHeader.substring(7);
       const payload = await this.oauthTokenService.verifyAccessToken(token);
-      // Audience-bound tokens (RFC 8707) are only issued for /mcp, and this middleware guards no /mcp route.
-      if (payload.aud !== undefined) {
+      const scopes = parseScopeString(payload.scope);
+      // Audience-bound tokens (RFC 8707) are only issued for /mcp, and this middleware guards only
+      // /oauth2/userinfo. An MCP client that asked for openid (ChatGPT) reads who signed in there
+      // with its /mcp token, and refuses the connection without an answer; the person granted openid
+      // for exactly that. Any other audience, or a /mcp token without openid, is still refused.
+      if (
+        payload.aud !== undefined &&
+        !(
+          payload.aud === this.oauthTokenService.mcpResource &&
+          scopes.includes('openid')
+        )
+      ) {
         throw new InvalidTokenError('This token is only valid at /mcp');
       }
-      const scopes = parseScopeString(payload.scope);
       if (scopes.length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
+      }
+
+      // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+      if (typeof payload.orgId !== 'string' || payload.orgId === '') {
+        throw new InvalidTokenError('Token names no organization');
       }
 
       await asToken(payload, () => assertDelegatedTokenStillHolds(payload));

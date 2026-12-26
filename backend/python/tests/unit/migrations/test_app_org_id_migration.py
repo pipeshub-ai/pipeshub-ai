@@ -6,12 +6,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.migrations.app_org_id_migration import AppOrgIdMigrationService
+from tests.support.config_double import bridge_cas
 
 
 def _service(provider, done=False) -> tuple[AppOrgIdMigrationService, MagicMock]:
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"done": True} if done else None)
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     return AppOrgIdMigrationService(provider, config, MagicMock()), config
 
 

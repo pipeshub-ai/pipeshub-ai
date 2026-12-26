@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { SecretsHiddenView } from '../../types';
+import { Fold } from '@/app/components/ui/fold';
 
 /** The credential shapes this build names (`vectors/token-patterns.json` and the egress policy's own); any other reads "secret". */
 const KNOWN_KINDS: ReadonlySet<string> = new Set([
@@ -82,11 +83,11 @@ export function SecretsHiddenLine({ hidden }: { hidden: SecretsHiddenView | unde
         </span>
         {words.title}
       </Button>
-      {open ? (
+      <Fold open={open}>
         <Text as="p" id={detailId} size="1" style={{ color: 'var(--slate-11)', margin: 'var(--space-1) 0 0' }}>
           {words.detail}
         </Text>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

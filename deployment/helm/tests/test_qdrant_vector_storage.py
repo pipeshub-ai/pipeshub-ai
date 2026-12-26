@@ -55,6 +55,8 @@ VALUES = {
     "VECTOR_INDEXING_CONCURRENCY": "vectorDb.indexingConcurrency",
     "VECTOR_SEARCH_CONCURRENCY": "vectorDb.searchConcurrency",
     "VECTOR_SLOW_CALL_SECONDS": "vectorDb.slowCallSeconds",
+    "VECTOR_SLOW_SEARCH_MS": "vectorDb.slowSearchMs",
+    "VECTOR_SLOW_WRITE_MS": "vectorDb.slowWriteMs",
     "QDRANT_OVERSAMPLING": "vectorDb.qdrantOversampling",
     "QDRANT_WAL_CAPACITY_MB": "vectorDb.qdrantWalCapacityMb",
     "QDRANT_MAX_SEGMENT_SIZE_KB": "vectorDb.qdrantMaxSegmentSizeKb",

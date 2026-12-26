@@ -49,6 +49,7 @@ from app.models.citation_source import LIVE_SOURCE_KIND, is_live_record_id
 from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.fold import FoldIncompatible, fold_run
+from harness_core.memories.packet import PACKET_SLOT, gave_passages
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -259,6 +260,10 @@ def _published_wins(found: set[LabelSource]) -> set[LabelSource]:
 
 # The model-facing name of the knowledge graph's record lookup (``KnowledgeGraph.lookup_record``).
 LOOKUP_RECORD_TOOL_NAME: Final = "knowledgegraph__lookup_record"
+# The model-facing names of the listings: the knowledge graph's and the knowledge hub's.
+LISTING_TOOL_NAMES: Final = frozenset(
+    {"knowledgegraph__navigate", "knowledgegraph__list_files", "knowledgehub__list_files"}
+)
 
 
 @cache
@@ -267,11 +272,21 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     results carry no record content: the question to the user, planning over the model's own context,
     tool disclosure, the agent's skills, tools whose results are public web content). Read on first use: the idle worker
     never loads the agent stack (D-7)."""
+    from app.agents.actions.knowledge_graph.entity_search_surface import (
+        FIND_RECORDS_BY_ENTITY_TOOL_NAME,
+        FIND_RECORDS_BY_PERSON_TOOL_NAME,
+        FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        SEARCH_ENTITIES_TOOL_NAME,
+    )
     from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
     from app.agents.actions.knowledge_graph.ops.summarize import SUMMARIZE_TOOL_NAME
+    from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
     from app.agents.agent_loop.hooks._tool_naming import (
         INTERNAL_SEARCH_DELEGATE_NAME,
         INTERNAL_SEARCH_TOOL_NAMES,
+    )
+    from app.agents.agent_loop.knowledge_graph_policy import (
+        SEARCH_BY_ENTITIES_TOOL_NAME,
     )
     from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
     from app.agents.agent_loop.skills_wiring import DOMAIN_SHARED_SKILL_TOOL_NAMES
@@ -287,12 +302,26 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # The delegate is a child run: its own label is joined by Node.
     # The quarantined summary (G-58) is drawn only from the records its search put in the citation state.
     # A record lookup lists only the records it resolved, each a surfaced id (``knownRecordIds``), as the chat loop's
-    # label names them. The other listings (navigate, list_files) also name folders, record groups and apps, which no
-    # kind of this label holds: they stay unknown.
+    # label names them. The other listings (navigate, list_files) also name folders, record groups and apps by name:
+    # each is a surfaced id too (``note_named``), which the reader's access check reads as it reads a record's.
+    # The entity-linked tools show only records, each a surfaced id or a citation-state record (beside counts of them,
+    # which the chat loop's label leaves out too): the entity search's record hits and previews, the records of an
+    # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
+    # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
+    # citation state does not hold: they stay unknown.
+    # shortcut: an entity search also names the apps of records it does not show, which the chat loop's label names as
+    # nodes and this one has no kind for; add a node kind to the label when app names must decide who reads an answer.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,
         LOOKUP_RECORD_TOOL_NAME,
+        *LISTING_TOOL_NAMES,
+        SEARCH_ENTITIES_TOOL_NAME,
+        FIND_RECORDS_BY_ENTITY_TOOL_NAME,
+        FIND_RECORDS_BY_PERSON_TOOL_NAME,
+        FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        SEARCH_BY_ENTITIES_TOOL_NAME,
+        TIMELINE_TOOL_NAME,
     }
     # ``remember`` answers with an id and a status, never record content (P7.3); ``recall_memories`` hands over memories,
     # whose own labels ride the call's ``skillLabels`` (ADR-MEM-03 D3); the schedule tools with the person's
@@ -658,6 +687,19 @@ def spec_pins_history(spec: RunSpec) -> bool:
     return _pins_history({"extensions": spec.extensions or {}})
 
 
+MEMORY_SOURCE_PREFIX: Final = "memory:"
+
+
+def _gave_memory(entries: JsonValue | None, *, key: str | None = None) -> bool:
+    """A recall slot or a tool call that handed the model at least one memory; with ``key``, only entries naming one
+    (a call's ``skillLabels`` also carries skills). Anything unreadable counts as given: the safe side."""
+    if entries is None:
+        return False
+    if not isinstance(entries, list):
+        return True
+    return any(not isinstance(e, dict) or key is None or key in e for e in entries)
+
+
 class SessionSourceLedger:
     """``SourceLedger`` for PipesHub runs: P3.5's conservative rule over the session's journal.
 
@@ -695,6 +737,9 @@ class SessionSourceLedger:
         self._pinned: set[str] = {pinned_run} if pinned_run is not None else set()
         self._ended: set[str] = set()
         self._titled: dict[LabelSource, AskSource] = {}
+        # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
+        self._principals: dict[str, str] = {}
+        self._memory: set[str] = set()
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -708,6 +753,17 @@ class SessionSourceLedger:
             if event.type == "run.admitted":
                 parent = event.data.get("parentRunId")
                 self._parents[run] = parent if isinstance(parent, str) else None
+                principal = event.data.get("principalRef")
+                if isinstance(principal, str):
+                    self._principals[run] = principal
+            elif event.type == MEMORY_RECALLED_EVENT:
+                if _gave_memory(event.data.get("entries")):
+                    self._memory.add(self._memory_source(run))
+            elif event.type == "loop.state_saved":
+                # The pre-run packet (memory v2 B1) gave the run passages of the person's other conversations.
+                slots = event.data.get("slots")
+                if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
+                    self._memory.add(self._memory_source(run))
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -718,6 +774,8 @@ class SessionSourceLedger:
             elif event.type == CITATIONS_EVENT:
                 for source, described in described_sources(event.data):
                     _ = self._titled.setdefault(source, described)
+                if _gave_memory(event.data.get("skillLabels"), key="memory"):
+                    self._memory.add(self._memory_source(run))
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for
@@ -793,10 +851,18 @@ class SessionSourceLedger:
         return self.provenance.untrusted()
 
     def source_records(self, run_id: str) -> frozenset[str] | None:
+        """The run's sources for the flow rule's sensitivity, with a ``memory:`` fact once the session was given memory
+        (memory v2 I12): a memory may hold what no record names, so a run that saw one is private, not public. The
+        facts are never part of a label (``label_for``, ``answer_label``), so an answer written after a memory serve
+        stays readable by everyone its own sources allow, and no reader check is ever asked about them."""
         label = self.label_for(run_id)
         if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
             return None
-        return frozenset(s.record_id for s in label.sources)
+        return frozenset(s.record_id for s in label.sources) | self._memory
+
+    def _memory_source(self, run_id: str) -> str:
+        principal = self._principals.get(run_id)
+        return f"{MEMORY_SOURCE_PREFIX}{principal}" if principal is not None else f"{MEMORY_SOURCE_PREFIX}run:{run_id}"
 
     def _parent_unseen(self, run_id: str) -> bool:
         """A child run's own stream holds none of its parent's work (the goal it wrote came from there)."""
@@ -813,6 +879,7 @@ class SessionSourceLedger:
 
 
 __all__ = [
+    "MEMORY_SOURCE_PREFIX",
     "LabelSource",
     "SessionSourceLedger",
     "TurnLabel",

@@ -12,9 +12,10 @@ from __future__ import annotations
 import posixpath
 import sys
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph.resolvers import IN_REPO, RESOLVERS
+from app.modules.code_graph.symbol_store import Table
 from app.modules.code_graph.ts_config import TsConfigs
 
 if TYPE_CHECKING:
@@ -26,7 +27,11 @@ __all__ = ["ImportResolution", "resolve_import_specifier"]
 
 _JS_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 _JS_INDEX_FILES = tuple(f"index{ext}" for ext in _JS_EXTENSIONS)
-_PY_EXTENSIONS = (".py", ".pyi")
+# Cython after Python, and its implementation (.pyx) before its declarations (.pxd).
+_PY_EXTENSIONS = (".py", ".pyi", ".pyx", ".pxd")
+_PY_MODULE_EXTENSIONS = tuple(ext for ext in _PY_EXTENSIONS if ext != ".pyi")
+# A package's initializer: Cython compiles `__init__.pyx` as one.
+_PY_INITS = tuple(f"__init__{ext}" for ext in _PY_MODULE_EXTENSIONS)
 # TypeScript ESM (node16/nodenext/bundler) imports a source by its emitted name:
 # `./foo.js` while the repo holds `foo.ts`.
 _TS_SOURCE_FOR_EMITTED = {
@@ -34,7 +39,7 @@ _TS_SOURCE_FOR_EMITTED = {
 }
 
 # `import logging` is the standard library even when the repo has a
-# `telemetry/logging.py`; only a module at a source root could shadow it.
+# `audit/logging.py`; only a module at a source root could shadow it.
 _STDLIB_MODULES = frozenset(getattr(sys, "stdlib_module_names", ()))
 
 # tsconfig/vite path aliases for the source root. A scoped package is
@@ -51,6 +56,13 @@ _JVM_SOURCE_EXTENSIONS = (".java", ".kt", ".scala", ".groovy")
 _MAX_BARREL_HOPS = 8
 
 
+def _app(table: Any, key: str, item: str) -> None:  # noqa: ANN401
+    if hasattr(table, "append"):
+        table.append(key, item)
+    else:
+        table.setdefault(key, []).append(item)
+
+
 class ImportResolution:
     """Resolves specifiers against the set of file paths present in the repo.
 
@@ -60,7 +72,7 @@ class ImportResolution:
     """
 
     def __init__(self, file_paths: set[str], index: SymbolIndex | None = None,
-                 ts_configs: TsConfigs | None = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:  # noqa: ANN401
         """*file_paths*: every file of the repo; *index*: the build's symbol index, handed to registered resolvers;
         *ts_configs*: the repo's tsconfig/jsconfig settings."""
         self._files = file_paths
@@ -70,21 +82,27 @@ class ImportResolution:
         # an absolute import looks itself up instead of scanning all files with
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
-        self._modules_by_suffix: dict[str, list[str]] = {}
-        self._packages_by_suffix: dict[str, list[str]] = {}
+        def table() -> Any:   # in the build's scratch store when it has one, else a plain dict  # noqa: ANN401
+            return store.multi(.1) if store is not None else Table()
+
+        self._modules_by_suffix: dict[str, list[str]] = table()
+        self._packages_by_suffix: dict[str, list[str]] = table()
         # JVM: `com/acme/Owner` (and every shorter tail) -> source files.
-        self._jvm_by_suffix: dict[str, list[str]] = {}
+        self._jvm_by_suffix: dict[str, list[str]] = table()
         # JS workspace package name (its folder's name) -> package root folders.
         self._js_workspaces: dict[str, list[str]] = {}
         # Go: package folder -> its non-test files; folders holding a go.mod; and,
         # once learnt from the repo's own imports, each module root's import path.
-        self._go_packages: dict[str, list[str]] = {}
+        self._go_packages: dict[str, list[str]] = table()
         self._go_roots: list[str] = []
         self._go_modules: dict[str, str] = {}
+        # True once the repo-wide vote was taken and handed in: later calls to learn_go_modules (a build step that
+        # sees only part of the repo's imports) must not replace it.
+        self._go_modules_pinned = False
         for path in file_paths:
             if path.endswith(".go"):
                 if not path.endswith("_test.go"):
-                    self._go_packages.setdefault(posixpath.dirname(path), []).append(path)
+                    _app(self._go_packages, posixpath.dirname(path), path)
                 continue
             if path == "go.mod" or path.endswith("/go.mod"):
                 self._go_roots.append(posixpath.dirname(path))
@@ -92,7 +110,7 @@ class ImportResolution:
             if path.endswith(_JVM_SOURCE_EXTENSIONS):
                 parts = path.rsplit(".", 1)[0].split("/")
                 for i in range(len(parts)):
-                    self._jvm_by_suffix.setdefault("/".join(parts[i:]), []).append(path)
+                    _app(self._jvm_by_suffix, "/".join(parts[i:]), path)
                 continue
             segments = path.split("/")
             for i in range(len(segments) - 2):
@@ -102,15 +120,15 @@ class ImportResolution:
                     if root not in roots:
                         roots.append(root)
                     break
-            if path == "__init__.py" or path.endswith("/__init__.py"):
-                module, table = path[: -len("__init__.py")].rstrip("/"), self._packages_by_suffix
-            elif path.endswith(".py"):
-                module, table = path[:-3], self._modules_by_suffix
+            if posixpath.basename(path) in _PY_INITS:
+                module, table = posixpath.dirname(path), self._packages_by_suffix
+            elif path.endswith(_PY_MODULE_EXTENSIONS):
+                module, table = posixpath.splitext(path)[0], self._modules_by_suffix
             else:
                 continue
             parts = module.split("/") if module else []
             for i in range(1, len(parts)):
-                table.setdefault("/".join(parts[i:]), []).append(path)
+                _app(table, "/".join(parts[i:]), path)
 
     # -- python ---------------------------------------------------------
 
@@ -133,22 +151,30 @@ class ImportResolution:
             return None
         # Absolute imports are rooted at a source dir (src/, backend/…), so match
         # on the tail of known paths -- but only where the first segment is a
-        # top-level package. `telemetry/logging.py` inside the `app` package is
-        # `app.telemetry.logging`, never `logging`.
-        for table, suffix in ((self._modules_by_suffix, f"/{rel}.py"),
-                              (self._packages_by_suffix, f"/{rel}/__init__.py")):
-            matches = [
-                p for p in table.get(rel, ())
-                if self._is_source_root(p[: -len(suffix)])
-            ]
-            if len(matches) == 1:
+        # top-level package. `audit/logging.py` inside the `app` package is
+        # `app.audit.logging`, never `logging`.
+        for table, package in ((self._modules_by_suffix, False), (self._packages_by_suffix, True)):
+            by_root: dict[str, list[str]] = {}
+            for p in table[rel] or ():
+                suffix = f"/{rel}/{posixpath.basename(p)}" if package else f"/{rel}{posixpath.splitext(p)[1]}"
+                if self._is_source_root(p[: -len(suffix)]):
+                    by_root.setdefault(p[: -len(suffix)], []).append(p)
+            if len(by_root) == 1:
+                # One module per root: `_tree.pyx` and its `_tree.pxd` are one module, read from the .pyx.
+                root, paths = next(iter(by_root.items()))
+                # A module in the full order (a `.pyi` the suffix index leaves out first), as a relative import finds it.
+                match = (min(paths, key=lambda p: _PY_EXTENSIONS.index(posixpath.splitext(p)[1])) if package
+                         else self._python_candidates(f"{root}/{rel}"))
                 # Only ever drops a match, never makes one: leaving a namespace folder out of an ambiguous set
                 # would hand `import asana` to whichever script folder (code-generator/asana.py) is left.
-                return None if self._inside_package(matches[0][: -len(suffix)], from_file) else matches[0]
+                return None if self._inside_package(root, from_file) else match
         return None
 
     def _is_source_root(self, directory: str) -> bool:
-        return f"{directory}/__init__.py" not in self._files
+        return not self._is_package(directory)
+
+    def _is_package(self, directory: str) -> bool:
+        return any(f"{directory}/{init}" in self._files for init in _PY_INITS)
 
     def _inside_package(self, directory: str, from_file: str) -> bool:
         """A source root candidate that is a namespace folder somewhere inside a package (`app/modules/parsers`,
@@ -156,15 +182,14 @@ class ImportResolution:
         exception, which a script run or pytest puts on sys.path (`from gcal_fakes import ...`)."""
         parts = directory.split("/")
         return directory != posixpath.dirname(from_file) and any(
-            f"{'/'.join(parts[:i])}/__init__.py" in self._files for i in range(1, len(parts)))
+            self._is_package("/".join(parts[:i])) for i in range(1, len(parts)))
 
     def _python_candidates(self, base: str) -> str | None:
-        for ext in _PY_EXTENSIONS:
-            candidate = f"{base}{ext}"
-            if candidate in self._files:
-                return candidate
-        init = f"{base}/__init__.py"
-        return init if init in self._files else None
+        # A package before a same-named Cython module, as Python's finder puts a package before an extension module;
+        # `.py`/`.pyi` keep their place before it.
+        candidates = (*(f"{base}{ext}" for ext in _PY_EXTENSIONS[:2]), *(f"{base}/{init}" for init in _PY_INITS),
+                      *(f"{base}{ext}" for ext in _PY_EXTENSIONS[2:]))
+        return next((candidate for candidate in candidates if candidate in self._files), None)
 
     # -- javascript / typescript ----------------------------------------
 
@@ -211,13 +236,25 @@ class ImportResolution:
         When copies of the package sit in several source trees (guava/ and
         android/guava/), the one sharing the importer's tree wins, as in a build.
         """
-        matches = self._jvm_by_suffix.get(specifier.replace(".", "/"), ())
+        matches = (self._jvm_by_suffix[specifier.replace(".", "/")] or ())
         if len(matches) <= 1:
             return matches[0] if matches else None
         shared = {m: len(posixpath.commonpath([m, from_file])) for m in matches}
         best = max(shared.values())
         closest = [m for m, n in shared.items() if n == best]
         return closest[0] if len(closest) == 1 else None
+
+    def has_go(self) -> bool:
+        return bool(self._go_roots and self._go_packages)
+
+    @property
+    def go_modules(self) -> dict[str, str]:
+        return dict(self._go_modules)
+
+    def pin_go_modules(self, modules: dict[str, str]) -> None:
+        """Fix each go.mod folder's module path to a vote taken over the whole repo (``RepoGlobals``)."""
+        self._go_modules = dict(modules)
+        self._go_modules_pinned = True
 
     def learn_go_modules(self, specifiers: Iterable[str]) -> None:
         """Each go.mod folder's module path, by majority over the repo's imports.
@@ -227,6 +264,8 @@ class ImportResolution:
         an external import whose tail happens to name a repo folder
         (`k8s.io/api/core/v1` beside `kubernetes/typed/core/v1`) is outvoted.
         """
+        if self._go_modules_pinned:
+            return
         votes: Counter[tuple[str, str]] = Counter()
         for specifier in set(specifiers):
             parts = specifier.split("/")

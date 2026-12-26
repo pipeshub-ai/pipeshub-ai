@@ -56,35 +56,34 @@ describe('the builder header back button', () => {
 });
 
 describe('AgentBuilderHeader', () => {
-  it('on a tablet, keeps the service-agent action in the … menu so nothing covers the name field', async () => {
-    viewport.belowDesktop = true;
+  it.each([
+    ['a tablet', true],
+    ['a desktop', false],
+  ])('on %s, keeps the service-agent action in the … menu, not beside save', async (_label, belowDesktop) => {
+    viewport.belowDesktop = belowDesktop;
     renderHeader();
 
     expect(screen.queryByRole('button', { name: /convert to service agent/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /save draft/i })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('button', { name: 'Agent menu' }), { key: 'Enter' });
     expect(await screen.findByRole('menuitem', { name: /convert to service agent/i })).toBeTruthy();
   });
 
-  it('on a desktop, shows the service-agent action as a secondary button next to save', () => {
+  it('names the agent name field, which has no visible label above it', () => {
     renderHeader();
-
-    const convert = screen.getByRole('button', { name: /convert to service agent/i });
-    const save = screen.getByRole('button', { name: /save draft/i });
-    expect(convert.className).toContain('rt-variant-soft');
-    // In the right-hand action group (after the share control, before save), not under the name field.
-    const share = screen.getByText('Share with everyone');
-    expect(share.compareDocumentPosition(convert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(save.compareDocumentPosition(convert) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBeTruthy();
   });
 
-  it('while the agent loads, offers the edit actions (Save draft, Publish) disabled, and the name field too', () => {
+  it('while the agent loads, offers the edit actions (Save draft, Publish) disabled, and the name field too', async () => {
     renderHeader({ editing: true, loading: true, isDirty: true, agentName: '' });
 
     expect(screen.queryByText(/create agent/i)).toBeNull();
     expect((screen.getByRole('button', { name: /save draft/i }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: /publish$/i }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: /convert to service agent/i }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Agent menu' }), { key: 'Enter' });
+    const convert = await screen.findByRole('menuitem', { name: /convert to service agent/i });
+    expect(convert.getAttribute('aria-disabled') ?? convert.getAttribute('data-disabled')).not.toBeNull();
   });
 });
 

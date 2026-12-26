@@ -23,6 +23,7 @@ import {
   openDetails,
   grantTools,
   handedOffJob,
+  inLook,
   installJobProbes,
   jobCard,
   jobPanel,
@@ -42,6 +43,7 @@ import {
   shoot,
   smallTouchTargets,
   stopButton,
+  type Look,
 } from './support/classic-jobs';
 
 // Each test sends its own turn, so one failing leaves the others to run (one worker: they share the scripted model).
@@ -69,6 +71,7 @@ test.beforeEach(async ({ page }) => {
   await installJobProbes(page);
 });
 
+const PHONE_LIGHT: Look = { name: 'phone-light', viewport: PHONE, dark: false };
 const tag = (): string => randomBytes(3).toString('hex');
 const chatUrl = (agentKey: string, conversationId: string) => `/chat/?agentId=${agentKey}&conversationId=${conversationId}`;
 
@@ -177,13 +180,15 @@ test('CJ-E5: at 390 px, an icon Stop named for the job, the bottom sheet, the me
   await expect(page.getByRole('button', { name: new RegExp(badgeLabel(1)) })).toBeVisible();
   await shoot(page, 'e5-menu-dot-phone-light');
 
-  await page.goto(JOBS_URL.all);
-  const row = jobRow(page, ids.jobRunId);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  const rowBox = await row.boundingBox();
-  expect(rowBox && rowBox.height >= 44, `a Jobs row is a 44 px target (${rowBox?.height} px)`).toBe(true);
-  expect(await smallTouchTargets(row)).toEqual([]);
-  await shoot(page, 'e5-jobs-phone-light');
+  // On a touch screen: a narrow window with a mouse keeps the row's buttons at their mouse size.
+  await inLook(page, PHONE_LIGHT, JOBS_URL.all, async (phone) => {
+    const row = jobRow(phone, ids.jobRunId);
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    const rowBox = await row.boundingBox();
+    expect(rowBox && rowBox.height >= 44, `a Jobs row is a 44 px target (${rowBox?.height} px)`).toBe(true);
+    expect(await smallTouchTargets(row)).toEqual([]);
+    await shoot(phone, 'e5-jobs-phone-light');
+  });
 
   await allowAsk(apiContext, asking.agentKey, asking.conversationId, askingJob.jobRunId, ask);
   await expect(menuDot(page)).toHaveCount(0, { timeout: 60_000 });

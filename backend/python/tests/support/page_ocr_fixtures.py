@@ -23,7 +23,7 @@ RASTER_PHRASE = "Schedule of grants by region"
 
 # What a page can be. "light" and "dense" are text drawn as outlines (about 450 and 3,000 curves);
 # "raster" is a picture of text that covers the page.
-TEXT, LIGHT, DENSE, RASTER = "text", "light", "dense", "raster"
+TEXT, LIGHT, DENSE, RASTER, BLANK = "text", "light", "dense", "raster", "blank"
 _CURVES_PER_GLYPH = 30
 _GLYPHS = {LIGHT: 16, DENSE: 100}
 _GLYPHS_PER_ROW = 40
@@ -54,7 +54,7 @@ def _raster_picture(page_number: int) -> Image.Image:
 
 
 def build(kinds: list[str]) -> bytes:
-    """A PDF with one page per entry of *kinds*: ``text``, ``light``, ``dense`` or ``raster``."""
+    """A PDF with one page per entry of *kinds*: ``text``, ``light``, ``dense``, ``raster`` or ``blank``."""
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(612, 792), invariant=1)
     for number, kind in enumerate(kinds, start=1):
@@ -65,7 +65,7 @@ def build(kinds: list[str]) -> bytes:
             _draw_outlined(c, kind)
         elif kind == RASTER:
             c.drawImage(ImageReader(_raster_picture(number)), 0, 0, width=612, height=792)
-        else:
+        elif kind != BLANK:
             raise ValueError(kind)
         c.showPage()
     c.save()

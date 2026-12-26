@@ -24,6 +24,7 @@ from msgraph.generated.drives.item.items.item.drive_item_item_request_builder im
 from msgraph.generated.models.drive_item import DriveItem as DriveItemModel
 from msgraph.generated.models.notebook import Notebook
 from msgraph.generated.models.onenote_section import OnenoteSection
+from app.utils.error_class import error_text
 
 
 
@@ -157,7 +158,7 @@ class OneDriveDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling OneDrive response: {e}")
+            logger.error(f"Error handling OneDrive response: {error_text(e)}")
             return OneDriveResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'OneDriveDataSource':
@@ -1335,7 +1336,7 @@ class OneDriveDataSource:
                 return OneDriveResponse(success=True, message="Item copied successfully")
             return self._handle_onedrive_response(response)
         except Exception as e:
-            logger.error("OneDrive API call failed: %s", e)
+            logger.error("OneDrive API call failed: %s", error_text(e))
             return OneDriveResponse(success=False, error=f"OneDrive API call failed: {str(e)}")
 
     async def drives_drive_items_drive_item_extract_sensitivity_labels(

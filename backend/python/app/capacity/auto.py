@@ -45,7 +45,7 @@ HEADROOM_SHARE = 0.05
 HEADROOM_MIN = 512 * (1 << 20)
 GPU_MODEL_BYTES = 2 * GIB
 EMBED_SLOTS_PER_PROCESS = 32
-LLM_PER_SERVICE = 24
+LLM_PER_SERVICE = 4  # app.utils.concurrency.DEFAULT_INDEXING_LLM_MAX_CONCURRENCY
 STAGE_PERMITS = 24
 DEFAULT_OMP = 2
 MAX_CELLS = 64
@@ -54,6 +54,13 @@ MAX_CELLS = 64
 def _int(env: Mapping[str, str], name: str) -> int | None:
     v = knob_value(env, name)
     return None if v is None else int(v)  # type: ignore[call-overload]
+
+
+def _lenient_int(env: Mapping[str, str], name: str) -> int | None:
+    try:
+        return int((env.get(name) or "").strip())
+    except ValueError:
+        return None
 
 
 def _float(env: Mapping[str, str], name: str, default: float, warnings: list[str], *,
@@ -183,7 +190,14 @@ def plan_auto(facts: CapacityFacts, env: Mapping[str, str], budget: CpuMem, warn
 
     embed_slots, embed_processes = _embedding_widths(c, omp_n, embed_override, cuda=cuda, gpus=gpus)
     llm_services = 1 + (2 if (env.get("USE_PARSING_SERVICE") or "").strip().lower() == "true" else 0)
-    llm_each = _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS") or LLM_PER_SERVICE
+    # As the runtime reads it (app.utils.concurrency, `env_int`): the first name holding a whole number wins (one
+    # that does not is unset), and 0 or less means 1.
+    llm_set = next(
+        (v for n in ("INDEXING_LLM_MAX_CONCURRENCY", "MAX_CONCURRENT_INDEXING_LLM_CALLS") if (v := _lenient_int(env, n)) is not None),
+        None,
+    )
+    llm_override = max(llm_set, 1) if llm_set is not None else None
+    llm_each = llm_override or LLM_PER_SERVICE
     widths = Widths(
         heavy_permits=per.heavy,
         parse_executor_slots=per.heavy,
@@ -239,7 +253,7 @@ def plan_auto(facts: CapacityFacts, env: Mapping[str, str], budget: CpuMem, warn
         prov[f"floor.{f.value}"] = Provenance(v, "cpu", "design arrival rate x service time / 0.55, in tokens")
     for name, value in widths.__dict__.items():
         if name == "llm_permits":
-            prov[f"widths.{name}"] = Provenance(value, "override" if _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS") else "downstream",
+            prov[f"widths.{name}"] = Provenance(value, "override" if llm_override else "downstream",
                                                 f"{llm_each} per LLM-calling service x {llm_services}")
         elif name in ("stage_permits", "lease_redis_pool"):
             prov[f"widths.{name}"] = Provenance(value, "downstream" if name == "stage_permits" else "cell", name)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -26,6 +27,7 @@ from app.services.messaging.error_classifier import (
 )
 from app.utils import error_class
 from tests.support.log_capture import assert_not_logged
+from tests.support.service_tokens import SecretsConfig
 
 NAME = "Quarterly-Layoff-Plan-ACME.pdf"
 PDF = b"%PDF-1.4 small"
@@ -34,7 +36,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 def _client(handler: Handler, requests: list[httpx.Request]) -> DoclingClient:
-    client = DoclingClient(service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0)
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0)
 
     def counted(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -255,6 +257,12 @@ async def test_the_docling_services_own_answers_map_to_the_rule(
     monkeypatch.setattr(service_module, "_resource_governor", None)
     monkeypatch.setattr(service_module, "reserve_or_adopt", AsyncMock(return_value=None))
     monkeypatch.setattr(service_module, "lanes_active", lambda: False)
+    # The route verifies the parse token the client mints, with the same secrets.
+    monkeypatch.setattr(
+        service_module.app, "container",
+        SimpleNamespace(logger=lambda: logging.getLogger("test-docling-errors"), config_service=SecretsConfig),
+        raising=False,
+    )
     requests: list[httpx.Request] = []
     asgi = httpx.ASGITransport(app=service_module.app)
 
@@ -263,7 +271,7 @@ async def test_the_docling_services_own_answers_map_to_the_rule(
             requests.append(request)
             return await asgi.handle_async_request(request)
 
-    client = DoclingClient(service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0)
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0)
     client._make_client = lambda: httpx.AsyncClient(transport=_Counted())  # type: ignore[method-assign]
 
     with pytest.raises((DoclingParseError, DoclingUnavailableError)) as raised:
@@ -320,7 +328,7 @@ async def test_an_open_circuit_is_waited_for_without_a_request() -> None:
 async def test_load_shed_with_retry_after_is_waited_for() -> None:
     requests: list[httpx.Request] = []
     client = DoclingClient(
-        service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0, backpressure_coordinator=MagicMock(),
+        config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0, backpressure_coordinator=MagicMock(),
     )
     client.max_backpressure_attempts = 0  # give up at the first 429 instead of waiting it out
     client._make_client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
@@ -397,7 +405,7 @@ def _answers(*answers: httpx.Response) -> tuple[DoclingClient, list[httpx.Reques
     """A client whose transport gives these answers in turn (the last one repeats)."""
     requests: list[httpx.Request] = []
     client = DoclingClient(
-        service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0, backpressure_coordinator=MagicMock(),
+        config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0, backpressure_coordinator=MagicMock(),
     )
 
     def handler(request: httpx.Request) -> httpx.Response:

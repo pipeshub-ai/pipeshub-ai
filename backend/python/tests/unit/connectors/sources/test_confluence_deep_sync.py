@@ -50,6 +50,8 @@ def _make_mock_deps():
     dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
+    dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_placeholder_records = AsyncMock(return_value=[])
@@ -847,7 +849,7 @@ class TestFetchSpacePermissions:
         connector = _make_connector()
         ds = MagicMock()
         ds.get_space_permissions_assignments = AsyncMock(return_value=_resp(200, {
-            "results": [{"group": {"id": "g1"}, "operations": ["read"]}],
+            "results": [{"principal": {"type": "group", "id": "g1"}, "group": {"id": "g1"}, "operations": ["read"]}],
             "_links": {},
         }))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -869,11 +871,11 @@ class TestFetchSpacePermissions:
             call_count += 1
             if call_count == 1:
                 return _resp(200, {
-                    "results": [{"group": {"id": "g1"}}],
+                    "results": [{"principal": {"type": "group", "id": "g1"}, "group": {"id": "g1"}}],
                     "_links": {"next": "/rest?cursor=abc"},
                 })
             return _resp(200, {
-                "results": [{"group": {"id": "g2"}}],
+                "results": [{"principal": {"type": "group", "id": "g2"}, "group": {"id": "g2"}}],
                 "_links": {},
             })
 

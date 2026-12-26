@@ -615,6 +615,20 @@ class TestInvalidation:
         assert cache._app_connector_key(ORG, CONNECTOR) not in redis.strings
         assert cache._user_connector_key(ORG, CONNECTOR) not in redis.hashes
 
+    async def test_invalidate_connector_drops_every_app_level_key_shape_an_earlier_version_wrote(self) -> None:
+        """A worker of an earlier version may still read its own app-level key while this one runs: invalidation deletes every shape."""
+        redis = FakeRedis()
+        cache = _cache(redis)
+        # as the earlier releases wrote them, spelled out so a wrong helper is caught
+        prefix = "pipeshub:accessible_records:v1"
+        keys = [f"{prefix}:capp:{ORG}:{CONNECTOR}", f"{prefix}:capp:m:{ORG}:{CONNECTOR}", f"{prefix}:capp:c:{ORG}:{CONNECTOR}"]
+        for key in keys:
+            await redis.set(key, "{}")
+
+        await cache.invalidate_connector(ORG, CONNECTOR)
+
+        assert not any(key in redis.strings for key in keys)
+
     async def test_a_deleted_connector_leaves_no_key_without_a_ttl(self) -> None:
         main, maps = FakeRedis(), FakeRedis()
         cache = AccessibleRecordsCache(MagicMock(), maps, 300, True, epoch_client=main)

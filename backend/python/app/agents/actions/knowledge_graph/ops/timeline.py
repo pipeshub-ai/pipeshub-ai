@@ -53,11 +53,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
-from app.agents.actions.knowledge_graph.ops.entity_filters import merge_filter_groups
+from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    merge_filter_groups,
+    remember_trail_groups,
+)
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
 )
@@ -75,11 +79,15 @@ from app.agents.actions.knowledge_graph.ops.people_args import with_people_claus
 from app.agents.actions.knowledge_graph.ops.results import (
     _RECORD_NAME_RE,
     dedupe_append_final_results,
+    dedupe_append_tool_records,
     result_text,
     search_result_summary,
     tool_output,
 )
-from app.agents.actions.knowledge_graph.ops.scope import search_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ids_by_turn_filters,
+    search_scope,
+)
 from app.agents.actions.knowledge_graph.ops.search import (
     ENTITY_SCOPE_INCOMPLETE_MESSAGE,
     SELECTION_IS_THE_SCOPE_NOTE,
@@ -91,8 +99,8 @@ from app.agents.actions.knowledge_graph.ops.search import (
     unresolved_entity_ids,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.actions.util.tool_summaries import bullet_list
+from app.config.configuration_service import STORE_FAILURES
 from app.harness.knowledge.caller import caller_user_id_of
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
@@ -104,7 +112,9 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_FLAG, STORAGE_INCOMPLETE_MESSAGE
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.narrowing_chunks import lost_to_storage, storage_outage
 from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.modules.retrieval.turn_filters import (
@@ -116,6 +126,7 @@ from app.modules.retrieval.turn_filters import (
 from app.services.graph_db.dated_scope import shared_dated_scope
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.env_utils import enabled_unless_off
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -471,6 +482,8 @@ def _add_whole_span_hits(
 
 
 def _failed(result: Any, log: logging.Logger) -> bool:  # noqa: ANN401
+    if isinstance(result, STORE_FAILURES):
+        raise result  # no period can be searched: not a failed period
     if isinstance(result, BaseException):
         log.warning("knowledgegraph__search_timeline: a search failed: %s", result)
         return True
@@ -720,8 +733,10 @@ async def execute_timeline_search(
         return await _render_timeline(
             state, query, date_field, "".join(f"{n}\n" for n in notes), collected, tail=outside_text,
         )
+    except STORE_FAILURES as exc:
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
-        log.error("knowledgegraph__search_timeline error: %s", exc, exc_info=True)
+        log.error("knowledgegraph__search_timeline error: %s", error_text(exc), exc_info=True)
         return _json("error", f"Timeline search error: {exc}")
     finally:
         if outside_task is not None and not outside_task.done():
@@ -918,15 +933,18 @@ def _api_response(
             f"No start date was given, so this covers {_day(collected.start_ms)} on: a year "
             "before the end, or the earliest of the best matches if that is older."
         )
+    message = (
+        "Query processed successfully. Relevant records retrieved." if search_results
+        else " ".join(filter(None, ["No results found in any period.", caveat]))
+    )
+    if any(lost_to_storage(r) for r in responses):
+        message = STORAGE_INCOMPLETE_MESSAGE if search_results else f"{STORAGE_INCOMPLETE_MESSAGE} {message}"
     payload: dict[str, Any] = {
         "searchResults": search_results,
         "records": list(records.values()),
         "status": "success",
         "status_code": 200,
-        "message": (
-            "Query processed successfully. Relevant records retrieved." if search_results
-            else " ".join(filter(None, ["No results found in any period.", caveat]))
-        ),
+        "message": message,
         "virtual_to_record_map": record_map,
         "timeline": {
             "dateField": date_field,
@@ -941,6 +959,11 @@ def _api_response(
         payload["omittedPassages"] = omitted
     if incomplete:
         payload["searchIncomplete"] = incomplete
+    if any(lost_to_storage(r) for r in responses):
+        payload[STORAGE_INCOMPLETE_FLAG] = True
+        if not search_results:
+            # Nothing readable in any period, and storage lost some of it: an outage, not "no results" (SEC-184).
+            return storage_outage(payload)
     return payload
 
 
@@ -1042,6 +1065,10 @@ async def _render_timeline(
 
     hits = collected.hits
     contexts = await _build_contexts(state, hits)
+    for period_hits, context in zip(hits, contexts):
+        if context is not None and context.storage_incomplete and not period_hits.incomplete:
+            # Found by the search, but not readable for the answer: the period is neither empty nor whole.
+            period_hits.incomplete = STORAGE_INCOMPLETE_MESSAGE
     ref_mapper = state.get("citation_ref_mapper")
     if not isinstance(ref_mapper, CitationRefMapper):
         ref_mapper = CitationRefMapper()
@@ -1121,7 +1148,7 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
         user_id=knowledge_user_id_of(state),
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
-        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+        admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
     )
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(
@@ -1190,17 +1217,13 @@ def _remember_shown(state: ChatState, shown: _Shown) -> None:
     if not isinstance(live, dict):
         live = state["virtual_record_id_to_result"] = {}
     merge_into_records_map(live, shown.records)
-    existing = state.get("tool_records")
-    existing = existing if isinstance(existing, list) else []
-    existing_ids = {r.get("_id") for r in existing if isinstance(r, dict)}
-    state["tool_records"] = existing + [
-        r for r in shown.records.values() if not (isinstance(r, dict) and r.get("_id") in existing_ids)
-    ]
+    state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(shown.records.values()))
     note_retrieved_by(state, "vector", [
         (vrid, record.get("id") or record.get("_key"), record.get("record_name") or record.get("recordName"))
         for vrid, record in shown.records.items() if isinstance(record, dict)
     ])
     remember_shown_results(state, shown.units, shown.records)
+    remember_trail_groups(state, shown.units, shown.records)
     if shown.named:
         remember_record_ids(state, shown.named, names=shown.named)
 

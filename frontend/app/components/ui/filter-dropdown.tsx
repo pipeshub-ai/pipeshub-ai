@@ -8,6 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 /**
  * Option item for the filter dropdown
@@ -259,10 +260,21 @@ export function FilterDropdown({
   useEffect(() => {
     if (prevOpenRef.current && !isOpen) {
       setSearchQuery('');
+      // A search still waiting for its pause must not land after the reset: it would show the old text's results.
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
       if (isServerSearch) onSearch!('');
     }
     prevOpenRef.current = isOpen;
   }, [isOpen, isServerSearch, onSearch]);
+
+  // Nothing waits past the component: a pending search would call into a list that is gone.
+  useEffect(
+    () => () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    []
+  );
 
   const selectOption = (value: string) => {
     if (isSingleSelect) {
@@ -572,6 +584,8 @@ export function FilterDropdown({
       )}
 
       <Popover.Content
+        // The popover is a dialog: it takes the filter's name, as its trigger does.
+        aria-label={label}
         side="bottom"
         align="start"
         sideOffset={4}
@@ -622,12 +636,7 @@ export function FilterDropdown({
           style={{ maxHeight: isMobile ? '320px' : '200px', overflowY: 'auto' }}
         >
           {isLoadingOptions && filteredOptions.length === 0 ? (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '20px 12px' }}>
-              <Spinner size={14} />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('filterDropdown.loadingOptions')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={4} statusLabel={t('filterDropdown.loadingOptions')} />
           ) : null}
           {isLoadingOptions && filteredOptions.length > 0 ? (
             <Flex

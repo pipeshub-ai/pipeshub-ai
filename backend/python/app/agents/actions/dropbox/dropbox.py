@@ -28,6 +28,7 @@ from app.connectors.core.registry.tool_builder import (
 from app.sources.client.dropbox.dropbox_ import DropboxClient, to_plain
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +208,7 @@ class Dropbox:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Dropbox shutdown encountered an issue: {exc}")
+            logger.warning(f"Dropbox shutdown encountered an issue: {error_text(exc)}")
 
     @tool(
         path="/tools/dropbox/get_account_info",
@@ -231,7 +232,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting account info: {e}")
+            logger.error(f"Error getting account info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -296,7 +297,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error listing folder: {e}")
+            logger.error(f"Error listing folder: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -352,7 +353,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting metadata: {e}")
+            logger.error(f"Error getting metadata: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -390,7 +391,7 @@ class Dropbox:
                 "truncated": truncated,
             })
         except Exception as e:
-            logger.error(f"Error downloading file: {e}")
+            logger.error(f"Error downloading file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -448,7 +449,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error uploading file: {e}")
+            logger.error(f"Error uploading file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -481,7 +482,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error deleting file: {e}")
+            logger.error(f"Error deleting file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -514,7 +515,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error creating folder: {e}")
+            logger.error(f"Error creating folder: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -571,7 +572,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error searching: {e}")
+            logger.error(f"Error searching: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -616,5 +617,5 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting shared link: {e}")
+            logger.error(f"Error getting shared link: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

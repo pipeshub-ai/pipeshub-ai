@@ -25,6 +25,8 @@ from app.core.org_context import (
     SystemContextNotAllowed,
     current_org_id,
 )
+from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
+from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
     notify_connector_sync_completed,
     notify_principals_changed,
@@ -34,6 +36,11 @@ from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
 )
+from app.services.principal_lifecycle.project_access import (
+    end_project_file_access,
+    give_back_project_file_access,
+)
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import caller_node_ensurer, get_user_or_503
@@ -110,7 +117,7 @@ async def _refuse_taken_team_name(
             org_id=org_id, name=name, exclude_team_id=exclude_team_id,
         )
     except Exception as exc:
-        logger.warning("Could not check whether team name is taken: %s", exc)
+        logger.warning("Could not check whether team name is taken: %s", error_text(exc))
         return
     if clash:
         raise HTTPException(status_code=409, detail=TEAM_NAME_TAKEN)
@@ -160,8 +167,9 @@ async def _validate_owner_removal(
     transaction: str | None = None,
 ) -> int:
     """
-    Validate that removing owners won't leave the team without any owners.
-    Raises HTTPException if validation fails; returns how many owners the removal takes.
+    Validate that taking the role from owners won't leave the team without one who is active:
+    a removed or deactivated owner cannot manage it.
+    Raises HTTPException if validation fails; returns how many active owners the removal takes.
     """
     if not user_ids_to_remove:
         return 0
@@ -178,15 +186,16 @@ async def _validate_owner_removal(
     owners_being_removed = validation_data.get("owners_being_removed", [])
     total_owner_count = validation_data.get("total_owner_count", 0)
 
+    active_removed = len(set(owners_being_removed) - set(validation_data.get("inactive_owners", [])))
     if owners_being_removed:
-        remaining_owners = total_owner_count - len(owners_being_removed)
+        remaining_owners = total_owner_count - active_removed
         if remaining_owners < 1:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot remove all owners from the team. At least one owner must remain."
             )
-        log(f"Removing {len(owners_being_removed)} Owner(s) from team {team_id} (remaining owners: {remaining_owners})")
-    return len(owners_being_removed)
+        log(f"Taking {len(owners_being_removed)} Owner(s) from team {team_id} (remaining owners: {remaining_owners})")
+    return active_removed
 
 
 async def _validate_and_filter_owner_updates(
@@ -196,6 +205,7 @@ async def _validate_and_filter_owner_updates(
     logger,
     *,
     removing: Collection[str] = (),
+    lowered: Collection[str] = (),
     owners_removed: int = 0,
     transaction: str | None = None,
 ) -> tuple[list, int]:
@@ -259,12 +269,15 @@ async def _validate_and_filter_owner_updates(
         owner_update = filtered_updates[0]  # Only one item, so direct access
         if owner_update.get("role") != "OWNER":
             # Owner is being downgraded - check minimum requirement using already fetched count
-            if total_owner_count <= 1:
+            # An owner in ``lowered`` is in ``owners_removed`` already.
+            counted = owner_user_id not in lowered and owner_user_id not in result_data.get("inactive_owners", [])
+            remaining_owners = total_owner_count - (1 if counted else 0)
+            if remaining_owners < 1:
                 raise HTTPException(
                     status_code=400,
                     detail="Cannot remove all owners from the team. At least one owner must remain."
                 )
-            log(f"Downgrading Owner {owner_user_id} to {owner_update.get('role')} on team {team_id} (remaining owners: {total_owner_count - 1})")
+            log(f"Downgrading Owner {owner_user_id} to {owner_update.get('role')} on team {team_id} (remaining owners: {remaining_owners})")
 
     return filtered_updates, total_owner_count
 
@@ -276,15 +289,18 @@ async def _owner_rules_allow(
     valid_user_roles: list,
     logger: "Logger",
     transaction: str | None = None,
+    *,
+    lowered: Collection[str] = (),
 ) -> list:
-    """The role changes to write, once removing these people and making these changes still leaves the team an owner.
+    """The role changes to write, once removing these people and making these changes still leaves the team an active owner.
+    ``lowered`` are the people added with a role below OWNER: one who owns the team already loses that role.
     Raises the owner rules' 400s (and 404 for a team that is gone)."""
-    owners_removed = await _validate_owner_removal(graph_provider, team_id, remove_keys, logger, transaction)
+    owners_removed = await _validate_owner_removal(graph_provider, team_id, [*remove_keys, *lowered], logger, transaction)
     if not valid_user_roles:
         return []
     role_changes, _ = await _validate_and_filter_owner_updates(
         graph_provider, team_id, valid_user_roles, logger,
-        removing=set(remove_keys), owners_removed=owners_removed, transaction=transaction,
+        removing=set(remove_keys), lowered=lowered, owners_removed=owners_removed, transaction=transaction,
     )
     return role_changes
 
@@ -401,7 +417,7 @@ async def create_team(request: Request) -> JSONResponse:
             )
         except ValueError as exc:
             # the provider names the missing ids; people only need to know who to remove
-            logger.error("Team member lookup failed: %s", exc, exc_info=True)
+            logger.warning("Team member lookup failed: %s", error_text(exc))
             raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
     for user_role in user_roles:
@@ -434,7 +450,7 @@ async def create_team(request: Request) -> JSONResponse:
     try:
         await GraphDataStore(logger, graph_provider).execute_idempotent_in_transaction(write_team, explicit=True)
     except Exception as e:
-        logger.error(f"Error in create_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in create_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("create this team")) from e
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
@@ -449,7 +465,7 @@ async def create_team(request: Request) -> JSONResponse:
             team_id=team_key, org_id=user_info.get("orgId"), user_key=user['_key'],
         )
     except Exception as e:
-        logger.error(f"Team {team_key} was created but could not be read back: {str(e)}", exc_info=True)
+        logger.error(f"Team {team_key} was created but could not be read back: {error_text(e)}", exc_info=True)
         team_with_users = None
     if not team_with_users:
         logger.warning(f"Team {team_key} was created but could not be read back; answering with what was written")
@@ -526,7 +542,7 @@ async def get_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch team")
 
 @router.put("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_WRITE))])
@@ -609,7 +625,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                     chunk_size=MONGO_USER_GRAPH_KEY_LOOKUP_CHUNK_SIZE,
                 )
             except ValueError as exc:
-                logger.error("Team member lookup failed: %s", exc, exc_info=True)
+                logger.warning("Team member lookup failed: %s", error_text(exc))
                 raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
         # Every check runs before the first write, so a refused request changes nothing.
@@ -624,8 +640,6 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         ]
         if update_user_roles and not valid_user_roles:
             logger.warning("No valid user roles to update")
-        await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger)
-
         # Add users if specified, skipping the caller's own edge so their role is
         # kept; an administrator who is not yet in the team has none to keep.
         caller_mongo_id = user_info.get("userId")
@@ -645,6 +659,8 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                 "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             })
+        lowered = [str(edge["from_id"]) for edge in user_team_edges if edge["role"] != "OWNER"]
+        await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, lowered=lowered)
 
         applied: list[str] = []       # logged once the transaction commits, not for an attempt it rolls back
 
@@ -657,7 +673,9 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
             if not await graph_provider.update_node(team_id, CollectionNames.TEAMS.value, updates, transaction=txn):
                 raise HTTPException(status_code=404, detail="Team not found")
             # Judged again on what this attempt commits against: a re-run must not replay a decision another edit has since made wrong.
-            role_changes = await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, txn)
+            role_changes = await _owner_rules_allow(
+                graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, txn, lowered=lowered,
+            )
             if remove_graph_keys:
                 members_written = True
                 deleted_list = await graph_provider.delete_team_member_edges(
@@ -725,7 +743,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in update_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in update_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update team")
     finally:
         # Members may have been added, removed or re-roled before an error: move the version either way.
@@ -784,7 +802,7 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in delete_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in delete_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to delete team")
     finally:
         await _principals_changed(members)
@@ -903,7 +921,7 @@ async def get_user_teams(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_user_teams: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_user_teams: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch user teams")
 
 async def _caller_is_an_administrator(request: Request) -> bool:
@@ -1019,7 +1037,7 @@ async def get_users(
             }
         )
     except Exception as e:
-        logger.error(f"Error in get_users: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_users: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch users")
 
 @router.get("/team/{team_id}/users", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
@@ -1083,7 +1101,7 @@ async def get_team_users(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_team_users: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_team_users: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch team users")
 
 
@@ -1146,14 +1164,14 @@ async def update_user_email(
         logger.warning(
             "Graph email conflict for userId %s: %s",
             user_id,
-            e,
+            error_text(e),
         )
         raise HTTPException(
             status_code=409,
             detail="Email already belongs to another login user in the graph",
         ) from e
     except Exception as e:
-        logger.error(f"Error updating graph user email: {str(e)}", exc_info=True)
+        logger.error(f"Error updating graph user email: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update user email")
 
 
@@ -1190,3 +1208,159 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+class ProjectAccessEndRequest(BaseModel):
+    """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
+    is about to come back. Those have no default: a caller that could not tell must not have an owner's access taken. What
+    was given at ``givenBefore`` (epoch ms) or later stays."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    keep: list[str]
+    restore: bool
+    givenBefore: int | None = Field(default=None, gt=0)
+
+
+class ProjectAccessTaken(BaseModel):
+    """The person's own access to one collection: the role of their grant and whether they were a member of it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=128)
+    role: str | None = Field(pattern=r"^[A-Z]{1,32}$")
+    listed: bool
+
+
+class ProjectAccessGiveBackRequest(BaseModel):
+    """Whose access comes back, and what was taken."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    taken: list[ProjectAccessTaken]
+
+
+@router.post(
+    "/internal/project-access/end",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def end_project_access_route(request: Request, body: ProjectAccessEndRequest) -> JSONResponse:
+    """Take a person's own access to the hidden file collections of projects, except those in ``keep``.
+
+    Node calls it before it removes an account and before it restores one, and again after a failure. The org is the
+    token's, never the body's; a user that org does not have answers as one with nothing to take.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        taken = await end_project_file_access(
+            services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
+            restore=body.restore, given_before=body.givenBefore,
+        )
+    except Exception as e:
+        logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be ended yet; try again") from e
+    logger.info("project_access.ended orgId=%s userId=%s collections=%d", org_id, body.userId, len(taken))
+    return JSONResponse(status_code=200, content={"closed": len(taken), "taken": taken})
+
+
+@router.post(
+    "/internal/project-access/give-back",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def give_back_project_access_route(request: Request, body: ProjectAccessGiveBackRequest) -> JSONResponse:
+    """Give a person back what ``/internal/project-access/end`` took, as their account was not removed after all.
+
+    The org is the token's; a user or a collection that org does not have gets nothing. What the person was given since
+    stays as it is.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        given = await give_back_project_file_access(
+            services["graph_provider"], org_id, body.userId, [t.model_dump() for t in body.taken],
+        )
+    except Exception as e:
+        logger.error("project_access.give_back_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be given back yet; try again") from e
+    logger.info("project_access.given_back orgId=%s userId=%s collections=%d", org_id, body.userId, given)
+    return JSONResponse(status_code=200, content={"given": given})
+
+
+_CHAT_RECORD_ID = r"^chat:[A-Za-z0-9_-]{1,128}$"
+_CHAT_NODES_MAX = 500
+
+
+class MemoryChatNodeIn(BaseModel):
+    """A chat record's node: its id and dates, nothing of its content."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    recordId: str = Field(pattern=_CHAT_RECORD_ID)
+    createdAt: int | None = None
+    lastActivityAt: int | None = None
+
+
+class MemoryChatNodesSync(BaseModel):
+    """What Node's memory reconciliation brings in line: nodes to write and chat record ids to remove. No org."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    put: list[MemoryChatNodeIn] = Field(default_factory=list, max_length=_CHAT_NODES_MAX)
+    remove: list[str] = Field(default_factory=list, max_length=_CHAT_NODES_MAX)
+
+    @field_validator("remove")
+    @classmethod
+    def _chat_ids(cls, ids: list[str]) -> list[str]:
+        if any(re.fullmatch(_CHAT_RECORD_ID, i) is None for i in ids):
+            raise ValueError("remove names chat record ids only")
+        return ids
+
+
+_CHAT_NODES_UNAVAILABLE = "The memory graph could not be reached; try again"
+
+
+@router.get(
+    "/internal/memory/chat-nodes",
+    dependencies=[Depends(require_service_token(TokenScopes.MEMORY_GRAPH))],
+)
+async def memory_chat_node_ids_route(
+    request: Request,
+    after: str | None = Query(default=None, pattern=_CHAT_RECORD_ID),
+    limit: int = Query(default=CHAT_NODE_PAGE, ge=1, le=CHAT_NODE_PAGE),
+) -> JSONResponse:
+    """The token's org's chat-record node ids in key order, a page after ``after`` (memory v2 CHAT-3)."""
+    org_id = service_token_org(request.state.user)
+    try:
+        ids = await MemoryGraph(request.app.state.graph_provider).chat_node_ids(org_id, after, limit)
+    except Exception as e:
+        # A failed read is never an empty page: the caller removes what it does not see listed.
+        log_failure(_log, "memory_graph.chat_nodes_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_CHAT_NODES_UNAVAILABLE) from e
+    return JSONResponse(status_code=200, content={"ids": ids})
+
+
+@router.post(
+    "/internal/memory/chat-nodes",
+    dependencies=[Depends(require_service_token(TokenScopes.MEMORY_GRAPH))],
+)
+async def sync_memory_chat_nodes_route(request: Request, body: MemoryChatNodesSync) -> JSONResponse:
+    """Writes and removes the token's org's chat-record nodes in memory's own graph collection (memory v2 CHAT-3).
+
+    Node's reconciliation decides which exist, from the conversation store; the org is the token's, never the body's.
+    """
+    org_id = service_token_org(request.state.user)
+    graph = MemoryGraph(request.app.state.graph_provider)
+    try:
+        put = await graph.put_chat_nodes(
+            org_id, [ChatNode(n.recordId, n.createdAt, n.lastActivityAt) for n in body.put]
+        )
+        removed = await graph.remove_chat_nodes(org_id, body.remove)
+    except Exception as e:
+        log_failure(_log, "memory_graph.chat_nodes_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_CHAT_NODES_UNAVAILABLE) from e
+    return JSONResponse(status_code=200, content={"put": put, "removed": removed})

@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dated_cursor,
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
+    offset_of,
+    undated_cursor,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     LOOKUP_FAILED_MSG,
@@ -36,6 +41,13 @@ from app.modules.retrieval.entity_permissions import (
     list_accessible_person_records,
     parse_cursor,
     readable_person_offsets,
+)
+from app.modules.retrieval.person_identity import (
+    Person,
+    Viewer,
+    label_for,
+    labels_for,
+    person_from_nodes,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import ROLE_ALIASES, ROLE_EDGES
@@ -95,13 +107,15 @@ async def execute_find_records_by_person(
     is_self = asked.casefold() in SELF_NAMES
     try:
         # Before anyone is looked up, so a bad cursor reads the same whoever is named.
-        parse_cursor(cursor)
-        context = await load_entity_access_context(state)
+        parse_cursor(offset_of(cursor))
+        # The turn's dates hold who is matched and every record listed, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
+        cursor = undated_cursor(cursor, context)
         shown = await match_people(state, graph, context, asked, edge_types=edge_types, record_types=wanted_types)
         if len(shown) > 1:
             return True, _ambiguous(asked, [g for g, _ in shown])
         if not shown:
-            return True, _no_match(state, asked, context)
+            return True, _dated(_no_match(state, asked, context), context)
         group, start = shown[0]
         page = await list_accessible_person_records(
             graph, context, nodes=_nodes(group), edge_types=edge_types,
@@ -119,13 +133,13 @@ async def execute_find_records_by_person(
         # Only the caller or a person with a readable record gets here, so naming them is allowed.
         if page.next_cursor is not None:
             again = _continue_call(
-                asked, group, wanted_roles, wanted_types, page.next_cursor,
+                asked, group, wanted_roles, wanted_types, dated_cursor(page.next_cursor, context),
                 is_self=is_self, limit=bounded_limit,
             )
             return True, f"No readable records in this part of the listing yet. Continue with: {again}"
         if cursor:
-            return True, NO_FURTHER_RECORDS_MSG
-        return True, _no_match(state, asked, context)
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
+        return True, _dated(_no_match(state, asked, context), context)
 
     record_ids = [r["_key"] for r in page.records if r.get("_key")]
     remember_record_ids(
@@ -141,7 +155,7 @@ async def execute_find_records_by_person(
     roles = wanted_roles or list(ROLE_EDGES)
     role_text = f"as {'one of ' if len(roles) > 1 else ''}{' / '.join(roles)}"
     linked = f"{'possibly ' if outside is None else ''}linked to {who} {role_text}"
-    not_member = f"linked to {_person_name(group)} (not a member) {role_text}"
+    not_member = f"linked to {_outsider_label(group)} {role_text}"
     outside = outside or set()
     cite_refs = await cite_listed_records(
         state, graph, context.org_id,
@@ -150,13 +164,14 @@ async def execute_find_records_by_person(
     lines = [f"Records {linked}, newest first:", *cite_note(page.records, cite_refs)]
     lines.extend(
         record_line(record, context, shortener, frontend_url, cite=cite_refs.get(record["_key"]))
-        + (f" (linked to {_person_name(group)} (not a member), not to {who})" if record.get("_key") in outside else "")
+        + (f" (linked to {_outsider_label(group)}, not to {who})" if record.get("_key") in outside else "")
         for record in page.records
     )
     lines.append("")
     if page.next_cursor is not None:
         again = _continue_call(
-            asked, group, wanted_roles, wanted_types, page.next_cursor, is_self=is_self, limit=bounded_limit,
+            asked, group, wanted_roles, wanted_types, dated_cursor(page.next_cursor, context), is_self=is_self,
+            limit=bounded_limit,
         )
         lines.append(f"More records may exist: {again}")
     elif page.capped:
@@ -165,6 +180,8 @@ async def execute_find_records_by_person(
         lines.append(f"That is all {len(page.records)} readable, indexed record(s).")
     else:
         lines.append("That was the last page of readable, indexed records for this person.")
+    if note := dates_note(context):
+        lines.append(note)
     lines.append(
         f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
         "knowledgegraph__navigate(node_id=...) to see where a record sits."
@@ -197,8 +214,11 @@ async def match_people(
     if asked.casefold() in SELF_NAMES:
         return [(await _caller(state, graph, context), None)]
     # Both lookups always run, so a name that matches only a non-member costs the same as one that matches no one.
+    # A member's email is a match key only while the install shows emails; an email typed for a non-member stays one.
     members, outsiders = await asyncio.gather(
-        graph.find_users(context.org_id, asked, limit=_USER_MATCH_LIMIT),
+        graph.find_users(
+            context.org_id, asked, limit=_USER_MATCH_LIMIT, match_email=Viewer.of_install().shows_member_email,
+        ),
         graph.find_people(context.org_id, asked, limit=_PERSON_MATCH_LIMIT),
     )
     people = _people([
@@ -253,9 +273,21 @@ def _members(group: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [u for u in group if u.get("collection") != CollectionNames.PEOPLE.value]
 
 
-def _person_name(group: list[dict[str, Any]]) -> str:
-    outsiders = [u for u in group if u.get("collection") == CollectionNames.PEOPLE.value]
-    return _trunc(next((u["fullName"] for u in outsiders if (u.get("fullName") or "").strip()), "") or "this person")
+def _person(group: list[dict[str, Any]]) -> Person:
+    """A ``_people`` group as one person: a node without a collection is a member, as ``_nodes`` reads it. The email
+    is spelled as the lookup's first member node has it (the nodes share it, case aside)."""
+    person = person_from_nodes(
+        {"id": u["id"], "collection": u.get("collection") or CollectionNames.USERS.value,
+         "name": u.get("fullName"), "email": u.get("email")}
+        for u in group
+    )
+    spelled = next((u["email"].strip() for u in _members(group) if (u.get("email") or "").strip()), "")
+    return replace(person, email=spelled) if spelled else person
+
+
+def _outsider_label(group: list[dict[str, Any]]) -> str:
+    """The non-member half of a group of a member and a Person."""
+    return label_for(_person([u for u in group if u not in _members(group)]), Viewer.of_install())
 
 
 async def _reached_only_by_person(
@@ -278,28 +310,36 @@ async def _reached_only_by_person(
 
 
 def _label(group: list[dict[str, Any]]) -> str:
-    # A person who is not a member is named, never given an email: the caller may not know it.
-    if not _members(group):
-        return f"{_person_name(group)} (not a member)"
-    group = _members(group)
-    name = next((u["fullName"] for u in group if (u.get("fullName") or "").strip()), "")
-    email = next((u["email"] for u in group if u.get("email")), "")
-    if name and email:
-        return f"{_trunc(name)} ({email})"
-    return _trunc(name or email or "this person")
+    """The group as ``person_identity.label_for`` names a person: a member's name is taken before a Person's."""
+    return label_for(_person(group), Viewer.of_install())
 
 
 _AGAIN = "Call knowledgegraph__find_records_by_person again with the person's email."
+NO_EMAIL_TO_GIVE = "People marked (not a member) have no email to give: ask the user for more of the name."
+EMAILS_NOT_SHOWN = "Emails are not shown here: ask the user for more of the name."
 
 
-def _ambiguous(asked: str, groups: list[list[dict[str, Any]]], *, again: str = _AGAIN) -> str:
-    lines = [f'Several people match "{_trunc(asked)}":']
-    lines.extend(f"- {_label(group)}" for group in groups[:_USER_MATCH_LIMIT])
+def _ambiguous(
+    asked: str, groups: list[list[dict[str, Any]]], *, again: str = _AGAIN, ids_hint: str = "",
+) -> str:
+    """The people a name matches, to pick from. With ``ids_hint`` (a tool that takes a person's id back), people
+    whose labels are equal also show their id, and the hint says how to pass it."""
+    viewer = Viewer.of_install()
+    people = [_person(group) for group in groups[:_USER_MATCH_LIMIT]]
+    labels = labels_for(people, viewer, handles=False)
+    with_ids = labels_for(people, viewer, handles=True) if ids_hint else labels
+    lines = [f'Several people match "{_trunc(asked)}":', *(f"- {label}" for label in with_ids)]
     if any(_members(group) for group in groups):
-        lines.append(again)
+        lines.append(again if viewer.shows_member_email else EMAILS_NOT_SHOWN)
     if any(not _members(group) for group in groups):
-        lines.append("People marked (not a member) have no email to give: ask the user for more of the name.")
+        lines.append(NO_EMAIL_TO_GIVE)
+    if with_ids != labels:
+        lines.append(ids_hint)
     return "\n".join(lines)
+
+
+def _dated(text: str, context: EntityAccessContext) -> str:
+    return " ".join(filter(None, (text, dates_note(context))))
 
 
 def _no_match(state: "ChatState", asked: str, context: EntityAccessContext) -> str:
@@ -321,7 +361,9 @@ def _continue_call(
 ) -> str:
     # The cursor offsets this person's candidate set, so the next call must resolve to the same nodes:
     # "me" stays "me" (it keeps the caller's own node), anyone else is pinned by email when there is one.
-    who = "me" if is_self else next((u["email"] for u in _members(group) if u.get("email")), "") or asked
+    # With emails hidden a member's email is neither shown nor a match key, so the name asked is passed again.
+    email = next((u["email"] for u in _members(group) if u.get("email")), "") if Viewer.of_install().shows_member_email else ""
+    who = "me" if is_self else email or asked
     args = [f'person="{who}"']
     if roles:
         args.append(f"roles={roles!r}".replace("'", '"'))

@@ -58,6 +58,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.ai_models import fallback_embedding_model
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
@@ -69,6 +70,7 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.models.entities import ENTITY_FACET_FIELDS
 from app.modules.indexing.embed_resume import POINT_PRECISION
+from app.modules.retrieval import degraded_notice
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
@@ -109,11 +111,10 @@ from app.services.vector_db.sparse_embeddings import (
     get_default_sparse_embedder,
 )
 from app.services.vector_db.storage_layout import new_collection_config
-from app.telemetry.modules import entity_index_metrics
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.llm import build_embeddings, require_embeddings_placement
 from app.utils.query_instruction import instruct_query
 
@@ -326,7 +327,7 @@ def _facet_must(request: EntityFacetRequest) -> dict[str, Any]:
 
 class EntityPassHits(list[dict[str, Any]]):
     """One pass's hits. ``full_facet_requests``: the positions in ``facet_requests`` whose request returned as many
-    hits as it asked for, so points of its filter may rank below what came back."""
+    hits as it asked for, or that the store cut short, so points of its filter may rank below what came back."""
 
     def __init__(self, hits: Iterable[dict[str, Any]] = (), *, full_facet_requests: frozenset[int] = frozenset()) -> None:
         super().__init__(hits)
@@ -520,7 +521,7 @@ class EntityVectorStore:
         try:
             embedding_configs = await self._load_embedding_configs(use_cache=not fresh)
         except Exception as exc:
-            self.logger.warning("Could not read the embedding model config: %s", exc)
+            self.logger.warning("Could not read the embedding model config: %s", error_text(exc))
             return None
         return embedding_config_hash(embedding_configs), embedding_configs
 
@@ -894,7 +895,7 @@ class EntityVectorStore:
                 try:
                     await lock.release()
                 except Exception as exc:
-                    self.logger.warning("Entity collection recreate lock not released (it expires): %s", exc)
+                    self.logger.warning("Entity collection recreate lock not released (it expires): %s", error_text(exc))
         finally:
             with contextlib.suppress(Exception):
                 await redis.aclose()
@@ -1054,14 +1055,14 @@ class EntityVectorStore:
         except Exception as e:
             if store_unavailable(self.vector_db_service, e) is not None:
                 # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
-                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
+                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, error_text(e))
                 raise
             if self._placement(name, drops) is None:
                 # An existing collection: re-sending an index that is there without its placement moves it (Qdrant
                 # applies an on_disk-only change), so nothing is sent; the next initialization tries again.
-                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, e)
+                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, error_text(e))
                 return
-            self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
+            self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, error_text(e))
         for field, schema in wanted:
             if field in present:
                 continue
@@ -1080,7 +1081,7 @@ class EntityVectorStore:
                 complete = False
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
-                self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
+                self.logger.warning("Failed to create entity index %s on %s: %s", field, name, error_text(e))
                 if store_unavailable(self.vector_db_service, e) is not None:
                     # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
                     raise
@@ -1140,7 +1141,7 @@ class EntityVectorStore:
                 self.logger.warning(
                     "Read %d entity points of '%s' without finding a recorded embedding model "
                     "and cannot read further (%s); treating the collection as written by the "
-                    "current one", seen, collection, exc,
+                    "current one", seen, collection, error_text(exc),
                 )
                 return None
 
@@ -1304,7 +1305,7 @@ class EntityVectorStore:
             except Exception as exc:
                 self.logger.error(
                     "No entity collection for org '%s'; %s/%s not written: %s",
-                    entity.org_id, entity.entity_type.value, entity.entity_id, exc,
+                    entity.org_id, entity.entity_type.value, entity.entity_id, error_text(exc),
                 )
                 outcome.failed += 1
                 failed_keys.append(f"{entity.entity_type.value}/{entity.entity_id}")
@@ -1333,7 +1334,7 @@ class EntityVectorStore:
             try:
                 await self._upsert_batch(collection, named, outcome, settled, merge_membership=merge_membership)
             except _MembershipReadError as exc:
-                self.logger.warning("Skipping entity upsert batch, membership unknown: %s", exc)
+                self.logger.warning("Skipping entity upsert batch, membership unknown: %s", error_text(exc))
             except PrecisionFlip:
                 # Not a failed batch: the index holds the other precision, and the caller waits for that to end.
                 self._ready_collections.discard(collection)
@@ -1397,7 +1398,7 @@ class EntityVectorStore:
         except _MembershipReadError as exc:
             if merge_membership:
                 raise
-            self.logger.warning("Entity state read failed; rewriting %d points in full: %s", len(named), exc)
+            self.logger.warning("Entity state read failed; rewriting %d points in full: %s", len(named), error_text(exc))
             early = {}
         # A point the unlocked read finds already current is settled here, not under its lock. The record-group point is in
         # every file's batch, so with the lock the files of one repo queued on it through each other's whole write.
@@ -1424,7 +1425,7 @@ class EntityVectorStore:
             except _MembershipReadError as exc:
                 if merge_membership:
                     raise
-                self.logger.warning("Entity state re-read failed; rewriting %d points in full: %s", len(named), exc)
+                self.logger.warning("Entity state re-read failed; rewriting %d points in full: %s", len(named), error_text(exc))
                 states = {}
 
             # The pin read before the embed only chose what to embed. A reset can move it while this batch waited for
@@ -1664,7 +1665,7 @@ class EntityVectorStore:
 
     def _report(self, outcome: EntityWriteOutcome, failed_keys: list[str]) -> None:
         for name in ("written", "membership_only", "unchanged", "skipped", "failed"):
-            entity_index_metrics.record_writes("upsert", name, getattr(outcome, name))
+            platform_events.emit("entity_index.entities.written", operation="upsert", outcome=name, count=getattr(outcome, name))
         if failed_keys:
             shown = ", ".join(failed_keys[:_LOGGED_FAILED_IDS])
             more = len(failed_keys) - _LOGGED_FAILED_IDS
@@ -2055,7 +2056,7 @@ class EntityVectorStore:
             await self.vector_db_service.delete_points(collection, filter_expr)
             self.logger.info("Deleted all entity vectors for org %s", org_id)
         except Exception as exc:
-            self.logger.error("Failed to delete entity vectors for org %s: %s", org_id, exc)
+            self.logger.error("Failed to delete entity vectors for org %s: %s", org_id, error_text(exc))
 
     async def delete_entities_by_connector(
         self,
@@ -2523,26 +2524,31 @@ class EntityVectorStore:
                     with_payload=True,
                 ))
         try:
-            batch = await query_nearest_points_with_retry(
-                self.vector_db_service, collection, requests, logger=self.logger,
-            )
+            with degraded_notice.collect() as cut_reasons:
+                batch = await query_nearest_points_with_retry(
+                    self.vector_db_service, collection, requests, logger=self.logger,
+                )
         except Exception as exc:
             self.logger.error(
                 "Entity search failed org=%s passes=%d query_chars=%d: %s",
-                org_id, len(requests), len(query), exc,
+                org_id, len(requests), len(query), error_text(exc),
             )
             await self._search_failed(collection)
             raise
         batch = list(batch or [])
         for position, index in enumerate(searchable):
+            replies = batch[position * len(groups):(position + 1) * len(groups)]
             per_group = [
                 [self._search_hit(hit) for hit in hits if hit.score >= score_threshold]
-                for hits in batch[position * len(groups):(position + 1) * len(groups)]
+                for hits in replies
             ]
             # Counted after the score floor: a point below the last one returned scores no higher, so a request cut by
-            # the floor left nothing above it unreturned.
+            # the floor left nothing above it unreturned. A request the store cut short (its time limit) may have left
+            # any point unreturned, like a full one. A cut that left a request with no hits to flag is noted for the
+            # batch only, so then every facet request counts as cut.
             full = frozenset(
-                i - facet_start for i in range(facet_start, len(groups)) if len(per_group[i]) >= limit
+                i - facet_start for i in range(facet_start, len(groups))
+                if len(per_group[i]) >= limit or cut_reasons or any(hit.degraded for hit in replies[i])
             )
             results[index] = EntityPassHits(_interleave(per_group)[:top_k], full_facet_requests=full)
         return results

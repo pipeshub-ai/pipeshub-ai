@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Tabs, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 export const MCP_CLIENTS = ['claude', 'chatgpt', 'cursor', 'vscode', 'claudeCode'] as const;
 export type McpClient = (typeof MCP_CLIENTS)[number];
@@ -93,13 +94,13 @@ export function McpConnectCard({ url }: { url: string }) {
       </Flex>
 
       <Tabs.Root value={client} onValueChange={(value) => setClient(value as McpClient)}>
-        <Tabs.List size="1" aria-label={t('workspace.mcpAccess.connect.clientsLabel')} style={{ flexWrap: 'wrap' }}>
+        <AnimatedTabsList size="1" aria-label={t('workspace.mcpAccess.connect.clientsLabel')} style={{ flexWrap: 'wrap' }}>
           {MCP_CLIENTS.map((id) => (
             <Tabs.Trigger key={id} value={id} className="touch-size">
               {t(`workspace.mcpAccess.connect.clients.${id}.label`)}
             </Tabs.Trigger>
           ))}
-        </Tabs.List>
+        </AnimatedTabsList>
         <Tabs.Content value={client}>
           <Flex direction="column" gap="2" pt="3">
             <Text size="2" style={{ color: 'var(--gray-12)', lineHeight: '20px' }}>

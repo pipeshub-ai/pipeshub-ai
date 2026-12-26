@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.bookstack.connector import BookStackConnector, ReadOutcome
 from app.models.entities import (
@@ -124,8 +125,8 @@ class TestInitSuccess:
         with patch("app.connectors.sources.bookstack.connector.BookStackClient.build_with_config"):
             with patch("app.connectors.sources.bookstack.connector.BookStackDataSource") as ds:
                 ds.return_value.list_users = AsyncMock(return_value=MagicMock(success=False, data={"error": {"message": "Invalid", "code": 401}}, status_code=401, error="Invalid"))
-                result = await connector.init()
-        assert result is False
+                with pytest.raises(ConnectorInitError, match="refused the API token"):
+                    await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_exception(self, connector):
@@ -138,8 +139,8 @@ class TestInitSuccess:
         connector.config_service.get_config = AsyncMock(return_value={
             "auth": {"base_url": "https://bs.com", "token_id": "t"}
         })
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match="settings are incomplete"):
+            await connector.init()
 
 
 class TestStreamRecordSuccess:

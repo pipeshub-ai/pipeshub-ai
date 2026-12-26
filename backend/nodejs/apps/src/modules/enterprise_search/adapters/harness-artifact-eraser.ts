@@ -16,6 +16,17 @@ import { OrgQueryServiceEraser } from '../../agent-harness/ports/principal-erasu
 
 const ERASE_TIMEOUT_MS = 120_000;
 const TOKEN_TTL = '5m';
+/** The run ids one artifact redaction call names (`ArtifactRedactRequest.runIds`). */
+const REDACT_RUNS = 5000;
+const REDACT_RECORDS = 200;
+
+/** `ids` in turns of at most `size`; one empty turn for none, so a call still goes out. */
+const chunks = (ids: readonly string[], size: number): string[][] =>
+  ids.length === 0
+    ? [[]]
+    : Array.from({ length: Math.ceil(ids.length / size) }, (_, i) =>
+        ids.slice(i * size, (i + 1) * size),
+      );
 
 const erasedSchema = z
   .object({
@@ -44,7 +55,11 @@ export interface ArtifactEraserConfig {
 
 /** The query service answered something other than an erase report. */
 export class ArtifactErasureFailedError extends Error {
-  constructor(public readonly statusCode: number) {
+  /** `headers`: the answer's Retry-After, relayed by `handleBackendError`. */
+  constructor(
+    public readonly statusCode: number,
+    public readonly headers?: Record<string, string>,
+  ) {
     super(`Artifact erasure answered ${String(statusCode)}`);
     this.name = 'ArtifactErasureFailedError';
   }
@@ -81,6 +96,15 @@ const tracesErasedSchema = z
   .strip();
 
 const markedSchema = z.object({ marked: z.array(z.string()) }).strip();
+
+const redactedSchema = z
+  .object({
+    artifacts: z.number().int().nonnegative(),
+    blobs: z.number().int().nonnegative(),
+    // The last artifact key the page looked at: the next page starts after it.
+    next: z.string().min(1).nullable(),
+  })
+  .strip();
 
 const orgErasedSchema = z
   .object({
@@ -178,6 +202,44 @@ export class HarnessArtifactEraser
     );
   }
 
+  /**
+   * A record delete's artifacts: each made from a deleted record, or by a run that read one (`runIds`), keeps a
+   * tombstone and loses its content. Every page of the org, in turn; a failure throws before its page's artifacts are
+   * marked, so the redaction fails and the sweep runs it again.
+   */
+  async redactRecords(
+    orgId: string,
+    recordIds: readonly string[],
+    runIds: readonly string[],
+  ): Promise<{ artifacts: number }> {
+    let artifacts = 0;
+    // The query service takes at most REDACT_RECORDS record ids and REDACT_RUNS run ids a call: a larger set goes in
+    // turns, each over the whole org (an artifact matches a record or a run, so every id is sent once with some records).
+    const records = chunks(recordIds, REDACT_RECORDS);
+    const calls = [
+      ...chunks(runIds, REDACT_RUNS).map((runs) => [records[0], runs] as const),
+      ...records.slice(1).map((batch) => [batch, []] as const),
+    ];
+    for (const [batch, runs] of recordIds.length > 0 ? calls : []) {
+      let after: string | null = null;
+      do {
+        const page: z.infer<typeof redactedSchema> = await this.post(
+          orgId,
+          'artifacts/redact',
+          {
+            recordIds: [...(batch ?? [])],
+            runIds: [...runs],
+            ...(after === null ? {} : { after }),
+          },
+          redactedSchema,
+        );
+        artifacts += page.artifacts;
+        after = page.next;
+      } while (after !== null);
+    }
+    return { artifacts };
+  }
+
   /** One page of a deleted org's chat attachments, artifacts and skill drafts (CLEANUP-G1). */
   eraseOrg(orgId: string): Promise<{
     attachments: number;
@@ -221,7 +283,10 @@ export class HarnessArtifactEraser
       timeoutMs: ERASE_TIMEOUT_MS,
     }).execute();
     if (response.statusCode !== 200) {
-      throw new ArtifactErasureFailedError(response.statusCode);
+      throw new ArtifactErasureFailedError(
+        response.statusCode,
+        response.headers,
+      );
     }
     const parsed = answer.safeParse(response.data);
     if (!parsed.success) throw new ArtifactErasureFailedError(200);

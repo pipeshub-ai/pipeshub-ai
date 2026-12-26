@@ -21,6 +21,7 @@ from typing import (
 from app.config.constants.arangodb import (
     AccessRule,
     Connectors,
+    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.sync_point.sync_point import (
@@ -29,8 +30,18 @@ from app.connectors.core.base.sync_point.sync_point import (
 from app.connectors.sources.atlassian.core.confluence_access import (
     _is_folder,
     apply_page_access_to_dependents,
+    group_key,
+    read_page,
+    repeats,
     unresolved_principal_permission,
+    user_key,
     v1_next_start,
+)
+from app.connectors.sources.atlassian.core.confluence_access import (
+    content_id as listed_item_id,
+)
+from app.connectors.sources.atlassian.core.confluence_access import (
+    principal_id as listed_principal_id,
 )
 from app.connectors.sources.atlassian.core.quota import (
     AtlassianQuotaExhausted,
@@ -43,6 +54,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 # Ids per CQL search when checking which stored items a sync filter leaves out
 ID_SEARCH_CHUNK = 50
@@ -56,8 +68,16 @@ RESTRICTION_LISTING_LIMIT = 100
 def read_restriction_fingerprint(item: dict[str, Any]) -> str | None:
     """Who a listed item's own read restriction names; None when it has none."""
     read = ((item.get("restrictions") or {}).get("read") or {}).get("restrictions") or {}
-    users = read.get("user") or {}
-    groups = read.get("group") or {}
+    users = read.get("user", {"results": []})
+    groups = read.get("group", {"results": []})
+    if any(
+        read_page({k: v for k, v in listing.items() if k not in ("size", "totalSize")} if isinstance(listing, dict) else listing)
+        is None
+        or (listing.get("_links") or {}).get("next")
+        for listing in (users, groups)
+    ):
+        # Not read in full (or only its first page): it can't be compared, so the item is always checked again.
+        return f"unlisted@{time.time()}"
     names = sorted(str(u.get("accountId")) for u in users.get("results") or [] if isinstance(u, dict))
     names += sorted(
         f"group:{g.get('id') or g.get('name')}" for g in groups.get("results") or [] if isinstance(g, dict)
@@ -126,7 +146,7 @@ class ConfluenceCloudPermissionsMixin:
             self._group_name_to_external_id = None
             self._group_read_complete = False
             self._pending_inactive_ids = set()
-            self._pending_active_emails = set()
+            self._pending_active_emails = {}
             if await self._copies_no_source_access():
                 return
             every_member_list_read = True
@@ -139,15 +159,18 @@ class ConfluenceCloudPermissionsMixin:
             # Pagination variables for groups
             batch_size = 50
             start = 0
+            listed_groups: set = set()
             total_groups_synced = 0
             total_memberships_synced = 0
 
             # Paginate through all groups
             while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_groups(
-                    start=start,
-                    limit=batch_size
+                # A 403 here means the account may not view groups, not that it lost Confluence: the
+                # run goes on and, with the list incomplete, removes no group or membership.
+                response = await self._read_site_listing(
+                    "group list",
+                    lambda ds, start=start: ds.get_groups(start=start, limit=batch_size),
+                    refused=(HttpStatusCode.UNAUTHORIZED.value,),
                 )
 
                 # Check response
@@ -159,13 +182,21 @@ class ConfluenceCloudPermissionsMixin:
                     break
 
                 response_data = response.json()
-                groups_data = response_data.get("results", [])
+                page = read_page(response_data, group_key)
+                if page is None:
+                    # Removal must not see a page it could not read as deletions.
+                    self._note_problem("A page of the Confluence group list was not read in full")
+                    every_member_list_read = False
+                    group_list_complete = False
+                    break
+                groups_data = page.results
+                if repeats(groups_data, group_key, listed_groups):
+                    self._note_problem("The Confluence group list repeated a page")
+                    every_member_list_read = False
+                    group_list_complete = False
+                    break
 
                 if not groups_data:
-                    if (response_data.get("_links") or {}).get("next"):
-                        # Only a missing next link ends the list; removal must not see a gap as deletions.
-                        group_list_complete = False
-                        self._note_problem("The Confluence group list stopped early")
                     break
 
                 for group_data in groups_data:
@@ -176,6 +207,9 @@ class ConfluenceCloudPermissionsMixin:
                         if group_id:
                             listed_group_ids.add(str(group_id))
                         if not group_id or not group_name:
+                            # Listed but not written: a full sync must not unlink it.
+                            self._note_problem("A Confluence group came back without its id or name")
+                            every_member_list_read = False
                             continue
 
                         self.logger.debug(f"  Reading group: {group_name} ({group_id})")
@@ -194,7 +228,7 @@ class ConfluenceCloudPermissionsMixin:
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as group_error:
-                        self.logger.error(f"Failed to read group {group_data.get('name')}: {group_error}")
+                        self.logger.error(f"Failed to read group {group_data.get('name')}: {error_text(group_error)}")
                         self._note_problem(f"Couldn't read group {group_data.get('name')}: {str(group_error)[:200]}")
                         every_member_list_read = False
                         continue
@@ -203,7 +237,7 @@ class ConfluenceCloudPermissionsMixin:
                     next_start = v1_next_start(response_data, start, len(groups_data), batch_size, use_link_offset=True)
                 except ValueError as e:
                     # Groups are saved one by one, so the ones not reached keep what is stored.
-                    self.logger.error(f"Stopping the group list: {e}")
+                    self.logger.error(f"Stopping the group list: {error_text(e)}")
                     self._note_problem("Couldn't follow the Confluence group list to its next page")
                     every_member_list_read = False
                     group_list_complete = False
@@ -220,12 +254,16 @@ class ConfluenceCloudPermissionsMixin:
             # Members resolve only to users linked to the connector, so a reactivated
             # account has to be linked again before its groups are saved.
             await self._restore_reactivated_users()
+            # Group members carry emails where the user search hides them.
+            await self._link_moved_addresses()
 
             for group_data, member_emails, member_account_ids in read_groups:
                 group_name = group_data.get("name")
                 try:
                     user_group = self._transform_to_user_group(group_data)
                     if not user_group:
+                        self._note_problem(f"Couldn't save group {group_data.get('name')}")
+                        every_member_list_read = False
                         continue
 
                     try:
@@ -236,7 +274,7 @@ class ConfluenceCloudPermissionsMixin:
                         # Saving the group now would replace its members with an empty list.
                         self.logger.warning(
                             f"Keeping the stored members of group {group_name}: "
-                            f"its members could not be looked up ({lookup_error})"
+                            f"its members could not be looked up ({error_text(lookup_error)})"
                         )
                         self._note_problem(f"Couldn't look up the members of group {group_name}; its stored members were kept")
                         continue
@@ -247,7 +285,7 @@ class ConfluenceCloudPermissionsMixin:
                     self.logger.debug(f"Group {group_name}: {len(app_users)} members")
 
                 except Exception as group_error:
-                    self.logger.error(f"Failed to process group {group_name}: {group_error}")
+                    self.logger.error(f"Failed to process group {group_name}: {error_text(group_error)}")
                     self._note_problem(f"Couldn't save group {group_name}: {str(group_error)[:200]}")
                     continue
 
@@ -257,7 +295,7 @@ class ConfluenceCloudPermissionsMixin:
             self.logger.info(f"Group sync complete. Groups: {total_groups_synced}, Memberships: {total_memberships_synced}")
 
         except Exception as e:
-            self.logger.error(f"Group sync failed: {e}", exc_info=True)
+            self.logger.error(f"Group sync failed: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_permission_changes_from_audit_log(self, spaces: list[RecordGroup] | None = None) -> None:
@@ -349,7 +387,7 @@ class ConfluenceCloudPermissionsMixin:
             except AtlassianQuotaExhausted:
                 raise
             except Exception as e:
-                self.logger.warning(f"Keeping the audit log window: some restriction changes could not be applied: {e}")
+                self.logger.warning(f"Keeping the audit log window: some restriction changes could not be applied: {error_text(e)}")
                 self._note_problem(
                     "Couldn't apply some restriction changes from the audit log; the next sync tries again"
                 )
@@ -364,7 +402,7 @@ class ConfluenceCloudPermissionsMixin:
             self.logger.info("Permission sync from audit log completed")
 
         except Exception as e:
-            self.logger.error(f"Permission sync from audit log failed: {e}", exc_info=True)
+            self.logger.error(f"Permission sync from audit log failed: {error_text(e)}", exc_info=True)
             raise
 
     async def _fetch_permission_audit_logs(
@@ -421,7 +459,14 @@ class ConfluenceCloudPermissionsMixin:
                 return None
 
             response_data = response.json()
-            audit_records = response_data.get("results", [])
+            audit_page = read_page(response_data)
+            if audit_page is None:
+                self._note_problem(
+                    "A page of the Confluence audit log was not read in full; restriction changes are read again next sync",
+                    unread=False,
+                )
+                return None
+            audit_records = audit_page.results
 
             if not audit_records:
                 break
@@ -435,7 +480,7 @@ class ConfluenceCloudPermissionsMixin:
             try:
                 next_start = v1_next_start(response_data, start, len(audit_records), batch_size, use_link_offset=True)
             except ValueError as e:
-                self.logger.warning(f"Failed to follow the audit log: {e}")
+                self.logger.warning(f"Failed to follow the audit log: {error_text(e)}")
                 self._note_problem(
                     "Couldn't follow the Confluence audit log to its next page; restriction changes are read again next sync",
                     unread=False,
@@ -471,7 +516,7 @@ class ConfluenceCloudPermissionsMixin:
                     if record_type == RecordType.FILE:
                         stored = [r for r in stored if _is_folder(r)]
                 except Exception as e:
-                    self.logger.warning(f"Could not read the stored records of space {space.short_name}: {e}")
+                    self.logger.warning(f"Could not read the stored records of space {space.short_name}: {error_text(e)}")
                     complete = False
                     continue
                 key = generate_record_sync_point_key(
@@ -499,7 +544,7 @@ class ConfluenceCloudPermissionsMixin:
                     # One the search did not return (its index behind) is checked again next sync.
                     failed.update(chunk if not result.complete else set(chunk) - set(result.seen))
                 if changed:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Synced {len(changed)} {record_type.value} items in space {space.short_name} again: "
                         "their read restriction changed"
                     )
@@ -534,6 +579,8 @@ class ConfluenceCloudPermissionsMixin:
             return None
         # A stub of an item the filters leave out stays a stub: only its access changes.
         record.is_placeholder = bool(getattr(existing_record, "is_placeholder", False))
+        if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+            record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
         permissions = await self._fetch_page_permissions(item_id)
         if permissions is None:
             raise ValueError(f"Restrictions for {item_id} could not be read; keeping what is stored")
@@ -547,7 +594,7 @@ class ConfluenceCloudPermissionsMixin:
     async def _save_with_access(self, records_with_permissions: list[tuple[Record, list[Permission]]]) -> None:
         """Save records whose access was read again, and pass it to their stored files and comments."""
         await self.data_entities_processor.on_new_records(records_with_permissions)
-        self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
+        self.logger.debug(f"Updated permissions for {len(records_with_permissions)} content items")
         await self._drop_legacy_comment_records(self._saved_as_blocks(r for r, _ in records_with_permissions))
         # Their stored files and comments would otherwise keep the page's old access.
         for record, permissions in records_with_permissions:
@@ -589,11 +636,12 @@ class ConfluenceCloudPermissionsMixin:
                 except AtlassianQuotaExhausted:
                     raise
                 except Exception as e:
-                    self.logger.warning(f"Could not read items of space {space_key} to update their access: {e}")
+                    self.logger.warning(f"Could not read items of space {space_key} to update their access: {error_text(e)}")
                     break
-                results = data.get("results") if isinstance(data, dict) else None
-                if not isinstance(results, list):
+                items_page = read_page(data, listed_item_id)
+                if items_page is None:
                     break
+                results = items_page.results
                 batch: list[tuple[Record, list[Permission]]] = []
                 for item in results:
                     item_id = str(item.get("id")) if isinstance(item, dict) else None
@@ -603,7 +651,7 @@ class ConfluenceCloudPermissionsMixin:
                         except AtlassianQuotaExhausted:
                             raise
                         except Exception as e:
-                            self.logger.warning(f"Could not update the access of {item_id}: {e}")
+                            self.logger.warning(f"Could not update the access of {item_id}: {error_text(e)}")
                             continue
                         if refreshed is not None:
                             batch.append(refreshed)
@@ -612,7 +660,7 @@ class ConfluenceCloudPermissionsMixin:
                     try:
                         await self._save_with_access(batch)
                     except Exception as e:
-                        self.logger.warning(f"Could not save the access of items in space {space_key}: {e}")
+                        self.logger.warning(f"Could not save the access of items in space {space_key}: {error_text(e)}")
                         failed.update(str(r.external_record_id) for r, _ in batch)
                 next_url = (data.get("_links") or {}).get("next")
                 token = self._extract_cursor_from_next_link(next_url) if next_url else None
@@ -643,12 +691,13 @@ class ConfluenceCloudPermissionsMixin:
             except AtlassianQuotaExhausted:
                 raise
             except Exception as e:
-                self.logger.warning(f"Could not list the restrictions in space {space_key}: {e}")
+                self.logger.warning(f"Could not list the restrictions in space {space_key}: {error_text(e)}")
                 return None
-            results = data.get("results") if isinstance(data, dict) else None
-            if not isinstance(results, list):
+            restricted_page = read_page(data, listed_item_id)
+            if restricted_page is None:
                 self.logger.warning(f"Could not list the restrictions in space {space_key}")
                 return None
+            results = restricted_page.results
             for item in results:
                 if not isinstance(item, dict) or not item.get("id"):
                     continue
@@ -748,7 +797,12 @@ class ConfluenceCloudPermissionsMixin:
                         break
 
                     response_data = response.json()
-                    content_items = response_data.get("results", [])
+                    titles_page = read_page(response_data, listed_item_id)
+                    if titles_page is None:
+                        self.logger.warning("The content found by titles was not read in full")
+                        has_failures = True
+                        break
+                    content_items = titles_page.results
 
                     if not content_items:
                         self.logger.debug(f"No content found for titles batch {i // batch_size + 1}")
@@ -800,7 +854,7 @@ class ConfluenceCloudPermissionsMixin:
                             total_synced += 1
 
                         except Exception as item_error:
-                            self.logger.error(f"Failed to sync permissions for {item_data.get('title')}: {item_error}")
+                            self.logger.error(f"Failed to sync permissions for {item_data.get('title')}: {error_text(item_error)}")
                             has_failures = True
                             continue
 
@@ -819,7 +873,7 @@ class ConfluenceCloudPermissionsMixin:
                     followed.add(pagination_token)
 
             except Exception as batch_error:
-                self.logger.error(f"Failed to process titles batch: {batch_error}")
+                self.logger.error(f"Failed to process titles batch: {error_text(batch_error)}")
                 has_failures = True
                 continue
 
@@ -865,8 +919,13 @@ class ConfluenceCloudPermissionsMixin:
                     return None
 
                 response_data = response.json()
-                permissions_data = response_data.get("results", [])
-                next_url = (response_data.get("_links") or {}).get("next")
+                permissions_page = read_page(response_data, listed_principal_id)
+                if permissions_page is None:
+                    # Saving a list read only in part would take the rest of the grants away.
+                    self.logger.warning(f"A page of the permissions of space {space_name} was not read in full")
+                    return None
+                permissions_data = permissions_page.results
+                next_url = permissions_page.next_url
 
                 if not permissions_data:
                     if next_url:
@@ -903,7 +962,7 @@ class ConfluenceCloudPermissionsMixin:
             return deduped
 
         except Exception as e:
-            self.logger.error(f"Failed to fetch permissions for space {space_name}: {e}")
+            self.logger.error(f"Failed to fetch permissions for space {space_name}: {error_text(e)}")
             return None
 
     async def _read_all_restrictions(self, page_id: str) -> Optional[list[dict[str, Any]]]:
@@ -928,15 +987,24 @@ class ConfluenceCloudPermissionsMixin:
             more = False
             new = False
             step = self._RESTRICTION_PAGE
-            for restriction in response.json().get("results", []) or []:
+            restrictions_page = read_page(response.json())
+            if restrictions_page is None:
+                self.logger.warning(f"Restrictions of {page_id} were not read in full")
+                return None
+            for restriction in restrictions_page.results:
                 operation = restriction.get("operation")
                 target = merged.setdefault(operation, {
                     "operation": operation,
                     "restrictions": {"user": {"results": []}, "group": {"results": []}},
                 })
-                for kind in ("user", "group"):
-                    listing = (restriction.get("restrictions") or {}).get(kind) or {}
-                    entries = listing.get("results") or []
+                for kind, identify in (("user", user_key), ("group", group_key)):
+                    listing = (restriction.get("restrictions") or {}).get(kind, {"results": []})
+                    # A listing that isn't a page read in full, or names someone without an id, is unread.
+                    entries_page = read_page(listing, identify)
+                    if entries_page is None:
+                        self.logger.warning(f"The {kind} restrictions of {page_id} were not read in full")
+                        return None
+                    entries = entries_page.results
                     if isinstance(listing.get("totalSize"), int):
                         expected[(str(operation), kind)] = listing["totalSize"]
                     for entry in entries:
@@ -965,12 +1033,42 @@ class ConfluenceCloudPermissionsMixin:
         self.logger.warning(f"Restrictions of {page_id} have more than {self._RESTRICTION_MAX_PAGES} pages")
         return None
 
-    async def _fetch_page_permissions(self, page_id: str) -> Optional[list[Permission]]:
+    @staticmethod
+    def _listed_restrictions(item: Optional[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+        """The read and update restrictions a listing returned inline (``LISTING_RESTRICTION_EXPAND``), in the shape
+        ``_read_all_restrictions`` returns; None unless every list is there and complete, so the caller reads them."""
+        listed = item.get("restrictions") if isinstance(item, dict) else None
+        if not isinstance(listed, dict):
+            return None
+        out = []
+        for operation in ("read", "update"):
+            principals = (listed.get(operation) or {}).get("restrictions") if isinstance(listed.get(operation), dict) else None
+            if not isinstance(principals, dict):
+                return None
+            merged: dict[str, dict[str, list]] = {}
+            for kind in ("user", "group"):
+                page = principals.get(kind)
+                entries = page.get("results") if isinstance(page, dict) else None
+                if not isinstance(entries, list):
+                    return None
+                total, limit, size = page.get("totalSize"), page.get("limit"), page.get("size")
+                # A full page, a larger total, a next link or a size that is not the list's may hide principals: read them in full instead.
+                if (isinstance(size, int) and size != len(entries)) or (isinstance(total, int) and total > len(entries)) or (isinstance(limit, int) and 0 < limit <= len(entries)) \
+                        or (page.get("_links") or {}).get("next"):
+                    return None
+                merged[kind] = {"results": entries}
+            out.append({"operation": operation, "restrictions": merged})
+        return out
+
+    async def _fetch_page_permissions(
+        self, page_id: str, listed: Optional[dict[str, Any]] = None
+    ) -> Optional[list[Permission]]:
         """
         Fetch permissions for a Confluence page using v1 API.
 
         Args:
             page_id: The page ID
+            listed: the item as a listing returned it; its inline restrictions save the read when complete
 
         Returns:
             List of Permission objects, or None when the restrictions could not be
@@ -983,7 +1081,9 @@ class ConfluenceCloudPermissionsMixin:
         try:
             self.logger.debug(f"Fetching permissions for page: {page_id}")
 
-            restrictions = await self._read_all_restrictions(page_id)
+            restrictions = self._listed_restrictions(listed)
+            if restrictions is None:
+                restrictions = await self._read_all_restrictions(page_id)
             if restrictions is None:
                 return None
 
@@ -998,7 +1098,7 @@ class ConfluenceCloudPermissionsMixin:
         except AtlassianQuotaExhausted:
             raise
         except Exception as e:
-            self.logger.error(f"Failed to fetch permissions for page {page_id}: {e}")
+            self.logger.error(f"Failed to fetch permissions for page {page_id}: {error_text(e)}")
             return None
 
     async def _create_permission_from_principal(
@@ -1093,7 +1193,7 @@ class ConfluenceCloudPermissionsMixin:
 
         except Exception as e:
             # A failed lookup is not "not found": callers keep what is stored instead.
-            self.logger.error(f"Failed to create permission from principal: {e}")
+            self.logger.error(f"Failed to create permission from principal: {error_text(e)}")
             raise
 
     async def _create_pseudo_group(self, account_id: str) -> AppUserGroup | None:
@@ -1120,12 +1220,12 @@ class ConfluenceCloudPermissionsMixin:
 
             # Save to database (empty members list)
             await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info(f"Created pseudo-group for user without email: {account_id}")
+            self.logger.debug(f"Created pseudo-group for user without email: {account_id}")
 
             return pseudo_group
 
         except Exception as e:
-            self.logger.error(f"Failed to create pseudo-group for {account_id}: {e}")
+            self.logger.error(f"Failed to create pseudo-group for {account_id}: {error_text(e)}")
             return None
 
     async def _ensure_group_name_cache(self) -> dict[str, str]:
@@ -1266,7 +1366,7 @@ class ConfluenceCloudPermissionsMixin:
 
         except Exception as e:
             # Raised, not dropped: saving the space without this grant would take it away.
-            self.logger.error(f"Failed to transform space permission: {e}")
+            self.logger.error(f"Failed to transform space permission: {error_text(e)}")
             raise
 
     def _map_confluence_permission(self, operation_key: str, target_type: str) -> PermissionType:
@@ -1411,7 +1511,7 @@ class ConfluenceCloudPermissionsMixin:
                     permissions.append(permission or unresolved_principal_permission(principal_id, permission_type))
 
         except Exception as e:
-            self.logger.error(f"Failed to transform page restriction: {e}")
+            self.logger.error(f"Failed to transform page restriction: {error_text(e)}")
             raise
 
         return permissions
@@ -1435,6 +1535,7 @@ class ConfluenceCloudPermissionsMixin:
             member_account_ids: list[str] = []
             batch_size = 100
             start = 0
+            listed: set = set()
 
             # Paginate through group members
             while True:
@@ -1445,8 +1546,12 @@ class ConfluenceCloudPermissionsMixin:
                     limit=batch_size
                 )
 
+                if response and response.status == HttpStatusCode.NOT_FOUND.value and start:
+                    # It existed a moment ago, when its first members came back: the rest is unread.
+                    self.logger.warning(f"Group {group_name} was not found part way through its members")
+                    return None
                 if response and response.status == HttpStatusCode.NOT_FOUND.value:
-                    # The group no longer exists, so it has no members to keep (not even earlier pages).
+                    # The group no longer exists, so it has no members to keep.
                     self.logger.warning(f"Group {group_name} was not found while reading its members")
                     return [], []
 
@@ -1455,7 +1560,16 @@ class ConfluenceCloudPermissionsMixin:
                     return None
 
                 response_data = response.json()
-                members_data = response_data.get("results", [])
+                # A member page that isn't read in full (no results, a member without an id, an empty page that links
+                # onward) would save the group without the members it never read.
+                members_page = read_page(response_data, lambda m: user_key(m) or m.get("email"))
+                if members_page is None:
+                    self.logger.warning(f"A page of the members of group {group_name} was not read in full")
+                    return None
+                members_data = members_page.results
+                if repeats(members_data, lambda m: user_key(m) or m.get("email"), listed):
+                    self.logger.warning(f"A page of the members of group {group_name} repeats; its stored members are kept")
+                    return None
 
                 if not members_data:
                     break
@@ -1470,7 +1584,9 @@ class ConfluenceCloudPermissionsMixin:
                             self._pending_inactive_ids.add(account_id)
                         continue
                     if email:
-                        self._pending_active_emails.add(email.lower())
+                        accounts = self._pending_active_emails.setdefault(email.lower(), set())
+                        if account_id:
+                            accounts.add(account_id)
                         member_emails.append(email)
                     elif account_id:
                         member_account_ids.append(account_id)
@@ -1489,7 +1605,7 @@ class ConfluenceCloudPermissionsMixin:
         except AtlassianQuotaExhausted:
             raise
         except Exception as e:
-            self.logger.error(f"Failed to fetch members for group {group_name}: {e}")
+            self.logger.error(f"Failed to fetch members for group {group_name}: {error_text(e)}")
             return None
 
     async def _remove_groups_gone_from_source(self, listed_group_ids: set[str]) -> None:
@@ -1505,7 +1621,7 @@ class ConfluenceCloudPermissionsMixin:
         try:
             stored = await self.data_entities_processor.get_all_user_groups(self.connector_id, raise_on_error=True)
         except Exception as e:
-            self.logger.warning(f"Could not read the stored groups; none removed: {e}")
+            self.logger.warning(f"Could not read the stored groups; none removed: {error_text(e)}")
             self._note_problem("Couldn't check for deleted Confluence groups; the next sync tries again", unread=False)
             return
         for group in stored:
@@ -1518,9 +1634,9 @@ class ConfluenceCloudPermissionsMixin:
                 continue
             try:
                 await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
-                self.logger.info(f"Removed group {group.name}: Confluence no longer has it")
+                self.logger.debug(f"Removed group {group.name}: Confluence no longer has it")
             except Exception as e:
-                self.logger.warning(f"Could not remove group {group.name}: {e}")
+                self.logger.warning(f"Could not remove group {group.name}: {error_text(e)}")
                 self._note_problem(
                     f"Couldn't remove group {group.name}, which Confluence no longer has; the next sync tries again",
                     unread=False,
@@ -1534,7 +1650,7 @@ class ConfluenceCloudPermissionsMixin:
         except AtlassianQuotaExhausted:
             raise
         except Exception as e:
-            self.logger.debug(f"Could not look up group {group_id}: {e}")
+            self.logger.debug(f"Could not look up group {group_id}: {error_text(e)}")
             return False
         return response is not None and response.status == HttpStatusCode.NOT_FOUND.value
 
@@ -1662,5 +1778,5 @@ class ConfluenceCloudPermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to transform group: {e}")
+            self.logger.error(f"Failed to transform group: {error_text(e)}")
             return None

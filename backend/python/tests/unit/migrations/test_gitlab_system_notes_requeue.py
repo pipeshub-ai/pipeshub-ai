@@ -28,6 +28,7 @@ from app.migrations.gitlab_system_notes_requeue import (
     run_gitlab_system_notes_requeue_at_startup,
 )
 from app.models.entities import RecordType, TicketRecord
+from tests.support.config_double import bridge_cas_class
 from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 DONE = ProgressStatus.COMPLETED.value
@@ -82,6 +83,7 @@ class FakeGraph:
         return next(r.indexing_status for r in self.records if r.id == key)
 
 
+@bridge_cas_class
 class FakeConfig:
     def __init__(self, *, fail: set[str] | None = None) -> None:
         self.values: dict[str, Any] = {}

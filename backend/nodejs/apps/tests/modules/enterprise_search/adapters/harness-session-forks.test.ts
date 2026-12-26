@@ -3,7 +3,6 @@ import sinon from 'sinon';
 import { Types } from 'mongoose';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
-import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema';
 import { AgentSessionForkModel } from '../../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
 import {
   HarnessSessionForkStore,
@@ -12,6 +11,9 @@ import {
 import { forkRecordId } from '../../../../src/modules/agent-harness/domain/session-forks';
 import { ForkAlreadyCommittedError } from '../../../../src/modules/agent-harness/ports/session-forks';
 import { EMPTY_LEDGER } from '../../../../src/modules/agent-harness/domain/session-import';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { sessionOf } from '../../../../src/libs/repositories/mongo';
+import type { Tx } from '../../../../src/libs/repositories/uow';
 
 const ORG = '507f1f77bcf86cd799439011';
 const SOURCE = '507f1f77bcf86cd799439012';
@@ -289,11 +291,32 @@ describe('HarnessSessionForkStore', () => {
       ...overrides,
     });
 
+    /** The conversation repository the commit writes through, recording what it was asked. */
+    const fakeRepo = (citationIds: string[] = ['new-1', 'new-2']) => {
+      const calls = { sessions: [] as unknown[][], citations: [] as unknown[][], messages: [] as unknown[][] };
+      setConversationRepository({
+        createSession: (...args: unknown[]) => {
+          calls.sessions.push(args);
+          return Promise.resolve({ _id: FORK });
+        },
+        createCitations: (...args: unknown[]) => {
+          calls.citations.push(args);
+          return Promise.resolve(citationIds.map((_id) => ({ _id })));
+        },
+        appendMessages: (...args: unknown[]) => {
+          calls.messages.push(args);
+          return Promise.resolve([]);
+        },
+      } as never);
+      return calls;
+    };
+    afterEach(() => setConversationRepository());
+
     it('refuses a second commit of the same request before writing anything', async () => {
       sinon
         .stub(AgentSessionForkModel, 'updateOne')
         .resolves({ matchedCount: 0 } as never);
-      const create = sinon.stub(ChatSession, 'create');
+      const calls = fakeRepo();
       let thrown: unknown;
       try {
         await new HarnessSessionForkStore().commit(commit() as never, {} as never);
@@ -301,20 +324,15 @@ describe('HarnessSessionForkStore', () => {
         thrown = error;
       }
       expect(thrown).to.be.instanceOf(ForkAlreadyCommittedError);
-      expect(create.called).to.equal(false);
+      expect(calls.sessions).to.have.length(0);
     });
 
-    it("writes a private session owned by the forker, new citations, and messages linked to them in order", async () => {
+    it("writes a private session owned by the forker, new citations, and messages linked to them in order, through the repository", async () => {
       const tx = { id: 'tx' };
       const mark = sinon
         .stub(AgentSessionForkModel, 'updateOne')
         .resolves({ matchedCount: 1 } as never);
-      const create = sinon.stub(ChatSession, 'create').resolves([] as never);
-      const cited = [{ _id: 'new-1' }, { _id: 'new-2' }];
-      const citations = sinon.stub(Citation, 'insertMany').resolves(cited as never);
-      const messages = sinon
-        .stub(ChatSessionMessage, 'insertMany')
-        .resolves([] as never);
+      const calls = fakeRepo();
 
       await new HarnessSessionForkStore().commit(commit() as never, tx as never);
 
@@ -323,38 +341,37 @@ describe('HarnessSessionForkStore', () => {
         { $set: { result, completedAt: 99 } },
         { session: tx },
       ]);
-      const [[session], sessionOptions] = create.firstCall.args as unknown as [
-        [Record<string, unknown>],
-        unknown,
-      ];
-      expect(String(session._id)).to.equal(FORK);
-      expect(String(session.orgId)).to.equal(ORG);
-      expect(String(session.userId)).to.equal(ACTOR);
-      expect(String(session.initiator)).to.equal(ACTOR);
-      expect(session).to.deep.include({
+      const [session, sessionTx] = calls.sessions[0] as [Record<string, unknown>, Tx];
+      expect(session).to.deep.equal({
+        id: FORK,
+        orgId: ORG,
+        userId: ACTOR,
+        initiator: ACTOR,
         title: 'Q3 plan',
-        isShared: false,
-        sharedWith: [],
         lastActivityAt: 99,
         status: 'Complete',
-        nextSeq: 2,
-        agentKey: 'research-agent',
         sessionType: 'agent',
+        agentKey: 'research-agent',
         conversationSource: 'agent_chat',
+        // The copy takes its source's settings (its memory switch) through the repository's one copy rule.
+        copyOf: SOURCE,
       });
-      expect(session).to.not.have.property('modelInfo');
-      expect(sessionOptions).to.deep.equal({ session: tx });
+      expect(sessionOf(sessionTx)).to.equal(tx);
 
-      expect(citations.firstCall.args).to.deep.equal([
-        [data('one'), data('two')],
-        { session: tx, ordered: true },
-      ]);
-      const [rows, rowOptions] = messages.firstCall.args as unknown as [
+      const [citationData, citationTx] = calls.citations[0] as [unknown[], Tx];
+      expect(citationData).to.deep.equal([data('one'), data('two')]);
+      expect(sessionOf(citationTx)).to.equal(tx);
+      const [sessionId, orgId, rows, rowTx, options] = calls.messages[0] as [
+        string,
+        string,
         Array<Record<string, unknown>>,
+        Tx,
         unknown,
       ];
-      expect(rowOptions).to.deep.equal({ session: tx, ordered: true });
-      expect(rows.map((row) => row.seq)).to.deep.equal([1, 2]);
+      expect([sessionId, orgId]).to.deep.equal([FORK, ORG]);
+      expect(sessionOf(rowTx)).to.equal(tx);
+      // Stored as copied, label and all; the fork's activity is when it was made.
+      expect(options).to.deep.equal({ sealed: true, keepActivity: true });
       expect(rows[0]).to.deep.include({ content: 'q', foreignTurn: true, citations: [] });
       expect(rows[1]).to.not.have.property('foreignTurn');
       // FORKFIX: a copied turn is marked so the web app offers no run view for it; a stub is not.
@@ -370,11 +387,9 @@ describe('HarnessSessionForkStore', () => {
       });
     });
 
-    it('writes a chat fork with its model and no citation insert when nothing is cited', async () => {
+    it('writes a chat fork with its model', async () => {
       sinon.stub(AgentSessionForkModel, 'updateOne').resolves({ matchedCount: 1 } as never);
-      const create = sinon.stub(ChatSession, 'create').resolves([] as never);
-      const citations = sinon.stub(Citation, 'insertMany');
-      sinon.stub(ChatSessionMessage, 'insertMany').resolves([] as never);
+      const calls = fakeRepo([]);
       await new HarnessSessionForkStore().commit(
         commit({
           source: { sessionType: 'chat', agentKey: null, title: 't', modelInfo: { modelKey: 'm' } },
@@ -384,16 +399,15 @@ describe('HarnessSessionForkStore', () => {
         }) as never,
         {} as never,
       );
-      const [[session]] = create.firstCall.args as unknown as [[Record<string, unknown>]];
+      const [session] = calls.sessions[0] as [Record<string, unknown>];
       expect(session).to.deep.include({ sessionType: 'chat', modelInfo: { modelKey: 'm' } });
       expect(session).to.not.have.property('agentKey');
-      expect(citations.called).to.equal(false);
+      expect(calls.citations[0]?.[0]).to.deep.equal([]);
     });
 
     it('SLASH2: a durable source forks into a durable copy with an empty ledger; a legacy one stays legacy', async () => {
       sinon.stub(AgentSessionForkModel, 'updateOne').resolves({ matchedCount: 1 } as never);
-      const create = sinon.stub(ChatSession, 'create').resolves([] as never);
-      sinon.stub(ChatSessionMessage, 'insertMany').resolves([] as never);
+      const calls = fakeRepo([]);
       const write = (durable: boolean) =>
         new HarnessSessionForkStore().commit(
           commit({
@@ -406,8 +420,7 @@ describe('HarnessSessionForkStore', () => {
         );
       await write(true);
       await write(false);
-      const [[durable]] = create.firstCall.args as unknown as [[Record<string, unknown>]];
-      const [[legacy]] = create.secondCall.args as unknown as [[Record<string, unknown>]];
+      const [[durable], [legacy]] = calls.sessions as [[Record<string, unknown>], [Record<string, unknown>]];
       expect(durable).to.deep.include({ harnessVersion: 'durable-v1', harnessLedger: EMPTY_LEDGER });
       expect(legacy).to.not.have.property('harnessVersion');
       expect(legacy).to.not.have.property('harnessLedger');
@@ -415,9 +428,7 @@ describe('HarnessSessionForkStore', () => {
 
     it('fails rather than link a message to a citation that was not written', async () => {
       sinon.stub(AgentSessionForkModel, 'updateOne').resolves({ matchedCount: 1 } as never);
-      sinon.stub(ChatSession, 'create').resolves([] as never);
-      sinon.stub(Citation, 'insertMany').resolves([{ _id: 'only-one' }] as never);
-      const messages = sinon.stub(ChatSessionMessage, 'insertMany');
+      const calls = fakeRepo(['only-one']);
       let thrown: unknown;
       try {
         await new HarnessSessionForkStore().commit(commit() as never, {} as never);
@@ -425,7 +436,7 @@ describe('HarnessSessionForkStore', () => {
         thrown = error;
       }
       expect((thrown as Error).message).to.equal('A copied citation was not written');
-      expect(messages.called).to.equal(false);
+      expect(calls.messages).to.have.length(0);
     });
   });
 

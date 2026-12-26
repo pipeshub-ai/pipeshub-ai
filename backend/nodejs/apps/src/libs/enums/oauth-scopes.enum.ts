@@ -57,6 +57,10 @@ export const OAuthScopeNames = Object.freeze({
   TOOLSET_WRITE: 'toolset:write',
   TOOLSET_DELETE: 'toolset:delete',
 
+  // Notifications
+  NOTIFICATION_READ: 'notification:read',
+  NOTIFICATION_WRITE: 'notification:write',
+
   // Projects
   PROJECT_READ: 'project:read',
   PROJECT_WRITE: 'project:write',

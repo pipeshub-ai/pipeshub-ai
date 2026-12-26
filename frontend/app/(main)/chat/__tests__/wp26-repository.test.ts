@@ -34,7 +34,7 @@ const engines = (overrides: Partial<CodingEngineView> = {}): CodingEngineView =>
   ...overrides,
 });
 
-const base = { engines: engines(), engineChoice: 'choose' as const, agentChat: false, agentEngines: [], repository: null };
+const base = { engines: engines(), engineChoice: 'choose' as const, agentChat: false, agentEngines: [], repository: null, actionsEnabled: true };
 
 describe('why "Work on a repository" is greyed', () => {
   it('is usable when the chat resolves to an available engine', () => {
@@ -54,6 +54,14 @@ describe('why "Work on a repository" is greyed', () => {
   it("reads the org's switch: no engine available at all", () => {
     const off = engines({ engines: [{ kind: 'codex', available: false, reason: 'off' }] });
     expect(repositoryReason({ ...base, engines: off, chatEngine: 'codex' })).toBe('orgOff');
+  });
+
+  it('cannot list repositories while Actions is off; a chat that has one keeps it', () => {
+    expect(repositoryReason({ ...base, actionsEnabled: false })).toBe('actionsOff');
+    expect(repositoryReason({ ...base, actionsEnabled: false, repository: 'acme/widgets' })).toBe('hasRepository');
+    expect(builtinReasonText(t, findBuiltin('repo')!, repoBuiltinReason('actionsOff')!)).toBe(
+      'Actions are turned off for your organization.',
+    );
   });
 
   it('a chat that already has a repository says so first', () => {

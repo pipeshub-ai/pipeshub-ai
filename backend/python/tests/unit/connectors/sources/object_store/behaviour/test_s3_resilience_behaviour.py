@@ -53,8 +53,14 @@ class ThrottlingStore:
 
 
 @pytest.fixture
-async def serve() -> AsyncIterator:
+async def serve(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator:
     servers: list[TestServer] = []
+
+    async def unchecked(request: object, handler: Callable, **_rule: object) -> object:
+        return await handler(request)
+
+    # The loopback server stands in for the store, which the client's address check would refuse.
+    monkeypatch.setattr("app.sources.client.minio.minio._guard_request", unchecked)
 
     async def start(store: ThrottlingStore) -> str:
         app = web.Application()

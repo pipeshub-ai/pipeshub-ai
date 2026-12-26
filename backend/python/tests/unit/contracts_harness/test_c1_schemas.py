@@ -46,7 +46,7 @@ EXPECTED_CORE_WRITERS = {
         "input.consumed", "turn.started", "turn.completed", "model.request", "model.response",
         "message.completed", "reasoning.completed", "tool.intent", "tool.denied",
         "tool.unknown", "tool.reconciled", "interaction.requested", "workspace.committed",
-        "context.compacted", "context.cleared", "task.created", "task.updated", "usage.recorded",
+        "context.compacted", "context.cleared", "context.noted", "task.created", "task.updated", "usage.recorded",
         "loop.state_saved",
         # G-05 (GA-04): what the run's verify gate found when it said it was done.
         "verification.recorded",

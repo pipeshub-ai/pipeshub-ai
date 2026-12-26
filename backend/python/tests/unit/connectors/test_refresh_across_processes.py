@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import multiprocessing
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,6 +18,7 @@ import httpx
 import pytest
 
 from app.agents.mcp.models import OAuthTokens
+from app.config.configuration_service import NO_CHANGE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -51,6 +53,19 @@ class _SharedConfig:
         self._data[key] = copy.deepcopy(value)
         self._writes.append(key)
         return True
+
+    async def update_config(self, key: str, mutate: Any, *, default: Any = None, **_: Any) -> bool:  # noqa: ANN401
+        # Atomic, as the store's compare-and-set: a read-then-write here lets both processes stamp a legacy credential.
+        with self._lock:
+            current = self._data.get(key)
+            updated = mutate(copy.deepcopy(current) if current is not None else default)
+            if inspect.isawaitable(updated):
+                updated = await updated
+            if updated is NO_CHANGE:
+                return True
+            self._data[key] = copy.deepcopy(updated)
+            self._writes.append(key)
+            return True
 
     async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
         with self._lock:
@@ -242,7 +257,8 @@ class TestApiToolsetToken:
 
         assert list(world.calls) == ["rt-1"]
         assert dict(world.results) == {0: "at-1", 1: "at-1"}
-        assert list(world.writes).count(path) == 1
+        # One write of the refreshed tokens; the other is the stamp of the target the stored credential was found for.
+        assert list(world.writes).count(path) == 2
         assert world.data[path]["oauth"]["refreshToken"] == "rt-2"
 
 

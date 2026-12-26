@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import express from 'express'
 import { AddressInfo } from 'net'
+import { generateKeyPairSync } from 'node:crypto'
 import {
   CALLER_ROLE_LOOKUP_PATH,
   SERVICE_AUTHORIZATION_HEADER,
@@ -17,6 +18,7 @@ import {
   createSkillFileUploadRateLimiter,
   createSkillsImportRateLimiter,
   createSlackEventsRateLimiter,
+  useCallerKeys,
 } from '../../../src/libs/middlewares/rate-limit.middleware'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { useRateLimitCache, SharedRateLimitStore, RATE_LIMIT_STORE_RETRY_MS } from '../../../src/libs/middlewares/shared-rate-limit-store'
@@ -35,7 +37,7 @@ function createMockRequest(overrides: Record<string, any> = {}): any {
     body: {},
     params: {},
     query: {},
-    path: '/test',
+    path: '/api/test',
     method: 'GET',
     ip: '127.0.0.1',
     socket: { remoteAddress: '127.0.0.1' },
@@ -260,12 +262,12 @@ describe('Rate Limit Middleware', () => {
       const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1)
       const ip = '10.0.5.1'
 
-      const req1 = createMockRequest({ ip, path: '/test1' })
+      const req1 = createMockRequest({ ip, path: '/api/test1' })
       const res1 = createMockResponse()
       const next1 = createMockNext()
 
       next1.callsFake(() => {
-        const req2 = createMockRequest({ ip, path: '/test2' })
+        const req2 = createMockRequest({ ip, path: '/api/test2' })
         const res2 = createMockResponse()
         const next2 = createMockNext()
 
@@ -288,12 +290,12 @@ describe('Rate Limit Middleware', () => {
       const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1)
       const user = { userId: 'rate-exceed-user-1' }
 
-      const req1 = createMockRequest({ ip: '10.0.5.2', user, path: '/test1' })
+      const req1 = createMockRequest({ ip: '10.0.5.2', user, path: '/api/test1' })
       const res1 = createMockResponse()
       const next1 = createMockNext()
 
       next1.callsFake(() => {
-        const req2 = createMockRequest({ ip: '10.0.5.2', user, path: '/test2' })
+        const req2 = createMockRequest({ ip: '10.0.5.2', user, path: '/api/test2' })
         const res2 = createMockResponse()
         const next2 = createMockNext()
 
@@ -570,14 +572,14 @@ describe('Rate Limit Middleware', () => {
       const app = express()
       app.set('trust proxy', trustProxy)
       app.use(createGlobalRateLimiter(loggerStub as unknown as Logger, 1))
-      app.get('/test', (_req, res) => { res.status(200).end() })
+      app.get('/api/test', (_req, res) => { res.status(200).end() })
       const server = app.listen(0)
       await new Promise((resolve) => server.once('listening', resolve))
       const { port } = server.address() as AddressInfo
       try {
         const statuses: number[] = []
         for (const h of headers) {
-          const response = await fetch(`http://127.0.0.1:${port}/test`, { headers: h })
+          const response = await fetch(`http://127.0.0.1:${port}/api/test`, { headers: h })
           statuses.push(response.status)
         }
         return statuses
@@ -1114,6 +1116,26 @@ describe('Rate Limit Middleware', () => {
       expect(seen[LIMIT]).to.equal(429)
     })
 
+    it('skips a verified service call on a service namespace only, not on a public route whose id reads internal', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1, SCOPED_SECRET)
+      const token = serviceToken([TokenScopes.FETCH_CONFIG])
+      const call = (path: string, ip: string) =>
+        lookup(undefined, { path, ip, socket: { remoteAddress: ip }, headers: { authorization: `Bearer ${token}` } })
+
+      const internal = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users/internal/admin-users', '10.9.2.1')))
+      const publicRoute = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills/internal', '10.9.2.2')))
+      // Express routes /users//internal/... to the users router's /internal route: runs of slashes and case are one.
+      const doubled = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users//internal/admin-users', '10.9.2.3')))
+      const mixed = await statuses(limiter, [1, 2, 3].map(() => call('/API/v1//Users///INTERNAL/admin-users', '10.9.2.4')))
+      const publicDoubled = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills//internal', '10.9.2.5')))
+
+      expect(internal).to.deep.equal([200, 200, 200])
+      expect(publicRoute).to.deep.equal([200, 429])
+      expect(doubled).to.deep.equal([200, 200, 200])
+      expect(mixed).to.deep.equal([200, 200, 200])
+      expect(publicDoubled).to.deep.equal([200, 429])
+    })
+
     it('counts a lookup whose service token is forged, mis-scoped, expired or aimed elsewhere', async () => {
       const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1, SCOPED_SECRET)
       const expired = jwt.sign(
@@ -1140,6 +1162,62 @@ describe('Rate Limit Middleware', () => {
       const token = serviceToken()
 
       expect(await statuses(limiter, [lookup(token), lookup(token)])).to.deep.equal([200, 429])
+    })
+  })
+
+  describe('before anyone is signed in (the limiters mounted ahead of authentication)', () => {
+    const SESSION_SECRET = 'session-secret'
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    })
+    const bearer = (userId: string, key = SESSION_SECRET, options: jwt.SignOptions = {}) => ({
+      authorization: `Bearer ${jwt.sign({ userId, orgId: 'o1' }, key, { expiresIn: '1h', ...options })}`,
+    })
+    const get = (limiter: any, headers: Record<string, string>, path = '/api/v1/knowledgeBase') =>
+      attempt(limiter, { method: 'GET', path, headers, ip: '10.9.9.9', socket: { remoteAddress: '10.9.9.9' } })
+
+    beforeEach(() => useCallerKeys([SESSION_SECRET, publicKey, undefined]))
+    afterEach(() => useCallerKeys([]))
+
+    it('counts each signed-in person apart at one address, whichever of their tokens they use', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 2)
+      expect(await get(limiter, bearer('ada'))).to.equal(200)
+      expect(await get(limiter, bearer('ada', privateKey, { algorithm: 'RS256' }))).to.equal(200)
+      expect(await get(limiter, bearer('ada'))).to.equal(429)
+      expect(await get(limiter, bearer('bob'))).to.equal(200)
+    })
+
+    it('counts a token that does not verify by address, whoever it names', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 2)
+      expect(await get(limiter, bearer('ada', 'another-secret'))).to.equal(200)
+      expect(await get(limiter, bearer('bob', SESSION_SECRET, { expiresIn: -60 }))).to.equal(200)
+      expect(await get(limiter, bearer('eve', 'another-secret'))).to.equal(429)
+      expect(await get(limiter, {})).to.equal(429)
+      expect(await get(limiter, bearer('ada'))).to.equal(200)
+    })
+
+    it('leaves the pages of the web app and their files alone, and counts everything that answers data', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1)
+      for (const path of ['/chat/', '/workspace/services', '/_next/static/chunks/a.js', '/', '/mcp-servers']) {
+        expect(await get(limiter, {}, path), path).to.equal(200)
+        expect(await get(limiter, {}, path), path).to.equal(200)
+      }
+      expect(await get(limiter, {}, '/API/v1/health')).to.equal(200)
+      for (const path of ['/api/v1/health', '/v1/models', '/.well-known/jwks.json', '/auth.md', '/mcp-servers/oauth/client-metadata.json']) {
+        expect(await get(limiter, {}, path), path).to.equal(429)
+      }
+      expect(await attempt(limiter, { path: '/chat/', ip: '10.9.9.9' })).to.equal(429)
+    })
+
+    it('does not lock out a person whose address sent a flood of bad tokens (countVerifiedCaller)', async () => {
+      const limiter = createKeyedRateLimiter(loggerStub as unknown as Logger, {
+        prefix: 'bad-tokens', maxRequestsPerMinute: 1, message: 'slow down', countVerifiedCaller: true,
+      })
+      expect(await get(limiter, bearer('ada', 'another-secret'))).to.equal(200)
+      expect(await get(limiter, bearer('ada', 'another-secret'))).to.equal(429)
+      expect(await get(limiter, bearer('ada'))).to.equal(200)
     })
   })
 

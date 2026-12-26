@@ -31,6 +31,7 @@ from app.models.entities import (
     RecordGroupType,
     RecordType,
 )
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.lookups import LINKING_PROFILE, LookupsMixin
 from tests.support import plan_gate
 
@@ -94,6 +95,25 @@ async def g(pg_db) -> AsyncIterator[G]:
     org = new_org()
     graph = OrgBound(StandInProvider(logging.getLogger("lookups"), pg_db), org)
     yield G(graph, "postgres", org, f"conn-{uuid.uuid4().hex[:8]}")
+
+
+async def test_a_listing_of_one_group_keeps_the_rules_and_pages_in_id_order(g: G) -> None:
+    grp, other = await g.group("space"), await g.group("other")
+    rs = [await g.rec(f"r{i}", group=grp, indexing_status="COMPLETED" if i % 2 else "QUEUED") for i in range(7)]
+    await g.rec("elsewhere", group=other)
+    placeholder = await g.rec("ph", group=grp, is_placeholder=True)
+    await g.graph.update_node(rs[0].id, RECORDS, {"isDeleted": True})
+    live = sorted(r.id for r in [*rs[1:], placeholder])
+
+    assert [r.id for r in await g.graph.get_records_by_status(g.org, g.conn, None, record_group_id=grp.id)] == live
+    assert [r.id for r in await g.graph.get_records_by_status(g.org, g.conn, ["COMPLETED"], record_group_id=grp.id, is_placeholder=False)] == sorted(
+        r.id for r in rs[1:] if r.indexing_status == "COMPLETED")
+    assert await g.graph.get_records_by_status(g.org, "another-connector", None, record_group_id=grp.id) == []
+    seen, after = [], None
+    while page := await g.graph.get_records_by_status(g.org, g.conn, None, record_group_id=grp.id, limit=3, after_key=after):
+        seen += [r.id for r in page]
+        after = page[-1].id
+    assert seen == live
 
 
 async def test_lookups_by_id_status_type_and_key(g: G) -> None:
@@ -267,6 +287,14 @@ async def test_link_record_to_group_moves_a_record_between_groups(g: G) -> None:
     assert [e["_to"] for e in got] == [f"recordGroups/{two.id}"]
     assert len(await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value)) == 1
     assert await g.graph.link_record_to_group(r.id, two.id, inherit=False, browse_root=False) == 1
+    assert await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value) == []
+    assert await g.graph.get_edges_to_node(f"records/{r.id}", CollectionNames.NODE_RELATIONS.value) == []
+    # no group left: the one statement links, roots, and with inherit None leaves the inherit edge as it is
+    assert await g.graph.link_record_to_group(r.id, two.id, inherit=True, browse_root=True) == 0
+    assert len(await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value)) == 1
+    assert [e["_from"] for e in await g.graph.get_edges_to_node(f"records/{r.id}", CollectionNames.NODE_RELATIONS.value)] == [f"recordGroups/{two.id}"]
+    assert await g.graph.link_record_to_group(r.id, two.id, inherit=None) == 0
+    assert len(await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value)) == 1
 
 
 # ---- delete ------------------------------------------------------------------------------------------------------
@@ -420,7 +448,7 @@ NO_ORG_CALLS = {
     "get_issue_sites": ("o", ["JIRA"]), "find_duplicate_records": ("k", "m", "o"), "get_records_pending_duplicate_reconcile": (1, 1),
     "find_file_by_name_in_parent": (), "find_slack_burst_record_by_ts": ("c", "ch", "1"), "get_slack_message_records_in_span": ("c", "ch", 0, 1), "get_related_node_field": ("records/a", "nodeRelations", "records", "f"),
     "get_edges_from_node_with_target_name": ("records/a", "nodeRelations"), "get_child_record_ids_by_relation_type": ("a", "RELATED"),
-    "get_parent_record_ids_by_relation_type": ("a", "RELATED"), "get_address_links_batch": (["a"], "o"), "get_linked_records": ("a", "o", "u", ["RELATED"]),
+    "get_parent_record_ids_by_relation_type": ("a", "RELATED"), "get_address_links_batch": (["a"], "o"), "get_node_relations_batch": (["a"], ["RELATED"]), "get_linked_records": ("a", "o", "u", ["RELATED"]),
     "get_record_parent_adjacency": (["a"], "o"), "get_records_by_parent_record": ("a", "c", "o", 0), "get_records_by_record_group": ("g", "c", "o", 0),
     "link_record_to_group": ("a", "g"), "batch_upsert_people": ([],), "update_node_if_match": ("a", "records", {}, "f", 1),
     "remove_nodes_by_field": ("records", "f"), "get_file_record_by_id": ("a",), "get_record_owner_source_user_email": ("a",),
@@ -435,7 +463,7 @@ NO_ORG_CALLS = {
 }
 NO_ORG_KW = {"find_file_by_name_in_parent": {"kb_id": "kb", "file_name": "f", "mime_type": "m"}, "link_record_to_group": {"inherit": True},
              "remove_nodes_by_field": {"field_value": 1}}
-LOOKUP_METHODS = {n for n, f in vars(LookupsMixin).items() if not n.startswith("__") and callable(f)} - {"_lrows", "_at_addresses", "_keyed_rows", "_permitted", "_records_page", "_page_ids", "_key_by_external"}
+LOOKUP_METHODS = {n for n, f in vars(LookupsMixin).items() if not n.startswith("__") and callable(f)} - {"_lrows", "_at_addresses", "_keyed_rows", "_permitted", "_records_page", "_page_ids", "_key_by_external", "_records_of_group"}
 
 
 def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:
@@ -458,6 +486,39 @@ async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_
 def raw(org: str, rid: str, **kw: object) -> dict:
     return {"_key": rid, "orgId": org, "recordName": rid.upper(), "externalRecordId": f"x-{rid}", "connectorId": "c1", "recordType": "FILE", "version": 1,
             "origin": "CONNECTOR", "connectorName": "GITHUB", "mimeType": "text/plain", "createdAtTimestamp": 1, "updatedAtTimestamp": 1, **kw}
+
+
+async def test_relations_of_many_records_are_read_in_one_statement_and_match_the_single_reads(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    await p.batch_upsert_nodes([raw(p.org, r) for r in "abcd"], "records")
+    edge = {"from_collection": "records", "to_collection": "records"}
+    await p.batch_create_edges([
+        {**edge, "from_id": "a", "to_id": "b", "relationshipType": "PARENT_CHILD"},
+        {**edge, "from_id": "a", "to_id": "c", "relationshipType": "FOREIGN_KEY", "parentTableName": "T", "childTableName": "U", "sourceColumn": "x",
+         "targetColumn": "y", "confidenceScore": "High"},
+        {**edge, "from_id": "d", "to_id": "a", "relationshipType": "ATTACHMENT"}], "nodeRelations")
+    ids, types = ["a", "b", "c", "missing"], ["PARENT_CHILD", "FOREIGN_KEY", "ATTACHMENT"]
+    single = await IGraphDBProvider.get_node_relations_batch(p, ids, types)  # the per-record default
+
+    reads = []
+    inner = StandInProvider._lrows
+
+    async def counted(self: object, sql: str, *args: object, **kw: object) -> list:
+        reads.append(sql)
+        return await inner(self, sql, *args, **kw)
+    monkeypatch.setattr(StandInProvider, "_lrows", counted)
+    got = await p.get_node_relations_batch(ids, types)
+    assert len(reads) == 1
+
+    def key(edges: list[dict]) -> list[tuple]:
+        return sorted((e["record_id"], e["relationType"], e.get("parentTable"), e.get("childTable"), e["sourceColumn"], e["targetColumn"]) for e in edges)
+    assert {r: {k: key(v) for k, v in d.items()} for r, d in got.items()} == {r: {k: key(v) for k, v in d.items()} for r, d in single.items()}
+    assert {e["record_id"] for e in got["a"]["parents"]} == {"b", "c"} and [e["record_id"] for e in got["a"]["children"]] == ["d"]
+    assert next(e for e in got["a"]["parents"] if e["record_id"] == "c")["confidenceScore"] == "High"
+    assert len((await p.get_node_relations_batch(["a"], types, limit_per_direction=1))["a"]["parents"]) == 1
+    assert await p.get_node_relations_batch(["a"], []) == {"a": {"parents": [], "children": []}}
+    other = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    assert await other.get_node_relations_batch(["a"], types) == {"a": {"parents": [], "children": []}}   # another organisation's edges are not read
 
 
 async def test_cross_references_are_found_both_ways_and_only_between_live_records_of_the_org(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:

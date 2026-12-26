@@ -24,6 +24,7 @@ from msgraph.generated.users.item.planner.planner_request_builder import (  # ty
 )
 
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.utils.error_class import error_text
 
 
 # Planner-specific response wrapper
@@ -134,7 +135,7 @@ class PlannerDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling Planner response: {e}")
+            logger.error(f"Error handling Planner response: {error_text(e)}")
             return PlannerResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'PlannerDataSource':

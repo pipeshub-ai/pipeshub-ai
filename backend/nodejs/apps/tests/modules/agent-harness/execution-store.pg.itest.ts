@@ -66,9 +66,28 @@ import {
 import { describeJournalTailContract } from './support/journal-tail-contract';
 import { describeControlPlaneLivenessContract } from './support/control-plane-liveness-contract';
 import { describeWorkerFeatureSightingsContract } from './support/worker-feature-sightings-contract';
-import { describeCollaboratorTurnsContract } from './support/collaborator-turns-contract';
+import {
+  CollaboratorBackend,
+  describeCollaboratorTurnsContract,
+} from './support/collaborator-turns-contract';
+import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
+
+/** Each memory store method takes the org as its first argument. */
+const MEMORY_ORG_ARGS = {
+  get: 0,
+  byIds: 0,
+  list: 0,
+  update: 0,
+  delete: 0,
+  eraseSession: 0,
+  eraseUser: 0,
+  eraseOrg: 0,
+  eraseAgent: 0,
+};
 import { PgHarnessSessionRoles } from '../../../src/libs/repositories/agent-harness/session-roles/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE, shareRowPut } from '../../support/edition-stores';
 import { describePendingReapsContract } from './support/pending-reaps-contract';
 import { position, turnStarted, workerEvent } from './support/journal-fixtures';
 import { PgJournalTail } from '../../../src/libs/repositories/agent-harness/journal-tail/pg';
@@ -296,7 +315,7 @@ for (const bin of pgBins()) {
 
       describeChildRunContract('postgres', (clock) => pgBackend(clock));
 
-      describeCollaboratorTurnsContract('postgres', (clock) => {
+      const pgCollaborators = (clock: StoreClock): CollaboratorBackend => {
         const base = pgBackend(clock);
         return {
           ...base,
@@ -306,13 +325,7 @@ for (const bin of pgBins()) {
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {
-              await c.query(
-                `INSERT INTO conversation.chat_session_members (org_id, session_id, user_id, access_level, pos, entry_id)
-                SELECT $1::text, $2::conversation.oid24, $3::conversation.oid24, $4::text, count(*)::int,
-                       $5::conversation.oid24
-                  FROM conversation.chat_session_members WHERE org_id = $1::text AND session_id = $2::conversation.oid24`,
-                [orgId, sessionId, userId, accessLevel, newObjectId()],
-              );
+              await c.query(...shareRowPut(orgId, sessionId, userId, accessLevel));
               await c.query(
                 `UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2`,
                 [orgId, sessionId],
@@ -322,8 +335,17 @@ for (const bin of pgBins()) {
           unshare: async (orgId, sessionId, userId) => {
             await stack.admin((c) =>
               c.query(
-                `DELETE FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
+                `DELETE FROM ${SHARE_ROW_TABLE} WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
                 [orgId, sessionId, userId],
+              ),
+            );
+          },
+          openToProject: async (orgId, sessionId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE conversation.chat_sessions SET project_id = $3::conversation.oid24, project_visibility = 'project'
+                  WHERE org_id = $1 AND id = $2`,
+                [orgId, sessionId, newObjectId()],
               ),
             );
           },
@@ -340,7 +362,12 @@ for (const bin of pgBins()) {
               ...(row.sender_id !== null ? { senderId: row.sender_id } : {}),
             })),
         };
-      });
+      };
+      describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
+      describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
+        scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),
+      );
 
       describe('PostgreSQL execution invariants', () => {
         let h: ContractHarness;

@@ -27,6 +27,7 @@ from harness_core.kernel.core.streaming import (
     TextDeltaEvent,
 )
 from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
+from harness_core.models.call_options import call_cache_salt
 from harness_core.models.output_bound import thinking_within, within
 from harness_core.models.provider_state import (
     ANTHROPIC_MESSAGES,
@@ -104,10 +105,12 @@ class AnthropicTransport(LLMTransport):
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
         effort: str | None = None,
+        cache_salt: str = "",
     ) -> None:
         """``client``: an SDK client already built for another host of the Messages API
         (``AsyncAnthropicBedrock``, ``AsyncAnthropicVertex``; see ``anthropic_cloud``),
-        used instead of one built from ``api_key``."""
+        used instead of one built from ``api_key``. ``cache_salt``: the line the system
+        prompt starts with, keyed to whose cache this is (see ``OpenAICachePlan.salt``)."""
         super().__init__()
         try:
             import anthropic as _anthropic
@@ -140,6 +143,7 @@ class AnthropicTransport(LLMTransport):
         # request's last block; None sends no cache markers at all.
         self._breakpoint = anthropic_breakpoint(cache_ttl) if cache_ttl else None
         self._on_cache_rejected = on_cache_rejected
+        self._cache_salt = cache_salt
         # The client can be pointed elsewhere (ANTHROPIC_BASE_URL); only
         # Anthropic's own API is known to take the top-level marker. An injected client with no
         # base URL (a test double) gets the per-message marker, which every host takes.
@@ -173,6 +177,7 @@ class AnthropicTransport(LLMTransport):
         cls, llm: Any, model_name: str = "", model_key: str | None = None, cache_ttl: str | None = "5m",
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
+        cache_salt: str = "",
     ) -> "AnthropicTransport":
         """Build from an already-configured `ChatAnthropic`.
 
@@ -232,6 +237,7 @@ class AnthropicTransport(LLMTransport):
             cache_ttl=cache_ttl,
             on_cache_rejected=on_cache_rejected,
             http_client=http_client,
+            cache_salt=cache_salt,
         )
 
     @staticmethod
@@ -421,11 +427,14 @@ class AnthropicTransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         output_tokens = _int_field(usage, "output_tokens")
         cache_read = _int_field(usage, "cache_read_input_tokens")
         cache_write = _int_field(usage, "cache_creation_input_tokens")
+        cache_write_1h = _int_field(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens")
+        # An Anthropic-compatible server that omits both fields says nothing about its cache.
+        reported = any(isinstance(getattr(usage, name, None), int) for name in ("cache_read_input_tokens", "cache_creation_input_tokens"))
         # Anthropic's input_tokens counts only what came after the last cache
         # breakpoint; TokenUsage.input_tokens includes cached tokens.
         input_tokens = _int_field(usage, "input_tokens") + cache_read + cache_write
@@ -441,6 +450,8 @@ class AnthropicTransport(LLMTransport):
             output_tokens=output_tokens,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            cache_write_1h_tokens=min(cache_write_1h, cache_write),
+            cache_reported=reported,
         )
 
     def _check_output(
@@ -572,8 +583,15 @@ class AnthropicTransport(LLMTransport):
 
         Returns ``None`` when there is no system content at all. With
         ``_message_cache`` and ``_apply_tool_cache`` a request carries three of
-        Anthropic's four breakpoints.
+        Anthropic's four breakpoints. The cache salt opens the first block, so
+        every marked prefix past the tools starts with it.
         """
+        salt = call_cache_salt(self._cache_salt)
+        if salt:
+            if system_blocks:
+                system_blocks = [salt + system_blocks[0], *system_blocks[1:]]
+            else:
+                system = salt + (system or "")
         if system_blocks:
             blocks: list[dict] = []
             for i, text in enumerate(system_blocks):

@@ -10,6 +10,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class AirtableResponse(BaseModel):
@@ -340,7 +341,7 @@ class AirtableClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Airtable client from services: {str(e)}")
+            logger.error(f"Failed to build Airtable client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -352,5 +353,5 @@ class AirtableClient(IClient):
                 raise ValueError(f"Failed to get Airtable connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Airtable connector config: {e}")
+            logger.error(f"Failed to get Airtable connector config: {error_text(e)}")
             raise

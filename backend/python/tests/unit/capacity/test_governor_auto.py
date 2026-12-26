@@ -453,3 +453,44 @@ def test_the_recovery_after_a_sandbox_yield_stays_local_until_it_reaches_the_sha
     # Once the local ramp reaches the shared limit, the shared limit applies again.
     assert _step(link, own(8, yield_released_at=90.0), ceilings).get(Pool.HEAVY_PARSE) == 8
     assert _step(link, own(3, yield_released_at=90.0), ceilings).get(Pool.HEAVY_PARSE) == 8
+
+
+# ---- a start at the soft memory line under the auto profile -----------------------------------------
+
+
+def test_linear_start_round_trips_and_a_ledger_without_it_still_reads() -> None:
+    limits = Limits(values=dict.fromkeys(Pool, 2))
+    state = ControllerState(pools={p: PoolState(in_slow_start=False, linear_start=(p is Pool.INDEX_HEAVY)) for p in Pool})
+    back = cl.decode_state(json.loads(json.dumps(cl.encode_state(limits, state))))
+    assert back is not None and back[1].get(Pool.INDEX_HEAVY).linear_start and not back[1].get(Pool.INDEX_LIGHT).linear_start
+    legacy = cl.encode_state(limits, state)
+    legacy["p"] = {name: values[:-1] for name, values in legacy["p"].items()}  # a ledger an older image wrote
+    old = cl.decode_state(legacy)
+    assert old is not None and not old[1].get(Pool.INDEX_HEAVY).linear_start
+    legacy["p"][Pool.INDEX_HEAVY.value] = legacy["p"][Pool.INDEX_HEAVY.value][:-2]
+    assert cl.decode_state(legacy) is None
+
+
+@pytest.mark.asyncio
+async def test_the_shared_ramp_of_a_hot_start_begins_narrow_and_linear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PIPESHUB_CAPACITY_PROFILE", "auto")
+    monkeypatch.setenv("PIPESHUB_CAPACITY_DIR", str(tmp_path / "cap"))
+    monkeypatch.setenv("PIPESHUB_CPU_BUDGET", "8")
+    monkeypatch.setenv("PIPESHUB_MEMORY_BUDGET", str(int(6.5 * 2**30)))
+    monkeypatch.setenv("PIPESHUB_SERVICE", "indexing")
+    g = ResourceGovernor(logger=logging.getLogger("t"), probe=Probe(snap(8.0, mem_gb=6.5, ws_gb=5.2)), worker_count=1, sample_interval=1.0)
+    assert g._container is not None
+    await g._sample_once()
+    persisted = cl.decode_state(runtime.member_budget().controller()["state"])
+    assert persisted is not None
+    assert persisted[0].get(Pool.INDEX_HEAVY) == 2  # not the warm half-ceiling
+    assert persisted[1].get(Pool.INDEX_HEAVY).linear_start and not persisted[1].get(Pool.INDEX_HEAVY).in_slow_start
+    assert g._registry.snapshot().get(Pool.INDEX_HEAVY) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_shared_ramp_of_a_cool_start_is_the_warm_start_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    g = _governor(tmp_path, monkeypatch, auto=True)
+    await g._sample_once()
+    persisted = cl.decode_state(runtime.member_budget().controller()["state"])
+    assert persisted is not None and not persisted[1].get(Pool.INDEX_HEAVY).linear_start

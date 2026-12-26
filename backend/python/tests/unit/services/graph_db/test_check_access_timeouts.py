@@ -69,12 +69,15 @@ class TestNeo4j:
         provider.client = MagicMock()
         provider.client.execute_query = AsyncMock(side_effect=[
             [{"grantees": ["user-key"], "gatedApps": ["app"], "grantSets": []}],
+            [],  # the rows' statement is planned (EXPLAIN), then read
             [{"items": []}],
         ])
 
         await provider._kh_v3_accessible_rows("user-key", ORG, ["n1"], [], access=None, transaction=None, timeout=2.0)
 
-        assert [call.kwargs.get("timeout") for call in provider.client.execute_query.await_args_list] == [2.0, 2.0]
+        calls = provider.client.execute_query.await_args_list
+        assert ["EXPLAIN " in call.args[0] for call in calls] == [False, True, False]
+        assert all(0 < call.kwargs["timeout"] <= 2.0 for call in calls)  # a read has what its planning left of the limit
 
 
 def _arango() -> tuple[ArangoHTTPProvider, list[dict[str, Any]]]:

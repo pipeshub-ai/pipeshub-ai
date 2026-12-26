@@ -96,7 +96,7 @@ import { runTranscript } from '../projection/transcript';
 import {
   joinLabels,
   MAX_LABEL_CHILD_DEPTH,
-  ownWorkLabel,
+  runLabel,
   spawnedChildren,
   TurnLabel,
 } from '../domain/turn-labels';
@@ -157,7 +157,10 @@ import {
   NO_COMPATIBLE_WORKER,
   missingFor,
   requirementsOf,
+  RESOLVED_NOTES_FEATURE,
   RunRequirements,
+  sightedFeatures,
+  WITHOUT_RESOLVED_NOTES_SIGHTING,
   WORKER_INCOMPATIBLE,
   workerIncompatible,
   type WorkerFeature,
@@ -657,9 +660,25 @@ export class ExecutionService {
    * unpinned, so a re-claim or retry reads the pin and never resolves again
    * (P-1). The pin is returned as stored, once this build has read it.
    */
+  /**
+   * Whether a claim may name `resolved_notes` (MEM-V2 V1.5): a live worker advertises it and no live worker was seen
+   * without it. A worker that cannot fold `context.noted` would strand every run of a session holding one, so while
+   * the fleet is mixed (or nothing is known) runs take the tail path, which journals nothing. The older-worker
+   * sighting is read from the store on every claim: a cached absence, or a failed read, must not name the feature.
+   */
+  async resolvedNotesSafe(): Promise<boolean> {
+    const availability = this.workerFeatures;
+    if (availability === null) return false;
+    if ((await availability.seenNow(WITHOUT_RESOLVED_NOTES_SIGHTING)) !== false)
+      return false;
+    return availability.live(RESOLVED_NOTES_FEATURE);
+  }
+
   async claim(command: ClaimRun): Promise<ClaimedRun> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(command.worker.features);
+      await this.workerFeatures?.observe(
+        sightedFeatures(command.worker.features),
+      );
     }
     try {
       return await this.claimRun(command);
@@ -913,7 +932,9 @@ export class ExecutionService {
    */
   async claimNext(command: ClaimNextRun): Promise<ClaimedRun | null> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(command.worker.features);
+      await this.workerFeatures?.observe(
+        sightedFeatures(command.worker.features),
+      );
     }
     const order: ClaimOrder =
       command.aboveClass !== undefined
@@ -1172,7 +1193,9 @@ export class ExecutionService {
       }),
     );
     // A busy worker polls for no claim: its renewals show what it runs.
-    await this.workerFeatures?.observe(run.attemptFeatures ?? []);
+    await this.workerFeatures?.observe(
+      sightedFeatures(run.attemptFeatures ?? []),
+    );
     return run;
   }
 
@@ -1639,15 +1662,35 @@ export class ExecutionService {
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
-    if (transcript.kind !== 'answer') return { ...transcript, label };
-    // What the run's tools read, cited or not, goes on its answer as a classic turn's does.
+    const keepsText =
+      transcript.kind === 'answer' ||
+      transcript.parts?.some((part) => part['type'] === 'text') === true;
+    if (!keepsText) return { ...transcript, label };
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on a failure that keeps
+    // the answers it came after.
     const read = await this.sourcesRead(run, events);
+    if (read === undefined) return { ...transcript, label };
+    // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
+    const storable = (part: Record<string, unknown>): boolean =>
+      read.complete || part['keptAnswer'] !== true;
+    if (transcript.kind !== 'answer')
+      return {
+        ...transcript,
+        ...(transcript.parts !== undefined
+          ? { parts: transcript.parts.filter(storable) }
+          : {}),
+        sourcesRead: read,
+        label,
+      };
+    // A question asked before the run has no parts.
+    const { parts } = transcript.completion;
     return {
       ...transcript,
-      completion:
-        read === undefined
-          ? transcript.completion
-          : { ...transcript.completion, sourcesRead: read },
+      completion: {
+        ...transcript.completion,
+        ...(Array.isArray(parts) ? { parts: parts.filter(storable) } : {}),
+        sourcesRead: read,
+      },
       label,
     };
   }
@@ -1718,7 +1761,7 @@ export class ExecutionService {
   ): Promise<TurnLabel> {
     try {
       return joinLabels([
-        ownWorkLabel(events, run.runId),
+        runLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
         ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
@@ -1750,7 +1793,7 @@ export class ExecutionService {
       const own = await this.runEvents(orgId, child);
       labels.push(
         joinLabels([
-          ownWorkLabel(own, child),
+          runLabel(own, child),
           ...(await this.childLabels(orgId, own, child, depth + 1)),
         ]),
       );

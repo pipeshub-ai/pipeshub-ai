@@ -302,3 +302,67 @@ async def test_the_smallest_record_is_the_smallest_by_code_point_whatever_the_st
 
     assert got == {"vr-mixed": sid("Zeta"), "vr-mixed-2": sid("Beta-1")}, got
     assert checked.records_by_vrid == got
+
+
+# ---- an app left out of the search never names the record, a Collection included ----
+
+KB_OFF = "kb-off"
+
+
+def _excluded_collection_world() -> tuple[list[dict], list[dict]]:
+    """The reader holds a Collection that is left out of the search, with the smallest copy "a" of vr-shared and the only copy of vr-off,
+    and a connector, kept in, with the copy "z" of vr-shared."""
+    item = {"origin": "UPLOAD", "indexingStatus": "COMPLETED", "sourceCreatedAtTimestamp": TS, "sourceLastModifiedTimestamp": TS}
+    nodes = [
+        _node("User", "e", email="e@example.com", fullName="E", userId="e-uid"),
+        app(KB_OFF, "Collection off", connector=KB, app_group="Local Storage", scope="personal", hideConnector=True),
+        app(CONNECTOR, "Drive", connector=DRIVE, app_group="G"),
+        rec("a", "x", connector_id=KB_OFF, virtualRecordId="vr-shared", **item),
+        rec("b", "y", connector_id=KB_OFF, virtualRecordId="vr-off", **item),
+        rec("z", "x", connector_id=CONNECTOR, virtualRecordId="vr-shared", indexingStatus="COMPLETED",
+            sourceCreatedAtTimestamp=TS, sourceLastModifiedTimestamp=TS),
+    ]
+    edges = [perm("e", KB_OFF, role="WRITER"), bt("a", KB_OFF, "KB"), bt("b", KB_OFF, "KB"),
+             user_app("e", CONNECTOR), perm("e", "z")]
+    return nodes, edges
+
+
+async def test_an_excluded_collection_never_names_the_record(collections_graph: IGraphDBProvider) -> None:
+    """With the Collection excluded, vr-shared names the connector's "z" (not the smaller "a"), and vr-off is not mapped: unscoped,
+    scoped by either key, and as a timeline read. Without the exclusion the Collection's copies come back, so the world is reachable."""
+    run = uuid.uuid4().hex[:8]
+
+    def sid(i: str) -> str:
+        return f"{i}-{run}"
+
+    org = f"{ORG}-{run}"
+    nodes, edges = _excluded_collection_world()
+    await _load(collections_graph, nodes, edges, sid, org)
+    off = frozenset({sid(KB_OFF)})
+    tr = {"source_created_after_ms": TS - 1, "source_created_before_ms": TS + 1}
+
+    async def read(filters: dict | None, exclude: frozenset[str], dated: bool) -> dict[str, str]:
+        if not dated:
+            return await collections_graph.get_accessible_virtual_record_ids(sid("e-uid"), org, filters, exclude_app_ids=exclude)
+        with shared_dated_scope(tr):
+            return await collections_graph.get_accessible_virtual_record_ids(
+                sid("e-uid"), org, filters, time_range=tr, exclude_app_ids=exclude,
+            )
+
+    assert await read(None, frozenset(), False) == {"vr-shared": sid("a"), "vr-off": sid("b")}
+    problems: list[str] = []
+    for dated in (False, True):
+        for filters, want in (
+            (None, {"vr-shared": sid("z")}),
+            ({"apps": [sid(KB_OFF), sid(CONNECTOR)]}, {"vr-shared": sid("z")}),
+            ({"kb": [sid(KB_OFF)]}, {}),
+        ):
+            got = await read(filters, off, dated)
+            if got != want:
+                problems.append(f"filters={filters} dated={dated}: got {got} want {want}")
+    assert not problems, problems
+    # Every copy, and the row-limited walk the record filter reads, leave it out too (its rows never count toward the limit).
+    assert await collections_graph.get_accessible_virtual_record_copies(sid("e-uid"), org, exclude_app_ids=off) == {"vr-shared": (sid("z"),)}
+    assert await collections_graph.record_filter_readable(
+        sid("e-uid"), org, connector_ids=[sid(KB_OFF), sid(CONNECTOR)], filters=None, time_range=None, exclude_app_ids=off, ceiling=1,
+    ) == (["vr-shared"], True)

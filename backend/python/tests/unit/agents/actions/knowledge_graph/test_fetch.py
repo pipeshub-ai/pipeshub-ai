@@ -87,7 +87,7 @@ class TestThePeopleScopeReachesTheFetchTool:
         gate = AsyncMock(return_value={"rec-1"})
 
         with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=fake_tool) as build, \
-             patch("app.agents.actions.knowledge_graph.ops.fetch.ids_by_turn_people", gate), \
+             patch("app.agents.actions.knowledge_graph.ops.fetch.ids_by_turn_filters", gate), \
              patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None):
             await execute_fetch_record(
                 context=ctx, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=["rec-1"],

@@ -17,6 +17,7 @@ from app.agent_loop_lib.modules.providers.skills.text_scoring import (
     skill_haystack,
     tokenize,
 )
+from app.utils.error_class import error_text
 
 """Filesystem `SkillIndex` — a JSON cache (`_meta/index.json`, primary root
 only) of every skill's metadata, avoiding a re-parse of every SKILL.md on
@@ -52,7 +53,7 @@ class FilesystemSkillIndex(SkillIndex):
                 raw = json.load(f)
             self._entries = {name: SkillMetadata(**data) for name, data in raw.items()}
         except (json.JSONDecodeError, OSError, TypeError, ValueError) as e:
-            logger.warning("Discarding unreadable skill index at %s: %s", self._index_path, e)
+            logger.warning("Discarding unreadable skill index at %s: %s", self._index_path, error_text(e))
             self._entries = {}
 
     def _save_cache(self) -> None:

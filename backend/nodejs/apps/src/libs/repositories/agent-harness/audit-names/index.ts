@@ -1,4 +1,7 @@
-import type { ChatTitleReader } from '../../../../modules/agent-harness/ports/chat-titles';
+import type {
+  ChatTitleReader,
+  ChatTitleView,
+} from '../../../../modules/agent-harness/ports/chat-titles';
 import type { OrgMemberProfiles } from '../../../../modules/agent-harness/ports/org-members';
 import { pickHarnessStore } from '../stores';
 import { HarnessChatTitles, HarnessMemberProfiles } from './mongo';
@@ -10,8 +13,8 @@ export const createMemberProfiles = (): OrgMemberProfiles =>
     postgres: () => new PgMemberProfiles(),
   });
 
-export const createChatTitles = (): ChatTitleReader =>
+export const createChatTitles = (view?: ChatTitleView): ChatTitleReader =>
   pickHarnessStore<ChatTitleReader>('agent-harness/audit-names', {
-    mongo: () => new HarnessChatTitles(),
-    postgres: () => new PgChatTitles(),
+    mongo: () => new HarnessChatTitles(view),
+    postgres: () => new PgChatTitles(view),
   });

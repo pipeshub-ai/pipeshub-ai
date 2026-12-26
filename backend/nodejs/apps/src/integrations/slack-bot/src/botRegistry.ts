@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { slackJwtGenerator } from '../../../libs/utils/createJwt';
 import { ConfigService } from '../../../modules/tokens_manager/services/cm.service';
 import axios from 'axios';
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import type { SlackCaller, SlackCallerQuery } from './caller-identity';
 import { withHome } from './identity/home';
@@ -116,7 +117,7 @@ async function fetchAvailableSlackBots(): Promise<SlackBotConfig[]> {
   headers.Authorization = `Bearer ${staticToken}`;
 
   const response = await axios.get(`${backendUrl}${SLACK_BOTS_API_URL}`, {
-    headers,
+    headers: injectRequestHeaders(headers),
     timeout: 5000,
   });
   
@@ -212,7 +213,7 @@ export async function askWhoIsSlackCaller(
     `${backendUrl}${SLACK_CALLER_API_URL}`,
     query,
     {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: injectRequestHeaders({ Authorization: `Bearer ${token}` }),
       timeout: 5000,
     },
   );

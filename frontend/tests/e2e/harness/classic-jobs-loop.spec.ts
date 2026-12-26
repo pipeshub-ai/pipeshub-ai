@@ -38,7 +38,7 @@ import {
   jobTimeline,
   jumpTo,
   needsYouBadge,
-  needsYouEntry,
+  tasksEntry,
   needsYouRows,
   panelBrief,
   panelStatus,
@@ -168,8 +168,9 @@ test('CJ-E2: a job that asks reads Needs you; the dot, the badge and the Needs y
   expect(await saas.effects(), 'nothing runs while the card waits').toEqual([]);
   await shoot(page, 'e2-needs-you-card-desktop-light');
 
-  // The sidebar entry opens the page on Needs you, because something waits (D6).
-  await needsYouEntry(page).click();
+  // The sidebar's Tasks entry opens the page on Needs you, because something waits (D6).
+  await expect(tasksEntry(page)).toHaveAttribute('href', /view=needs-you/, { timeout: 30_000 });
+  await tasksEntry(page).click();
   await expect(page).toHaveURL(/\/jobs\/?\?view=needs-you/);
   await expect(jobsTab(page, 'Needs you')).toHaveAttribute('aria-selected', 'true');
   const row = needsYouRows(page).and(page.locator(`[data-interaction-id="${ask}"]`));
@@ -194,7 +195,7 @@ test('CJ-E2: a job that asks reads Needs you; the dot, the badge and the Needs y
   await allowOnceButton(float, WRITE_TOOL).click();
   await expect.poll(async () => (await saas.effects()).map((e) => e.tool), { timeout: 60_000 }).toEqual([WRITE_TOOL]);
   await expect.poll(() => waitingCount(apiContext)).toBe(0);
-  await expect(needsYouEntry(page)).toBeVisible();
+  await expect(tasksEntry(page)).toBeVisible();
   await expect(card).toHaveAttribute('data-status', 'done', { timeout: 60_000 });
   await expect(page.getByText(scenario.answer, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
   await other.reload();
@@ -240,7 +241,7 @@ test('D10: the chat this tab is streaming shows Needs you on its row, over its s
 
 test('Needs you is live (§4.4): the badge counts a job\'s new ask without a reload, and drops it once allowed', async ({ page, apiContext }) => {
   await page.goto(`/chat/?agentId=${l.toolAgentKey}`);
-  await expect(needsYouEntry(page)).toBeVisible({ timeout: 30_000 });
+  await expect(tasksEntry(page)).toBeVisible({ timeout: 30_000 });
   await expect(needsYouBadge(page)).toHaveCount(0);
   const scenario = loopApproval(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);

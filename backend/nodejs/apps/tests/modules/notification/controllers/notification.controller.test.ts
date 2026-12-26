@@ -6,9 +6,11 @@ import {
   archiveNotification,
   deleteNotification,
   getNotificationStats,
+  INotificationContextResolver,
   listNotifications,
   markAllRead,
   markRead,
+  markUnread,
   unarchiveNotification,
 } from '../../../../src/modules/notification/controllers/notification.controller';
 import {
@@ -109,11 +111,11 @@ describe('notification.controller on the repository seam', () => {
 
   it('mark read, archive, unarchive and delete use their repository calls and answer 404 when nothing matches', async () => {
     const target = id();
-    await markRead(req({ params: { id: target } }), res, next);
+    await markRead()(req({ params: { id: target } }), res, next);
     expect(repo.setStatus.calledWith({ userId, orgId }, target, 'read')).to.equal(true);
-    await archiveNotification(req({ params: { id: target } }), res, next);
+    await archiveNotification()(req({ params: { id: target } }), res, next);
     expect(repo.setStatus.calledWith({ userId, orgId }, target, 'archived')).to.equal(true);
-    await unarchiveNotification(req({ params: { id: target } }), res, next);
+    await unarchiveNotification()(req({ params: { id: target } }), res, next);
     expect(repo.unarchive.calledWith({ userId, orgId }, target)).to.equal(true);
     await deleteNotification(req({ params: { id: target } }), res, next);
     expect(repo.softDelete.calledWith({ userId, orgId }, target)).to.equal(true);
@@ -121,8 +123,30 @@ describe('notification.controller on the repository seam', () => {
 
     repo.setStatus.resolves(null);
     res.status.resetHistory();
-    await markRead(req({ params: { id: target } }), res, next);
+    await markRead()(req({ params: { id: target } }), res, next);
     expect(res.status.calledWith(404)).to.equal(true);
+  });
+
+  it('every route that answers with rows sends them as the context resolver shows them to their reader', async () => {
+    const stored = row({ payload: { shown: 'yes', hidden: 'words' } });
+    repo.list.resolves([stored]);
+    repo.setStatus.resolves(stored);
+    repo.unarchive.resolves(stored);
+    const context: INotificationContextResolver = {
+      resolve: async () => new Map([[0, { by: 'Ada' }]]),
+      shown: async (_req, rows) => rows.map((r) => ({ ...r, payload: { shown: r.payload?.shown } })),
+    };
+    const target = req({ params: { id: stored._id } });
+
+    await listNotifications(context)(target, res, next);
+    expect(res.json.lastCall.args[0].notifications).to.deep.equal([{ ...stored, payload: { shown: 'yes' }, context: { by: 'Ada' } }]);
+    for (const change of [markRead, markUnread, archiveNotification, unarchiveNotification]) {
+      await change(context)(target, res, next);
+      expect(res.json.lastCall.args[0]).to.deep.equal({ notification: { ...stored, payload: { shown: 'yes' } } });
+      await change()(target, res, next);
+      expect(res.json.lastCall.args[0], 'no resolver: as stored').to.deep.equal({ notification: stored });
+    }
+    expect(next.called).to.equal(false);
   });
 
   it('a store failure goes to next()', async () => {

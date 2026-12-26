@@ -4,7 +4,6 @@ import { asMongoSession } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
-import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -42,7 +41,7 @@ import {
 } from '../../../../modules/agent-harness/domain/admission';
 import { MongoHeadRevisions } from '../../../../modules/control-plane';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { keepsTypedOnly } from '../../../../modules/agent-harness/domain/commands';
+import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -77,6 +76,7 @@ import type { TurnRole } from '../../../../modules/agent-harness/domain/session-
 import {
   MAX_OWN_RUNS,
   projectHistoryTurns,
+  writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
@@ -198,6 +198,12 @@ const HEADS = new MongoHeadRevisions();
  * ChatSession, user message, run, initial event, dispatch outbox row, and receipt
  * are committed in one transaction; application code sees only RunAdmissionStore.
  */
+/** The command a queued next turn keeps: no claim hold, which its own admission decides. */
+const withoutClaimHold = ({
+  claimHoldMs: _hold,
+  ...command
+}: AdmitRunCommand): AdmitRunCommand => command;
+
 export class MongoRunAdmissionStore
   implements RunAdmissionStore, NextRunQueue, NextRunEraser, CompactRequests
 {
@@ -442,31 +448,24 @@ export class MongoRunAdmissionStore
             mongoTx(mongoSession),
           );
           if (asked === null) throw notLastAnswer();
-          // The stored question, never the browser's copy of it.
-          turn = { ...asked, chatMode: command.input.model.chatMode };
-          input = {
-            ...command.input,
-            // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
-            query:
-              keepsTypedOnly(asked.command) &&
-              command.regenerate.query !== undefined
-                ? command.regenerate.query
-                : asked.query,
-            attachments: asked.attachments,
-            ...(asked.command !== undefined ? { command: asked.command } : {}),
-            ...(asked.appliedFilters !== undefined
-              ? {
-                  appliedFilters: asked.appliedFilters,
-                }
-              : {}),
-          };
+          ({ turn, input } = turnAskedAgain(
+            command,
+            asked,
+            (binding as SessionBinding).ownerId,
+          ));
         }
         if (command.sessionId !== null) {
           // Capture history inside the admission transaction, before the new
           // user message is appended. The worker therefore receives the same
           // authoritative transcript shape as the legacy stream and never
           // trusts a browser-supplied history array.
-          const ref = { orgId: command.orgId, sessionId };
+          const { ownerId, neverHandedOver } = binding as SessionBinding;
+          const ref = {
+            orgId: command.orgId,
+            sessionId,
+            ownerId,
+            neverHandedOver,
+          };
           const history = await this.history.read(
             ref,
             mongoTx(mongoSession),
@@ -480,6 +479,11 @@ export class MongoRunAdmissionStore
             role,
             binding as SessionBinding,
             sessionCounter?.actors ?? [],
+            writtenByOthers(
+              history.messages.flatMap((m) => m.turns),
+              command.actorId,
+              ownerId,
+            ),
             mongoSession,
           );
           if (audience !== null && command.pinnedHistory === undefined) {
@@ -598,12 +602,12 @@ export class MongoRunAdmissionStore
           run.input.previousConversations = previousConversations;
         }
         // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
-        const memory = memoryPin(
-          command.memory,
+        const shared =
           audience !== null ||
-            binding?.readByOthers === true ||
-            command.pinnedHistory !== undefined,
-        );
+          binding?.readByOthers === true ||
+          command.pinnedHistory !== undefined;
+        const memory =
+          (shared ? command.memory?.shared : command.memory?.personal) ?? null;
         const requires = withPinnedHistory(
           withAnswersOnlyHistory(
             rootRunRequirements(
@@ -857,13 +861,16 @@ export class MongoRunAdmissionStore
     role: TurnRole,
     binding: SessionBinding,
     actors: readonly string[],
+    othersWrote: boolean,
     sessionHandle: Tx | ClientSession,
   ): Promise<RunAudience | null> {
     const session = asMongoSession(sessionHandle);
     const context = {
       ownerId: binding.ownerId,
       shared: binding.shared,
+      ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
+      othersWrote,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;
     const own = await AgentRunModel.find({
@@ -928,10 +935,10 @@ export class MongoRunAdmissionStore
           runId: command.runId,
           behindRunId: active.runId,
           status: 'pending',
-          command: structuredClone(command) as unknown as Record<
-            string,
-            unknown
-          >,
+          // A next turn is held, if at all, when its own admission runs.
+          command: structuredClone(
+            withoutClaimHold(command),
+          ) as unknown as Record<string, unknown>,
           createdAt: now,
         },
       ],
@@ -1246,6 +1253,50 @@ export class MongoRunAdmissionStore
           command.payloadHash,
         )
       : null;
+  }
+
+  async releaseClaimHold(run: HarnessRun): Promise<boolean> {
+    const now = await this.time.read();
+    const mongoSession = await mongoose.startSession();
+    try {
+      let released = false;
+      await mongoSession.withTransaction(async () => {
+        // Per attempt: a retried transaction publishes only what its committed attempt enqueued.
+        durableCommits.begin(mongoSession);
+        // The revision moves past the admission's: a cancel of an unchecked run at that revision no longer matches.
+        const updated = await AgentRunModel.collection.updateOne(
+          {
+            orgId: run.orgId,
+            runId: run.runId,
+            status: 'queued',
+            revision: run.revision,
+            notBefore: { $gt: now },
+          },
+          { $set: { notBefore: now }, $inc: { revision: 1 } },
+          { session: mongoSession },
+        );
+        released = updated.matchedCount === 1;
+        if (released && run.profile === 'dispatched') {
+          await this.dispatches.enqueue(
+            [
+              {
+                orgId: run.orgId,
+                commandId: `${run.runId}:claim-hold-released`,
+                runId: run.runId,
+                kind: 'run_ready',
+                createdAt: now,
+              },
+            ],
+            mongoTx(mongoSession),
+          );
+        }
+      }, DURABLE_TRANSACTION_OPTIONS);
+      await durableCommits.committed(mongoSession);
+      return released;
+    } finally {
+      durableCommits.discard(mongoSession);
+      await mongoSession.endSession();
+    }
   }
 
   private async readReceipt(

@@ -1,5 +1,6 @@
 'use client';
 
+import { StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Callout, Checkbox, Flex, Switch, Text } from '@radix-ui/themes';
@@ -15,7 +16,7 @@ import { toast } from '@/lib/store/toast-store';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useBrand } from '@/lib/branding';
-import { aiModelFormOptions } from '@/config';
+import { aiModelFormOptions, AddModelFormExtras } from '@/config';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
 import { isLocalityRefusal, resolveModelConfigSaveError } from '../resolve-model-config-save-error';
 import type { AIModelProvider, AIModelProviderField, ConfiguredModel, PickedModel } from '../types';
@@ -298,6 +299,12 @@ interface ModelConfigDialogProps {
    * always first-time setup) preserve the first-model-auto-defaults behavior.
    */
   existingModelsCount?: number;
+  /**
+   * Explicit recovery of AI models that are stored but cannot be read (add mode only): every secret field of the
+   * provider is required and starts empty, and the save is sent as `replaceUnreadable: true`. The server then replaces
+   * the unreadable settings with this model alone (admin sessions only, audited).
+   */
+  replaceUnreadable?: boolean;
   onClose: () => void;
   onSaved: (result: ModelConfigSaveResult) => void;
 }
@@ -309,6 +316,7 @@ export function ModelConfigDialog({
   capability,
   editModel,
   existingModelsCount = 0,
+  replaceUnreadable = false,
   onClose,
   onSaved,
 }: ModelConfigDialogProps) {
@@ -333,6 +341,10 @@ export function ModelConfigDialog({
     [perModelFieldNames],
   );
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
+  /** Request fields the edition's add-form extras set; sent with every add request of this opening. */
+  const [addFields, setAddFields] = useState<Record<string, unknown>>({});
+  /** Remounts the extras on each opening, so nothing picked earlier reaches a later add. */
+  const [extrasKey, setExtrasKey] = useState(0);
   const discovery = useModelDiscovery();
   const batch = useBatchAddModels();
   const progressToastRef = useRef<string | null>(null);
@@ -354,6 +366,8 @@ export function ModelConfigDialog({
 
   useEffect(() => {
     setRevealState('hidden');
+    setAddFields({});
+    setExtrasKey((key) => key + 1);
     setLocal(mode === 'edit' && editModel?.locality === 'local');
     setLocalityError(null);
     if (!open || !provider || !capability) {
@@ -375,6 +389,9 @@ export function ModelConfigDialog({
     const capFields = (provider.fields[capability] ?? []).filter(
       (f) => !f.name.startsWith(IDENTITY_FORWARDING_FIELD_PREFIX),
     );
+    // A replacement starts empty and asks what the provider registry marks required, which is what the server's
+    // replacement table is derived from: a required secret is typed again, an optional one (bedrock's keys, since an
+    // IAM role works) stays optional.
     setFields(capFields as AIModelProviderField[]);
     setPicked([]);
     setDefaultModelId(null);
@@ -434,7 +451,7 @@ export function ModelConfigDialog({
       if (takesRateLimit(provider, capability)) defaults[RATE_LIMIT_FIELD] = EMPTY_RATE_LIMIT_DRAFT;
       setValues(defaults);
     }
-  }, [open, provider, capability, mode, editModel, resetDiscoveryState, resetBatch]);
+  }, [open, provider, capability, mode, editModel, replaceUnreadable, resetDiscoveryState, resetBatch]);
 
   const hiddenCredentials = useMemo(
     () => findHiddenCredentialFields(mode, editModel, fields),
@@ -662,6 +679,7 @@ export function ModelConfigDialog({
 
         beginCheck([resolveModelDisplayName(values, provider)]);
         await AIModelsApi.addProvider({
+          ...addFields,
           modelType,
           provider: provider.providerId,
           modelName: provider.providerId === 'default' ? provider.modelName : undefined,
@@ -670,6 +688,7 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: shouldAutoDefault,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          ...(replaceUnreadable ? { replaceUnreadable: true } : {}),
           ...(local ? { locality: 'local' as const } : {}),
         });
       } else if (editModel) {
@@ -791,6 +810,7 @@ export function ModelConfigDialog({
   }, [provider?.iconPath]);
 
   const perModelMode = mode === 'add' && picked.length > 1;
+  const showAddExtras = mode === 'add';
   /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
   const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
   const formValid = useMemo(
@@ -1028,10 +1048,12 @@ export function ModelConfigDialog({
     beginCheck(prepared.map((item) => item.id));
     const result = await batch.run(
       {
+        extraFields: addFields,
         modelType,
         provider: provider.providerId,
         configuration: sharedBatchConfiguration(),
         models: prepared,
+        ...(replaceUnreadable ? { replaceUnreadable: true } : {}),
         defaultModel:
           provider.providerId === 'azureOpenAI' && defaultModel
             ? String(sanitizeAzureOpenAiCommaFreeValue(defaultModel) ?? '').trim() || undefined
@@ -1153,6 +1175,15 @@ export function ModelConfigDialog({
     </Flex>
   );
 
+  // Says on each secret field why it is required when the stored settings are being replaced.
+  const shownFields = useMemo(
+    () =>
+      replaceUnreadable
+        ? fields.map((f) => (f.isSecret && f.required ? { ...f, description: t('storedSettings.replaceRequired') } : f))
+        : fields,
+    [fields, replaceUnreadable, t],
+  );
+
   const headerActions = useMemo(
     () => (
       <Button
@@ -1195,11 +1226,16 @@ export function ModelConfigDialog({
       }}
       onSecondaryClick={onClose}
     >
+      {replaceUnreadable && (
+        <Box mb="3">
+          <StoredSettingsReplacingNote />
+        </Box>
+      )}
       <ModelConfigFormBody
         provider={provider}
         capability={capability}
         capLabel={capLabel}
-        fields={fields}
+        fields={shownFields}
         values={values}
         saving={saving}
         error={error}
@@ -1230,6 +1266,19 @@ export function ModelConfigDialog({
               setLocalityError(null);
             }}
           />
+        }
+        extrasSlot={
+          showAddExtras && capability ? (
+            <AddModelFormExtras
+              key={extrasKey}
+              modelType={CAPABILITY_TO_MODEL_TYPE[capability] ?? capability}
+              becomesDefault={existingModelsCount === 0}
+              modelCount={Math.max(1, picked.length)}
+              // Once models of this batch are saved, a retry sends what they were saved with: shown, not changed.
+              disabled={saving || batch.running || batch.savedConnection}
+              onChange={setAddFields}
+            />
+          ) : undefined
         }
       />
       {downloadTarget && (
@@ -1284,6 +1333,7 @@ function ModelConfigFormBody({
   rateLimitSlot,
   revealed,
   localitySlot,
+  extrasSlot,
 }: {
   provider: AIModelProvider | null;
   capability: string | null;
@@ -1306,6 +1356,8 @@ function ModelConfigFormBody({
   revealed: boolean;
   /** The "runs on this network" declaration, under the connection settings it is about. */
   localitySlot?: React.ReactNode;
+  /** Fields an edition adds to the add form, after the model's capabilities (the edition draws its own card). */
+  extrasSlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const leaveBlankPlaceholder = t('workspace.aiModels.savedLeaveBlank');
@@ -1388,7 +1440,7 @@ function ModelConfigFormBody({
               </Text>
             </Callout.Text>
           </Callout.Root>
-        
+        {extrasSlot}
         <ConfigSaveError error={error} />
       </Flex>
     );
@@ -1512,6 +1564,8 @@ function ModelConfigFormBody({
           </Flex>
         </Box>
       ) : null}
+
+      {extrasSlot}
 
       <ConfigSaveError error={error} />
     </Flex>

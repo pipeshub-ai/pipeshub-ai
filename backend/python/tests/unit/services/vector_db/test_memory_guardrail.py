@@ -17,6 +17,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     STATUS_UNKNOWN,
 )
 from app.utils.logger import log_record_fields
+from tests.support.platform_event_capture import event_calls
 
 LOGGER = logging.getLogger("tests.memory_guardrail")
 
@@ -104,20 +105,53 @@ def test_a_failing_report_warns_on_the_first_failure_in_a_row_only(guard, caplog
     assert levels == [logging.WARNING, logging.DEBUG, logging.WARNING]
 
 
-def test_the_gauges_follow_the_report(guard) -> None:
-    with patch.object(mg, "VECTOR_DB_MEMORY_INSUFFICIENT") as insufficient, \
-            patch.object(mg, "VECTOR_DB_MEMORY_AVAILABLE") as available, \
-            patch.object(mg, "VECTOR_DB_MEMORY_NEEDED") as needed:
+def test_each_report_is_announced_with_its_figures(guard) -> None:
+    with event_calls("vector_db.memory.reported") as reported:
         guard.observe(_report(STATUS_INSUFFICIENT))
+        kwargs = reported.call_args.kwargs
+        assert kwargs["store"] == "qdrant"
+        assert kwargs["insufficient"] is True
+        assert kwargs["available_bytes"] == 6 * GIB
+        assert kwargs["available_source"] == "configured"
+        assert kwargs["needed_bytes"] == 11 * GIB
+        assert kwargs["write_needed_bytes"] == 12 * GIB
+        assert kwargs["write_insufficient"] is False
+
+        guard.observe(_report(STATUS_UNKNOWN, available_gib=None, source=None))
+        kwargs = reported.call_args.kwargs
+        assert kwargs["insufficient"] is False
+        assert kwargs["available_bytes"] is None
+
+
+def test_the_plugin_gauges_follow_the_report() -> None:
+    from app.plugins.telemetry.modules import vector_memory_metrics as metrics
+
+    with patch.object(metrics, "VECTOR_DB_MEMORY_INSUFFICIENT") as insufficient, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_AVAILABLE") as available, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_NEEDED") as needed, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_WRITE_NEEDED") as write_needed, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_WRITE_INSUFFICIENT") as write_insufficient:
+        metrics.export_report(
+            "qdrant", needed_bytes=float(11 * GIB), index_bytes=0.0, points=0.0, insufficient=True,
+            available_bytes=float(6 * GIB), available_source="configured",
+            write_needed_bytes=float(12 * GIB), write_insufficient=True,
+        )
         insufficient.set.assert_called_with("qdrant", value=1.0)
         available.set.assert_called_with("qdrant", "configured", value=float(6 * GIB))
         needed.set.assert_called_with("qdrant", value=float(11 * GIB))
+        write_needed.set.assert_called_with("qdrant", value=float(12 * GIB))
+        write_insufficient.set.assert_called_with("qdrant", value=1.0)
 
         available.reset_mock()
-        guard.observe(_report(STATUS_UNKNOWN, available_gib=None, source=None))
+        metrics.export_report(
+            "qdrant", needed_bytes=float(11 * GIB), index_bytes=0.0, points=0.0, insufficient=False,
+            available_bytes=None, available_source=None, write_needed_bytes=None, write_insufficient=False,
+        )
         available.clear.assert_called_once()
         available.set.assert_not_called()
         insufficient.set.assert_called_with("qdrant", value=0.0)
+        write_needed.set.assert_called_once()
+        write_insufficient.set.assert_called_with("qdrant", value=0.0)
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
@@ -229,6 +263,37 @@ async def test_a_hung_observer_is_cut_off_and_the_next_still_runs(guard, caplog,
     assert len(seen) == 1
     (line,) = _events(caplog, "vector_db.memory_report.observer")
     assert line.levelno == logging.WARNING
+
+
+def _cold_report() -> VectorDBMemoryReport:
+    from app.services.vector_db.models import CollectionMemoryFootprint
+    from app.services.vector_db.qdrant.memory_sizing import STATUS_LAYOUT_COLD
+
+    cold = CollectionMemoryFootprint(
+        name="records", points=3_670_000, quantization="turbo", always_ram=False,
+        quantized_vectors_bytes=1_409_280_000, hnsw_bytes=293_600_000, sparse_index_bytes=0, payload_index_bytes=0,
+        cold_hot_path=("hnsw", "quantized"), cold_hot_path_bytes=1_409_280_000 + 293_600_000,
+    )
+    report = _report(STATUS_LAYOUT_COLD, index_gib=1.6)
+    report.collections = [cold]
+    return report
+
+
+def test_a_cold_working_set_warns_once_at_start_up_and_names_the_fix(guard, caplog) -> None:
+    for _ in range(3):
+        guard.observe(_cold_report())
+    (warning,) = _events(caplog, "vector_db.layout_cold_hot_path")
+    assert warning.levelno == logging.WARNING
+    fields = log_record_fields(warning)
+    assert fields["collections"] == "records:hnsw+quantized"
+    assert fields["cold_bytes"] == 1_409_280_000 + 293_600_000
+    assert "VECTOR_MEMORY_QUANTIZED=pinned" in fields["fix"] and "1.19" in fields["fix"]
+    # Plan mode only logs: the fix must not promise a rewrite there.
+    assert "VECTOR_STORAGE_AUTOTUNE=auto" in fields["fix"] and "not off" not in fields["fix"]
+    # Not a shortfall: the limit holds the working set, it is the layout that reads it from disk.
+    assert not _events(caplog, "vector_db.memory_insufficient")
+    guard.observe(_report(STATUS_OK, available_gib=16))
+    assert len(_events(caplog, "vector_db.layout_hot_path_warm")) == 1
 
 
 def test_short_for_writes_warns_once_and_names_the_cap(guard, caplog) -> None:

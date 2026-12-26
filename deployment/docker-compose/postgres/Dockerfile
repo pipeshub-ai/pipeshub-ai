@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # PostgreSQL image for the opt-in `postgres` compose profile: pgvector, pg_trgm, pg_textsearch,
 # PgBouncer (the same image runs the `postgres` and `pgbouncer` services) and pgBackRest (the opt-in `pg-backup` service).
 #   docker build --build-arg PG_MAJOR=17 -t pipeshubai/postgres:17-2 deployment/docker-compose/postgres
@@ -14,8 +14,8 @@ FROM base-${PG_MAJOR} AS build
 ARG PG_MAJOR
 ARG PG_TEXTSEARCH_VERSION=1.5.1
 ARG PG_TEXTSEARCH_SHA256=2e7fb76ed96176afc6d16cc5d095ced2cb233ff27fbeaa8c7bfffc82e02f7498
-ARG PGBOUNCER_VERSION=1.26.1
-ARG PGBOUNCER_SHA256=00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9
+ARG PGBOUNCER_VERSION=1.26.2
+ARG PGBOUNCER_SHA256=bc3c7241160cda1648d34a89bea317b2a0be5db0a276b4232b4a880d603956d7
 # pgBackRest from the signed PGDG repository (live or archive, as above), installed in the final stage
 ARG PGBACKREST_VERSION=2.60.0
 # apt installs the current Debian/PGDG build tools; only the build stage uses them. The server headers are pinned to the

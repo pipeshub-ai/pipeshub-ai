@@ -92,6 +92,7 @@ def _fair_scheduler_config_from_env() -> FairSchedulerConfig:
         max_dwell_seconds=messaging_env.fair_scheduling_max_dwell_seconds,
         parallel_partitions=messaging_env.fair_scheduling_parallel_partitions,
         max_remembered_positions=messaging_env.fair_scheduling_max_remembered_positions,
+        org_share_floor=messaging_env.fair_scheduling_org_share_floor,
     )
 
 
@@ -403,7 +404,7 @@ class MessagingFactory:
                       the priority topic: records are admitted ahead of the queued
                       backlog but under the lane's own caps and lease pools.
 
-            fairness: Optional parts for the record consumer; ignored unless INDEXING with default key fields and no explicit extractor, weights, priority lane or stage admission.
+            fairness: Optional parts for the record consumer; ignored unless INDEXING with org and connector as the first key fields and no explicit extractor, weights, priority lane or stage admission.
 
         Returns:
             IMessagingConsumer instance
@@ -415,9 +416,16 @@ class MessagingFactory:
         if fairness is not None:
             if consumer_type != ConsumerType.INDEXING or any(x is not None for x in (key_extractor, weight_provider, stage_admission, priority_lane)):
                 fairness = None
-            elif not effective_fair_config.enabled or effective_fair_config.key_fields != FairSchedulerConfig().key_fields:
+            elif not effective_fair_config.enabled or effective_fair_config.key_fields[:2] != FairSchedulerConfig().key_fields:
+                # Levels below org and connector (a file, say) are the operator's to add; the extra parts bring their own key.
                 logger.warning("Ignoring the record consumer's extra parts: fair scheduling is off or key fields are set")
                 fairness = None
+        if fairness is not None and not set(effective_fair_config.key_fields[2:]) <= set(fairness.key_fields):
+            logger.warning(
+                "Ignoring the record consumer's extra parts: their key fields %s drop levels of the configured key fields %s",
+                fairness.key_fields, effective_fair_config.key_fields,
+            )
+            fairness = None
         if fairness is not None:
             effective_fair_config = dataclasses.replace(effective_fair_config, key_fields=fairness.key_fields)
             key_extractor, weight_provider = fairness.key_extractor, fairness.weights

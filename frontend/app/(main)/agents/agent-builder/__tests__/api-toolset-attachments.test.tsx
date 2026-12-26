@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, renderHook, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
-import { installBrowserShims, renderInTheme } from './agent-builder-harness';
+import { installBrowserShims, openPaletteSections, renderInTheme } from './agent-builder-harness';
 import { toolset } from '../../../workspace/api-toolsets/__tests__/fixtures';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { AgentDetail } from '../../types';
@@ -164,11 +164,12 @@ describe('opening a saved agent', () => {
 });
 
 describe('API toolsets in the Tools section', () => {
-  const renderPalette = (rows: BuilderSidebarToolset[], isServiceAccount = false) => {
+  const renderPalette = (rows: BuilderSidebarToolset[], isServiceAccount = false, search = '') => {
     const onNotify = vi.fn();
     renderInTheme(
       <AgentBuilderToolsetsSection
         toolsets={rows}
+        search={search}
         loading={false}
         refreshToolsets={async () => {}}
         activeToolsetTypeKeys={new Set()}
@@ -179,6 +180,7 @@ describe('API toolsets in the Tools section', () => {
         webSearchAttached={null}
       />,
     );
+    openPaletteSections();
     const drag = (label: string) => {
       const row = screen.getByText(label).closest('[draggable]') as HTMLElement;
       fireEvent.dragStart(row, { dataTransfer: { setData: vi.fn(), effectAllowed: '' } });
@@ -235,9 +237,8 @@ describe('API toolsets in the Tools section', () => {
     expect(screen.getByText(/Show more/)).toBeTruthy();
   });
 
-  it('filters them by the search box', () => {
-    renderPalette([apiToolsetSidebarRow(orders), apiToolsetSidebarRow(toolset({ id: B, name: 'Billing' }))]);
-    fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: 'bill' } });
+  it("filters them by the palette's search", () => {
+    renderPalette([apiToolsetSidebarRow(orders), apiToolsetSidebarRow(toolset({ id: B, name: 'Billing' }))], false, 'bill');
     expect(screen.queryByText('Orders')).toBeNull();
     expect(screen.getByText('Billing')).toBeTruthy();
   });

@@ -120,6 +120,7 @@ describe('toolActivityLabel', () => {
 
   it('a built-in still waiting on the person’s answer says what it is about to do, never that it is done', () => {
     expect(toolActivityLabel('pipeshub@memory/forget_memory', undefined, 'awaiting_approval')).toBe('Forgetting a memory');
+    expect(toolActivityLabel('dynamic__web_search', undefined, 'running')).toBe('Searching the web');
     expect(toolActivityLabel('pipeshub@memory/forget_memory', undefined, 'completed')).toBe('Forgot a memory');
     expect(toolActivityLabel('pipeshub@memory/forget_memory')).toBe('Forgot a memory');
     expect(toolActivityLabel('mcp_e2esaas_create_ticket', 'E2Esaas · create_ticket', 'awaiting_approval')).toBe('Create ticket');

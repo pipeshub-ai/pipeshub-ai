@@ -229,3 +229,60 @@ async def test_a_provider_hold_notice_without_an_org_is_skipped_quietly() -> Non
     producer.send_message = AsyncMock(return_value=True)
     assert await _send_hold_notice(producer, {"orgId": "", "type": "INDEXING_PROVIDER_ON_HOLD"}) is True
     producer.send_message.assert_not_awaited()
+
+
+def _service() -> tuple[NotificationService, MagicMock]:
+    kafka_service = MagicMock()
+    kafka_service.publish_notification = AsyncMock(return_value=True)
+    return NotificationService(kafka_service, MagicMock()), kafka_service
+
+
+async def _publish(svc: NotificationService, **extra) -> bool:
+    return await svc.publish_notification(
+        org_id="507f191e810c19729de860ea",
+        origin=NotificationOrigin.AI,
+        type=NotificationType.ARTIFACT_SHARED,
+        severity=NotificationSeverity.INFO,
+        title="Shared",
+        message="An artifact",
+        recipient_user_ids=["u1"],
+        **extra,
+    )
+
+
+@pytest.mark.asyncio
+async def test_without_the_new_options_the_document_is_unchanged() -> None:
+    svc, kafka = _service()
+    assert await _publish(svc) is True
+    doc = kafka.publish_notification.await_args.args[0]
+    assert "dedupeKey" not in doc and "emailIntent" not in doc
+
+
+@pytest.mark.asyncio
+async def test_dedupe_key_and_email_template_ride_on_the_document() -> None:
+    svc, kafka = _service()
+    await _publish(svc, dedupe_key="k1", email_template="artifactShared")
+    doc = kafka.publish_notification.await_args.args[0]
+    assert doc["dedupeKey"] == "k1"
+    assert doc["emailIntent"] == {"template": "artifactShared", "title": "Shared", "message": "An artifact"}
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_event_is_not_sent_until_it_is_switched_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NOTIFICATION_EVENTS_LIVE", raising=False)
+    monkeypatch.delenv("NOTIFICATION_EVENTS_DISABLED", raising=False)
+    svc, kafka = _service()
+    assert await _publish(svc, shadow=True) is False
+    kafka.publish_notification.assert_not_awaited()
+    monkeypatch.setenv("NOTIFICATION_EVENTS_LIVE", "other, ARTIFACT_SHARED")
+    assert await _publish(svc, shadow=True) is True
+
+
+@pytest.mark.asyncio
+async def test_the_disabled_list_stops_even_a_live_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOTIFICATION_EVENTS_LIVE", "ARTIFACT_SHARED")
+    monkeypatch.setenv("NOTIFICATION_EVENTS_DISABLED", "ARTIFACT_SHARED")
+    svc, kafka = _service()
+    assert await _publish(svc, shadow=True) is False
+    assert await _publish(svc) is False
+    kafka.publish_notification.assert_not_awaited()

@@ -92,6 +92,25 @@ class TestFetchCallerRole:
         assert result.is_admin is (role == "admin")
         assert str(seen[0].url) == f"{_NODE}{CALLER_ROLE_PATH}"
 
+    @pytest.mark.parametrize(
+        ("body", "kind"),
+        [
+            ({"role": "member", "kind": "service"}, "service"),
+            ({"role": "member", "kind": "person"}, "person"),
+            ({"role": "member"}, "person"),
+            ({"role": "member", "kind": "Service"}, "person"),
+            ({"role": "member", "kind": "admin"}, "person"),
+            ({"role": "member", "kind": None}, "person"),
+            ({"role": "member", "kind": ["service"]}, "person"),
+        ],
+    )
+    async def test_only_an_exact_service_kind_is_a_service_account(self, body: dict[str, object], kind: str) -> None:
+        """An unknown or missing kind is a person: it never widens what the caller may receive."""
+        with _node(lambda _: httpx.Response(200, json=body)):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.kind == kind
+        assert result.is_service_account is (kind == "service")
+
     async def test_unknown_role_value_is_member(self):
         with _node(lambda _: httpx.Response(200, json={"role": "superadmin"})):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
@@ -245,6 +264,24 @@ class TestFetchCallerRole:
 
         assert result == CallerRole(CallerRoleStatus.VALID, "member")
         assert SERVICE_AUTHORIZATION_HEADER not in seen[0].headers
+
+    async def test_a_stored_secret_that_cannot_be_read_is_an_error_not_no_secret(self) -> None:
+        # A wrong SECRET_KEY: every admin gate must answer 503, never "not an administrator".
+        from app.utils.encryption.encryption_service import SecretUnavailable
+
+        config_service = _config_with_secret()
+        values = config_service.get_config.side_effect
+
+        def unreadable(key: str, **kwargs: object) -> object:
+            if key == config_node_constants.SECRET_KEYS.value:
+                raise SecretUnavailable(key, "tag_failure")
+            return values(key, **kwargs)
+
+        config_service.get_config = AsyncMock(side_effect=unreadable)
+        handler = MagicMock()
+        with _node(handler), pytest.raises(SecretUnavailable):
+            await fetch_caller_role(_request(_BEARER), config_service)
+        handler.assert_not_called()
 
     @pytest.mark.parametrize(
         "headers",

@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from app.services.resource_governor.committed_memory import NoCommittedMemory
 from app.services.resource_governor.controller import ResourceGovernor
 
 from .static_golden_trace import FIXTURE, SCENARIOS, inputs_digest, replay
@@ -15,6 +16,7 @@ GOLDEN = json.loads(FIXTURE.read_text())
 def _static_governor(**kwargs) -> ResourceGovernor:
     """A governor built the way the indexing service builds one when the mode resolves to static."""
     governor = ResourceGovernor(record_sources=None, **kwargs)
+    governor._committed = NoCommittedMemory()  # the ledger (committed_memory) did not exist at the base commit; test_committed_memory* pin it
     assert governor.record_mode == "static"
     return governor
 

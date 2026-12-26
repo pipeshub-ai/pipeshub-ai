@@ -159,7 +159,12 @@ def serialize_tool_args(args: object) -> str:
 
 
 class MessagePart(TypedDict, total=False):
-    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted"]
+    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice"]
+    # On a `notice` part: what the run went without (`item`, an MCP server's name), why, and where to fix it.
+    code: str
+    item: str
+    reason: str
+    instance: str
     # On the `mcp_sign_in` part (`mcp_sign_in.py`): the servers to sign in to again.
     servers: list[dict[str, Any]]
     # On the `context_compacted` part: the durable timeline's view of a reduction (QAFIX4), the chat's row.

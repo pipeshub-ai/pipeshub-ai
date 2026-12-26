@@ -194,3 +194,31 @@ async def test_node_lookup_raises_on_a_refusal(monkeypatch: pytest.MonkeyPatch, 
 async def test_node_lookup_raises_without_the_secret() -> None:
     with pytest.raises(CarriedLookupError):
         await NodeCarriedLookup(_Config(secret=None))("o1", ["r1"])
+
+
+# A 200 that says nothing readable is no answer: the delete route answers 503 (try again), not a bare 500, and the
+# janitor keeps its page for a later pass.
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        (b"<html>a proxy's page</html>", "text/html"),
+        (b'["r1"]', "application/json"),
+        (b'{"carried": "r1"}', "application/json"),
+    ],
+    ids=["not-json", "not-an-object", "carried-not-a-list"],
+)
+async def test_node_lookup_raises_on_an_unreadable_answer(
+    monkeypatch: pytest.MonkeyPatch, body: bytes, content_type: str,
+) -> None:
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        abandoned.httpx, "AsyncClient",
+        lambda **kw: real(
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, content=body, headers={"content-type": content_type}),
+            ),
+            **kw,
+        ),
+    )
+    with pytest.raises(CarriedLookupError):
+        await NodeCarriedLookup(_Config())("o1", ["r1"])

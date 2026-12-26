@@ -1,3 +1,5 @@
+import { conversationTitleFromQuery } from '../../../libs/utils/quoted-selection';
+import type { AskedAgain } from '../ports/asked-again';
 import type { TurnRowFields } from './execution';
 import type { ScheduleSessionOrigin } from './schedules';
 import type { AdmissionQuotaCaps } from './admission-quotas';
@@ -7,7 +9,7 @@ import type { RunNotice } from './execution';
 import type { Heads, ResolvedRunConfig } from '../../control-plane';
 import { HarnessConflictError } from './errors';
 import { workerCommand } from './commands';
-import type { MemoryAdmission, MemoryPin } from './memory';
+import type { MemoryPin, MemoryPins } from './memory';
 import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
@@ -61,6 +63,11 @@ export interface AdmitRunCommand {
   input: RunInputSnapshot;
   /** Decided once at admission; the run keeps it for its whole life. */
   harnessMajor: HarnessMajor;
+  /**
+   * How long no worker may claim the new run (ms): its admitted-history check holds it until it passed
+   * (`withAdmittedHistoryCheck`), then `releaseClaimHold` makes it due. Never stored with a queued next turn.
+   */
+  claimHoldMs?: number;
   /**
    * What the agent granted this actor at admission: the upper bound the claim
    * resolves the RunSpec from. Kept off the idempotency hash, so a replay
@@ -119,6 +126,8 @@ export interface AdmitRunCommand {
     messageId: string;
     /** A stored `/review`'s fresh expansion, made by the route (LC2FIX): asked in place of what its message keeps. */
     query?: string;
+    /** The question as the actor may ask it again; absent, it is asked as stored and has to be the actor's own. */
+    asked?: AskedAgain;
   };
   /**
    * The earlier turns the host chose for this run's model (`previousConversations` entries), in place of the ones
@@ -169,10 +178,10 @@ export interface AdmitRunCommand {
   /**
    * The memories the actor may be given and the scopes the run may propose
    * to (P7.3), decided with the actor's own credential just before the
-   * store; the store narrows it to the run's context and pins it. Absent:
-   * memory off.
+   * store, as one pin per audience; the store pins the one for the context
+   * it reads. Absent: memory off.
    */
-  memory?: MemoryAdmission;
+  memory?: MemoryPins;
   /**
    * An agent loop run admitted while the deployment proved a code sandbox
    * (P5.11): it requires `agent_code`, and its claim pins `agent-code` if
@@ -294,7 +303,8 @@ export const durableSessionTitle = (
   command: Pick<AdmitRunCommand, 'input' | 'trigger'>,
 ): string =>
   // A schedule's run is titled with the schedule, as its classic turn is; a person's chat with its first ask.
-  (command.trigger?.scheduleName || command.input.query).slice(0, 100);
+  command.trigger?.scheduleName?.slice(0, 100) ||
+  conversationTitleFromQuery(command.input.query);
 
 /** The schedule a scheduled run's new conversation records as its origin (ADR-SCH-02 D3); none for a person's chat. */
 export const durableSessionOrigin = (
@@ -346,6 +356,11 @@ export interface RunAdmissionStore {
   findAdmission(
     command: AdmissionIdentity & Pick<AdmitRunCommand, 'payloadHash'>,
   ): Promise<RunAdmissionResult | null>;
+  /**
+   * Makes a run admitted with `claimHoldMs` due now and tells the workers (a dispatched run), while it is still the
+   * queued run its admission left (`run.revision`); false when it is not. A store without it takes no hold.
+   */
+  releaseClaimHold?(run: HarnessRun): Promise<boolean>;
   /**
    * The session's finished root runs someone other than `actorId` started
    * that carry a complete label (P2.5a), newest first, at most
@@ -445,7 +460,7 @@ export function rootRunDocument(
     absoluteDeadlineAt: placement.absoluteDeadlineAt,
     checkpoint: null,
     attempts: 0,
-    notBefore: placement.now,
+    notBefore: placement.now + Math.max(0, command.claimHoldMs ?? 0),
     ...(command.gates !== undefined
       ? { gates: structuredClone(command.gates) }
       : {}),

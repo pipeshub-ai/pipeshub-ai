@@ -72,16 +72,15 @@ def _mock_metadata():
 
 
 def _caller_ctx(**extra: object) -> dict:
-    """What `_build_manager` adds for SLASH1 S4: a store that sees no shared skill, and no shared-skill rights."""
-    from app.agents.agent_loop.skills.graph_store import SharedSkillRights
-
+    """What `_build_manager` adds: a store that sees no shared skill, and the caller's ids and teams."""
     store = MagicMock()
     store.sharing = AsyncMock(return_value=None)
     store.sharings = AsyncMock(return_value={})
     store.label = AsyncMock(return_value=None)
+    store.file_warnings = AsyncMock(return_value={})
     store.labels = AsyncMock(return_value={})
     store.get_provenance = AsyncMock(return_value=None)
-    return {"store": store, "rights": SharedSkillRights(), "teams": {}, "userKey": "uk1", **extra}
+    return {"store": store, "teams": {}, "userKey": "uk1", "userId": "u1", **extra}
 
 
 def _mock_skill():
@@ -436,6 +435,8 @@ class TestExportSkill:
             resp = await export_skill(req, "test-skill")
         assert resp.status_code == 200
         assert resp.media_type == "text/markdown"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["cache-control"] == "private, no-store"
 
     @pytest.mark.asyncio
     async def test_not_found(self):
@@ -846,7 +847,8 @@ class TestListVersions:
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
         manager.list_versions = AsyncMock(return_value=[_mock_version_entry()])
-        manager.get_skill = AsyncMock(side_effect=RegistryError("not visible"))
+        # Found when the route checks the caller may see it; gone by the time it reads the current version.
+        manager.get_skill = AsyncMock(side_effect=[_mock_skill(), RegistryError("not visible")])
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
             from app.api.routes.skills import list_versions
@@ -1115,6 +1117,25 @@ class TestSkillFilesUnavailable:
         assert resp.json() == {"detail": SKILL_FILES_UNAVAILABLE}
         assert client.get("/up").json() == {"status": "ok"}
 
+    def test_a_skill_the_graph_cannot_read_answers_503(self) -> None:
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+        from app.api.routes.skills import _SkillRoute
+
+        probe = APIRouter(route_class=_SkillRoute)
+
+        @probe.get("/down")
+        async def down() -> None:
+            raise SkillGraphUnreadable("Skill 'x' could not be read")
+
+        app = FastAPI()
+        app.include_router(probe)
+        resp = TestClient(app).get("/down")
+        assert resp.status_code == 503
+        assert resp.headers["Retry-After"] == "5"
+
 
 # ============================================================================
 # Candidates
@@ -1208,6 +1229,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "npm:pkg"
 
@@ -1262,6 +1285,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
 
@@ -1292,6 +1317,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "catalog"
 
@@ -1322,6 +1349,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
 
@@ -1360,6 +1389,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "upload"
 
@@ -1539,6 +1570,8 @@ class TestFinalizeImport:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
         seeder = MagicMock(pack_versions={"pptx": "1.0.0"})

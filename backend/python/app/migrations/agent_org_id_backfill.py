@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ async def run_agent_org_id_backfill(
                 return {"success": True, "agents": 0, "skipped": True}
             previous = flag
     except Exception as e:
-        logger.debug(f"Unable to read the agent orgId backfill flag (assuming not done): {e}")
+        logger.debug(f"Unable to read the agent orgId backfill flag (assuming not done): {error_text(e)}")
 
     resolver = OrgResolver(graph_provider)
     agents = children = 0
@@ -127,5 +128,5 @@ async def run_agent_org_id_backfill(
              "timestamp": get_epoch_timestamp_in_ms()},
         )
     except Exception as e:
-        logger.warning(f"Failed to set the agent orgId backfill flag: {e}; it will re-run (harmlessly)")
+        logger.warning(f"Failed to set the agent orgId backfill flag: {error_text(e)}; it will re-run (harmlessly)")
     return {"success": True, "agents": agents, "children": children, "unresolved": len(unresolved)}

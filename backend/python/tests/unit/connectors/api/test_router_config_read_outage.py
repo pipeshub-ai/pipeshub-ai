@@ -1,7 +1,7 @@
 """Connector config and OAuth app routes when a read of what they are about to save back fails.
 
 Each route reads a whole record (a connector's config, or the OAuth app list every org shares for a connector type), changes
-it and saves it whole. A failed read must answer 500 and write nothing; it used to read as "nothing saved", and the save then
+it and saves it whole. A failed read must answer an error and write nothing; it used to read as "nothing saved", and the save then
 replaced the record. The real ConfigurationService runs on FlakyKV; the routes are called directly.
 """
 from __future__ import annotations
@@ -14,7 +14,10 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import toolsets
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.connectors.api import router as routes
 from app.connectors.core.base.token_service import oauth_service
 from app.utils import error_class
@@ -68,8 +71,14 @@ def _request(config: ConfigurationService, body: dict[str, Any] | None = None) -
 
 
 def _assert_unavailable(exc: Exception | None) -> None:
-    assert isinstance(exc, HTTPException) and exc.status_code == 500
-    assert isinstance(exc.__cause__, oauth_service.OAuthStoreUnavailableError)
+    """Our store failed, so nothing was written. A read-modify-write that cannot reach the store is 503
+    CONFIG_STORE_UNAVAILABLE; a route's own read reports OAuthStoreUnavailableError."""
+    assert isinstance(exc, HTTPException)
+    if isinstance(exc, ConfigStoreUnavailable):
+        assert exc.status_code == 503
+    else:
+        assert exc.status_code == 500
+        assert isinstance(exc.__cause__, (oauth_service.OAuthStoreUnavailableError, ConfigStoreUnavailable))
     assert error_class.classify_error(exc) == "unavailable"
 
 
@@ -230,7 +239,7 @@ async def test_creating_an_app_whose_list_read_fails_answers_500_and_keeps_every
     kv.fail_reads[apps_path] = {1}
     exc = await _refusal(_create_app(config))
     assert kv.saved(apps_path) == APPS
-    assert isinstance(exc, HTTPException) and exc.status_code == 500
+    _assert_unavailable(exc)
 
 
 @pytest.mark.usefixtures("_app_patches")
@@ -255,7 +264,7 @@ async def test_changing_an_app_whose_list_read_fails_answers_500_not_404(
         call = routes.delete_oauth_config(CONNECTOR_TYPE, "app-x", request, config_service=config)
     exc = await _refusal(call)
     assert kv.saved(apps_path) == APPS
-    assert isinstance(exc, HTTPException) and exc.status_code == 500
+    _assert_unavailable(exc)
 
 
 async def _save_app(config: ConfigurationService, app_id: str | None) -> str | None:
@@ -271,7 +280,8 @@ async def test_updating_an_app_whose_list_read_fails_raises_and_saves_nothing(
 ) -> None:
     await kv.create_key(apps_path, APPS)
     kv.fail_reads[apps_path] = {1}
-    assert isinstance(await _refusal(_save_app(config, "app-x")), ConnectionError)
+    with pytest.raises(ConfigStoreUnavailable):
+        await _save_app(config, "app-x")
     assert kv.saved(apps_path) == APPS
 
 
@@ -314,7 +324,7 @@ async def test_a_connector_auth_save_whose_app_list_read_fails_does_not_create_a
     exc = await _refusal(_update_auth(config, body))
     assert kv.saved(apps_path) == APPS
     assert kv.saved(CONFIG_PATH) == SAVED
-    assert isinstance(exc, HTTPException) and exc.status_code == 500
+    _assert_unavailable(exc)
 
 
 # ---- connector create: an outage of the app list read is caught before the instance exists
@@ -371,7 +381,7 @@ async def test_a_create_whose_app_list_read_fails_stores_no_instance_and_a_retry
     assert names == set()
     assert kv.saved(apps_path) == APPS
     assert kv.saved(CONFIG_PATH) is None
-    assert isinstance(exc, HTTPException) and exc.status_code == 500
+    _assert_unavailable(exc)
 
     result = await _create_connector(config, names)
     assert result["success"] is True and names == {"My Drive"}

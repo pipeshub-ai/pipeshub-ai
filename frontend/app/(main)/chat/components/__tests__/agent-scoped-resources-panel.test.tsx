@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
-import '@/lib/__tests__/test-i18n';
+import { en } from '@/lib/__tests__/test-i18n';
 import { useChatStore } from '@/chat/store';
 import { buildAgentChatMcpGroups } from '@/app/(main)/agents/api';
 import type { AgentDetail } from '@/app/(main)/agents/types';
@@ -108,6 +108,80 @@ describe('Agent chat sources panel', () => {
   });
 });
 
+describe('Project chat sources panel: sources with no name, or that cannot be opened', () => {
+  const IDS = ['app-pend-1', 'app-revoked-2', 'kb-pend-3', 'kb-revoked-4', 'kb-ok-5'];
+  /** What a person or a screen reader is given: the text, and every aria-label, title and alt. */
+  const shown = () =>
+    [
+      document.body.textContent ?? '',
+      ...[...document.querySelectorAll('[aria-label],[title],[alt]')].flatMap((el) => ['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a) ?? '')),
+    ].join('\n');
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  beforeEach(() => {
+    api.getNodeChildren.mockImplementation(() => new Promise(() => {}));
+    api.searchNodes.mockImplementation(() => new Promise(() => {}));
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [
+          { id: 'app-pend-1', label: '', connectorKind: '' },
+          // Saved with a name, refused for this person since.
+          { id: 'app-revoked-2', label: 'Old app name', connectorKind: 'JIRA' },
+        ],
+        knowledgeCollectionRows: [
+          { id: 'kb-pend-3', name: '', sourceType: 'KB' },
+          { id: 'kb-revoked-4', name: 'Secret plan', sourceType: 'KB' },
+          { id: 'kb-ok-5', name: 'Real OK name', sourceType: 'KB' },
+        ],
+        knowledgeDefaults: { apps: ['app-pend-1', 'app-revoked-2'], kb: ['kb-pend-3', 'kb-revoked-4', 'kb-ok-5'] },
+        linkedKnowledgeBaseId: null,
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+      projectKnowledgeScope: null,
+      collectionMetaCache: {
+        'app-pend-1': { name: '', nodeType: 'app', connector: '' },
+        'app-revoked-2': { name: 'Old app name', nodeType: 'app', connector: 'JIRA', ancestorIds: [], unavailable: true },
+        'kb-pend-3': { name: '', nodeType: 'recordGroup', connector: 'KB' },
+        'kb-revoked-4': { name: 'Secret plan', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [], unavailable: true },
+        'kb-ok-5': { name: 'Real OK name', nodeType: 'recordGroup', connector: 'KB', ancestorIds: ['root'] },
+      },
+      collectionNamesCache: { 'app-revoked-2': 'Old app name', 'kb-revoked-4': 'Secret plan', 'kb-ok-5': 'Real OK name' },
+    } as never);
+  });
+
+  const renderProjectPanel = () =>
+    render(
+      <Theme>
+        <AgentScopedResourcesPanel scope="project" />
+      </Theme>
+    );
+
+  it('says each is loading or cannot be opened, never an id or a name known before', () => {
+    renderProjectPanel();
+    const connectors = shown();
+    expect(count(document.body.textContent ?? '', 'Loading…')).toBe(1);
+    expect(count(document.body.textContent ?? '', "A source you can't open")).toBe(1);
+    fireEvent.click(screen.getByRole('tab', { name: /collections/i }));
+    const collections = shown();
+    expect(count(document.body.textContent ?? '', 'Loading…')).toBe(1);
+    expect(count(document.body.textContent ?? '', "A source you can't open")).toBe(1);
+    expect(collections).toContain('Real OK name');
+    for (const old of ['Old app name', 'Secret plan']) expect(connectors + collections, old).not.toContain(old);
+    for (const id of IDS) expect(connectors + collections, id).not.toContain(id);
+  });
+
+  it('does not find a source that cannot be opened by a name known before', () => {
+    renderProjectPanel();
+    fireEvent.click(screen.getByRole('tab', { name: /collections/i }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'secret' } });
+    expect(screen.queryByText("A source you can't open")).toBeNull();
+    expect(shown()).not.toContain('Secret plan');
+  });
+});
+
 describe('Agent chat MCP tab', () => {
   it("shows an attached server's own logo, on its tools too", () => {
     const agent = {
@@ -132,5 +206,29 @@ describe('Agent chat MCP tab', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     expect(screen.getAllByRole('img', { name: 'atlassian icon' })).toHaveLength(2);
+  });
+});
+
+describe('Agent chat Actions and MCP tabs follow the "+" menu Actions switch', () => {
+  it('turns both tabs off while Actions is off for this agent', () => {
+    useChatStore.setState({ scopedAgentCapabilities: { 'agent-1': { internalSearch: true, webSearch: true, actions: false } } });
+    renderPanel();
+    expect(screen.getByRole('tab', { name: 'MCP' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Actions' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('keeps both tabs on by default', () => {
+    useChatStore.setState({ scopedAgentCapabilities: {} });
+    renderPanel();
+    expect(screen.getByRole('tab', { name: 'MCP' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('tab', { name: 'Actions' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('says why, instead of a disabled tab\'s list, when Internal search and Actions are both off', () => {
+    useChatStore.setState({ scopedAgentCapabilities: { 'agent-1': { internalSearch: false, webSearch: true, actions: false } } });
+    renderPanel();
+    expect(screen.getByRole('note').textContent).toBe(en.chat.agentResources.allTabsOff);
+    expect(screen.queryByPlaceholderText(/search/i)?.closest('[style*="display: none"]')).toBeTruthy();
   });
 });

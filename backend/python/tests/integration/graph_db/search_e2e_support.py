@@ -27,6 +27,7 @@ from app.agents.actions.knowledge_graph.ops import search as search_ops
 from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.entity_permissions import get_entity_access_context
 from app.modules.retrieval.title_hits import TitleScope, find_title_matches
+from app.utils.citations import _ANY_REF_TARGET
 from harness_core.knowledge.publications import ReadGrant
 from tests.integration.graph_db.search_under_filters_support import (
     Publications,
@@ -256,6 +257,18 @@ def listed(world: World, text: str) -> set[str]:
     return found
 
 
+# The ref the product matches in an answer (``app.utils.citations``): ``ref`` then hex and dashes, at least one digit, so
+# a dashed id is one token. The leading word boundary leaves ``pref1`` and ``refund-policy`` alone.
+_CITATION_REF = re.compile(rf"\b{_ANY_REF_TARGET}")
+
+
+def refs_by_position(text: str) -> str:
+    """``text`` with each citation ref replaced by its first-seen position (``ref#1``, ``ref#2``, ...), so answers are
+    compared independently of how citation refs are numbered; which sources share a ref still has to match."""
+    seen: dict[str, str] = {}
+    return _CITATION_REF.sub(lambda m: seen.setdefault(m.group(0), f"ref#{len(seen) + 1}"), text)
+
+
 # ---- the cases --------------------------------------------------------------------------------------------------------
 
 
@@ -359,10 +372,10 @@ async def check_titles_and_grep_honour_caller_bound(h: Harness) -> None:
 async def check_records_the_reader_cannot_open_never_change_grep(h: Harness) -> None:
     """Records with the keyword that Mei cannot open, in her org and in another, change nothing in the answer."""
     await h.load()
-    before = (await h.search()).replace(h.store.org(ORG_A), "ORG")
+    before = refs_by_position((await h.search()).replace(h.store.org(ORG_A), "ORG"))
     add_unreadable(h.world)
     await h.load()
-    after = (await h.search()).replace(h.store.org(ORG_A), "ORG")
+    after = refs_by_position((await h.search()).replace(h.store.org(ORG_A), "ORG"))
     assert listed(h.world, before) == listed(h.world, after), (before, after)
     assert {VEC, VEC_X, GREP, GREP_X, MEI_ONLY} <= listed(h.world, after), after
     assert not {HIDDEN, "E-LEAK-A", "E-LEAK-B"} & listed(h.world, after), after

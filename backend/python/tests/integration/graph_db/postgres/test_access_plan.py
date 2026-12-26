@@ -332,3 +332,63 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
             await admin.execute("DELETE FROM kg.graph_changes WHERE org_id = $1", o)
         await admin.execute("ANALYZE graph.nodes")         # real statistics again in place of the written ones
         await admin.close()
+
+
+async def test_a_page_of_a_large_parents_children_reads_that_page_of_edges_and_sorts_nothing(pg_db) -> None:
+    """The bounded walk reads a parent with more children than a page by keyset, a page at a time. Ordered and limited outside the lateral that reads the edges, each
+    page statement sorted every child after the key, each with what it reads of the child first: the first page read the parent's whole child list, and every later
+    page the rest of it again. Each page now ends the edge scan: no sort, and the edges read are those from the key to the page's last child (half of them dropped by
+    the walk), the rest only on the last page. The pages are, in order, the children the unpaged statement answers in byte order of key (ids that differ only in case,
+    so another collation would split them elsewhere)."""
+    from app.services.graph_db.postgres import access
+
+    kids, page = 2000, 100
+    org = uuid.uuid4().hex[:24]
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await admin.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'big', jsonb_build_object('orgId', $1::text, 'connectorId', 'app')
+            UNION ALL SELECT $1, 'records', (ARRAY['c', 'C', 'c_'])[g % 3 + 1] || g, jsonb_build_object('orgId', $1::text, 'connectorId', 'app') FROM generate_series(1, $2::int) g""", org, kids)
+        await admin.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT $1, 'nodeRelations', 'recordGroups', 'big', 'records', (ARRAY['c', 'C', 'c_'])[g % 3 + 1] || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb
+              FROM generate_series(1, $2::int) g
+            UNION ALL SELECT $1, 'inheritPermissions', 'records', (ARRAY['c', 'C', 'c_'])[g % 3 + 1] || g, 'recordGroups', 'big', '', '{}'::jsonb
+              FROM generate_series(1, $2::int, 2) g""", org, kids)
+        types = ["PARENT_CHILD", "ATTACHMENT"]
+        every = sorted((("records", ("c", "C", "c_")[g % 3] + str(g)) for g in range(1, kids + 1)), key=lambda k: k[1].encode())
+        statements = {k: v for k, v in vars(access).items() if k.startswith("CHILDREN") and "_PAGE" in k}      # every page statement the module builds
+        assert {"CHILDREN_PAGE", "CHILDREN_OPEN_PAGE"} <= set(statements), sorted(statements)
+        for name, sql in sorted(statements.items()):
+            whole_sql = getattr(access, name.replace("_PAGE", ""))
+            args, taken = ((types,), kids) if "OPEN" in name else ((types, "app", []), kids // 2)
+
+            async def pages(tx: Tx, whole_sql: str = whole_sql, sql: str = sql, args: tuple = args) -> tuple[list[Any], list[tuple[object, list[Any]]]]:
+                async with seeks(tx):
+                    whole = await tx.fetch(whole_sql, org, ["recordGroups"], ["big"], *args, None)
+                    got: list[tuple[object, list[Any]]] = []
+                    after = ("", "")
+                    while True:
+                        plan = await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, org, ["recordGroups"], ["big"], *args, page, *after)
+                        rows = await tx.fetch(sql, org, ["recordGroups"], ["big"], *args, page, *after)
+                        got.append((plan, rows))
+                        if len(rows) < page:
+                            return whole, got
+                        after = (rows[-1]["to_coll"], rows[-1]["to_id"])
+            with in_org(org):
+                whole, got = await pg_db.run(pages)
+            keys = sorted(((r["to_coll"], r["to_id"]) for r in whole), key=lambda k: (k[0].encode(), k[1].encode()))
+            assert len(keys) == taken, (name, len(keys))
+            assert [[(r["to_coll"], r["to_id"]) for r in rows] for _, rows in got] == [keys[k:k + page] for k in range(0, taken + 1, page)], name
+            assert [dict(r) for _, rows in got for r in rows] == sorted((dict(r) for r in whole), key=lambda r: (r["to_coll"].encode(), r["to_id"].encode())), name
+            start = 0
+            for n, (ran, rows) in enumerate(got):
+                plan = plan_gate.root(ran)
+                assert not [x["Node Type"] for x in plan_gate.nodes(plan) if "Sort" in x["Node Type"]], (name, n)
+                end = every.index((rows[-1]["to_coll"], rows[-1]["to_id"])) + 1 if len(rows) == page else kids
+                edges = sum(round(x["Actual Rows"] * x["Actual Loops"]) for x in plan_gate.scans(plan, "edges") if x.get("Alias") == "e")
+                assert edges == end - start, (name, n, edges, end - start)      # the first page read all 2,000 before
+                start = end
+    finally:
+        await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
+        await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await admin.execute("DELETE FROM kg.graph_changes WHERE org_id = $1", org)
+        await admin.close()

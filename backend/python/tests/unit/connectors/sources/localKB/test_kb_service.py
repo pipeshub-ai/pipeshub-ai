@@ -48,6 +48,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     MoveDestinationMissing,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
+from tests.support.config_double import bridge_cas
 
 
 @pytest.fixture(autouse=True)
@@ -230,7 +231,7 @@ class TestCreateKnowledgeBase:
         )
 
         assert result["success"] is True
-        assert result["userRole"] == "WRITER"
+        assert result["userRole"] == "READER"
         kb_data = service.graph_provider.batch_upsert_nodes.call_args[0][0][0]
         assert kb_data["createdBy"] == "owner-1"
         assert kb_data["isHidden"] is True
@@ -240,10 +241,8 @@ class TestCreateKnowledgeBase:
             for call in service.graph_provider.batch_create_edges.call_args_list
             if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
         )
-        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {
-            "ok1": "OWNER",
-            "ek1": "WRITER",
-        }
+        # In the project only through a team: the team's grant is all they get.
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {"ok1": "OWNER"}
 
     @pytest.mark.asyncio
     async def test_owner_user_id_is_rejected_unless_the_kb_is_hidden(self, service) -> None:
@@ -361,6 +360,31 @@ class TestCreateKnowledgeBase:
         share = service.create_kb_permissions.await_args_list[0]
         assert share.args[2] == ["viewer-1"]
         assert share.args[4] == "READER"
+
+    @pytest.mark.asyncio
+    async def test_a_direct_viewer_who_creates_a_hidden_kb_keeps_the_viewer_role(self, service) -> None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
+            users = {"viewer-1": {"id": "vk1", "orgId": "org1"}, "owner-1": {"id": "ok1", "orgId": "org1"}}
+            return users.get(user_id)
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=lookup)
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(side_effect=_mock_mongo_to_graph)
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+
+        result = await service.create_knowledge_base(
+            "viewer-1", "org1", "project:x", is_hidden=True, owner_user_id="owner-1", reader_user_ids=["viewer-1"],
+        )
+
+        assert result["userRole"] == "READER"
+        perm_edges = next(
+            call.args[0]
+            for call in service.graph_provider.batch_create_edges.call_args_list
+            if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
+        )
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {"ok1": "OWNER", "vk1": "READER"}
 
     @pytest.mark.asyncio
     async def test_owner_user_id_matching_the_caller_stays_owner(self, service) -> None:
@@ -667,6 +691,16 @@ class TestListUserKnowledgeBases:
         assert result["success"] is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("sort_by", ["name", "createdAtTimestamp", "updatedAtTimestamp", "userRole"])
+    async def test_every_documented_sort_field_reaches_the_graph(self, service, sort_by: str) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
+
+        await service.list_user_knowledge_bases("user1", "org1", sort_by=sort_by)
+
+        assert service.graph_provider.list_user_knowledge_bases.await_args.kwargs["sort_by"] == sort_by
+
+    @pytest.mark.asyncio
     async def test_applied_filters_populated(self, service):
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
@@ -776,11 +810,13 @@ class TestDeleteKnowledgeBase:
         assert result["code"] == 403
 
     @pytest.mark.asyncio
-    async def test_the_initiator_can_delete_an_empty_hidden_kb(self, service) -> None:
+    @pytest.mark.parametrize("role", ["WRITER", "READER", None])
+    async def test_the_initiator_can_delete_an_empty_hidden_kb(self, service, role: str | None) -> None:
+        """An editor through a team holds no writer role on the copy they made."""
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
             "id": "ek1", "fullName": "Ed",
         })
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value=role)
         service.graph_provider.get_document = AsyncMock(
             return_value={"isHidden": True, "initiatedBy": "editor-1"},
         )
@@ -794,11 +830,12 @@ class TestDeleteKnowledgeBase:
         assert result["code"] == 200
 
     @pytest.mark.asyncio
-    async def test_another_writer_cannot_delete_a_hidden_orphan(self, service) -> None:
+    @pytest.mark.parametrize(("role", "code"), [("WRITER", 403), ("READER", 403), (None, 404)])
+    async def test_nobody_else_can_delete_a_hidden_orphan(self, service, role: str | None, code: int) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
             "id": "ek2", "fullName": "Other",
         })
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value=role)
         service.graph_provider.get_document = AsyncMock(
             return_value={"isHidden": True, "initiatedBy": "editor-1"},
         )
@@ -806,7 +843,7 @@ class TestDeleteKnowledgeBase:
 
         result = await service.delete_knowledge_base("kb-orphan", "editor-2", "org1")
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == code
         service.graph_provider.delete_connector_instance.assert_not_called()
 
     @pytest.mark.asyncio
@@ -898,6 +935,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         mock_config_service.set_config = AsyncMock(side_effect=record)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
@@ -939,6 +977,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock()
         mock_config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is False and result["code"] == 500
@@ -1081,6 +1120,7 @@ class TestDeleteKBStorageCleanup:
         _setup_kb_owner_resolve(service)
         calls = []
         mock_config_service.set_config = AsyncMock(side_effect=lambda key, _v: calls.append(key) or True)
+        bridge_cas(mock_config_service)
         service.graph_provider.delete_connector_instance = AsyncMock(
             side_effect=lambda **kw: calls.append("delete") or {"success": True}
         )
@@ -1591,6 +1631,72 @@ class TestUpdateRecord:
         assert result["code"] == 409
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("is_file", "name", "reason"), [
+        (True, "n" * 256, "This name is too long. Use at most 255 characters."),
+        (True, "\x07", "Record name cannot be empty"),
+        (False, "n" * 256, "This name is too long. Use at most 255 characters."),
+        (False, "a/b", 'Folder names cannot contain "/" or "\\".'),
+        (False, "a\\b", 'Folder names cannot contain "/" or "\\".'),
+        (False, " .. ", 'Folder names cannot be ".", ".." or only whitespace.'),
+    ])
+    async def test_a_name_a_create_refuses_is_refused(
+        self, service: KnowledgeBaseService, *, is_file: bool, name: str, reason: str
+    ) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(side_effect=[{}, {"recordName": "old"}, {"isFile": is_file}])
+
+        result = await service.update_record("user1", "rec1", {"recordName": name})
+
+        assert result == {"success": False, "code": 400, "reason": reason}
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_folder_renamed_to_a_sibling_folders_name_is_refused(self, service: KnowledgeBaseService) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(side_effect=[{}, {"recordName": "old"}, {"isFile": False}])
+        service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": "parent1", "type": "record"})
+        service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value={"id": "other"})
+
+        result = await service.update_record("user1", "folder1", {"recordName": "Taken"})
+
+        assert (result["success"], result["code"]) == (False, 409)
+        assert service.graph_provider.find_folder_by_name_in_parent.await_args.kwargs["parent_folder_id"] == "parent1"
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_file_name_keeps_its_slash_and_loses_its_control_characters(self, service: KnowledgeBaseService) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(
+            side_effect=[{}, {"recordName": "old"}, {"isFile": True}, {"recordName": "Q1/Q2"}]
+        )
+        service.graph_provider.find_file_by_name_in_parent = AsyncMock(return_value=None)
+        stored = MagicMock()
+        service.graph_provider.get_file_record_by_id = AsyncMock(return_value=stored)
+
+        result = await service.update_record("user1", "rec1", {"recordName": "Q1/\x07Q2"})
+
+        assert result["success"] is True
+        assert stored.record_name == "Q1/Q2"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("taken", [True, False])
+    async def test_check_only_answers_for_the_name_and_saves_nothing(self, service: KnowledgeBaseService, *, taken: bool) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(
+            side_effect=[{}, {"recordName": "old"}, {"isFile": True, "mimeType": "application/pdf"}]
+        )
+        service.graph_provider.find_file_by_name_in_parent = AsyncMock(return_value={"id": "other"} if taken else None)
+
+        result = await service.update_record("user1", "rec1", {"recordName": "new"}, check_only=True)
+
+        assert (result["success"], result.get("code")) == ((False, 409) if taken else (True, None))
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_kb_context_not_found(self, service):
         service.graph_provider._get_kb_context_for_record = AsyncMock(return_value=None)
         result = await service.update_record("user1", "rec1", {"recordName": "x"})
@@ -1938,6 +2044,34 @@ class TestCreateKbPermissions:
         assert result["success"] is True
 
     @pytest.mark.asyncio
+    async def test_names_only_who_gains_access_or_a_new_role(self, service) -> None:
+        """The share notices go to these lists, so a repeat share tells no one."""
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER", "gk_u3": "WRITER"}, "teams": {"t1": None},
+        })
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 2})
+        service.update_kb_permission = AsyncMock(return_value={"success": True})
+
+        result = await service.create_kb_permissions("kb1", "requester1", ["u1", "u2", "u3"], ["t1", "t2"], "READER")
+
+        assert result["addedUsers"] == ["u2"]
+        assert result["addedTeams"] == ["t2"]
+        assert result["updatedUsers"] == ["u3"]
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_share_names_no_one(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER"}, "teams": {"t1": None},
+        })
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 0})
+
+        result = await service.create_kb_permissions("kb1", "requester1", ["u1"], ["t1"], "READER")
+
+        assert (result["addedUsers"], result["addedTeams"], result["updatedUsers"]) == ([], [], [])
+
+    @pytest.mark.asyncio
     async def test_an_existing_members_role_changes_only_through_the_guarded_update(self, service) -> None:
         """The write overwrites an existing grant's role, so re-sharing would
         let an owner demote the creator past update_kb_permission's guards."""
@@ -2156,6 +2290,20 @@ class TestUpdateKbPermission:
         assert result["success"] is True
 
     @pytest.mark.asyncio
+    async def test_names_only_users_whose_role_changed(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER", "gk_u2": "WRITER"}, "teams": {}
+        })
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.update_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.update_kb_permission("kb1", "req1", ["u1", "u2"], [], "WRITER")
+
+        assert result["success"] is True
+        assert result["changedUsers"] == ["u1"]
+
+    @pytest.mark.asyncio
     async def test_all_targets_skipped(self, service):
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "rk1"})
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
@@ -2280,7 +2428,7 @@ class TestUpdateKbPermission:
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
             "users": {"gk_u1": "OWNER"}, "teams": {}
         })
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
         service.graph_provider.get_document = AsyncMock(return_value={"createdBy": "u1"})
 
         result = await service.update_kb_permission("kb1", "u1", ["u1"], [], "WRITER")
@@ -2371,7 +2519,7 @@ class TestRemoveKbPermission:
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
             "users": {"u1": "OWNER"}, "teams": {}
         })
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is False
@@ -2387,6 +2535,20 @@ class TestRemoveKbPermission:
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_names_only_users_who_had_access(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER"}, "teams": {}
+        })
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.remove_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.remove_kb_permission("kb1", "req1", ["u1", "u2"], [])
+
+        assert result["success"] is True
+        assert result["removedUsers"] == ["u1"]
 
     @pytest.mark.asyncio
     async def test_reader_may_remove_only_their_own_permission(self, service: KnowledgeBaseService) -> None:
@@ -2506,7 +2668,7 @@ class TestRemoveKbPermission:
         service.graph_provider.get_document = AsyncMock(
             return_value={"createdBy": "creator-mongo", "isHidden": True}
         )
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is False
@@ -2571,6 +2733,113 @@ class TestRemoveKbPermission:
 
         result = await service.remove_kb_permission("kb1", "req1", [], ["team-1"])
         assert result["success"] is True
+
+
+class _Owners:
+    """The owners of one collection, with the count and the writes of the graph stores. ``meanwhile`` runs once, just
+    before the collection is locked: what another request committed by then."""
+
+    def __init__(self, service: KnowledgeBaseService, *owners: str, inactive: tuple[str, ...] = (), caller: str = "u1") -> None:
+        self.roles = {f"gk_{o}": "OWNER" for o in owners}
+        self.inactive = {f"gk_{o}" for o in inactive}
+        self.meanwhile = None
+        self.present = True
+        self.written_in: list[str | None] = []
+        graph = service.graph_provider
+        graph.begin_transaction = AsyncMock(return_value="txn-1")
+        graph.opens_explicit_transaction = MagicMock(return_value=True)
+        graph.get_user_by_user_id = AsyncMock(return_value={"id": f"gk_{caller}", "_key": f"gk_{caller}", "orgId": "org-1"})
+        graph.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        graph.get_graph_user_keys_by_mongo_user_ids = AsyncMock(side_effect=_mock_mongo_to_graph)
+        graph.get_document = AsyncMock(return_value={"createdBy": "creator"})
+        graph.get_kb_permissions = AsyncMock(side_effect=lambda **_: {"users": dict(self.roles), "teams": {}})
+        graph.count_kb_owners = AsyncMock(side_effect=self._count)
+        graph.update_node_fields_if_match = AsyncMock(side_effect=self._lock)
+        graph.update_kb_permission = AsyncMock(side_effect=self._update)
+        graph.remove_kb_permission = AsyncMock(side_effect=self._remove)
+
+    async def _count(self, kb_id: str, transaction: str | None = None, *, besides: tuple[str, ...] = ()) -> int:
+        return sum(r == "OWNER" and u not in self.inactive and u not in besides for u, r in self.roles.items())
+
+    async def _lock(self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None) -> bool:
+        assert (key, collection, updates, expected, transaction) == ("kb1", CollectionNames.APPS.value, {"type": "KB"}, {"type": "KB"}, "txn-1")
+        if self.meanwhile:
+            self.meanwhile()
+        return self.present
+
+    async def _update(self, *, user_ids: list[str], new_role: str, transaction: str | None = None, **_: object) -> bool:
+        self.written_in.append(transaction)
+        self.roles.update(dict.fromkeys(user_ids, new_role))
+        return True
+
+    async def _remove(self, *, user_ids: list[str], transaction: str | None = None, **_: object) -> bool:
+        self.written_in.append(transaction)
+        for user in user_ids:
+            self.roles.pop(user, None)
+        return True
+
+
+async def _step_down(service: KnowledgeBaseService, how: str, *people: str, caller: str = "u1") -> dict:
+    if how == "update":
+        return await service.update_kb_permission("kb1", caller, list(people), [], "READER")
+    return await service.remove_kb_permission("kb1", caller, list(people), [])
+
+
+@pytest.mark.parametrize("how", ["update", "remove"])
+class TestTheLastActiveOwnerStays:
+    async def test_an_inactive_owner_does_not_let_the_last_active_one_go(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "u1", "off", inactive=("off",))
+        before = dict(owners.roles)
+
+        result = await _step_down(service, how, "u1")
+
+        assert (result["success"], result["code"]) == (False, 400)
+        assert result["reason"] == "Cannot remove all owners from the knowledge base. At least one owner must remain."
+        assert owners.roles == before and owners.written_in == []
+
+    async def test_an_owner_may_go_while_another_active_one_stays(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "u1", "u2")
+        assert (await _step_down(service, how, "u1"))["success"] is True
+        assert owners.roles.get("gk_u1") != "OWNER"
+        assert owners.written_in == ["txn-1"]
+
+    async def test_the_creator_may_take_the_role_from_an_inactive_owner(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "creator", "off", inactive=("off",), caller="creator")
+        assert (await _step_down(service, how, "off", caller="creator"))["success"] is True
+        assert owners.roles["gk_creator"] == "OWNER" and owners.roles.get("gk_off") != "OWNER"
+
+    @pytest.mark.parametrize("other", ["stepped_down", "switched_off"])
+    async def test_the_count_is_taken_again_under_the_lock(self, service: KnowledgeBaseService, how: str, other: str) -> None:
+        owners = _Owners(service, "u1", "u2")
+
+        def meanwhile() -> None:
+            if other == "stepped_down":
+                owners.roles["gk_u2"] = "READER"
+            else:
+                owners.inactive.add("gk_u2")
+
+        owners.meanwhile = meanwhile
+        result = await _step_down(service, how, "u1")
+
+        assert (result["success"], result["code"]) == (False, 400)
+        assert owners.roles["gk_u1"] == "OWNER" and owners.written_in == []
+
+    async def test_the_same_person_changed_by_another_request_meanwhile_is_no_refusal(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "creator", "u2", caller="creator")
+        if how == "update":
+            owners.meanwhile = lambda: owners.roles.update(gk_u2="READER")
+        else:
+            owners.meanwhile = lambda: owners.roles.pop("gk_u2")
+
+        assert (await _step_down(service, how, "u2", caller="creator"))["success"] is True
+        assert owners.roles == ({"gk_creator": "OWNER", "gk_u2": "READER"} if how == "update" else {"gk_creator": "OWNER"})
+
+    async def test_a_collection_deleted_meanwhile_is_not_found(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "u1", "u2")
+        owners.present = False
+        result = await _step_down(service, how, "u1")
+        assert (result["success"], result["code"]) == (False, 404)
+        assert owners.written_in == []
 
 
 # ===========================================================================

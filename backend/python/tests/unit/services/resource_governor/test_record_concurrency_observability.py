@@ -11,7 +11,7 @@ import pytest
 from app.services.resource_governor import explain
 from app.services.resource_governor.explain import _RULE_REASON, brake_reason, project
 from app.services.resource_governor.record_concurrency import REASONS
-from app.telemetry import ops_exporter as ox
+from app.plugins.telemetry import ops_exporter as ox
 
 SCHEMA = json.loads((Path(explain.__file__).parent / "load_signal_v1.schema.json").read_text())
 # A hold or a growth is not a brake: the pool is below its ceiling for no pressure reason.
