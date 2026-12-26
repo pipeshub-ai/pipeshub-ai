@@ -471,6 +471,20 @@ async def relay_stored_file(
     return _RelayResponse(body(), close_upstream, media_type=media_type, headers=out)
 
 
+def spooled_response(handle: SpoolHandle, *, media_type: str, headers: Mapping[str, str]) -> StreamingResponse:
+    """The file in the spool, handed on in chunks. The answer owns *handle*: it is released however the answer ends."""
+
+    async def body() -> AsyncIterator[bytes]:
+        with await asyncio.to_thread(open, handle.path, "rb") as f:
+            while chunk := await asyncio.to_thread(f.read, _RELAY_CHUNK):
+                yield chunk
+
+    async def release() -> None:
+        handle.release()
+
+    return _RelayResponse(body(), release, media_type=media_type, headers={**headers, "Content-Length": str(handle.size)})
+
+
 class _RelayResponse(StreamingResponse):
     """A streaming answer that closes its upstream however it ends. The body generator's own ``finally`` only runs
     once it has started, and the server sends the headers first: a client that leaves then never starts it."""

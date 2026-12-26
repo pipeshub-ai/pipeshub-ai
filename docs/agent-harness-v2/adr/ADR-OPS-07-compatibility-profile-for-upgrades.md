@@ -89,7 +89,10 @@ written after the upgrade.
 - The Docker API proxy starts as root when `DOCKER_GID` is unset (an older `.env`) and drops to uid 1000 with the
   socket's group before serving; it holds `SETUID`/`SETGID` for that.
 - A fresh Helm release is compatibility unless it sets `hardened=true` (decision 2); the README quick starts,
-  `aws/install.sh` and the kind lanes set it.
+  `aws/install.sh` and the kind lanes set it. One item is refused instead of defaulted: a first install that would run
+  the privileged DinD sidecar in the app pod because `config.sandboxMode` is empty (`pipeshub-ai.dindInAppPodCheck`).
+  It fires only when the render reads the cluster and finds no such release, so upgrades and `helm template` or GitOps
+  renders are unchanged.
 - The image entrypoint's `env_flag` (`deployment/process_monitor.sh`) still stops the container on a malformed
   `AGENT_HARNESS_WORKER_ENABLED` or `MODEL_GATEWAY_ENABLED`; neither existed in the previous release.
 

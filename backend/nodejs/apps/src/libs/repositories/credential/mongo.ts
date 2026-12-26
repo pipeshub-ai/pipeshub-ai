@@ -63,6 +63,7 @@ export class MongoCredentialRepository implements CredentialRepository {
     userId: string,
     orgId: string,
     reservedCount: number,
+    to = 0,
   ): Promise<void> {
     await UserCredentials.updateOne(
       {
@@ -72,7 +73,7 @@ export class MongoCredentialRepository implements CredentialRepository {
         isBlocked: { $ne: true },
         wrongCredentialCount: reservedCount,
       },
-      { $set: { wrongCredentialCount: 0 } },
+      { $set: { wrongCredentialCount: Math.max(0, to) } },
     );
   }
 

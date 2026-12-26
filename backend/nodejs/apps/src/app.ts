@@ -106,7 +106,11 @@ import {
   isPlaceholderSecretKey,
   loadConfigurationManagerConfig,
 } from './modules/configuration_manager/config/config';
-import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
+import {
+  refusePublishedKeyOnNewStore,
+  ringSecret,
+  SECRET_KEY_ENV,
+} from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
@@ -117,6 +121,7 @@ import { withDeadline } from './modules/storage/utils/call-deadline';
 import { enforceDataEdition } from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
+  etcdNotCompared,
   etcdCopy,
   etcdNotCopied,
   recordEtcdCopy,
@@ -217,6 +222,8 @@ import {
   checkAndMigrateIfNeeded,
   copyOutsideNamespaceWarning,
   MIGRATION_FLAG_KEY,
+  MigrationConfig,
+  unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
   type CopiedOutside,
@@ -524,6 +531,7 @@ export class Application {
       await enforceDataEdition(
         KeyValueStoreService.getInstance(configurationManagerConfig),
         this.logger,
+        refusePublishedKeyOnNewStore,
       );
       // Once per process. Existing installs cannot change the key yet, so log and continue.
       if (isPlaceholderSecretKey(ringSecret(SECRET_KEY_ENV))) {
@@ -1825,6 +1833,13 @@ export class Application {
       return;
     }
 
+    // Everything below reads Redis, which may still be starting: wait for it as the settings store itself does, since a
+    // client here gives up after a few quick attempts
+    await this.startupRedisProvider();
+    await KeyValueStoreService.getInstance(
+      configurationManagerConfig,
+    ).connect();
+
     const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
@@ -1843,6 +1858,24 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
+    await this.copyFromEtcd(migration, migrationConfig);
+
+    // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
+    if (await migration.isCopyUnfinished())
+      throw new StoreRecordRefused(
+        unfinishedCopyMessage(
+          migration,
+          etcdCopy(process.env) === 'never',
+          migrationConfig.redis.db,
+        ),
+      );
+  }
+
+  private async copyFromEtcd(
+    migration: KVStoreMigrationService,
+    migrationConfig: MigrationConfig,
+  ): Promise<void> {
+    const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
     const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
     const sayOutside = (found: CopiedOutside): void => {
@@ -1894,9 +1927,11 @@ export class Application {
       : false;
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
+    // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
     if (
       copy === 'allowed' &&
       outside !== false &&
+      !(await migration.isCopyUnfinished()) &&
       (await migration.isRedisInUse())
     ) {
       sayOutside(outside);
@@ -1934,14 +1969,15 @@ export class Application {
 
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
-      if (
-        !(await migration.holdsExactlyEtcd()) &&
-        // read again: another replica may have moved the record, and saved settings since
-        etcdCopy(process.env) !== 'never'
-      ) {
-        throw (await migration.isMigrationCompleted())
-          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
-          : etcdNotCopied(process.env);
+      const differences = await migration.differencesFromEtcd();
+      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+        // a flag an earlier start set says nothing about what etcd holds now
+        if (!(await migration.isMigrationCompleted()))
+          throw etcdNotCopied(process.env);
+        const { prefix } = migration.redisNames();
+        throw differences === null
+          ? etcdNotCompared(process.env, prefix)
+          : etcdCopiedEarlier(process.env, prefix, differences);
       }
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);

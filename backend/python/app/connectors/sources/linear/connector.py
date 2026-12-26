@@ -195,6 +195,8 @@ PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
 # Renamed when listings included archived issues, and again when an issue came to name its cycle and link to its
 # project: Linear does not advance an issue's updatedAt for that, so a key with no checkpoint re-lists each team once.
 TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
+# Sync point set while label groups should have stopped answering and that could not be stored
+LABEL_GROUPS_UNRETIRED = "label_groups_unretired"
 # Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
 PENDING_PROJECTS_KEY = "projects-pending-write"
 
@@ -2013,7 +2015,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         config, org_id = self.config_service, self.data_entities_processor.org_id
         writes = entities.writes_claims(self.connector_name)
         # Before Linear is asked: the groups must stop answering whether or not it does.
-        retired = writes or await self._retire_label_group_coverage()
+        retired = await self._label_groups_retired(writes)
         try:
             labels = await self._api.all_nodes(
                 "issueLabels", ["issueLabels"], {"includeArchived": True}, page_size=LABEL_PAGE_SIZE, explicit_end=True)
@@ -2022,10 +2024,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             definitions = kit.definitions(groups).definitions
             await self._narrow_restricted_groups(definitions)
             # Before the new definitions are saved: a run that stops in between finds the change again.
+            if not retired:
+                # Groups that may still answer keep the definitions their values are of, and get no newer values beside them.
+                return
             if writes:
                 await self._reopen_changed_groups(definitions, labels)
-            elif not retired:
-                return  # groups that may still answer keep the definitions their values are of
             found = await kit.register(config, org_id, groups)
         except Exception as e:
             # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
@@ -2050,9 +2053,32 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if narrowed != list(stored):
             await catalog.save_scope(org_id, self.connector_id, narrowed)
 
+    async def _label_groups_retired(self, writes: bool) -> bool:
+        """Close the groups while values are not written, or when an earlier sync should have and could not. False when they
+        may still answer with values left from before. Never raises: the issues sync either way."""
+        point = self.issues_sync_point
+        try:
+            overdue = bool((await point.read_sync_point(LABEL_GROUPS_UNRETIRED) or {}).get("due"))
+        except Exception as e:
+            self.logger.warning("Linear label groups: whether some may still answer is unknown (%s)", type(e).__name__)
+            if writes:
+                return False
+            overdue = False
+        if writes and not overdue:
+            return True
+        retired = await self._retire_label_group_coverage()
+        if retired is overdue:
+            try:
+                await point.update_sync_point(LABEL_GROUPS_UNRETIRED, {"due": int(not retired), "keepOnFullSync": True})
+            except Exception as e:
+                self.logger.warning("Linear label groups: the state of closing them was not stored (%s)", type(e).__name__)
+                return False
+        return retired
+
     async def _retire_label_group_coverage(self) -> bool:
         """While values are not written, issues and groups change without the stored values following. The groups stop
-        answering, and the first sync that writes values again reads every issue. False when that could not be stored."""
+        answering, and the first sync that writes values again reads every issue. False when that could not be stored: the
+        next sync tries again, also when it writes values (``LABEL_GROUPS_UNRETIRED``)."""
         coverage = CoverageStore(self.config_service)
         org_id = self.data_entities_processor.org_id
         try:

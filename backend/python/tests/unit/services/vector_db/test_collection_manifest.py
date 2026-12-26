@@ -9,6 +9,7 @@ forever to a caller about to drop collections.
 
 import asyncio
 import copy
+import logging
 from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,6 +23,7 @@ from app.services.vector_db.collection_manifest import (
     ManifestConflictError,
 )
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import logged_line
 
 
 class FakeKV:
@@ -816,3 +818,18 @@ class TestAnEntryThatNamesItsModelIsNeverLost:
 
         assert await _store(kv).record(right) is True
         assert await _store(kv).list(fresh=True, strict=True) == [right]
+
+
+class TestAKeptEntryIsWarnedAboutOnce:
+    @pytest.mark.asyncio
+    async def test_one_warning_per_value_not_per_read(self, caplog) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = {"name": "a", "embedding_model": "BAAI/bge-m3"}
+        store = CollectionManifestStore(kv.as_config_service(), logging.getLogger("test.manifest.kept"))
+        with caplog.at_level(logging.WARNING, logger="test.manifest.kept"):
+            for _ in range(3):
+                await store.list(fresh=True)
+            logged_line(caplog.records, logging.WARNING, "vector.manifest.entry_kept")  # exactly one
+            kv.data[MANIFEST_ENTRY_PREFIX + "a"] = {"name": "a", "embedding_model": "BAAI/bge-large-en-v1.5"}
+            await store.list(fresh=True)  # another value is warned about again
+        assert sum(r.getMessage() == "vector.manifest.entry_kept" for r in caplog.records) == 2

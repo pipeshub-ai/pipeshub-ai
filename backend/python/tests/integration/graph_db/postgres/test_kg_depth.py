@@ -177,6 +177,80 @@ async def test_a_move_during_a_recompute_leaves_the_connector_not_ready_until_it
     assert "r2" in (await _pages(p, org, 2))[0]
 
 
+async def _row(db, org: str, nid: str) -> list[tuple]:
+    rows = await _q(db, org, "SELECT r.sk, r.coll, r.id, r.kind, r.hdepth, a.id AS app FROM kg.records r LEFT JOIN kg.node_keys a ON a.org_id = r.org_id AND a.sk = r.app_sk "
+                    "WHERE r.org_id = $1 AND r.id = $2", nid)
+    return [tuple(r) for r in rows]
+
+
+async def test_a_childless_group_deleted_during_a_recompute_is_not_written_back(pg_db, monkeypatch) -> None:
+    """g9, a group with no children, is deleted after the walk read it and before the first write. Nothing hung below it, so the token stands and the run ends ready;
+    the write leaves g9 out."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "g9", "groupName": "g9", "connectorId": "app1", "orgId": org}], "recordGroups")
+        await p.batch_create_edges([edge("app1", "apps", "g9", "recordGroups", relationshipType="PARENT_CHILD")], "nodeRelations")
+    await drain_org(pg_db, org)
+    assert len(await _row(pg_db, org, "g9")) == 1
+    real = depth._Run.write
+    asked: list[int] = []
+
+    async def delete_first(self, rows, *, renew=False) -> None:
+        if rows and not asked:
+            asked.extend(r[2] == "g9" for r in rows)
+            with ctx(org):
+                await p.delete_nodes(["g9"], "recordGroups")
+            await drain_org(pg_db, org)
+            assert await _row(pg_db, org, "g9") == []
+        await real(self, rows, renew=renew)
+    monkeypatch.setattr(depth._Run, "write", delete_first)
+    assert await _recompute(pg_db, org) == "ready"
+    assert any(asked), "the run had no depth to write for the deleted group: the test proves nothing"
+    assert await _row(pg_db, org, "g9") == []
+    stored = await _stored(pg_db, org)
+    assert {k: stored[k] for k in DEPTHS} == DEPTHS
+
+
+async def test_a_row_that_moves_to_another_connector_during_a_recompute_gets_no_depth_of_the_old_one(pg_db, monkeypatch) -> None:
+    """r1 moves from app1 to app2 after the walk of app1 read it and before the first write: app1's run does not end ready, and r1 has no depth from it."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    real = depth._Run.write
+    moved: list[bool] = []
+
+    async def move_first(self, rows, *, renew=False) -> None:
+        if rows and not moved:
+            moved.append(True)
+            with ctx(org):
+                await p.delete_edge("g1", "recordGroups", "r1", "records", "nodeRelations")
+                await p.batch_update_nodes([{"id": "r1", "connectorId": "app2"}], "records")
+            await drain_org(pg_db, org)
+        await real(self, rows, renew=renew)
+    monkeypatch.setattr(depth._Run, "write", move_first)
+    assert await _recompute(pg_db, org) == "changed"
+    assert moved
+    assert await _ready(pg_db, org) is None
+    [(*_, hdepth, app)] = await _row(pg_db, org, "r1")
+    assert (hdepth, app) == (None, "app2")
+
+
+async def test_a_run_writes_only_rows_its_own_connector_and_organisation_hold(pg_db) -> None:
+    """Given a row of another connector, one of another organisation and one of its own, with its token standing, a run writes its own alone."""
+    p, org, other = prov(pg_db), new_org(), new_org()
+    await _world(p, pg_db, org)
+    await _world(p, pg_db, other)
+    [own], [foreign], [theirs] = await _row(pg_db, org, "r1"), await _row(pg_db, org, "y1"), await _row(pg_db, other, "r1")
+    [app1] = await _row(pg_db, org, "app1")
+    token = depth._pending()
+    with _bound(org):
+        assert await pg_db.run(lambda tx: KgWriter(tx).depth_pending(app1[0], token), write=True)
+        await depth._Run(pg_db, org, "app1", app1[0], token).write([(*r[:4], 7) for r in (own, foreign, theirs)])
+    assert await _row(pg_db, org, "r1") == [(*own[:4], 7, "app1")]
+    assert await _row(pg_db, org, "y1") == [foreign]
+    assert await _row(pg_db, other, "r1") == [theirs]
+
+
 async def test_a_move_after_the_last_write_and_before_the_end_leaves_it_not_ready(pg_db, monkeypatch) -> None:
     """One write unit (every depth at once), then the move commits, then the end: it finds its pending token cleared and the connector stays not ready."""
     p, org = prov(pg_db), new_org()

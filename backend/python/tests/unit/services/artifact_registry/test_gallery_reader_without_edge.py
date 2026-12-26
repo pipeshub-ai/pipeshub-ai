@@ -18,6 +18,8 @@ from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.gallery import ArtifactGalleryService
 from app.services.artifact_registry.models import Actor
 
+from .fakes import stored_provenance
+
 ORG = "org-1"
 FILE = "art-1"
 CREATED = 1_797_671_466_422
@@ -51,7 +53,8 @@ def _artifact(**overrides) -> dict:
     return {
         "id": FILE, "name": "launch-notes.txt", "artifactType": "OTHER", "conversationId": "conv-1",
         "visibility": "VISIBLE", "isTemporary": False, "mimeType": "text/plain", "sizeInBytes": 15,
-        "logicalName": "launch-notes.txt", "contentHash": "aa9f", "runId": "run-1", **overrides,
+        "logicalName": "launch-notes.txt", "contentHash": "aa9f", "runId": "run-1",
+        "provenance": stored_provenance([], [], []), **overrides,
     }
 
 
@@ -62,6 +65,7 @@ def _graph(record: dict | None = None, artifact: dict | None = None) -> AsyncMoc
     graph.get_artifact_detail.return_value = None
     docs = {CollectionNames.RECORDS.value: record or _record(), CollectionNames.ARTIFACTS.value: artifact or _artifact()}
     graph.get_document.side_effect = lambda key, collection: docs.get(collection) if key == FILE else None
+    graph.get_nodes_by_field_in.return_value = [docs[CollectionNames.ARTIFACTS.value]]
     return graph
 
 
@@ -122,6 +126,13 @@ class TestAReaderWithoutAnEdge:
 
         assert [v.version for v in detail.versions] == [1]
         assert (detail.version, detail.content_hash, detail.size_in_bytes, detail.mime_type) == (1, "h1", 5, "text/plain")
+
+    async def test_a_version_whose_sources_are_not_known_is_not_there(self) -> None:
+        for known in (None, stored_provenance(None)):
+            with pytest.raises(ArtifactNotFoundError):
+                await _service(_graph(artifact=_artifact(provenance=known)), _ChatAccess("ben", [1])).get(
+                    Actor(org_id=ORG, user_id="ben"), FILE,
+                )
 
     async def test_someone_it_opens_nothing_to_is_told_it_is_not_found(self) -> None:
         with pytest.raises(ArtifactNotFoundError):

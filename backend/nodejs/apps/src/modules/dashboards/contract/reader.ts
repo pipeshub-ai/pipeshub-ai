@@ -535,8 +535,9 @@ function conditionOf(
   const ids = listOf(textOf(200, { shows: false }), 20);
   const people: Check = (inner, at) => {
     const keys = ids(inner, at);
-    if (keys.includes('me'))
-      throw refuse('misplaced', item(at, keys.indexOf('me')), 'is');
+    // The record query reads "me" in any capitals as whoever asks: under ids it would be somebody else for each reader.
+    const asker = keys.findIndex((key) => key.toLowerCase() === 'me');
+    if (asker !== -1) throw refuse('misplaced', item(at, asker), 'is');
     return keys;
   };
   const checks: Checks = {

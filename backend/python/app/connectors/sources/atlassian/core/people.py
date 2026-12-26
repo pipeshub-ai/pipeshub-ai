@@ -23,7 +23,8 @@ def atlassian_person(user: Any, email: str | None = None) -> SourcePerson | None
     is used when the payload carries none."""
     if not isinstance(user, dict):
         return None
-    source_id = user.get("accountId") or user.get("userKey") or user.get("key") or user.get("name")
+    account_id = user.get("accountId")
+    source_id = account_id or user.get("userKey") or user.get("key") or user.get("name")
     email = (user.get("emailAddress") or user.get("email") or email or "").strip() or None
     if not source_id and not email:
         return None
@@ -32,6 +33,9 @@ def atlassian_person(user: Any, email: str | None = None) -> SourcePerson | None
         email=email,
         display_name=user.get("displayName") or user.get("publicName"),
         is_service_account=user.get("accountType") == "app",
+        # Only Cloud's accountId names one account across Atlassian products; a Data Center connector is in no
+        # identity namespace, so the flag changes nothing there.
+        is_account_id=bool(account_id),
     )
 
 
@@ -61,11 +65,14 @@ def ticket_people(
         return person.source_id if person is not None and person.identifiable else None
 
     assignee_id = source_id(assignee)
+    local = frozenset(p.source_id for p in (reporter, assignee) if p is not None and p.identifiable
+                      and p.source_id and not p.is_account_id)
     return {
         "is_email_hidden": True,
         "reporter_source_id": source_id(reporter),
         "assignee_source_id": [assignee_id] if assignee_id else [],
         "created_by": creator if source_id(creator) else None,
+        **({"local_source_ids": local} if local else {}),
     }
 
 
