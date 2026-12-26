@@ -224,7 +224,7 @@ class TestSaveVersionedArtifactToStorage:
         assert result == {"documentId": "art-doc-1", "fileName": "artifact.html", "storageVersion": None}
 
     @pytest.mark.asyncio
-    async def test_local_storage_reports_the_index_the_first_version_is_kept_under(self):
+    async def test_local_storage_reports_the_index_the_first_version_is_kept_under(self) -> None:
         bs = _make_blob_storage()
         bs._get_auth_and_config = AsyncMock(
             return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "local")
