@@ -26,6 +26,7 @@ NOT_WRITES = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "unless_synced_since"): "a stamp read",
     ("connectors/core/registry/connector_registry.py", "_build_connector_info"): "an API projection",
     ("connectors/core/sync/resume_claim.py", "owe_catch_up_on_live_run"): "the expected start of a compare-and-set",
+    ("connectors/core/sync/resume_claim.py", "_queue_rounds"): "the expected start of the queue write's compare-and-set: it writes no start",
     ("connectors/core/sync/sync_runner.py", "_reissue_pending_resync"): "the expected start of a compare-and-set",
     ("connectors/core/sync/sync_runner.py", "_store_idle"): "the expected start of a compare-and-set",
     ("connectors/core/sync/sync_runner.py", "record_stop"): "the expected start of a compare-and-set",
