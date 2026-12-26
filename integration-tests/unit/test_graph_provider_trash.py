@@ -90,3 +90,20 @@ async def test_a_deleted_connector_is_checked_for_what_it_left_in_the_trash_too(
     assert set((await on_arango.graph_summary(CID)).values()) == {0}
     queries = [c.args[0] for c in on_arango.http_client.execute_aql.await_args_list]
     assert any("FOR r IN records" in q for q in queries) and not [q for q in queries if "isDeleted" in q]
+
+
+async def test_the_names_of_live_groups_leave_out_the_ones_gone_at_the_source() -> None:
+    """A group kept only for its records in the trash is marked, and one a full sync dropped has no edge to the App."""
+    on_neo4j = _neo4j([])
+    await on_neo4j.fetch_record_group_names(CID)
+    await on_neo4j.fetch_record_group_names(CID, live_only=True)
+    every, live = [c.args[0] for c in on_neo4j.client.execute_query.await_args_list]
+    assert "isDeletedAtSource" not in every and "BELONGS_TO" not in every
+    assert "NOT coalesce(g.isDeletedAtSource, false)" in live and "(g)-[:BELONGS_TO]->(:App)" in live
+
+    on_arango = _arango([])
+    await on_arango.fetch_record_group_names(CID)
+    await on_arango.fetch_record_group_names(CID, live_only=True)
+    every, live = [c.args[0] for c in on_arango.http_client.execute_aql.await_args_list]
+    assert "isDeletedAtSource" not in every and "OUTBOUND" not in every
+    assert "FILTER g.isDeletedAtSource != true" in live and "OUTBOUND g" in live
