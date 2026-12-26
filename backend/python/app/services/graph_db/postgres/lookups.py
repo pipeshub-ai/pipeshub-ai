@@ -1321,7 +1321,8 @@ class LookupsMixin(PgBase):
                         return None, None
                     return kept, await tx.fetch(STATS_REASONS, connector_id, list(STATS_REASONED_STATUSES), FOLDER_MIME_TYPES)
                 # the kept counts and their reasons, in one snapshot (a caller's transaction reads statement by statement, so it walks); None: the walk answers
-                kept, reasons = (None, None) if transaction else await self._q(kept_counts, None, isolation="repeatable_read")
+                # and so does an id the reasons' vetted read refuses
+                kept, reasons = (None, None) if transaction or not 0 < len(connector_id) <= 200 else await self._q(kept_counts, None, isolation="repeatable_read")
                 rows = kept if kept is not None else await self._lrows(STATS_KB if is_kb else STATS_CONNECTOR, org, connector_id, FOLDER_MIME_TYPES,
                                                                        list(STATS_REASONED_STATUSES), transaction=transaction)
             result = build_connector_stats_response([dict(r) for r in rows], statuses, org_id, connector_id, origin="COLLECTION" if is_kb else "CONNECTOR",

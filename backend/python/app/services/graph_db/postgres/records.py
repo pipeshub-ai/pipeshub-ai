@@ -692,10 +692,17 @@ class RecordsMixin(PgBase):
 
     async def count_connector_records_by_status(self, connector_id: str, statuses: list[str], *, transaction: str | None = None) -> dict[str, int]:
         """Live records of the connector per indexing status, for ``statuses`` only; internal, placeholder, deleted and folder records stay out, as in the stats."""
-        current_org_id()      # one org: a system scope raises
-        rows = await self._q(lambda tx: tx.fetch(
-            "/* pipeshub:graph.count_connector_records_by_status */ SELECT status, cnt FROM graph.records_count_by_status($1, $2::text[], $3::text[])",
-            connector_id, list(statuses), list(FOLDER_MIME_TYPES)), transaction)
+        org = current_org_id()
+        if 0 < len(connector_id) <= 200 and len(statuses) <= 64 and all(0 < len(s) <= 200 for s in statuses):      # the vetted read of graph_0051
+            rows = await self._q(lambda tx: tx.fetch(
+                "/* pipeshub:graph.count_connector_records_by_status */ SELECT status, cnt FROM graph.records_count_by_status($1, $2::text[], $3::text[])",
+                connector_id, list(statuses), list(FOLDER_MIME_TYPES)), transaction)
+        else:      # what the function refuses: the plain statement, which reads the org's records
+            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.count_connector_records_by_status_long */ SELECT r.doc->>'indexingStatus' AS status, count(*) AS cnt
+                FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
+                  AND coalesce((r.doc->>'isInternal')::boolean, false) = false AND coalesce((r.doc->>'isPlaceholder')::boolean, false) = false
+                  AND coalesce((r.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(r.doc->>'mimeType', '') = ANY($4::text[])
+                GROUP BY 1""", org, connector_id, list(statuses), list(FOLDER_MIME_TYPES)), transaction)
         return {row["status"]: int(row["cnt"]) for row in rows or [] if row["status"]}
 
     async def count_records_indexed_since(
@@ -703,10 +710,17 @@ class RecordsMixin(PgBase):
     ) -> tuple[int, int | None]:
         """How many of the connector's records indexing finished with after ``since_ms``, by ``lastIndexTimestamp``,
         and the earliest of those finish times."""
-        current_org_id()
-        row = await self._q(lambda tx: tx.fetchrow(
-            "/* pipeshub:graph.count_records_indexed_since */ SELECT cnt, first_at::numeric AS first_at FROM graph.records_indexed_since($1, $2::text[], $3)",
-            connector_id, list(INDEXING_SETTLED_STATUSES), int(since_ms)), transaction)
+        org = current_org_id()
+        if 0 < len(connector_id) <= 200:      # the vetted read of graph_0051
+            row = await self._q(lambda tx: tx.fetchrow(
+                "/* pipeshub:graph.count_records_indexed_since */ SELECT cnt, first_at::numeric AS first_at FROM graph.records_indexed_since($1, $2::text[], $3)",
+                connector_id, list(INDEXING_SETTLED_STATUSES), int(since_ms)), transaction)
+        else:      # what the function refuses: the plain statement, which reads the org's records
+            row = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.count_records_indexed_since_long */
+                SELECT count(*) AS cnt, min((r.doc->>'lastIndexTimestamp')::numeric) AS first_at FROM graph.nodes r
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
+                  AND jsonb_typeof(r.doc->'lastIndexTimestamp') = 'number' AND (r.doc->>'lastIndexTimestamp')::numeric > $4""",
+                                                       org, connector_id, INDEXING_SETTLED_STATUSES, since_ms), transaction)
         first = row["first_at"] if row else None
         return int(row["cnt"] if row else 0), int(first) if first is not None else None
 

@@ -53,6 +53,12 @@
  "graph.copy_named_entity_mentions_values": {
   "graph.nodes": 1
  },
+ "graph.count_connector_records_by_status_long": {
+  "graph.nodes": 1
+ },
+ "graph.count_records_indexed_since_long": {
+  "graph.nodes": 1
+ },
  "graph.directory_link_accounts": {
   "graph.nodes": 1
  },
@@ -192,6 +198,9 @@
   "graph.nodes": 1
  },
  "graph.key_by_external_id": {
+  "graph.nodes": 1
+ },
+ "graph.link_catchup_page_long": {
   "graph.nodes": 1
  },
  "graph.list_unsupported_page": {

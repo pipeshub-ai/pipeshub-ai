@@ -1,7 +1,8 @@
 """The reads behind a connector's sync progress and its link catch-up (graph_0051) answer for their own connector and organisation only, and cost
 the rows they answer about, not every record of the organisation: row-level security keeps a plain statement from the connector's indexes.
 
-Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_ADMIN_URL (to analyse), PG_POOLER=none.
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_CORE_QUERY_URL (the query service's), PG_ADMIN_URL (to analyse),
+PG_POOLER=none.
 """
 from __future__ import annotations
 
@@ -78,6 +79,46 @@ async def test_catch_up_pages_meet_every_record_once_and_none_of_another_organis
     assert [r["id"] for r in await b.link_catchup_page(b.org, "c1", 0, "", 100)] == ["b1", "b2"]
     # Naming another organisation answers nothing of it.
     assert await b.link_catchup_page(a.org, "c1", 0, "", 100) == []
+
+
+async def test_arguments_the_vetted_reads_refuse_are_answered_by_the_plain_statements(pg_db) -> None:
+    """A page that ends at a record whose id is over 200 characters is followed by the next one, and an over-long connector id is counted."""
+    p = OrgBound(StandInProvider(logging.getLogger("progress-reads"), pg_db), new_org())
+    long_id, connector = "b" * 201, "c" * 201
+    await p.batch_upsert_nodes([_doc(p.org, "a", 1000), _doc(p.org, long_id, 1000), _doc(p.org, "c", 1000), _doc(p.org, "d", 2000),
+                                _doc(p.org, "e", 3000, connectorId=connector, indexingStatus="COMPLETED")], RECORDS)
+    assert [r["id"] for r in await p.link_catchup_page(p.org, "c1", 0, "", 2)] == ["a", long_id]
+    assert [r["id"] for r in await p.link_catchup_page(p.org, "c1", 1000, long_id, 2)] == ["c", "d"]
+    assert [r["id"] for r in await p.link_catchup_page(p.org, "c1", 0, "", 1001)] == ["a", long_id, "c", "d"]
+    assert [r["id"] for r in await p.link_catchup_page(p.org, connector, 0, "", 2)] == ["e"]
+    assert await p.count_connector_records_by_status(connector, ["COMPLETED"]) == {"COMPLETED": 1}
+    assert await p.count_connector_records_by_status("c1", ["FAILED", *(f"S{i}" for i in range(64))]) == {"FAILED": 4}
+    assert await p.count_records_indexed_since(connector, 0) == (1, 3000)
+    assert await p.count_connector_records_by_status("", ["FAILED"]) == {}
+    assert (await p.get_connector_stats(p.org, connector))["success"] is True
+
+
+async def test_no_organisation_answers_nothing_and_the_catch_up_read_is_the_connectors_service_only(two_orgs) -> None:
+    calls = ("SELECT * FROM graph.records_written_since('c1', 0)",
+             "SELECT * FROM graph.records_count_by_status('c1', ARRAY['FAILED'], ARRAY[]::text[])",
+             "SELECT * FROM graph.records_indexed_since('c1', ARRAY['COMPLETED'], 0)")
+    con = await asyncpg.connect(os.environ["PG_CORE_URL"])
+    try:
+        await con.execute("SET ROLE pipeshub_connectors")
+        for org, some in ((two_orgs[0].org, True), ("", False)):
+            await con.execute("SELECT set_config('app.org_id', $1, false)", org)
+            assert [bool(await con.fetch(call)) for call in calls] == [some] * 3, org
+    finally:
+        await con.close()
+    con = await asyncpg.connect(os.environ["PG_CORE_QUERY_URL"])
+    try:
+        await con.execute("SET ROLE pipeshub_query")
+        await con.execute("SELECT set_config('app.org_id', $1, false)", two_orgs[0].org)
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await con.fetch(calls[0])
+        assert [bool(await con.fetch(call)) for call in calls[1:]] == [True, True]
+    finally:
+        await con.close()
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics of shared tables

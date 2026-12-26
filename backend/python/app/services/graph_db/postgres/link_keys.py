@@ -34,7 +34,7 @@ _ADDRESS_MATCHED = ["url", "key"]
 MAX_OWED_PAGE = 10_000
 
 # A backfill or catch-up page; $1 is the org, $4 ``LINK_BACKFILL_HOLDER_URLS``. Statements are literal text (no formatting,
-# no joins), so the two pages repeat the row and its holder: test_link_page_statements pins that they agree.
+# no joins), so the pages repeat the row and its holder: test_link_page_statements pins that they agree.
 _BACKFILL_PAGE = """/* pipeshub:graph.link_backfill_page */ SELECT r.id, r.doc->>'webUrl' AS "webUrl",
                 r.doc->>'recordType' AS "recordType", (r.doc->>'isDependentNode')::boolean AS "isDependentNode",
                 (r.doc->>'isPlaceholder')::boolean AS "isPlaceholder", (r.doc->>'isDeleted')::boolean AS "isDeleted",
@@ -79,6 +79,32 @@ _CATCH_UP_PAGE = """/* pipeshub:graph.link_catchup_page */ SELECT r.id, r.doc->>
                   AND p.to_id = r.id AND p.from_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
                 ORDER BY hn.id LIMIT 1) h ON true
             ORDER BY w.written_at, w.node_id COLLATE ucs_basic"""
+# The same page for a cursor id, connector id or limit the vetted read refuses: it reads every record of the organisation.
+_CATCH_UP_PAGE_LONG = """/* pipeshub:graph.link_catchup_page_long */ SELECT r.id, r.doc->>'webUrl' AS "webUrl",
+                r.doc->>'recordType' AS "recordType", (r.doc->>'isDependentNode')::boolean AS "isDependentNode",
+                (r.doc->>'isPlaceholder')::boolean AS "isPlaceholder", (r.doc->>'isDeleted')::boolean AS "isDeleted",
+                r.doc->>'linkKeysDigest' AS "linkKeysDigest", r.doc->>'linkRefsDigest' AS "linkRefsDigest",
+                h.id AS "holderId", h.doc->>'linkRefsDigest' AS "holderRefsDigest",
+                CASE WHEN h.id IS NOT NULL AND (h.doc->>'linkRefsDigest') IS NULL THEN ARRAY(
+                    SELECT l.doc->>'webUrl' FROM graph.edges c
+                    JOIN graph.nodes l ON l.org_id = $1 AND l.coll = 'records' AND l.id = c.to_id
+                    WHERE c.org_id = $1 AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = h.id
+                      AND c.to_coll = 'records' AND c.doc->>'relationshipType' = 'PARENT_CHILD'
+                      AND l.doc->>'recordType' = 'LINK' AND (l.doc->>'webUrl') IS NOT NULL
+                      AND (coalesce(l.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
+                           OR (h.doc->'isDeleted' = 'true'::jsonb AND (l.doc->>'deleteBatchId') IS NOT NULL
+                               AND l.doc->>'deleteBatchId' = h.doc->>'deleteBatchId'))
+                    ORDER BY l.id LIMIT $4) END AS "holderUrls",
+                (r.doc->'updatedAtTimestamp')::numeric AS "updatedAtTimestamp"
+            FROM graph.nodes r LEFT JOIN LATERAL (SELECT hn.id, hn.doc FROM graph.edges p
+                JOIN graph.nodes hn ON hn.org_id = $1 AND hn.coll = 'records' AND hn.id = p.from_id
+                WHERE r.doc->>'recordType' = 'LINK' AND p.org_id = $1 AND p.coll = 'nodeRelations' AND p.to_coll = 'records'
+                  AND p.to_id = r.id AND p.from_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
+                ORDER BY hn.id LIMIT 1) h ON true
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2
+              AND jsonb_typeof(r.doc->'updatedAtTimestamp') = 'number'
+              AND (r.doc->'updatedAtTimestamp', r.id COLLATE ucs_basic) > (to_jsonb($3::numeric), $5::text COLLATE ucs_basic)
+            ORDER BY r.doc->>'connectorId', r.doc->'updatedAtTimestamp', r.id COLLATE ucs_basic LIMIT $6"""
 
 
 def _number(value: Decimal) -> int | float:
@@ -448,6 +474,7 @@ class LinkKeysMixin:
                                 limit: int) -> list[dict]:
         # The page is a range of ``nodes_record_change`` (graph_0038), through a vetted read: row-level security keeps a plain
         # statement from that index.
+        sql = _CATCH_UP_PAGE if 0 < len(connector_id) <= 200 and len(after_id) <= 200 and 0 < limit <= 1000 else _CATCH_UP_PAGE_LONG
         rows = await self._q(lambda tx: tx.fetch(
-            _CATCH_UP_PAGE, org_id, connector_id, Decimal(str(since)), LINK_BACKFILL_HOLDER_URLS, after_id, limit), None)
+            sql, org_id, connector_id, Decimal(str(since)), LINK_BACKFILL_HOLDER_URLS, after_id, limit), None)
         return [{**r, "updatedAtTimestamp": _number(r["updatedAtTimestamp"])} for r in map(dict, rows)]
