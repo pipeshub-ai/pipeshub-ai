@@ -605,6 +605,12 @@ async def held_keys(
     return held, finished
 
 
+#: How a condition value matches, as the values a condition that matched nothing could have matched say.
+VALUES_MATCH = "matched exactly, case included"
+#: An option is matched by its name in any case; an unknown option cannot be asked for by name, so the line says so.
+OPTIONS_MATCH = "options, matched by name in any case; an unknown or removed option cannot be asked for"
+
+
 async def unmatched_value_lines(
     state: ChatState, context: EntityAccessContext, catalog: Catalog, query: RecordQuery, *,
     apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
@@ -622,7 +628,8 @@ async def unmatched_value_lines(
         if not held.summary.values:
             continue
         d = catalog.definitions[cond.field]
-        lines.append(f"Values of {d.label} on records you can open (matched exactly, case included): "
+        how = OPTIONS_MATCH if d.type is AttributeType.ENUM else VALUES_MATCH
+        lines.append(f"Values of {d.label} on records you can open ({how}): "
                      + ", ".join(f"{v} ({n})" for v, n in held.summary.values))
     return lines
 
