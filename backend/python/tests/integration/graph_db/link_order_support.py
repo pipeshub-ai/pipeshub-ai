@@ -301,6 +301,11 @@ class LinkStore:
         return (app.get(link_catchup.CATCH_UP_FROM), link_catchup.stamped_for(app),
                 app.get("lastSyncStartedAtTimestamp"))
 
+    async def full_sync_owed(self) -> bool:
+        """Whether the connector's app document owes it a full sync."""
+        app = await self.graph.get_document(self.connector_id, CollectionNames.APPS.value) or {}
+        return bool(app.get("pendingFullSync"))
+
     async def stored_by_older_build(self, name: str, url: str) -> None:
         """A save as a build without link writes makes it: the record upserted at ``url``, its write time moved, and
         no link row."""
@@ -792,6 +797,37 @@ async def case_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped
     assert await store.owed() == ([], [])
     window, stamped, started = await store.window()
     assert window is None and stamped == started
+
+
+async def case_a_holder_an_older_build_resaved_owes_its_connector_a_full_sync(store: LinkStore) -> None:
+    """The references twin. A link-aware run saved a holder naming [a]; a build without link writes then saved it
+    from content that names [b] and wrote no reference row, which a stored row cannot show. The catch-up closes the
+    window with the connector owing a full sync, and that sync's link-aware save leaves the holder linked to b only."""
+    a, b = f"{SITE}/wiki/spaces/ENG/pages/121/A", f"{SITE}/wiki/spaces/ENG/pages/122/B"
+    holder = f"{SITE}/browse/PH-1"
+    await store.connector_app()
+    assert not await store.run_started_with_link_writes()
+    await store.save("target-a", a)
+    await store.save("target-b", b)
+    await store.save("holder", holder, [a])
+    await store.backfill()
+    await store.reconcile()
+    assert await store.links() == {("holder", "target-a")}
+    assert not await store.full_sync_owed()
+
+    await store.run_started_without_link_writes()
+    await store.stored_by_older_build("holder", holder)
+    await store.backfill()
+    await store.reconcile()
+
+    window, stamped, started = await store.window()
+    assert window is None and stamped == started
+    assert await store.full_sync_owed()
+
+    await store.save("holder", holder, [b])
+    await store.reconcile()
+    assert await store.links() == {("holder", "target-b")}
+    assert await store.owed() == ([], [])
 
 
 async def case_concurrent_worlds(make_store: Callable[[], Awaitable[LinkStore]]) -> None:

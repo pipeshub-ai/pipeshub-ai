@@ -55,7 +55,7 @@ describe('CM Validators', () => {
     })
 
     it('should reject invalid storage type', () => {
-      expect(baseStorageSchema.safeParse({ storageType: 'gcs' }).success).to.be.false
+      expect(baseStorageSchema.safeParse({ storageType: 'gcp' }).success).to.be.false
     })
   })
 

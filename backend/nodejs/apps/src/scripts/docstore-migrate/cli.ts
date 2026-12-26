@@ -1,4 +1,5 @@
 import { Logger } from '../../libs/services/logger.service';
+import { recordDocumentsMove } from '../../libs/config/store-record';
 import { loadConfig, redact } from './config';
 import { Log, bulk, StoppedForTest } from './bulk';
 import { cancelDrain, drain } from './drain';
@@ -358,6 +359,11 @@ export async function runCli(
     throw e;
   }
   const only = p.only;
+  // the store record follows a move, so that the start which follows it is not refused
+  const moved = (ok: boolean, to: 'mongo' | 'postgres'): void => {
+    const warning = ok ? recordDocumentsMove(env, to) : undefined;
+    if (warning) process.stderr.write(`${warning}\n`);
+  };
   const cfg = loadConfig(env);
   // drain only touches MongoDB: it runs inside the application container, which has no migrate login
   const rt = await MigrationRuntime.open(
@@ -491,6 +497,7 @@ export async function runCli(
             a.flags.has('allow-clients') || a.flags.has('allow-writers'),
           log,
         });
+        moved(r.ok && !a.flags.has('dry-run'), 'postgres');
         out(r);
         return r.ok ? 0 : 1;
       }
@@ -517,6 +524,7 @@ export async function runCli(
               }
             : {}),
         });
+        moved(r.ok && !a.flags.has('dry-run'), 'postgres');
         out(r);
         return cutoverExit(r);
       }
@@ -578,6 +586,7 @@ export async function runCli(
               : {}),
             ...(p.sample !== undefined ? { sample: p.sample } : {}),
           });
+          moved(r.ok, 'mongo');
           out(r);
           return r.ok ? 0 : 1;
         }
@@ -588,6 +597,7 @@ export async function runCli(
             a.flags.has('allow-clients') || a.flags.has('allow-writers'),
           log,
         });
+        moved(r.ok, 'mongo');
         out(r);
         return r.ok ? 0 : 1;
       }
