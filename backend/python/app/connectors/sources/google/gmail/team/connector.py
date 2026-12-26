@@ -1737,25 +1737,28 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         current = sorted({user.email.lower() for user in users if user.email})
         if not current:
             return
-        await self._remove_earlier_mailboxes(users)
         known = (await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}).get("emails") or []
         for email in sorted(set(known) - set(current)):
             self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
-            await self.data_entities_processor.on_new_record_groups([(
-                RecordGroup(
-                    name=email,
-                    org_id=self.data_entities_processor.org_id,
-                    external_group_id=await self._mailbox_record_group_id(email),
-                    description=f"Mailbox for {email}",
-                    connector_name=self.connector_name,
-                    connector_id=self.connector_id,
-                    group_type=RecordGroupType.MAILBOX,
-                    permission_model=PermissionModel.RECORD_GROUP_LEVEL,
-                    inherit_permissions=False,
-                ),
-                [],
-            )])
+            await self._grant_mailbox_to_nobody(email, await self._mailbox_record_group_id(email))
         await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {"emails": current})
+        await self._remove_earlier_mailboxes(users)
+
+    async def _grant_mailbox_to_nobody(self, email: str, external_group_id: str) -> None:
+        await self.data_entities_processor.on_new_record_groups([(
+            RecordGroup(
+                name=email,
+                org_id=self.data_entities_processor.org_id,
+                external_group_id=external_group_id,
+                description=f"Mailbox for {email}",
+                connector_name=self.connector_name,
+                connector_id=self.connector_id,
+                group_type=RecordGroupType.MAILBOX,
+                permission_model=PermissionModel.RECORD_GROUP_LEVEL,
+                inherit_permissions=False,
+            ),
+            [],
+        )])
 
     async def _remove_earlier_mailboxes(self, users: list[AppUser]) -> None:
         """Once an address passed to a new account, every earlier account's mailbox goes with its labels and mail:
@@ -1763,7 +1766,12 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         (https://knowledge.workspace.google.com/admin/users/delete-or-remove-a-user-from-your-organization).
         The mailboxes are found in the graph, so lost or partial saved state leaves none behind. Only a re-used address
         removes anything, never the mailbox of the account holding it now, and one that could not be removed is found
-        and tried again on the next run."""
+        and tried again on the next run.
+
+        The address's own mailbox also holds the present holder's mail when the address changed hands before mailboxes
+        were keyed by account. It grants nobody at once, and goes once the holder's mailbox was read in full under its
+        own key, which moves that mail with its records. A holder whose mailbox this run does not read moves nothing, so
+        there it goes at once, as it does while grants are not written: taking its grants off would be skipped."""
         current: dict[str, str] = {}
         for user in users:
             if user.email and (key := await self._mailbox_record_group_id(user.email)) != f"mailbox:{user.email}":
@@ -1780,9 +1788,18 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             external_id = group.get("externalGroupId") or ""
             if external_id.startswith("mailbox:") and (owner := self._owner_email_from_group(external_id)):
                 by_address.setdefault(owner.lower(), set()).add(external_id)
+        waiting: set[str] = set()       # addresses whose holder's mail may still have to move
+        if any(f"mailbox:{address}" in {g.lower() for g in by_address.get(address, ())} for address in current) \
+                and not await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            readers = {u.email.lower() for u in await self.data_entities_processor.get_all_active_users() if u.email}
+            waiting = {u.email.lower() for u in users if u.email and u.is_active is not False} & readers
         for address, holder_group in sorted(current.items()):
             for group_id in sorted(by_address.get(address, set())):
                 if group_id.lower() == holder_group.lower():
+                    continue
+                if (group_id.lower() == f"mailbox:{address}" and address in waiting
+                        and not await self._mailbox_read_in_full(holder_group.removeprefix("mailbox:"))):
+                    await self._grant_mailbox_to_nobody(address, group_id)
                     continue
                 if await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id):
                     self.logger.debug("Removed the mailbox of an earlier account of a re-used address")
@@ -1790,6 +1807,14 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     self.logger.warning(
                         "Could not remove the mailbox of an earlier account of a re-used address; retrying next run"
                     )
+
+    async def _mailbox_read_in_full(self, owner: str) -> bool:
+        """Whether the mailbox keyed ``owner`` was read to its end with nothing left to read again (the state
+        ``GmailMailboxSync`` keeps)."""
+        state = await self.gmail_delta_sync_point.read_sync_point(
+            generate_record_sync_point_key(RecordType.MAIL.value, "user", owner)) or {}
+        return bool(state.get("historyId")) and not any(
+            state.get(k) for k in ("fullSyncHistoryId", "fullSyncReconcile", "retryThreads", "retryMessages"))
 
     async def test_connection_and_access(self) -> bool:
         """Reads the admin's directory entry and mailbox. Raises ConnectorInitError with what to fix when Google

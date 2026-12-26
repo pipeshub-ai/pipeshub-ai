@@ -30,7 +30,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.constants import IconPaths
+from app.connectors.core.constants import ConnectorStateKeys, IconPaths
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -243,6 +243,8 @@ DRIVE_RELISTED = "relisted_without_token"
 DRIVE_RESTRICTION_FLAGS = ("driveMembersOnly", "domainUsersOnly")
 # Set once a full read has written the audience grants (discoverable domain and "anyone" shares).
 DISCOVERABLE_SHARES_SYNC_POINT_KEY = "discoverable_shares_read"
+# The accounts at a re-used address whose permission id no run has read yet (``_note_holder_permission_ids``).
+UNREAD_PERMISSION_IDS_SYNC_POINT_KEY = "unread_permission_ids"
 # On a user's checkpoint: read the files shared with them again before the token moves on (a drive's limits changed).
 RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # On a checkpoint: items its listing failed to read, read again by id on later runs until each one succeeds, so a
@@ -1182,8 +1184,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._listed_ids = {u.email.lower(): u.source_user_id for u in all_users if u.email and u.source_user_id}
             self._listed_domains = {_email_domain(e) for e in self._listed_ids} | {
                 d for domains in alias_domains.values() for d in domains}
-            # Before the permission ids, whose read can stop the run: an account the listing shows unable to sign in
-            # loses its access on this run either way.
+            # Before the permission ids: an account the listing shows unable to sign in loses its access on this run
+            # whatever Drive answers for them.
             if listing_complete:
                 await self._apply_user_status(all_users)
             else:
@@ -1206,20 +1208,20 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         user's ID as visible in Permission resources"
         (https://developers.google.com/workspace/drive/api/reference/rest/v3/User).
 
-        Raises when a holder's id could not be read just now: its shares would be refused while this run's items and
-        their sync points move past them, so the run stops before any item is synced and the next one reads it again."""
+        A holder whose id could not be read just now keeps its shares refused (fail closed), and the run goes on for
+        everyone else. The sync points of this run's items move past those shares, so the account is remembered, and once
+        its id is read a full sync is asked for, which writes them. An id noted on an earlier run stays good."""
         accounts = self.source_accounts
         if listing_complete:
             # The listing is done: an address it handed to a new account is judged now, not at the first grant write,
             # so that account is among the holders below and its first shares are already written under its id.
             await accounts.settle()
         if await self._copies_no_source_access():
-            # No grant is read or written in this mode, so no permission id is needed and an unread one must not stop
-            # the run.
+            # No grant is read or written in this mode, so no permission id is needed.
             return
         await accounts.ensure_loaded([u.email for u in users if u.email])
         ids: list[tuple[str, str, str]] = []
-        unread: list[str] = []
+        unread: set[str] = set()
         for user in users:
             if not user.email or not is_active_account(user) or user.source_user_id not in accounts.holder_ids(user.email):
                 continue
@@ -1230,21 +1232,39 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # An account Drive refuses has no Drive to share with; its grants stay refused (fail closed).
                     self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, e)
                     continue
-                self.logger.warning("Could not read the Drive permission id of user %s: %s", user.source_user_id, e)
-                unread.append(user.source_user_id)
-                continue
+                failure = e
             except Exception as e:
-                self.logger.warning("Could not read the Drive permission id of user %s: %s", user.source_user_id, e)
-                unread.append(user.source_user_id)
-                continue
-            if permission_id := (about.get("user") or {}).get("permissionId"):
-                ids.append((user.email, user.source_user_id, permission_id))
+                failure = e
             else:
-                unread.append(user.source_user_id)
+                if permission_id := (about.get("user") or {}).get("permissionId"):
+                    ids.append((user.email, user.source_user_id, permission_id))
+                    continue
+                failure = GoogleDriveError("Drive answered without a permission id")
+            if accounts.other_id(user.email, user.source_user_id):
+                self.logger.warning("Could not read the Drive permission id of user %s again; the noted one stays: %s",
+                                    user.source_user_id, failure)
+                continue
+            unread.add(user.source_user_id)
+            log_skipped_part(
+                self.logger, failure, f"Could not read the Drive permission id of user {user.source_user_id} at a re-used "
+                f"address; its shares are not written until it is read: {failure}")
         await accounts.note_other_ids(ids)
-        if unread:
-            raise RuntimeError(f"The Drive permission id of {len(unread)} account(s) at a re-used address could not be "
-                               f"read; their shares are not written this run: {', '.join(sorted(unread))}")
+        await self._settle_unread_permission_ids(unread, {account for _, account, _ in ids})
+
+    async def _settle_unread_permission_ids(self, unread: set[str], read: set[str]) -> None:
+        """Remember the accounts whose permission id is ``unread``. One remembered by an earlier run and ``read`` now had
+        shares refused in items that run passed: the next sync is made a full one, unless this one is. A failed write
+        raises, and the account stays remembered."""
+        stored = await self.user_sync_point.read_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY) or {}
+        waiting = set(stored.get("accounts") or [])
+        if waiting & read and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+            if not await self.data_store_provider.graph_provider.update_node(
+                self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True},
+            ):
+                raise RuntimeError("Could not ask for the full sync that writes the shares refused earlier")
+        # One this run did not ask for (suspended, or left out of a cut listing) may come back: it stays remembered.
+        if (still := unread | (waiting - read)) != waiting:
+            await self.user_sync_point.update_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY, {"accounts": sorted(still)})
 
     def _is_unlisted(self, email: str) -> bool:
         """Outside the Workspace: not listed, and not in a domain of anyone listed. False until a complete listing was

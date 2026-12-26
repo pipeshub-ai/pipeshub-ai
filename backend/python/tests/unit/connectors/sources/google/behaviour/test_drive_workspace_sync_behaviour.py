@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -216,24 +217,92 @@ async def test_an_address_the_listing_hands_to_a_new_account_gets_its_shares_on_
     assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
 
 
-async def test_a_permission_id_drive_did_not_answer_for_stops_the_run_until_it_is_read(ws: Workspace) -> None:
-    """Without the new holder's permissionId its shares are refused; were the run to go on, its items' sync points would
-    move past them. So it stops before any item is synced, and the next run, once Drive answers, writes them."""
+def _asked_for_a_full_sync(ws: Workspace) -> AsyncMock:
+    ws.sync_points.graph_provider = SimpleNamespace(update_node=AsyncMock(return_value=True))
+    return ws.sync_points.graph_provider.update_node
+
+
+def _drive_does_not_say_who_alice_is(ws: Workspace) -> None:
+    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+
+
+async def test_a_permission_id_drive_did_not_answer_for_does_not_stop_the_run_and_its_shares_come_with_a_full_sync(
+    ws: Workspace,
+) -> None:
+    """Without the new holder's permissionId its shares are refused and the items' sync points move past them. The run
+    goes on for everyone else, and once Drive answers a full sync is asked for, once, which writes them."""
+    asked = _asked_for_a_full_sync(ws)
     alice = ws.world.users[ALICE]
     ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
     ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
                       perms=[{**reader(ALICE), "id": alice.permission_id}])
-    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
-                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+    _drive_does_not_say_who_alice_is(ws)
 
-    with pytest.raises(RuntimeError, match="permission id"):
-        await ws.sync()
-    assert "mine" not in ws.records.permissions
+    await ws.sync()
+
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    await accounts.ensure_loaded([ALICE])
+    assert BOB in {p.email for p in ws.records.permissions["mine"]}
+    # What the processor asks before it writes a grant.
+    assert not accounts.holds(ALICE, alice.permission_id)
+    await ws.sync()
+    asked.assert_not_awaited()          # still unread: a full sync would write nothing more
 
     ws.http.clear_faults()
     await ws.sync()
 
-    assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
+    asked.assert_awaited_once_with(CONNECTOR_ID, "apps", {"pendingFullSync": True})
+    await accounts.ensure_loaded([ALICE])
+    assert accounts.holds(ALICE, alice.permission_id)
+    await ws.sync()
+    asked.assert_awaited_once()
+
+
+async def test_a_full_sync_that_reads_the_permission_id_asks_for_no_other(ws: Workspace) -> None:
+    asked = _asked_for_a_full_sync(ws)
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+
+    ws.http.clear_faults()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+
+    asked.assert_not_awaited()
+
+
+async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_run(ws: Workspace) -> None:
+    asked = _asked_for_a_full_sync(ws)
+    asked.side_effect = [False, True]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+    ws.http.clear_faults()
+
+    with pytest.raises(RuntimeError, match="full sync"):
+        await ws.sync()
+    await ws.sync()
+
+    assert asked.await_count == 2
+
+
+async def test_a_permission_id_noted_before_stays_good_when_drive_does_not_answer_again(ws: Workspace) -> None:
+    """An account's permissionId does not change: one noted by an earlier run still passes its shares."""
+    asked = _asked_for_a_full_sync(ws)
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    await ws.sync()
+    _drive_does_not_say_who_alice_is(ws)
+
+    await ws.sync()
+    ws.http.clear_faults()
+    await ws.sync()
+
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    await accounts.ensure_loaded([ALICE])
+    assert accounts.holds(ALICE, alice.permission_id)
+    asked.assert_not_awaited()
 
 
 async def test_an_unlicensed_run_reads_no_permission_id_and_an_unread_one_does_not_stop_it(ws: Workspace) -> None:
@@ -254,8 +323,8 @@ async def test_an_unlicensed_run_reads_no_permission_id_and_an_unread_one_does_n
 async def test_an_account_suspended_in_the_listing_loses_its_shares_though_a_permission_id_could_not_be_read(
     ws: Workspace,
 ) -> None:
-    """The run stops on an unread permissionId, but what the complete listing proves is applied first: Bob, suspended
-    in it, keeps no share until a later run."""
+    """With a permissionId unread, what the complete listing proves is still applied: Bob, suspended in it, keeps no
+    share."""
     alice = ws.world.users[ALICE]
     ws.world.add_item("b1", "shared.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
     await ws.sync()
@@ -266,8 +335,7 @@ async def test_an_account_suspended_in_the_listing_loses_its_shares_though_a_per
     ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
                  when=lambda req: ws.world.email_of(req.identity) == ALICE)
 
-    with pytest.raises(RuntimeError, match="permission id"):
-        await ws.sync()
+    await ws.sync()
     assert BOB not in {p.email for p in ws.records.permissions["b1"]}
 
 
