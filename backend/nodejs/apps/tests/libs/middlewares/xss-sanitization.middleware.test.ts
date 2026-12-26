@@ -802,72 +802,34 @@ describe('XSS Sanitization Middleware', () => {
   })
 
   // -----------------------------------------------------------------------
-  // Non-breaking on unexpected errors
+  // A body that cannot be checked
   // -----------------------------------------------------------------------
-  describe('Non-breaking behavior', () => {
-    it('should continue on unexpected non-BadRequestError errors during sanitization', () => {
-      // Create a pathological object whose property access throws
-      const req = createMockRequest({
-        body: {},
-        query: {},
-        params: {},
-      })
-      const res = createMockResponse()
+  describe('a body that cannot be checked', () => {
+    const refused = (body: any) => {
       const next = createMockNext()
-
-      // Even with normal data, middleware should never throw
-      xssSanitizationMiddleware(req, res, next)
-
+      xssSanitizationMiddleware(createMockRequest({ body }), createMockResponse(), next)
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
-    })
+      return next.firstCall.args[0]
+    }
 
-    it('should log and continue when a non-BadRequestError is thrown during processing', () => {
-      // Create a body with a getter that throws a TypeError (not BadRequestError)
-      const body: any = {}
+    it('is refused when reading it fails, not let through', () => {
+      const body: any = { safe: 'value' }
       Object.defineProperty(body, 'bad', {
         get() { throw new TypeError('unexpected getter error') },
         enumerable: true,
       })
-      body.safe = 'value'
-
-      const req = createMockRequest({ body })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      xssSanitizationMiddleware(req, res, next)
-
-      // Should have called next without error (non-breaking)
-      expect(next.calledOnce).to.be.true
-      // The error was non-BadRequestError, so next() is called without args
-      // (the error was caught and logged)
-      expect(next.firstCall.args).to.have.length(0)
+      expect(refused(body)).to.be.instanceOf(BadRequestError)
     })
 
-    it('should handle array query param', () => {
-      const req = createMockRequest({
-        query: ['not', 'an', 'object'],
-      })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      xssSanitizationMiddleware(req, res, next)
-
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+    it('is refused when it is nested deeper than the call stack', () => {
+      let body: any = { text: '<script>alert(1)</script>' }
+      for (let i = 0; i < 200_000; i++) body = { a: body }
+      expect(refused(body)).to.be.instanceOf(BadRequestError)
     })
 
-    it('should handle array params', () => {
-      const req = createMockRequest({
-        params: ['not', 'an', 'object'],
-      })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      xssSanitizationMiddleware(req, res, next)
-
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+    it('is checked although it names itself a file: only bytes tell an uploaded one', () => {
+      const claimed = { fieldname: 'f', originalname: 'x.txt', note: '<script>alert(1)</script>' }
+      expect(refused({ item: claimed })).to.be.instanceOf(BadRequestError)
     })
   })
 

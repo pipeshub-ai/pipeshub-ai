@@ -47,6 +47,7 @@ function smtpConfigKey(smtpConfig: SmtpConfig): string {
     smtpConfig.port,
     smtpConfig.username,
     smtpConfig.password,
+    smtpConfig.connectAddress,
   ]);
 }
 
@@ -402,6 +403,16 @@ export class MailSenderService {
       }
       // The caller's copy can predate a host or credential change saved on another replica.
       smtpConfig = stored;
+    }
+
+    if (smtpConfig.connectAddress === null) {
+      // Tried again like a server that is down: its name may lead outside the network again, or resolve again.
+      return {
+        status: 'transient',
+        problem: 'unreachable',
+        error: 'The SMTP server could not be reached',
+        errorClass: 'unavailable',
+      };
     }
 
     let emailContent: string;

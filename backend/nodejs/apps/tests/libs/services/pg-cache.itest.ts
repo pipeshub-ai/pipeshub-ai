@@ -87,6 +87,8 @@ async function expiresAt(key: string): Promise<Date | null> {
     expect(await c.increment('rate')).to.equal(5)
     expect(await expiresAt(`${p}rate`)).to.not.equal(null)        // without a ttl the expiry stays
     expect(await c.get('rate')).to.equal(5)
+    expect(await c.increment('rate', { by: 1000 })).to.equal(1005)
+    expect(await c.increment('many', { by: 1000, ttl: 60 })).to.equal(1000)
   })
 
   it('starts an expired counter again at 1', async () => {

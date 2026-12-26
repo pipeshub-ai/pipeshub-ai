@@ -4,6 +4,8 @@ export interface SmtpConfig {
   host: string;
   fromEmail: string;
   port: number;
+  /** Connect to this address of the host instead of looking it up again; null: the host may not be reached. Never stored. */
+  connectAddress?: string | null;
 }
 
 export interface MailBody {

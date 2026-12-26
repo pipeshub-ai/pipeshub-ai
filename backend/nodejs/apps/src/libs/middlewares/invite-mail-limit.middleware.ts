@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { TooManyRequestsError } from '../errors/http.errors';
+import type { Logger } from '../services/logger.service';
+import type { RedisService } from '../services/redis.service';
+
+const HOUR_MS = 3_600_000;
+/** Invitations one person may send in an hour, counted by recipient: `INVITE_MAILS_PER_HOUR` or this. */
+export const DEFAULT_INVITE_MAILS_PER_HOUR = 5_000;
+/** Invitations to one address in an hour, whoever sends them. */
+export const INVITE_MAILS_PER_ADDRESS_PER_HOUR = 10;
+
+export function inviteMailsPerHour(): number {
+  const parsed = Number(process.env.INVITE_MAILS_PER_HOUR);
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_INVITE_MAILS_PER_HOUR;
+}
+
+/** What an invitation request sends: how many mails, and to whom. */
+export interface InviteMail {
+  count: number;
+  to: readonly string[];
+}
+
+/**
+ * Bounds the invitation mail one person can send through the organisation's mail server. Any member may invite any
+ * address, with a name of their choice in the mail, so without it a member could flood an inbox or spend the
+ * organisation's mail reputation. Recipients are counted, not requests: one request carries up to a thousand. The
+ * counters live in Redis for every replica, with a hash of the address. If Redis cannot be reached the invitation goes
+ * ahead and the failure is logged, as with the other limits on mail.
+ */
+export function createInviteMailLimiter(
+  redis: Pick<RedisService, 'increment'>,
+  logger: Logger,
+  mailOf: (req: Request) => InviteMail | Promise<InviteMail>,
+): RequestHandler {
+  return async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    let over = false;
+    try {
+      const { user } = req as Request & {
+        user?: { userId?: unknown; orgId?: unknown };
+      };
+      const { count, to } = await mailOf(req);
+      if (count < 1) {
+        next();
+        return;
+      }
+      const hour = Math.floor(Date.now() / HOUR_MS);
+      const add = (key: string, by: number): Promise<number> =>
+        redis.increment(`rl:invite:${key}:${String(hour)}`, {
+          ttl: 7200,
+          by,
+        });
+      const sent = await add(`by:${String(user?.userId)}`, count);
+      over = sent > inviteMailsPerHour();
+      if (!over) {
+        // Every address of a long list too: one could be hidden among many others.
+        const addresses = new Set(
+          to.map((address) => address.trim().toLowerCase()),
+        );
+        const counts = await Promise.all(
+          [...addresses].map((address) => {
+            const digest = createHash('sha256')
+              .update(`${String(user?.orgId)}|${address}`)
+              .digest('hex')
+              .slice(0, 32);
+            return add(`to:${digest}`, 1);
+          }),
+        );
+        over = counts.some((n) => n > INVITE_MAILS_PER_ADDRESS_PER_HOUR);
+      }
+    } catch (error) {
+      logger.error('The limit on invitation mail could not be checked', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (over) {
+      logger.warn('Rate limit exceeded for invitation mail');
+      res.setHeader(
+        'Retry-After',
+        String(Math.ceil((HOUR_MS - (Date.now() % HOUR_MS)) / 1000)),
+      );
+      next(
+        new TooManyRequestsError(
+          'Too many invitations in the last hour. Try again later.',
+        ),
+      );
+      return;
+    }
+    next();
+  };
+}

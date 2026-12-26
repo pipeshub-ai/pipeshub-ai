@@ -13,7 +13,8 @@ import {
 } from '../../agent-harness/ports/personal-instances';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { emitPlatformEvent } from '../../../libs/platform-events';
-import { Response, NextFunction } from 'express';
+import type { InviteMail } from '../../../libs/middlewares/invite-mail-limit.middleware';
+import { Request, Response, NextFunction } from 'express';
 import {
   SCHEDULE_ERASER,
   ScheduleEraser,
@@ -1663,8 +1664,8 @@ export class UserController {
         );
       }
 
-      // Role change: same as password change — invalidate every workspace
-      // session for this email, then push force_logout to each connected tab.
+      // Role change: end this account's sessions, then push force_logout to its connected tabs. Only this
+      // organization's: a session elsewhere carries that organization's role, and an admin here has no say there.
       if (roleChanging && id && orgId) {
         const change = {
           subjectId: id,
@@ -1683,30 +1684,19 @@ export class UserController {
       if (roleChanging && id && orgId) {
         try {
           const email = updatedUser.email;
-          const allMemberships = email
-            ? await getUserRepository().listLiveMembershipsByEmail(email)
-            : [];
-          const memberships =
-            allMemberships.length > 0 ? allMemberships : [{ _id: id, orgId }];
-
-          await getActivityRepository().recordMany(
-            memberships.map((member) => ({
-              orgId: String(member.orgId),
-              userId: String(member._id),
+          await getActivityRepository().recordMany([
+            {
+              orgId: String(orgId),
+              userId: id,
               email,
               activityType: userActivitiesType.ROLE_CHANGED,
               ipAddress: req.ip || '',
-            })),
-          );
+            },
+          ]);
 
           const notificationService =
             NotificationContainer.getNotificationService();
-          for (const member of memberships) {
-            notificationService?.emitForceLogout(
-              String(member._id),
-              'role_changed',
-            );
-          }
+          notificationService?.emitForceLogout(id, 'role_changed');
         } catch (invalidateError) {
           this.logger.error('Failed to invalidate session after role change', {
             userId: id,
@@ -2798,6 +2788,42 @@ export class UserController {
       }
     }
     return result;
+  }
+
+  /** The mail of a resent invitation, by its address, so that it shares the limit of a first one. */
+  async inviteMailOfUser(req: AuthenticatedUserRequest): Promise<InviteMail> {
+    const user = await this.userToInviteAgain(req);
+    // Nobody to mail: the handler says why.
+    return user?.email ? { count: 1, to: [user.email] } : { count: 0, to: [] };
+  }
+
+  protected async userToInviteAgain(
+    req: AuthenticatedUserRequest,
+  ): Promise<{ email?: string } | null> {
+    const { id } = req.params;
+    return id && req.user
+      ? await getUserRepository().getForEdit(
+          String(currentOrgContext().orgId),
+          id,
+        )
+      : null;
+  }
+
+  /** What an uploaded list would mail, for the limit on invitations. An unreadable file mails nobody; the import says so. */
+  inviteMailOfFile(req: Request): InviteMail {
+    const { buffer } = ((req.body as { fileBuffer?: FileBufferInfo })
+      .fileBuffer ?? {}) as Partial<FileBufferInfo>;
+    try {
+      const to = buffer
+        ? this.normalizeEmails(this.parseEmailsFromFile(buffer))
+        : [];
+      // Longer lists are refused by the import.
+      return to.length > MAX_BULK_INVITE
+        ? { count: 0, to: [] }
+        : { count: to.length, to };
+    } catch {
+      return { count: 0, to: [] };
+    }
   }
 
   protected parseEmailsFromFile(buffer: Buffer): string[] {

@@ -1,4 +1,4 @@
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Request, RequestHandler, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { Container } from 'inversify';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
@@ -15,6 +15,10 @@ import {
   createEmailRateLimiter,
   lazyRedisCounter,
 } from '../../../libs/middlewares/email-rate-limit.middleware';
+import {
+  createInviteMailLimiter,
+  type InviteMail,
+} from '../../../libs/middlewares/invite-mail-limit.middleware';
 import { smtpConfigCheck } from '../middlewares/smtpConfigCheck';
 import {
   AuthenticatedServiceRequest,
@@ -396,6 +400,16 @@ export function createUserRouter(container: Container) {
       },
     },
   );
+
+  // Invitations go out through the organization's mail server, from any member to any address.
+  const limitInvites = (
+    mailOf: (req: Request) => InviteMail | Promise<InviteMail>,
+  ): RequestHandler =>
+    createInviteMailLimiter(
+      lazyRedisCounter(() => container.get<RedisService>('RedisService')),
+      logger,
+      mailOf,
+    );
 
   router.get(
     '/',
@@ -993,7 +1007,10 @@ export function createUserRouter(container: Container) {
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     accountTypeCheck,
     ValidationMiddleware.validate(bulkInviteValidationSchema),
-    // attachContainerMiddleware(container),
+    limitInvites((req) => {
+      const { emails } = req.body as { emails: string[] };
+      return { count: emails.length, to: emails };
+    }),
     async (
       req: AuthenticatedUserRequest,
       res: Response,
@@ -1052,6 +1069,9 @@ export function createUserRouter(container: Container) {
     }).getMiddleware,
     // After the upload parser, so the form fields are in the body when the guard reads them.
     requireSessionAuthForFields({ role: isAdminRole }),
+    limitInvites((req) =>
+      container.get<UserController>('UserController').inviteMailOfFile(req),
+    ),
     async (
       req: AuthenticatedUserRequest,
       res: Response,
@@ -1073,7 +1093,11 @@ export function createUserRouter(container: Container) {
     ValidationMiddleware.validate(UserIdValidationSchema),
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     accountTypeCheck,
-    // attachContainerMiddleware(container),
+    limitInvites((req) =>
+      container
+        .get<UserController>('UserController')
+        .inviteMailOfUser(req as AuthenticatedUserRequest),
+    ),
     async (
       req: AuthenticatedUserRequest,
       res: Response,
