@@ -39,7 +39,7 @@ from app.modules.indexing.record_progress import (
 )
 from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.messaging import consumer_concurrency as concurrency
-from app.services.messaging import record_budget
+from app.services.messaging import dead_letters, record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
 from app.services.messaging.config import (
     IndexingEvent,
@@ -3132,6 +3132,11 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                 "Topic %s keeps the producer's timestamps, so a message that only waited in it cannot be told from a "
                                 "stale one: set message.timestamp.type=LogAppendTime on the topic", message.topic,
                             )
+                        # The caller settles what this answers None for. A failure to keep it raises: it is read again.
+                        await dead_letters.keep_value(
+                            message.topic, self.kafka_config.group_id, message_id, message_value,
+                            reason="envelope_rejected", attempts=1,
+                        )
                         return None
                     except (ValidationError, TypeError) as e:
                         # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.
@@ -3466,6 +3471,21 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             )
         await self._clear_retry_tracking(tracking_id)
 
+    async def __kept(
+        self, message: ConsumerRecord, parsed: StreamMessage | None, tracking_id: str, *, reason: str, attempts: int
+    ) -> bool:
+        """Keep a message that is given up on (``dead_letters``). False when that failed: a copy went back to the topic
+        instead, so committing this offset loses nothing."""
+        try:
+            await dead_letters.keep_message(
+                message.topic, self.kafka_config.group_id, tracking_id, parsed, reason=reason, attempts=attempts
+            )
+        except Exception as e:
+            log_failure(self.logger, "index.keep_failed", e, level=logging.WARNING, include_error_text=False)
+            await self._requeue_message(message.topic, parsed, tracking_id, retry_count=1)
+            return False
+        return True
+
     async def __settle_done(
         self, message: ConsumerRecord, in_flight: "_InFlightOffset | None"
     ) -> bool:
@@ -3549,6 +3569,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 attempts=1,
             )
             decision = {"disposition": "dead_letter", "reason": "terminal"}
+            if not await self.__kept(message, parsed_message, stable_message_id, reason="terminal error", attempts=1):
+                decision = {"disposition": "retry", "reason": "keep_failed"}
         elif self.retry_manager and parsed_message:
             count, should_dead_letter = await self._increment_retry_and_check(stable_message_id)
             if should_dead_letter:
@@ -3565,6 +3587,10 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     attempts=count,
                 )
                 decision = {"disposition": "dead_letter", "reason": "attempts_exhausted", "attempt": count}
+                if not await self.__kept(
+                    message, parsed_message, stable_message_id, reason=f"{count} transient failures", attempts=count
+                ):
+                    decision = {"disposition": "retry", "reason": "keep_failed", "attempt": count}
             else:
                 # RE-QUEUE: Publish back to same topic for retry
                 try:
@@ -3781,7 +3807,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
                 user_reason=user_reason,
             )
-            if await self.__settle_noted(message, in_flight):
+            kept = await self.__kept(message, parsed_message, stable_message_id, reason=reason, attempts=attempts)
+            if await self.__settle_noted(message, in_flight) and kept:
                 timing.note(disposition="dead_letter")
             abandoned = True
 
