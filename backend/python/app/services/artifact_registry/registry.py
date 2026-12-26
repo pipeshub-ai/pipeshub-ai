@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -222,7 +223,8 @@ def _metadata_at(record: dict, artifact_doc: dict, version: int) -> ArtifactMeta
         "version": version,
         "size_bytes": int(entry.get("sizeBytes") or 0),
         "content_hash": entry.get("contentHash"),
-        "mime_type": entry.get("mimeType") or metadata.mime_type,
+        # An entry from before types were kept: by the name's ending, which no version changes, never the newest one's.
+        "mime_type": entry.get("mimeType") or mimetypes.guess_type(metadata.name)[0] or "application/octet-stream",
         "updated_at": created,
     })
 

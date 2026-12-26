@@ -14,10 +14,11 @@ losing the update — see `mark_pending_reconcile`/`app/sandbox/artifact_cleanup
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from uuid import uuid4
 
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
@@ -33,6 +34,7 @@ from app.models.entities import (
     serialize_artifact_versions,
 )
 from app.utils.logging_fields import log_event
+from app.utils.spool import SpoolHandle
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.engines.durable.inputs import input_name
 from harness_core.workspace.safe_names import safe_name
@@ -107,6 +109,14 @@ def compute_content_hash(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+StoredBytes = TypeVar("StoredBytes", bytes, bytes | SpoolHandle)
+
+
+async def _hash_of(content: bytes | SpoolHandle) -> str:
+    """`compute_content_hash`, of a file in the spool too, which is never held whole."""
+    return await asyncio.to_thread(content.hash_file) if isinstance(content, SpoolHandle) else compute_content_hash(content)
+
+
 def version_entry(versions: Any, version: int) -> dict:  # noqa: ANN401 - either stored shape
     """The bookkeeping entry of `version`; empty when there is none."""
     return next((e for e in deserialize_artifact_versions(versions) if e.get("registryVersion") == version), {})
@@ -119,9 +129,9 @@ async def read_version(
     index: int | None,
     versions: Any,  # noqa: ANN401 - either stored shape
     content_hash: str | None,
-    read: Callable[[int | None], Awaitable[bytes]],
+    read: Callable[[int | None], Awaitable[StoredBytes]],
     history: Callable[[], Awaitable[list[dict]]],
-) -> bytes:
+) -> StoredBytes:
     """The bytes of `version`, which storage keeps at `index` (`resolve_storage_version`), never another's.
 
     They are compared with the hash the version was saved with: two bumps at once can write the same index. With no
@@ -138,7 +148,7 @@ async def read_version(
         content_hash if not entries and version == current_version == 1 else None
     )
     content = await read(index)
-    if expected and compute_content_hash(content) == expected:
+    if expected and await _hash_of(content) == expected:
         return content
     if index is not None:
         if expected:
@@ -150,7 +160,7 @@ async def read_version(
         return content
     if version == 1 and stored:
         content = await read(0)
-        if not expected or compute_content_hash(content) == expected:
+        if not expected or await _hash_of(content) == expected:
             return content
     raise VersionNotStoredError(f"Storage does not hold version {version} of this file")
 

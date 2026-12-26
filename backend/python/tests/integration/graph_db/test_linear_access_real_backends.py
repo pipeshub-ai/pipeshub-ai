@@ -1,4 +1,4 @@
-"""Linear access on real Neo4j and ArangoDB: PipesHub must show each user what Linear does.
+"""Linear access on real Neo4j, ArangoDB and PostgreSQL: PipesHub must show each user what Linear does.
 
 The Linear connector, its data source and GraphQL documents, the production processor
 and the graph run for real; only Linear's servers are faked (``linear_workspace``). After
@@ -7,8 +7,8 @@ the connector wrote (issues, attachments, documents, files), through both the ba
 check and search, which trusts a team declared ``RECORD_GROUP_LEVEL`` without a per-record
 check. Each scenario is a way the connector has leaked or lost access before.
 
-Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI,
-NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
+Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD, and PG_CORE_URL with PG_POOLER=none
+(scripts/prepare_pg_test_db.sh); the PostgreSQL cases skip without PG_CORE_URL.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import types
 import uuid
 from dataclasses import dataclass
@@ -66,6 +67,7 @@ from tests.support.in_memory_config import InMemoryConfigService
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from app.core.db import KernelDB
     from app.models.entities import Record
     from app.models.permission import Permission
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -105,6 +107,8 @@ class _Env:
     config: dict[str, Any]
     user_ids: dict[str, str]  # email -> PipesHub userId
     connector: LinearConnector | None = None
+    pg: KernelDB | None = None  # set on PostgreSQL
+    pg_copied: bool = False
 
     # ------------------------------------------------------------------ sync
 
@@ -171,15 +175,29 @@ class _Env:
         """Record ids the user may read by the access check, by search, or by browsing."""
         return set().union(*await self.access(email))
 
+    async def _copy_for_listing(self) -> None:
+        """PostgreSQL lists from typed tables its maintenance worker fills from the graph's change log; no worker runs
+        here, so its two steps do: the first copy of the connector, then the changes since."""
+        if self.pg is None:
+            return
+        from app.services.graph_db.postgres.kg import backfill
+        from app.services.graph_db.postgres.kg.drainer import drain_org
+
+        await drain_org(self.pg, self.org_id)
+        if not self.pg_copied:
+            assert (await backfill.backfill(self.pg, self.org_id, self.connector_id, enforce=True)).flipped
+            self.pg_copied = True
+
     async def listed(self, email: str) -> set[str]:
         """Record ids the Knowledge Hub lists for the user (All Records, flattened)."""
+        await self._copy_for_listing()
         ids: set[str] = set()
         cursor = None
         for _ in range(50):
             page = await KnowledgeHubService(logger, self.graph).get_nodes(
                 user_id=self.user_ids[email], org_id=self.org_id, flattened=True, origins=["CONNECTOR"],
                 limit=200, cursor=cursor)
-            assert page.success, page.error
+            assert page.success and not page.preparing, page.error
             ids |= {item.id for item in page.items}
             cursor = page.pagination.nextCursor if page.pagination else None
             if not cursor:
@@ -310,25 +328,50 @@ async def _remove(graph: IGraphDBProvider, org_id: str, connector_id: str, user_
             f"FOR k IN @keys REMOVE k IN {collection} OPTIONS {{ignoreErrors: true}}", {"keys": keys})
 
 
-@pytest.fixture(params=["neo4j", "arango"])
+@contextlib.asynccontextmanager
+async def _postgres(org_id: str) -> AsyncIterator[tuple[IGraphDBProvider, KernelDB]]:
+    if not os.environ.get("PG_CORE_URL"):
+        pytest.skip("PG_CORE_URL is not set")
+    from app.core.db import DbConfig, KernelDB
+    from app.core.org_context import OrgContext, bind
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    db = KernelDB(DbConfig.from_env("connectors"))
+    await db.start()
+    try:
+        with bind(OrgContext(org_id, None, "job", "job:test", "t")):
+            try:
+                yield PostgresGraphProvider(logger, db), db
+            finally:
+                await db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org_id), write=True)
+                await db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org_id), write=True)
+    finally:
+        await db.close()
+
+
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Env]:
     # A full sync owed by one that skipped part of the source is remembered per process.
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    run = uuid.uuid4().hex[:10]
+    org_id, connector_id = uuid.uuid4().hex[:24], f"linear-{run}"  # PostgreSQL takes only this shape of org id
     async with contextlib.AsyncExitStack() as cleanup:
-        try:
-            graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
-                           else connect_arango(logger, ARANGO_DB))
-        except Exception as exc:
-            backend_unavailable(request.param, exc)
-        disconnect = getattr(graph, "disconnect", None)
-        if disconnect is not None:
-            cleanup.push_async_callback(disconnect)
+        user_keys: list[str] = []
+        db: KernelDB | None = None
+        if request.param == "postgres":
+            graph, db = await cleanup.enter_async_context(_postgres(org_id))
+        else:
+            try:
+                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
+                               else connect_arango(logger, ARANGO_DB))
+            except Exception as exc:
+                backend_unavailable(request.param, exc)
+            disconnect = getattr(graph, "disconnect", None)
+            if disconnect is not None:
+                cleanup.push_async_callback(disconnect)
+            cleanup.push_async_callback(_remove, graph, org_id, connector_id, user_keys)
 
         ws = LinearWorkspace(url_key=f"acme{uuid.uuid4().hex[:6]}")
-        run = uuid.uuid4().hex[:10]
-        org_id, connector_id = f"org-linear-{run}", f"linear-{run}"
-        user_keys: list[str] = []
-        cleanup.push_async_callback(_remove, graph, org_id, connector_id, user_keys)
 
         async def execute(
             client: GraphQLClient, query: str, variables: dict[str, Any] | None = None, operation_name: str | None = None,
@@ -365,7 +408,7 @@ async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
         processor.messaging_producer.send_messages.side_effect = lambda _topic, messages, **_: [True] * len(messages)
         config = {"auth": {"authType": "API_TOKEN", "apiToken": ws.token}, "credentials": {},
                   "filters": {"sync": {"values": {}}, "indexing": {"values": {}}}}
-        environment = _Env(graph, ws, org_id, connector_id, processor, config, {})
+        environment = _Env(graph, ws, org_id, connector_id, processor, config, {}, pg=db)
 
         async def add_user(email: str, *, in_org: bool = True) -> None:
             key, user_id = f"{run}-{uuid.uuid4().hex[:8]}", f"user-{uuid.uuid4().hex[:10]}"

@@ -81,7 +81,7 @@ async def test_with_writes_on_a_refresh_that_cannot_take_the_lease_fails_counted
             raise AssertionError("must not purge without the lease")
     assert not isinstance(raised.value, RefreshPurgeInProgress)
 
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     async with cache.refresh_purge(ORG, REC, "evt") as must_purge:
         assert must_purge is True
 
@@ -96,7 +96,7 @@ async def test_with_writes_on_a_process_local_lock_backend_is_refused_for_a_refr
         async with cache.refresh_purge(ORG, REC, "evt"):
             raise AssertionError("must not purge on a process-local backend")
 
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     async with cache.refresh_purge(ORG, REC, "evt") as must_purge:
         assert must_purge is True
 
