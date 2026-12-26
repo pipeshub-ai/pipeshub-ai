@@ -2378,7 +2378,9 @@ class Processor:
                 caption_map=caption_map or None,
                 name=recordName,
             )
-            images_note = unaddressed_images_note(images, base64_urls, block_containers)
+            images_note = await offload_if_large(
+                unaddressed_images_note, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+            )
             # Otherwise held through the whole sink, with every image in the document.
             del md_content, markdown, modified_markdown, images, caption_map, base64_urls
             if images_note:

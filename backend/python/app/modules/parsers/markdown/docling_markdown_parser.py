@@ -30,6 +30,7 @@ from app.modules.parsers.markdown.image_references import (
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.unaddressed_images import unaddressed_images_metadata
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.cpu_offload import offload_if_large
 
 if TYPE_CHECKING:
     from docling.document_converter import DocumentConverter
@@ -110,13 +111,15 @@ class DoclingMarkdownParser:
         filename = f"{Path(record_name).stem}.md" if record_name else "document.md"
         doc = await processor.parse_document(filename, html_bytes)
 
-        raw_document = doc.model_dump_json()
+        images_note = await offload_if_large(
+            unaddressed_images_metadata, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+        )
         return ParseResult(
-            raw_document=raw_document,
+            raw_document=doc.model_dump_json(),
             metadata={
                 "record_name": record_name,
                 "caption_map": caption_map or None,
-                **unaddressed_images_metadata(images, base64_urls, raw_document),
+                **images_note,
             },
         )
     # ------------------------------------------------------------------

@@ -37,6 +37,11 @@ MARKDOWN = [
     ('# Plan\n\n```html\n<img src="images/a.png">\n```\n\nText.', False),
     ("# Plan\n\nWrite `![diagram](images/a.png)` to add one.", False),
     ("# Plan\n\nSee ![this][that] later.", False),
+    ("# Plan\n\n| How | Note |\n|---|---|\n| `![diagram](images/a.png)` | a sample |\n", False),
+    ("# Plan\n\n- `![diagram](images/a.png)`\n", False),
+    # Real ones a list or a table holds, by reference too.
+    ("# Plan\n\n- ![diagram][d]\n\n[d]: images/a.png\n", True),
+    ("# Plan\n\n| How |\n|---|\n| ![diagram](images/a.png) |\n", True),
     # A sample does not hide a real image beside it.
     ("# Plan\n\n`![diagram](images/a.png)`\n\n![diagram](images/a.png)", True),
 ]
@@ -58,12 +63,6 @@ def test_which_references_lack_a_web_address(url: str, missing: bool) -> None:
 def test_an_image_with_an_address_that_could_not_be_fetched_is_not_noted() -> None:
     images = [{"url": "https://host.test/a.png", "new_alt_text": "Image_1"}]
     assert unaddressed_images_note(images, [None]) is None
-
-
-def test_markup_kept_in_a_serialised_document_is_a_sample() -> None:
-    images = [{"url": "a.png", "new_alt_text": "Image_1"}]
-    assert unaddressed_images_note(images, [None], '{"text": "<img alt=\\"Image_1\\" src=\\"a.png\\"/>"}') is None
-    assert unaddressed_images_note(images, [None], '{"text": "Plan"}') == NOTE
 
 
 def test_a_later_parse_may_clear_the_note() -> None:

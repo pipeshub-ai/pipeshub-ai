@@ -27,6 +27,7 @@ from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.unaddressed_images import unaddressed_images_metadata
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.services.parsing.interface import ParseResult
+from app.utils.cpu_offload import offload_if_large
 
 
 class MarkdownItParser:
@@ -92,11 +93,14 @@ class MarkdownItParser:
             caption_map=caption_map or None,
             name=record_name,
         )
+        images_note = await offload_if_large(
+            unaddressed_images_metadata, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+        )
         return ParseResult(
             block_container=block_container,
             metadata={
                 "record_name": record_name,
-                **unaddressed_images_metadata(images, base64_urls, block_container),
+                **images_note,
             },
         )
 
