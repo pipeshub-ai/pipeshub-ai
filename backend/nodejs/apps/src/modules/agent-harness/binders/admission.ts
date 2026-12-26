@@ -26,6 +26,7 @@ import {
   type MeCapabilitiesSource,
 } from '../../control-plane';
 import { RunAdmissionService } from '../application/run-admission-service';
+import type { SenderHistoryCheck } from '../application/sender-history';
 import { SharedCitationService } from '../application/shared-citations';
 import { WorkerFeatureAvailability } from '../application/worker-feature-availability';
 import { profileExecutor } from '../domain/run-spec';
@@ -45,6 +46,7 @@ import {
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_SHARED_CITATIONS,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
   AGENT_HARNESS_WORKER_FEATURES,
   AGENT_HARNESS_AGENT_ACCESS,
   AGENT_HARNESS_RUN_PLACEMENT,
@@ -159,6 +161,12 @@ export const bindRunAdmission: HarnessBinder = ({
                     : { warn: () => undefined },
                 ),
           logger,
+          // Bound by the conversation routes, after admission: looked up when a turn is admitted.
+          senderHistory: () =>
+            boundOrNull<SenderHistoryCheck>(
+              context.container,
+              AGENT_HARNESS_SENDER_HISTORY_CHECK,
+            ) ?? undefined,
           // ADR-INBOX-02: the Inbox is bound after admission, so it is looked up when a question is answered.
           questionAnswered: questionGoneAnnouncer(context.container),
           ...(context.container.isBound(CONTROL_PLANE_CAPABILITY_REPAIR)
