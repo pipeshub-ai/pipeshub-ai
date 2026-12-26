@@ -66,7 +66,7 @@ async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
     assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] > held  # and so is giving it back
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine")["role"] == "OWNER"
-    assert KEY not in kv.keys
+    assert kv.keys[KEY] == {}
 
 
 async def test_an_item_the_heir_changed_or_gave_away_stays() -> None:
@@ -293,7 +293,7 @@ async def test_a_give_back_that_failed_is_finished_by_the_next_delivery(monkeypa
     assert KEY in kv.keys and {"kb-1", "kb-private", "admin1"} <= set(cleared)  # cleared though it failed
     g.update_node_fields_if_match = whole  # type: ignore[method-assign]
     await _back(g, kv)
-    assert not _member(g, "hk") and not _member(g, "hk", "kb-private") and KEY not in kv.keys
+    assert not _member(g, "hk") and not _member(g, "hk", "kb-private") and kv.keys[KEY] == {}
     assert await _back(g, kv) == 0  # delivered once more
 
 
@@ -322,7 +322,7 @@ async def test_a_collection_saved_while_it_is_given_back_comes_back_in_the_same_
     _changing(g, "kb-1", 2, _saved)
     assert await _back(g, kv) == 7
     assert (_role(g, "uk", "kb-1"), _member(g, "uk"), _role(g, "hk", "kb-1"), _member(g, "hk")) == ("OWNER", True, None, False)
-    assert KEY not in kv.keys
+    assert kv.keys[KEY] == {}
 
 
 async def test_an_agent_the_heir_edits_while_it_is_given_back_stays_theirs() -> None:
@@ -330,7 +330,7 @@ async def test_an_agent_the_heir_edits_while_it_is_given_back_stays_theirs() -> 
     await _delete(g, kv)
     _changing(g, "ag-1", 1, _saved)
     assert await _back(g, kv) == 5
-    assert g.docs["agentInstances"]["ag-1"]["createdBy"] == "hk" and KEY not in kv.keys
+    assert g.docs["agentInstances"]["ag-1"]["createdBy"] == "hk" and kv.keys[KEY] == {}
 
 
 async def test_an_item_that_keeps_changing_holds_up_no_other_and_is_reported_once_by_id(caplog: pytest.LogCaptureFixture) -> None:
@@ -348,7 +348,7 @@ async def test_an_item_that_keeps_changing_holds_up_no_other_and_is_reported_onc
     assert "Secret name" not in caplog.text
 
     assert await _back(g, kv) == 1  # the next delivery
-    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1" and not _member(g, "hk") and KEY not in kv.keys
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1" and not _member(g, "hk") and kv.keys[KEY] == {}
 
 
 async def test_a_project_collection_that_keeps_changing_holds_up_no_other() -> None:
@@ -382,7 +382,7 @@ async def test_a_collection_created_for_someone_elses_project_does_not_come_back
     assert _role(g, "uk", "kb-1") is None and not _member(g, "uk", "kb-1")
     assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and _role(g, "hk", "kb-1") == "OWNER"  # never without an owner
     assert _role(g, "uk", "kb-private") == ("OWNER" if returned else None)
-    assert KEY not in kv.keys
+    assert kv.keys[KEY] == {}
 
 
 async def test_a_record_that_is_gone_meanwhile_is_not_written_again() -> None:
@@ -434,7 +434,7 @@ async def test_a_project_that_follows_later_ends_as_one_that_came_at_once(before
             assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and g.docs["apps"]["kb-private"]["createdBy"] == "u1"
             assert [i["id"] for i in kv.keys[KEY]["items"]] == ["kb-1"]  # type: ignore[index]
         await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-1": "WRITER"})
-        assert KEY not in kv.keys
+        assert kv.keys[KEY] == {}
         kb = g.docs["apps"]["kb-1"]
         ends.append((kb["createdBy"], kb["name"], _role(g, "uk", "kb-1"), _role(g, "hk", "kb-1"), _member(g, "hk")))
     assert ends[0] == ends[1] == ("u1", "project:p", "OWNER", before or "WRITER", False)
@@ -796,4 +796,4 @@ async def test_a_record_written_by_the_version_before_is_given_back_the_same(bef
         assert g.docs[coll][key]["createdBy"] == ("u1" if coll == "apps" else "uk")
         assert (g.edge("permission", "users", "uk", coll, key) or {}).get("role") == "OWNER"
         assert (g.edge("permission", "users", "hk", coll, key) or {}).get("role") == before
-    assert not _member(g, "hk") and KEY not in kv.keys
+    assert not _member(g, "hk") and kv.keys[KEY] == {}
