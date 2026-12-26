@@ -865,10 +865,60 @@ export const REFRESH_RETRY_MS = 60 * 60 * 1000;
 const revoked = new Set<string>();
 let nextRefresh = 0;
 
-/** Test seam: forget the refresh schedule and the revoked keys. */
+/** How long a purchase started here is asked about: a card is charged at once, a bank debit can take days. */
+export const COLLECT_FOR_MS = 14 * DAY_MS;
+/** While its payment page can be open, a purchase is asked about at every check; after that, once an hour. */
+const PAYMENT_PAGE_MS = 2 * 60 * 60 * 1000;
+/** When each started checkout is asked about next, by this process. */
+const nextCollect = new Map<string, number>();
+
+/** Test seam: forget the refresh schedule, the revoked keys and the purchases asked about. */
 export function resetRefreshForTesting(): void {
   revoked.clear();
   nextRefresh = 0;
+  nextCollect.clear();
+}
+
+/**
+ * Installs the key of each purchase started here and since paid, for a buyer who never came back from the payment
+ * page. Returns how many were installed; one that fails is tried again an hour later and never stops the others.
+ */
+export async function collectPaidCheckouts(
+  store: LicenseStore,
+  update: StoreUpdate,
+  install: (key: unknown) => Promise<void>,
+  now: Date = new Date(),
+): Promise<{ installed: number; errors: string[] }> {
+  const result: { installed: number; errors: string[] } = {
+    installed: 0,
+    errors: [],
+  };
+  const at = now.getTime();
+  // Oldest first, so the newest key is installed last, as when each was collected on return.
+  for (const { checkoutId: id, startedAt } of checkoutsIn(
+    await store.read(CHECKOUT_KEY),
+  ).reverse()) {
+    const age = at - Date.parse(startedAt);
+    if (!(age < COLLECT_FOR_MS) || at < (nextCollect.get(id) ?? 0)) continue;
+    nextCollect.set(id, at + (age < PAYMENT_PAGE_MS ? 0 : REFRESH_RETRY_MS));
+    try {
+      const answer = await pollCheckout(store, { checkoutId: id });
+      if (answer.status === 'paid') {
+        await install(answer.key);
+        await forgetCheckout(update, id);
+        result.installed += 1;
+      } else if (answer.status !== 'open' && answer.status !== 'processing') {
+        // Closed for good, as far as this page goes: its key, if it is paid through a sales link, comes by email.
+        nextCollect.set(id, Infinity);
+      }
+    } catch (error) {
+      nextCollect.set(id, at + REFRESH_RETRY_MS);
+      result.errors.push(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+  return result;
 }
 
 export type RefreshOutcome =

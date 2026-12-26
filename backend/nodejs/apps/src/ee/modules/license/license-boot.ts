@@ -68,6 +68,7 @@ import {
   billingPortal,
   changeSeats,
   checkIn,
+  collectPaidCheckouts,
   developmentKey,
   fetchSubscription,
   forgetCheckout,
@@ -741,8 +742,37 @@ export async function refreshPurchasedKey(
   }
 }
 
-async function checkLicense(licenseStore: LicenseStore): Promise<void> {
+/** Collects the key of a purchase whose buyer never came back to the licence page. Never throws. */
+export async function collectPurchases(
+  licenseStore: LicenseStore,
+  updateStored: StoreUpdate,
+  now: Date = new Date(),
+): Promise<void> {
+  try {
+    const { errors } = await collectPaidCheckouts(
+      licenseStore,
+      updateStored,
+      async (key) => {
+        await installWithSeats(licenseStore, key, 'purchase');
+        void checkIn(licenseStore, key);
+      },
+      now,
+    );
+    for (const error of errors)
+      logger.warn('Could not collect a purchased licence key yet', { error });
+  } catch (error) {
+    logger.warn('Could not read the purchases started here', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function checkLicense(
+  licenseStore: LicenseStore,
+  updateStored: StoreUpdate,
+): Promise<void> {
   void refreshPurchasedKey(licenseStore);
+  void collectPurchases(licenseStore, updateStored);
   try {
     const answer = await publishPermissionSync(licenseStore);
     const lead = await licenseClockLead(licenseStore);
@@ -794,10 +824,11 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
 /** Checks at start-up and then every LICENSE_CHECK_INTERVAL_MS. */
 export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
+  updateStored: StoreUpdate = defaultUpdate,
 ): void {
   if (timer) return;
   const run = systemTick(
-    (): void => void checkLicense(licenseStore),
+    (): void => void checkLicense(licenseStore, updateStored),
     'license-check',
   );
   timer = spawnDetached(() => {
