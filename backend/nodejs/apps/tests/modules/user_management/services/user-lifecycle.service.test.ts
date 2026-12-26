@@ -14,6 +14,7 @@ import { Logger } from '../../../../src/libs/services/logger.service';
 import {
   deactivateUser,
   giveBackProjects,
+  undoHandOver,
   pickHeir,
   settleProjectsForDataDelete,
   userDeletedEvent,
@@ -532,6 +533,39 @@ describe('user lifecycle service', () => {
     } finally {
       exec.restore();
     }
+  });
+
+  it('undoHandOver gives the projects back only while the account is still there', async () => {
+    const calls = install([]);
+    const handOver = { heirUserId: A1, handedOverProjects: ['p1'], heirProjectRoles: [] };
+    let account: { isDeleted: boolean } | null = { isDeleted: true };
+    setUserRepository({ getAny: async () => account } as never);
+    await undoHandOver(ORG, U, handOver);
+    account = null;
+    await undoHandOver(ORG, U, handOver);
+    expect(calls).to.deep.equal([]);
+
+    account = { isDeleted: false };
+    await undoHandOver(ORG, U, { heirUserId: null, handedOverProjects: [], heirProjectRoles: [] });
+    await undoHandOver(ORG, U, { heirUserId: A1, handedOverProjects: [], heirProjectRoles: [] });
+    expect(calls).to.deep.equal([]);
+    await undoHandOver(ORG, U, handOver);
+    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1`]);
+  });
+
+  it('undoHandOver makes the heir again the member they were of the projects', async () => {
+    install([]);
+    setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
+    const upsertMembers = sinon.stub().resolves(null);
+    setProjectRepository({
+      transferOwner: async () => ['p1'], listWithLinkedKb: async () => [], upsertMembers,
+    } as never);
+    await undoHandOver(ORG, U, {
+      heirUserId: A1, handedOverProjects: ['p1'], heirProjectRoles: [{ projectId: 'p1', role: 'viewer' }],
+    });
+    expect(upsertMembers.args).to.deep.equal([
+      ['p1', [{ principalId: A1, principalType: 'user', role: 'viewer' }], U, { onlyNew: true, ownerUserId: U }],
+    ]);
   });
 
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {
