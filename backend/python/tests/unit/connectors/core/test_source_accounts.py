@@ -1932,3 +1932,41 @@ async def test_a_holders_pair_with_no_time_reads_nothing_again(world) -> None:
     for _ in range(3):
         assert await accounts.before_grants([("guest@else.com", "ext-new", None)])
     assert directory.processor.get_app_user_links.await_count == reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_times", [(3_000, 1_000), (1_000, 3_000)], ids=["later_first", "earlier_first"])
+async def test_a_holders_earlier_time_counts_whichever_of_its_items_is_read_first(world, own_times) -> None:
+    """One account is shown with the address at two times and another in between: the other took the address after the
+    first time, so it holds it, in whichever order the holder's own two items were read."""
+    directory, accounts, _ = world
+    for at in own_times:
+        assert await accounts.before_grants([("guest@else.com", "ext-a", at)])
+    assert await accounts.before_grants([("guest@else.com", "ext-b", 2_000)])
+    await accounts.ensure_loaded()
+    assert accounts.holds("guest@else.com", "ext-b") and not accounts.holds("guest@else.com", "ext-a")
+    assert directory.calls == [("remove", "guest@else.com")]
+
+
+@pytest.mark.asyncio
+async def test_a_holders_same_or_later_time_reads_nothing_again(world) -> None:
+    directory, accounts, _ = world
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 2_000)])
+    reads = directory.processor.get_app_user_links.await_count
+    for at in (2_000, 3_000):
+        assert await accounts.before_grants([("guest@else.com", "ext-a", at)])
+    assert directory.processor.get_app_user_links.await_count == reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("at", "holding"), [(50, {"ext-a", "ext-c"}), (200, {"ext-a", "ext-c"}), (400, {"ext-b"})])
+async def test_an_account_shown_before_one_of_two_holders_does_not_take_the_address(world, at, holding) -> None:
+    """Two live accounts hold the address. One shown between their first times was followed by the later holder, so the
+    address stays with them; only one shown after both takes it."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("guest@else.com", "ext-a"), _user("guest@else.com", "ext-c")])
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 100), ("guest@else.com", "ext-c", 300)])
+    directory.calls.clear()
+    assert await accounts.before_grants([("guest@else.com", "ext-b", at)])
+    await accounts.ensure_loaded()
+    assert {a for a in ("ext-a", "ext-b", "ext-c") if accounts.holds("guest@else.com", a)} == holding

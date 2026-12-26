@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
+import math
 import time
 import uuid
 import weakref
@@ -521,8 +522,8 @@ class SourceAccounts:
         tell the accounts apart (one unknown, both equal) neither is granted anything (``_dated``). A pair of two is the
         source saying who holds the address now. A pair already known as it is (the account this connector remembers
         for the address, or one of the live accounts holding it) costs nothing, so a page repeating known accounts reads
-        nothing; a dated pair with a time still goes through while its account has no time noted. False as
-        ``before_link``: the stored links could not be read."""
+        nothing; a dated pair still goes through when its time is earlier than the one noted for its account, or none is.
+        False as ``before_link``: the stored links could not be read."""
         fresh: dict[tuple[str, str], SimpleNamespace] = {}
         for address, source_id, *at in accounts:
             if not address or not (account := _account_id(source_id)):
@@ -533,7 +534,7 @@ class SourceAccounts:
             if _bucket(email) in self._read and (
                     account in self._retired_of(email)
                     or (account in self._holders(email) | _holder_set(self._holder(email) or [])
-                        and (not dated or as_of is None or account in self._seen_of(email)))):
+                        and (not dated or as_of is None or self._seen_of(email).get(account, math.inf) <= as_of))):
                 continue
             known = fresh.setdefault((email, account), SimpleNamespace(
                 email=email, source_user_id=account, as_of=as_of, dated=dated))
@@ -757,7 +758,7 @@ class SourceAccounts:
         here; False to judge it as any pair (nobody holds the address, ``account`` is a holder, or it was shown later
         than every holder was first shown: the address moved to it).
 
-        Shown before every holder: an earlier holder, noted as retired, its grants refused. Where the times cannot
+        Shown before one of the holders: an earlier holder, noted as retired, its grants refused. Where the times cannot
         tell (``at`` or a holder's time unknown, as for an account noted before times were kept or admitted by a
         listing, or the same time) the address goes to nobody: every one of these accounts is retired and no grant to
         the address is written until a listing shows who holds it. Either way, the first time the address is seen with
@@ -767,12 +768,12 @@ class SourceAccounts:
         if not holders or account in holders:
             return False
         times = self._seen_of(email)
-        first = min(times[h] for h in holders) if all(h in times for h in holders) else None
-        if at is not None and first is not None and at > first:
+        last = max(times[h] for h in holders) if all(h in times for h in holders) else None
+        if at is not None and last is not None and at > last:
             return False
         bucket = _bucket(email)
         reused = self._reused.setdefault(bucket, {})
-        earlier = at is not None and first is not None and at < first
+        earlier = at is not None and last is not None and at < last
         keep = holders if earlier else set()
         if email not in reused or (not earlier and _holder_set(reused[email])):
             if not fenced:
